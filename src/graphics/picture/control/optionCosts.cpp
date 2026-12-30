@@ -56,11 +56,11 @@ std::string CostText(RowKey k, const char* value, const std::string& title_id, i
 	const int mb = mib > 0 ? (mib + 5) / 10 * 10 : 0;
 	char      line[96];
 	if (ms >= 0 && mb > 0) {
-		std::snprintf(line, sizeof(line), "Costs about %.1f ms a frame and %d MB of memory.", ms, mb);
+		std::snprintf(line, sizeof(line), "About %.1f ms, %d MB.", ms, mb);
 	} else if (ms >= 0) {
-		std::snprintf(line, sizeof(line), "Costs about %.1f ms a frame.", ms);
+		std::snprintf(line, sizeof(line), "About %.1f ms a frame.", ms);
 	} else if (mb > 0) {
-		std::snprintf(line, sizeof(line), "Uses about %d MB of memory.", mb);
+		std::snprintf(line, sizeof(line), "About %d MB.", mb);
 	} else {
 		return "";
 	}

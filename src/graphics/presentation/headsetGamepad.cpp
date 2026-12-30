@@ -22,7 +22,11 @@ class HeadsetGamepad final: public Controller::FarPad {
 public:
 	Controller::FarPadState Look() override {
 		VrControllerInput hands[2] {ReadController(0), ReadController(1)};
-		return m_hands.Step(HeadsetNowMs(), hands, Controller::HeadsetPadsHeld(), HeadsetHasMenu());
+		const auto        state = m_hands.Step(HeadsetNowMs(), hands, Controller::HeadsetPadsHeld(), HeadsetHasMenu());
+		if (!Controller::HeadsetPadsHeld() && !Controller::PadVrPortsOpen()) {
+			TitleGotPresses("a pad", state.held);
+		}
+		return state;
 	}
 	void Motors(uint16_t low, uint16_t high) override {
 		VibrateHand(0, static_cast<float>(low) / 65535.0f);
@@ -42,6 +46,11 @@ public:
 		std::lock_guard lock(g.input_mutex);
 		// (of those that are known, only Valve's have View)
 		return {.headset = true, .steam_buttons = ((g.input[0].has | g.input[1].has) & VR_BUTTON_VIEW) != 0};
+	}
+	[[nodiscard]] std::string HandsKind() const override {
+		auto&           g = Shared();
+		std::lock_guard lock(g.input_mutex);
+		return g.hands_kind;
 	}
 	[[nodiscard]] bool   MayLeave() const override { return HeadsetMayLeave(); }
 	[[nodiscard]] Choice Chosen() const override { return HeadsetChosen(); }

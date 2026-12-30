@@ -23,4 +23,9 @@ uint64_t ProgramBytesFor(Size frame) {
 	return 3 * ImageBytes(frame, 4) + kProgram;
 }
 
+uint64_t ProgramAgainBytesFor(Size frame) {
+	constexpr uint64_t kProgram = 210'000'000;
+	return 3 * ImageBytes(frame, 4) + kProgram;
+}
+
 } // namespace Picture::FrameGen::Mako

@@ -9,6 +9,7 @@
 #include "graphics/picture/framegen/mako/latencyLog.h"
 #include "graphics/picture/framegen/mako/sharedImage.h"
 #include "graphics/picture/framegen/mako/timeline.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 
 #include <array>
 #include <atomic>
@@ -30,11 +31,14 @@ public:
 
 	[[nodiscard]] bool Ready() const { return m_ready.load(std::memory_order_acquire) && !Failed(); }
 	[[nodiscard]] bool Failed() const { return m_end.load() != Over::No; }
-	[[nodiscard]] bool OnlyLate() const { return m_settings.patient && m_end.load() == Over::Late; }
+	[[nodiscard]] Ended HowEnded() const {
+		const Over end = m_end.load();
+		return !m_settings.patient ? Ended::ForGood : end == Over::Late ? Ended::Late : end == Over::Refused ? Ended::Refused : Ended::ForGood;
+	}
 	[[nodiscard]] bool Patient() const { return m_settings.patient; }
 	// The program refuses, is too slow, has ended or is hung: it is asked for nothing more. Any thread; the first one is told. What it has promised is still
 	// its to make, and PRESENT's queue may be waiting for it: only the watch over the program lets that go (Gone).
-	void Fail(const std::string& why, bool late = false);
+	void Fail(const std::string& why, Ended how = Ended::ForGood);
 
 	// ---- PRESENT. Each hands it to the stage's thread; `last_tick`: PRESENT's last submission that uses it.
 	void Start();                                                                  // the program
@@ -69,7 +73,7 @@ private:
 	bool StepEnd(uint64_t last_tick);
 
 	void        LeaveContext(); // the program has not closed its end, and nobody waits for it
-	void        Gone(const std::string& why, bool late = false); // the watch's thread: it has ended, or is stuck. Nothing may wait for it any longer
+	void        Gone(const std::string& why, Ended how = Ended::ForGood); // the watch's thread: it has ended, or is stuck. Nothing may wait for it any longer
 	std::string Prepare(); // empty: what the program needs of Kyty is there; else what is not
 	const char* MakeContext(vk::Extent2D extent, Protocol::Encoding encoding); // null: made, and the program asked to open it
 	bool        IsOver(const std::string& why); // an errand that failed
@@ -82,7 +86,7 @@ private:
 	const VkDevice                    m_device = static_cast<VkDevice>(m_graphics.device);
 
 	std::atomic<bool> m_ready {false};   // PRESENT has it
-	enum class Over : uint8_t { No, Failed, Late };
+	enum class Over : uint8_t { No, Failed, Late, Refused };
 	std::atomic<Over> m_end {Over::No}; // the first one that is told
 	std::atomic<bool> m_leaving {false}; // PRESENT has let go of it: what is under way is not worth going on with
 

@@ -331,6 +331,12 @@ void SamplePlatform(PlatformState& state, HostStats& stats, Counters& now) {
 	if (pressure >> kind >> average && kind == "some" && average.rfind("avg10=", 0) == 0 &&
 	    std::istringstream(average.substr(6)) >> stalled) {
 		stats.memory_stall_percent = stalled;
+		std::string rest;
+		double      full = 0.0;
+		if (std::getline(pressure, rest) && pressure >> kind >> average && kind == "full" && average.rfind("avg10=", 0) == 0 &&
+		    std::istringstream(average.substr(6)) >> full) {
+			stats.memory_full_stall_percent = full;
+		}
 		stats.memory_pressure = stalled >= 20.0  ? MemoryPressure::Critical
 		                        : stalled >= 5.0 ? MemoryPressure::Warning
 		                                         : MemoryPressure::Normal;

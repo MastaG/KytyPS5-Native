@@ -1,11 +1,55 @@
 #include "graphics/picture/control/fallbacks.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
+#include <iterator>
+#include <string_view>
 
 namespace Picture::Control {
 
+static_assert(std::size(Catalog::kFallbackReasons) == static_cast<size_t>(Because::Count));
+
+const char* StateKey(FallbackState s) {
+	switch (s) {
+		case FallbackState::Off: return "off";
+		case FallbackState::Paused: return "paused";
+		case FallbackState::NotNeeded: return "not_needed";
+		case FallbackState::Starting: return "starting";
+	}
+	return "";
+}
+namespace {
+std::string WithDetail(std::string text, const std::string& detail) {
+	constexpr std::string_view kDetail = "{x}";
+	if (const auto at = text.find(kDetail); at != std::string::npos) text.replace(at, kDetail.size(), detail);
+	return text;
+}
+} // namespace
+std::string WhyText(const Cause& cause) {
+	return WithDetail(Catalog::kFallbackReasons[static_cast<size_t>(cause.code)].text, cause.detail);
+}
+std::string BriefText(const Cause& cause) {
+	return WithDetail(Catalog::kFallbackReasons[static_cast<size_t>(cause.code)].brief, cause.detail);
+}
+Because BecauseOf(const std::string& code) {
+	for (size_t i = 0; i < std::size(Catalog::kFallbackReasons); i++) {
+		if (code == Catalog::kFallbackReasons[i].code) return static_cast<Because>(i);
+	}
+	return Because::None;
+}
+Runs RunsAs(UpscalerKind upscaler) {
+	return {UpscalerKey(upscaler), UpscalerName(upscaler)};
+}
+Runs RunsAs(FrameGenMode framegen) {
+	return {FrameGenKey(framegen), FrameGenName(framegen)};
+}
+Fallback AsFallback(const std::string& row, const Shortfall& s) {
+	return {.row = row, .asked = s.asked, .running = s.runs.name, .why = WhyText(s.why), .brief = BriefText(s.why), .source = "kyty", .state = s.state, .keeps = s.keeps, .code = s.why.code, .value = s.runs.value};
+}
+
 std::vector<Fallback> ParseFallbacks(const char* v) {
+	constexpr size_t      kFields = 7;
 	std::vector<Fallback> out;
 	const std::string     all = v != nullptr ? v : "";
 	size_t                at  = 0;
@@ -14,16 +58,21 @@ std::vector<Fallback> ParseFallbacks(const char* v) {
 		if (end == std::string::npos) end = all.size();
 		const std::string e = all.substr(at, end - at);
 		at                  = end + 1;
-		std::string f[5];
-		size_t      n = 0, p = 0;
-		for (; n < 5; n++) {
+		std::array<std::string, kFields> f;
+		size_t                           n = 0, p = 0;
+		while (n < kFields) {
 			const size_t q = e.find('|', p);
-			f[n]           = e.substr(p, q == std::string::npos ? std::string::npos : q - p);
+			f[n++]         = e.substr(p, q == std::string::npos ? std::string::npos : q - p);
 			if (q == std::string::npos) break;
 			p = q + 1;
+			if (n == kFields) n++; // (one more)
 		}
-		if ((n != 3 && (n != 4 || f[4] != "waits")) || f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 400) continue; // (exactly these fields)
-		out.push_back({f[0], f[1], f[2], f[3], "start", n == 4});
+		const bool paused = f[4] == StateKey(FallbackState::Paused);
+		if (n != kFields || !(paused || f[4] == StateKey(FallbackState::Off))) continue; // (exactly these fields)
+		if (f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 600) continue;
+		const Because code = BecauseOf(f[6]); // (none of a start's has a detail in its few words)
+		out.push_back({.row = f[0], .asked = f[1], .running = f[2], .why = f[3], .brief = code != Because::None ? BriefText({code}) : f[3], .source = "start", .state = paused ? FallbackState::Paused : FallbackState::Off,
+		               .code = code, .value = f[5]});
 	}
 	return out;
 }
@@ -45,6 +94,9 @@ namespace {
 std::string Said(const Fallback& f, const std::string& name) {
 	return f.row == "upscaler" && name == OptionLabel(RowKey::Upscaler, 0) ? "the game's upscaler" : name;
 }
+bool Nothing(const Fallback& f) { // runs in its place
+	return f.running.empty() || f.value == kSwitchedOff;
+}
 std::string Capital(std::string text) {
 	if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A');
 	return text;
@@ -52,39 +104,37 @@ std::string Capital(std::string text) {
 } // namespace
 
 std::string FallbackText(const Fallback& f) {
-	const std::string asked = f.row == "upscaler" ? Capital(Said(f, f.asked)) : f.asked;
-	if (!FallbackLasting(f)) return asked + (f.why.empty() ? std::string(" is starting.") : (f.running == "paused" ? " is paused: " : f.running == kFrameGenIdle ? " is idle: " : " is waiting: ") + f.why + ".");
-	const std::string why = f.why.empty() ? std::string(".") : ": " + f.why + ".";
-	if (f.row == "render" || f.row == "output") { // (a size does not "run")
-		return Capital(f.running + " is used instead of " + f.asked + why); // ("the game's own size")
+	const std::string asked = Capital(Said(f, f.asked)), why = f.brief.empty() ? std::string() : ": " + f.brief;
+	switch (f.state) {
+		case FallbackState::Off: break;
+		case FallbackState::Paused: return asked + " paused" + why;
+		case FallbackState::NotNeeded: return asked + " not needed" + why;
+		case FallbackState::Starting: return asked + " starting";
 	}
 	if (f.asked.empty()) return f.running + why;
-	if (f.running == "Off") return asked + " isn't running" + why;
-	return asked + " isn't running. Using " + Said(f, f.running) + " instead" + why;
+	return (Nothing(f) ? asked + " off" : Capital(Said(f, f.running)) + ", not " + Said(f, f.asked)) + why;
 }
 
-std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
-	const bool               failed = std::any_of(all.begin(), all.end(), [](const Fallback& f) { return f.row == "framegen"; });
+std::vector<std::string> FallbackLines(const std::vector<Fallback>& all, const std::function<bool(RowKey)>& has_row) {
 	std::vector<std::string> out;
-	size_t                   more = 0;
 	for (const auto& f: all) {
-		if (failed && (f.row == "framegen_pause" || f.row == "framegen_inputs" || f.row == "framegen_room")) continue;
-		if (out.size() < 2) {
-			out.push_back(FallbackText(f));
-		} else {
-			more++;
-		}
+		if (const RowKey k = FallbackRow(f.row); k == RowKey::Count || (!has_row(k) && FallbackOf(all, k) == &f)) out.push_back(FallbackText(f));
 	}
-	if (more > 0) out.push_back("And " + std::to_string(more) + " more.");
 	return out;
 }
 
+FallbackNews NewsOf(const Fallback& f) {
+	const RowKey      k   = FallbackRow(f.row);
+	const std::string why = f.why.empty() ? std::string() : f.why + ".", asked = f.asked.empty() ? std::string() : "Not " + Said(f, f.asked) + ".";
+	return {(k == RowKey::Count ? f.row : std::string(RowLabel(k))) + ": " + Capital(f.running), asked + (asked.empty() || why.empty() ? "" : " ") + why};
+}
+
 bool FallbackLasting(const Fallback& f) {
-	return !f.waits && f.running != "paused" && f.running != kFrameGenIdle;
+	return f.state == FallbackState::Off;
 }
 
 std::string UpscalerRunning(const Fallback& f) {
-	return f.running == "Off" ? "no upscaler" : f.running;
+	return f.value == kSwitchedOff ? "no upscaler" : f.running;
 }
 
 std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen) {
@@ -106,29 +156,34 @@ const Fallback* FallbackOf(const std::vector<Fallback>& all, RowKey k) {
 	return found;
 }
 
+namespace {
+const char* StateWord(FallbackState s) {
+	switch (s) {
+		case FallbackState::Off: return "off";
+		case FallbackState::Paused: return "paused";
+		case FallbackState::NotNeeded: return "not needed";
+		case FallbackState::Starting: return "starting";
+	}
+	return "";
+}
+} // namespace
 RowState RowStateOf(const Fallback& f) {
-	const bool instead = f.running != "paused" && f.running != "Off" && f.running != kFrameGenIdle;
-	RowState   s;
-	s.word  = FallbackLasting(f) ? "not running" : f.why.empty() ? "starting" : f.running == kFrameGenIdle ? kFrameGenIdle : "paused";
-	s.below = Capital(instead ? Said(f, f.running) : f.why); // (the page's head has the whole sentence)
-	return s;
+	return {.word = f.asked.empty() ? "not confirmed" : StateWord(f.state), .below = Capital(!f.brief.empty() ? f.brief : Nothing(f) ? std::string() : Said(f, f.running)), .why = f.why};
 }
 
 std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all) {
 	std::vector<OverlayMark> marks;
+	const auto               because = [](const Fallback& f) { return f.brief.empty() || f.state == FallbackState::Starting ? std::string() : ": " + f.brief; };
 	if (const auto* f = FallbackOf(all, RowKey::FrameGen); f != nullptr) {
-		if (!FallbackLasting(*f)) {
-			const bool idle = f->running == kFrameGenIdle;
-			marks.push_back({f->why.empty() ? "FG starting" : idle ? "FG idle" : "FG paused", !idle});
-		} else if (f->running == "Off") {
-			marks.push_back({"FG off"});
+		const bool needed = f->state != FallbackState::NotNeeded;
+		if (FallbackLasting(*f) && f->value != kSwitchedOff) { // (the other cadence runs)
+			const bool dynamic = Picture::FrameGen::Of(FrameGenOfKey(f->value)).dynamic;
+			marks.push_back({dynamic ? "FG dynamic, not 2x" : "FG 2x, not dynamic"});
 		} else {
-			marks.push_back({f->running}); // (the other cadence, by its name)
+			marks.push_back({std::string("FG ") + StateWord(f->state) + (needed ? because(*f) : std::string()), needed, true});
 		}
 	}
-	if (const auto* f = FallbackOf(all, RowKey::Upscaler); f != nullptr) {
-		marks.push_back({f->running == "Off" ? "No upscaler" : f->running == OptionLabel(RowKey::Upscaler, 0) ? "Game's upscaler" : f->running});
-	}
+	if (const auto* f = FallbackOf(all, RowKey::Upscaler); f != nullptr) marks.push_back({std::string("Upscaler ") + StateWord(f->state) + because(*f)});
 	return marks;
 }
 
@@ -144,32 +199,28 @@ RowKey FallbackRow(const std::string& row) {
 }
 
 const char* NoticeTitle(const Fallback& f) {
-	if (f.row == "hdr" && f.source == "kyty") return "HDR changed";
+	if (f.row == "hdr" && f.source == "kyty") return "HDR";
 	if (f.row == "framegen_hud") return "Frame generation";
 	if (f.row == "present_queue" || f.row == "present_priority") return "Frame pacing";
 	return nullptr;
 }
 
 std::pair<bool, std::string> FallbackRunningValue(const Fallback& f) {
-	const auto starts = [&f](const char* p) { return f.running.rfind(p, 0) == 0; };
-	switch (FallbackRow(f.row)) {
-		case RowKey::Source: return starts("Standard") ? std::pair<bool, std::string> {true, "standard"} : std::pair<bool, std::string> {};
-		case RowKey::Output: return starts("4K") ? std::pair<bool, std::string> {true, ""} : std::pair<bool, std::string> {};
-		case RowKey::HelixSize: return starts("Half") ? std::pair<bool, std::string> {true, "half"} : std::pair<bool, std::string> {};
-		case RowKey::HlxBackend: return starts("D3D12") ? std::pair<bool, std::string> {true, "d3d12"} : std::pair<bool, std::string> {};
+	const RowKey k = FallbackRow(f.row);
+	switch (k) {
+		case RowKey::Output: return f.value == "2160" ? std::pair {true, std::string()} : std::pair {false, std::string()}; // (4K is no line)
 		case RowKey::FrameGen:
-			if (f.running == "Off") return {true, "off"};
-			if (f.row != "framegen_cadence") return {};
-			for (int i = 0; i < OptionCount(RowKey::FrameGen); i++) {
-				if (f.running == OptionLabel(RowKey::FrameGen, i)) return {true, OptionValue(RowKey::FrameGen, i)};
-			}
-			return {};
+			if (f.value != kSwitchedOff && f.row != "framegen_cadence") return {};
+			[[fallthrough]];
+		case RowKey::Source:
+		case RowKey::HelixSize:
+		case RowKey::HlxBackend: return OptionIndex(k, f.value) >= 0 ? std::pair {true, f.value} : std::pair {false, std::string()};
 		case RowKey::Render: {
-			if (starts("the game's own size")) return {true, "game"};
-			char*      end = nullptr;
-			const long h   = std::strtol(f.running.c_str(), &end, 10);
-			if (h >= 144 && h <= 4320 && end != nullptr && *end == 'p') return {true, "fixed:" + std::to_string(h)};
-			return {};
+			constexpr std::string_view kFixed = "fixed:";
+			if (f.value == "game") return {true, f.value};
+			if (!f.value.starts_with(kFixed)) return {};
+			const int h = std::atoi(f.value.c_str() + kFixed.size());
+			return h >= 144 && h <= 4320 ? std::pair {true, f.value} : std::pair {false, std::string()};
 		}
 		default: return {};
 	}

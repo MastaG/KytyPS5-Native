@@ -541,7 +541,9 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 			made                       = physical_device.createDevice(&create.get(), nullptr, &device);
 		}
 	}
-	if (const char* why = NoHighPriority(high_state); why != nullptr) Picture::Control::ReportFallback("present_priority", "High GPU priority", "normal priority", why);
+	if (const auto why = NoHighPriority(high_state); why != Picture::Control::Because::None) {
+		Picture::Control::ReportFallback("present_priority", {.asked = "High GPU priority", .runs = {"normal", "normal priority"}, .why = {why}});
+	}
 	RequireVulkanSuccess(made, "vkCreateDevice");
 #if defined(__linux__)
 	// KYTY_PRESENT_DCC_IMPORT / KYTY_PRESENT_DCC_COMPARE: the registration carve (videoOut.cpp) and the whole-block plain

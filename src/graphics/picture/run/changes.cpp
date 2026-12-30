@@ -55,7 +55,7 @@ void Changes::ApplyNow(const Control::Change& asked) {
 	const auto seen = choices_.Now();
 	const auto in   = asked.Of(seen);
 	if (!Available(in.upscaler)) { // (the menu does not offer it then)
-		refusal_.Set(in.upscaler, Control::kNotInTheFiles);
+		refusal_.Set(in.upscaler, Control::Because::NotInFiles);
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
 		return;
 	}

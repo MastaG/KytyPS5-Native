@@ -8,7 +8,7 @@
 #include <string_view>
 
 // Controller profiles: settings and button mapping per kind of controller (all Steam Controllers, all DualSenses, all
-// Xbox pads, a headset's controllers, or one USB id), kept in ~/.config/KytyPS5-Native/controllers/<kind> and changed from the Home menu.
+// Xbox pads, one kind of a headset's controllers, or one USB id), kept in ~/.config/KytyPS5-Native/controllers/<kind> and changed from the Home menu.
 //
 // File format, a line each (the menu writes it; it can be edited by hand while no game runs):
 //   vibration=30                     rumble and haptics strength in percent; absent: the global setting (Steam
@@ -23,6 +23,11 @@
 //   trigger_start=10                 L2 and R2: up to this percent of its way a trigger is not pulled, 0-50 (absent: 0)
 //   trigger_end=80                   from this percent on it is fully pulled, 50-100 (absent: 100). Both before the
 //                                    mapping: LeftTrigger=L2@128 gives 128 from there on
+//   grip=1                           a headset's controllers, for a title that has them as Sense controllers: how the grip
+//                                    gives L1 and R1. 0: pulled half of the way (absent), 1: pressed on beyond the
+//                                    pull, where it has a second stage, 2: not at all, where there is a bumper
+//   hand_angle=5                     a headset's controllers, with KYTY_VR_HAND_POSE=1: they point so many degrees
+//                                    higher, -30 to 30 (absent: 0)
 //   grip_speaker=1                   the pad speaker port plays on the grips (Steam Controller (2026)); 0: on the
 //                                    main output; absent: KYTY_STEAM_GRIP_SPEAKER decides (off unless 1)
 //   receiver_mono=1                  over the wireless receiver, 8 kHz mono to both grips instead of 4 kHz stereo
@@ -45,11 +50,15 @@
 //
 // Shipped defaults: the game's title-defaults/<title id>.json (beta/title-defaults in the source; looked for next to
 // the emulator binary, then in /usr/share/kytyps5-native, like the run script does; KYTY_TITLE_DEFAULTS_DIR overrides
-// the directory) can map sources for a kind of controller, so the game needs no setup on it:
-//   "controllers": { "steam": { "LeftTrigger": "L2@128", "LeftPaddle1": "L2" } }
+// the directory) can map sources for a kind of controller, and set grip and hand_angle of a headset's, so the game needs no setup on it:
+//   "controllers": { "steam": { "LeftTrigger": "L2@128", "LeftPaddle1": "L2" }, "headset": { "grip": 1 } }
 // The file is never written. A source's mapping is, first found: the user's line for this game, the shipped line for
 // this game, the user's line for every game, the keymap.
-// The user's line for this game replaces a shipped one (Disabled turns it off); removing it brings the shipped one back.
+// The user's line for this game replaces a shipped one (Disabled turns it off); removing it brings the shipped one back. grip and hand_angle likewise; no other strength
+// is looked for in the shipped file.
+//
+// A headset's controllers: each kind has a file of its own, "headset-" and what OpenXR calls it ("headset-touch_controller"). A kind without one begins with
+// the lines of the file "headset", as it was when all of them shared that; "headset" in a title's defaults is for all kinds that it does not name.
 
 namespace Libs::Controller::PadProfiles {
 
@@ -62,6 +71,8 @@ enum class Strength {
 	StickDeadZone,
 	TriggerStart,
 	TriggerEnd,
+	Grip,
+	HandAngle, // counted from its least: 0 is 30 degrees down (HandAngle below)
 	Count
 };
 
@@ -79,8 +90,9 @@ std::string KindLabel(std::string_view kind);
 // A pad connects (its kind is known from then on, and its profile is read) or disconnects.
 void NotePad(int id, uint16_t vendor, uint16_t product, SDL_GamepadType type);
 void ForgetPad(int id);
-// The pad that a headset's controllers are together: kind "headset".
-void NoteHeadset(int id);
+// The pad that a headset's controllers are together: kind "headset-<which>", or "headset" when that is not known. Again with others, when they change.
+void NoteHeadset(int id, std::string_view which = {});
+[[nodiscard]] bool IsHeadset(std::string_view kind);
 // "" when the pad has not been noted.
 std::string PadKind(int id);
 
@@ -91,10 +103,15 @@ const std::string& Title();
 int  StrengthPercent(int id, Strength strength);
 // Sets the line for every game; -1 removes it. Values are bounded to the key's range (vibration, trigger_effects
 // 0-100; speaker_volume, trackpad_click 0-200; light_brightness 10-100; stick_dead_zone 0-30; trigger_start 0-50;
-// trigger_end 50-100).
+// trigger_end 50-100; grip 0-2; hand_angle 0-60 for -30 to 30 degrees, as -1 is no line).
 void SetStrengthPercent(int id, Strength strength, int percent);
 // One layer only (this game: title true), -1 when it has no line. Setting this game's layer needs a known title.
 int  StrengthPercentIn(int id, Strength strength, bool title);
+// What the title's defaults set for this game, -1: nothing.
+int  ShippedStrength(int id, Strength strength);
+// How many degrees higher a headset's controllers are to point, in this game.
+int  HandAngle(int id);
+constexpr int kHandAngleLeast = -30;
 void SetStrengthPercentIn(int id, Strength strength, bool title, int percent);
 
 // Switches for the pad's kind, kept like the strengths (same layers): -1 (no line) leaves the default (an env

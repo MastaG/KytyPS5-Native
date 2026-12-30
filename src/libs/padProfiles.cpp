@@ -13,6 +13,7 @@
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Libs::Controller::PadProfiles {
@@ -58,11 +59,25 @@ namespace {
 
 constexpr std::array<const char*, static_cast<size_t>(Strength::Count)> kStrengthKeys = {
     "vibration",        "trigger_effects", "speaker_volume", "trackpad_click",
-    "light_brightness", "stick_dead_zone", "trigger_start",  "trigger_end"};
-constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMin = {0, 0, 0, 0, 10, 0, 0, 50};
-constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMax = {100, 100, 200, 200, 100, 30, 50, 100};
+    "light_brightness", "stick_dead_zone", "trigger_start",  "trigger_end",
+    "grip",             "hand_angle"};
+constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMin = {0, 0, 0, 0, 10, 0, 0, 50, 0, 0};
+constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMax = {100, 100, 200, 200, 100, 30, 50, 100, 2, 60};
+static_assert(kStrengthMax[static_cast<size_t>(Strength::HandAngle)] == -2 * kHandAngleLeast);
+// What a file has is this much more than the value here, which is never negative: -1 is "no line".
+constexpr int FileOffset(size_t i) {
+	return i == static_cast<size_t>(Strength::HandAngle) ? kHandAngleLeast : 0;
+}
 constexpr std::array<const char*, static_cast<size_t>(Option::Count)> kOptionKeys = {"grip_speaker", "receiver_mono"};
-constexpr const char* kHeadsetKind = "headset";
+constexpr const char*      kHeadsetKind  = "headset";
+constexpr std::string_view kHeadsetKinds = "headset-";
+// The Decky plugin has the same words (controllers.tsx kindName).
+constexpr std::pair<std::string_view, const char*> kHeadsetLabels[] = {
+    {"headset", "VR controllers"},
+    {"headset-frame_controller_valve", "Steam Frame controllers"},
+    {"headset-touch_controller", "Touch controllers"},
+    {"headset-touch_controller_plus", "Touch Plus controllers"},
+};
 // Bounds: profiles kept (kinds seen in this run), mapping lines per layer, lines of other games kept per file.
 constexpr size_t kMaxProfiles   = 16;
 constexpr size_t kMaxMapLines   = 64;
@@ -83,6 +98,7 @@ struct Profile {
 	Options   option         = Unset<Options>();
 	Strengths title_strength = Unset<Strengths>(); // this game ("<title>.<key>" lines)
 	Options   title_option   = Unset<Options>();
+	Strengths shipped_strength = Unset<Strengths>(); // this game, from its defaults (read-only)
 	std::map<std::string, std::string, std::less<>>        all;   // source -> target, every game
 	std::map<std::string, std::string, std::less<>>        title; // source -> target, this game
 	std::map<std::string, std::string, std::less<>>        shipped; // source -> target, this game, shipped (read-only)
@@ -124,48 +140,68 @@ std::filesystem::path Directory() {
 }
 
 // The "controllers" block of the game's title-defaults file for this kind; anything else in the file is skipped.
-std::map<std::string, std::string, std::less<>> LoadShipped(const std::string& kind) {
-	std::map<std::string, std::string, std::less<>> shipped;
-	const auto&                                     title = TitleStore();
+void LoadShipped(const std::string& kind, Profile& p) {
+	auto&       shipped = p.shipped;
+	const auto& title   = TitleStore();
 	if (title.empty()) {
-		return shipped;
+		return;
 	}
 	const auto file = Common::TitleDefaultsFile(title);
 	if (file.empty()) {
-		return shipped;
+		return;
 	}
 	std::ifstream in(file);
 	const auto    doc = nlohmann::json::parse(in, nullptr, false);
 	if (doc.is_discarded() || !doc.is_object()) {
 		std::fprintf(stderr, "pad: %s is not a JSON object, its controller defaults are ignored\n", file.c_str());
-		return shipped;
+		return;
 	}
 	const auto controllers = doc.find("controllers");
 	if (controllers == doc.end() || !controllers->is_object()) {
-		return shipped;
+		return;
 	}
-	const auto block = controllers->find(kind);
+	auto block = controllers->find(kind);
+	if (block == controllers->end() && IsHeadset(kind)) {
+		block = controllers->find(kHeadsetKind);
+	}
 	if (block == controllers->end() || !block->is_object()) {
-		return shipped;
+		return;
 	}
+	int strengths = 0;
 	for (const auto& [source, target]: block->items()) {
+		const auto i = static_cast<size_t>(std::find(kStrengthKeys.begin(), kStrengthKeys.end(), source) - kStrengthKeys.begin());
+		if (i == static_cast<size_t>(Strength::Grip) || i == static_cast<size_t>(Strength::HandAngle)) { // no others: a pad's strengths are the player's alone
+			const int64_t value = target.is_number_integer() ? target.get<int64_t>() - FileOffset(i) : -1;
+			if (value >= kStrengthMin[i] && value <= kStrengthMax[i]) {
+				p.shipped_strength[i] = static_cast<int>(value);
+				strengths++;
+			} else {
+				std::fprintf(stderr, "pad: %s: %s of %s is no whole number from %d to %d, ignored\n", file.c_str(), source.c_str(), kind.c_str(), kStrengthMin[i] + FileOffset(i),
+				             kStrengthMax[i] + FileOffset(i));
+			}
+			continue;
+		}
 		if (shipped.size() >= kMaxMapLines) {
-			break;
+			continue;
 		}
 		if (!source.empty() && target.is_string() && !target.get_ref<const std::string&>().empty()) {
 			shipped[source] = target.get<std::string>();
 		}
 	}
-	if (!shipped.empty()) {
-		std::fprintf(stderr, "pad: %zu %s controller default(s) for %s from %s\n", shipped.size(), kind.c_str(),
+	if (!shipped.empty() || strengths != 0) {
+		std::fprintf(stderr, "pad: %zu %s controller default(s) for %s from %s\n", shipped.size() + static_cast<size_t>(strengths), kind.c_str(),
 		             title.c_str(), file.c_str());
 	}
-	return shipped;
 }
 
 Profile Load(const std::string& kind) {
-	Profile       p;
-	std::ifstream in(Directory() / kind);
+	Profile         p;
+	std::error_code ec;
+	auto            file = Directory() / kind;
+	if (IsHeadset(kind) && !std::filesystem::exists(file, ec)) {
+		file = Directory() / kHeadsetKind;
+	}
+	std::ifstream in(file);
 	std::string   line;
 	const auto&   title        = TitleStore();
 	const auto    title_prefix = title.empty() ? std::string {} : title + ".map.";
@@ -196,12 +232,12 @@ Profile Load(const std::string& kind) {
 		for (size_t i = 0; i < kStrengthKeys.size(); i++) {
 			if (setting == kStrengthKeys[i]) {
 				char*      end = nullptr;
-				const long v   = std::strtol(value.c_str(), &end, 10);
+				const long v   = std::strtol(value.c_str(), &end, 10) - FileOffset(i);
 				if (end != value.c_str() && *end == '\0' && v >= kStrengthMin[i] && v <= kStrengthMax[i]) {
 					strength[i] = static_cast<int>(v);
 				} else {
-					std::fprintf(stderr, "pad: %s: '%s' ignored (%d-%d)\n", kind.c_str(), line.c_str(), kStrengthMin[i],
-					             kStrengthMax[i]);
+					std::fprintf(stderr, "pad: %s: '%s' ignored (%d-%d)\n", kind.c_str(), line.c_str(), kStrengthMin[i] + FileOffset(i),
+					             kStrengthMax[i] + FileOffset(i));
 				}
 				used = true;
 			}
@@ -258,7 +294,7 @@ void Save(const std::string& kind, const Profile& p) {
 	             KindLabel(kind).c_str());
 	for (size_t i = 0; i < kStrengthKeys.size(); i++) {
 		if (p.strength[i] >= 0) {
-			std::fprintf(f, "%s=%d\n", kStrengthKeys[i], p.strength[i]);
+			std::fprintf(f, "%s=%d\n", kStrengthKeys[i], p.strength[i] + FileOffset(i));
 		}
 	}
 	for (size_t i = 0; i < kOptionKeys.size(); i++) {
@@ -273,7 +309,7 @@ void Save(const std::string& kind, const Profile& p) {
 	if (!title.empty()) {
 		for (size_t i = 0; i < kStrengthKeys.size(); i++) {
 			if (p.title_strength[i] >= 0) {
-				std::fprintf(f, "%s.%s=%d\n", title.c_str(), kStrengthKeys[i], p.title_strength[i]);
+				std::fprintf(f, "%s.%s=%d\n", title.c_str(), kStrengthKeys[i], p.title_strength[i] + FileOffset(i));
 			}
 		}
 		for (size_t i = 0; i < kOptionKeys.size(); i++) {
@@ -336,6 +372,10 @@ void SetOptionLocked(int id, Profile& p, size_t i, bool title, int value) {
 
 } // namespace
 
+bool IsHeadset(std::string_view kind) {
+	return kind == kHeadsetKind || kind.starts_with(kHeadsetKinds);
+}
+
 std::string KindFor(uint16_t vendor, uint16_t product, SDL_GamepadType type) {
 	if (vendor == 0x28de) {
 		return "steam";
@@ -361,8 +401,15 @@ std::string KindLabel(std::string_view kind) {
 	if (kind == "xbox") {
 		return "Xbox controllers";
 	}
-	if (kind == kHeadsetKind) {
-		return "VR controllers";
+	if (IsHeadset(kind)) {
+		for (const auto& [of, label]: kHeadsetLabels) {
+			if (kind == of) {
+				return label;
+			}
+		}
+		std::string name(kind.substr(kHeadsetKinds.size())); // (by the name they give themselves, for no list here can have all)
+		std::replace(name.begin(), name.end(), '_', ' ');
+		return "VR controllers (" + name + ")";
 	}
 	return "controllers with USB id " + std::string(kind.size() > 4 ? kind.substr(4) : kind);
 }
@@ -380,20 +427,26 @@ static void NoteKind(int id, std::string kind) {
 				}
 			}
 		}
-		auto profile    = Load(kind);
-		profile.shipped = LoadShipped(kind);
+		auto profile = Load(kind);
+		LoadShipped(kind, profile);
 		g_profiles.emplace(kind, std::move(profile));
 	}
-	// No revision change: noting a pad changes no other pad's mapping.
-	g_pad_kinds[id] = std::move(kind);
+	// No revision change for a new pad: noting it changes no other pad's mapping. One that becomes another kind has another mapping.
+	auto& now = g_pad_kinds[id];
+	if (!now.empty() && now != kind) {
+		g_revision.fetch_add(1, std::memory_order_acq_rel);
+	}
+	now = std::move(kind);
 }
 
 void NotePad(int id, uint16_t vendor, uint16_t product, SDL_GamepadType type) {
 	NoteKind(id, KindFor(vendor, product, type));
 }
 
-void NoteHeadset(int id) {
-	NoteKind(id, kHeadsetKind);
+// It becomes a file's name, and comes from another machine: small letters, digits and _ alone, as OpenXR has them.
+void NoteHeadset(int id, std::string_view which) {
+	const bool can = !which.empty() && which.size() <= 40 && std::all_of(which.begin(), which.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
+	NoteKind(id, can ? std::string(kHeadsetKinds).append(which) : std::string(kHeadsetKind));
 }
 
 void ForgetPad(int id) {
@@ -414,7 +467,19 @@ const std::string& Title() {
 int StrengthPercent(int id, Strength strength) {
 	std::scoped_lock lock(g_mutex);
 	const auto*      p = ProfileOf(id);
-	return p != nullptr ? Effective(p->title_strength, p->strength, static_cast<size_t>(strength)) : -1;
+	const auto       i = static_cast<size_t>(strength);
+	return p == nullptr ? -1 : p->title_strength[i] < 0 && p->shipped_strength[i] >= 0 ? p->shipped_strength[i] : Effective(p->title_strength, p->strength, i);
+}
+
+int ShippedStrength(int id, Strength strength) {
+	std::scoped_lock lock(g_mutex);
+	const auto*      p = ProfileOf(id);
+	return p != nullptr ? p->shipped_strength[static_cast<size_t>(strength)] : -1;
+}
+
+int HandAngle(int id) {
+	const int value = StrengthPercent(id, Strength::HandAngle);
+	return value < 0 ? 0 : value + kHandAngleLeast;
 }
 
 void SetStrengthPercent(int id, Strength strength, int percent) {

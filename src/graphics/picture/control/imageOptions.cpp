@@ -282,6 +282,16 @@ bool SetByEnv(const Ask& a, RowKey k) {
 }
 
 // The rows whose options are all open whenever the row shows.
+// "Game" is of use where one of Kyty's upscalers takes the place of the game's own FSR 3, which was told how much to sharpen. Everywhere else it is what Off is, so
+// the menu and the plugin leave it out, and a choice of it (or none) shows as Off.
+void SharpenRow(const Ask& a, Plan& p) {
+	SetRow(p, RowKey::Sharpen, true, When::Live);
+	auto& game = Option(p, {RowKey::Sharpen, "game"});
+	if (!a.caps.own_fsr3 || a.on_pssr) Off(game, "no_hook");
+	if (!a.kyty) Off(game, NotWith(RowKey::Upscaler, "game"));
+	p.Row(RowKey::Sharpen).selected = 1 + std::clamp(a.want.sharpen, game.ok ? -1 : 0, 10);
+}
+
 void OpenRows(const Ask& a, Plan& p) {
 	const auto& caps     = a.caps;
 	const auto& s        = a.want;
@@ -292,7 +302,6 @@ void OpenRows(const Ask& a, Plan& p) {
 		When   when;
 		int    selected;
 	} rows[] = {
-	    {RowKey::Sharpen, true, When::Live, 1 + std::clamp(s.sharpen, -1, 10)},
 	    {RowKey::Despeckle, caps.profile && caps.despeckle_route && a.kyty, When::Live, std::clamp(s.despeckle, 0, 2)},
 	    {RowKey::FpsCap, true, When::Live, CapOption(s.fps_cap)},
 	    {RowKey::HlxBackend, caps.profile && caps.hlx_backend_row, When::NextStart, s.hlx_vulkan ? 1 : 0},
@@ -312,6 +321,10 @@ void OpenRows(const Ask& a, Plan& p) {
 	if (!caps.helix_full_there) Off(Option(p, {RowKey::HelixSize, "full"}), OptionMissing(RowKey::HelixSize, OptionIndex(RowKey::HelixSize, "full")));
 	// (the menu and the plugin leave this one out where it is off, unless it is the chosen one)
 	if (!Offers40(a.disp) && !(a.disp.refresh_hz >= 119 && s.fps_cap == kCap40)) Off(Option(p, {RowKey::FpsCap, "40"}), "no_40");
+	// Unlocked likewise. Where the screen can do it, what holds it at 60 now is said with it: a change of the player's frees it at once.
+	auto& unlocked = Option(p, {RowKey::FpsCap, "unlocked"});
+	if (OffersUnlocked(a.disp)) unlocked.note = UnlockedHeldBy(a.disp);
+	else if (!(a.disp.unlocked == Unlocked::OwnRate && s.fps_cap == kCapUnlocked)) Off(unlocked, UnlockedHeldBy(a.disp));
 }
 
 // Kyty's runtime on FSR 3 optical flow or on the title's motion vectors, or MAKO FG's own program.
@@ -365,6 +378,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& want, const DisplayStat
 	SourceRow(a, p);
 	FrameGenRow(a, room, p);
 	OutputRow(a, room, p);
+	SharpenRow(a, p);
 	OpenRows(a, p);
 	MakoVariantRow(a, p);
 	MakoHudMaskRow(a, p);

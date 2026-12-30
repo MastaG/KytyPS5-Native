@@ -51,6 +51,7 @@ using Picture::FrameGen::Grant;
 using Picture::FrameGen::Maker;
 using Picture::FrameGen::PaceMode;
 using Picture::FrameGen::PaceSettings;
+using Picture::FrameGen::Trouble;
 
 namespace {
 std::string g_case;
@@ -86,13 +87,14 @@ struct World {
 	double   work = 0;                      // how long the game's last frame took, as FrameGen::NoteGameFrame has it
 	double   hold = 0;                      // how long each of the game's frames has to stand, in seconds (FrameGenHost::hold)
 	int      holds = 0;                     // how often that changed
+	int finished = 0; // times the presenter was told that a generated picture is done
 	bool     room = true;                   // what the player was told: the display has refreshes for a second picture
 	bool     ended = false;                 // MAKO FG's generator, by itself
 	bool     ready = true;                  // MAKO FG's generator is there, not still starting
 	bool     no_first = false;              // MAKO FG's generator does not take the first frame of a pair that follows no other
 	int      losses = 0;                    // how often the stage was told
-	bool     only_late = false, lost_late = false; // it ended for that; the stage was told so
-	std::string broke;                      // why nothing comes, as the stage is told
+	Picture::FrameGen::Ended ends = Picture::FrameGen::Ended::ForGood, lost = Picture::FrameGen::Ended::ForGood; // how it ended; what the stage was told
+	Picture::FrameGen::Trouble broke {};    // why nothing comes, as the stage is told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
 	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
 	Picture::Size              largest;     // that it has room for; 0 x 0: any
@@ -241,14 +243,14 @@ void FgLetGo() {
 }
 void     FgWorked() {}
 void     FgWorks() {}
-void     FgBroke(const char* why) { g.broke = why; }
-void     FgUnusable(Picture::FrameGen::Unfit what) { g.broke = Words(what); }
+void     FgBroke(Picture::FrameGen::Trouble why) { g.broke = why; }
+void     FgUnusable(Picture::FrameGen::Unfit what) { g.broke = TroubleOf(what); }
 bool     FgHudMoves() { return false; }
-void     FgLost(const Grant& grant, bool only_late) {
+void     FgLost(const Grant& grant, Picture::FrameGen::Ended how) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
 	g.losses++;
-	g.lost_late = only_late;
+	g.lost  = how;
 	g.grant = {};
 }
 void     FgFramesAre(Picture::Size size) {
@@ -381,7 +383,7 @@ struct Fake final: Generator {
 	Counted counted;
 	bool    reset = true;
 	[[nodiscard]] bool Failed() const override { return g.ended; }
-	[[nodiscard]] bool OnlyLate() const override { return g.only_late; }
+	[[nodiscard]] Ended HowEnded() const override { return g.ends; }
 	[[nodiscard]] bool Ready() const override { return g.ready && !g.ended; }
 	bool               again = false;
 	void               Reset() override { reset = again = true; }
@@ -493,9 +495,9 @@ std::unique_ptr<Generator> MakeGenerator(GraphicContext&, Libs::Graphics::Comman
 } // namespace Picture::FrameGen::Helix
 namespace Picture::Control {
 bool                      HelixFullSize() { return false; }
-const char*               HelixMissing() { return ""; }
+FrameGen::Trouble         HelixMissing() { return FrameGen::Trouble::None; }
 FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>&) { return {}; }
-void                      ReportFallback(const std::string&, const std::string&, const std::string&, const std::string&, bool, bool) {}
+void                      ReportFallback(const std::string&, const Shortfall&) {}
 void                      ClearFallback(const std::string&) {}
 } // namespace Picture::Control
 namespace Common::ChildLauncher {
@@ -534,7 +536,8 @@ struct Side {
 		                                 g.holds++;
 	                                 },
 	                             .work = [] { return g.work; },
-	                             .menu = [] { return g.menu; }}};
+	                             .menu = [] { return g.menu; },
+	                             .finished = [](double at) { g.finished += at <= g.now + 1e-9 ? 1 : 0; }}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
 	uint32_t          flags = 0; // of the game's frames: 4 is HDR (PQ)

@@ -226,7 +226,7 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 		const bool  options = hand == 1 && (left.menu || (left.buttons & Vr::VR_BUTTON_VIEW) != 0);
 		// Each mapping names both hands; HAND_BUTTONS keeps this hand's half.
 		const uint32_t buttons = (xr.trigger > 0.5f ? PAD_BUTTON_L2 | PAD_BUTTON_R2 : 0u) |
-		                         (xr.squeeze > 0.5f ? PAD_BUTTON_L1 | PAD_BUTTON_R1 : 0u) |
+		                         (xr.shoulder ? PAD_BUTTON_L1 | PAD_BUTTON_R1 : 0u) |
 		                         (xr.stick_click ? PAD_BUTTON_L3 | PAD_BUTTON_R3 : 0u) |
 		                         (xr.primary ? PAD_BUTTON_SQUARE | PAD_BUTTON_CROSS : 0u) |
 		                         (xr.secondary ? PAD_BUTTON_TRIANGLE | PAD_BUTTON_CIRCLE : 0u) |
@@ -238,6 +238,13 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 		if (xr.pose.valid) {
 			std::memcpy(data->orientation, xr.pose.orientation, sizeof(data->orientation));
 		}
+		// The same four bytes in both: L1, R1, L2, R2. PPSA01556 takes them so of the pair; that one controller alone has its two at their places there is
+		// assumed.
+		const auto& fingers                 = hands.fingers[hand];
+		data->finger_touch                  = fingers.touch;
+		data->analog_finger_touch[hand]     = fingers.grip;
+		data->analog_finger_touch[2 + hand] = fingers.trigger;
+		Vr::TitleGotPresses("Sense controllers", data->buttons);
 		data->connected = true;
 		data->timestamp = LibKernel::KernelGetProcessTime();
 	}
@@ -321,12 +328,15 @@ int KYTY_SYSV_ABI PadVrControllerReadCombinedState(int left_handle, int right_ha
 	state->right_stick[1]     = right.stick_y;
 	state->analog_l2          = left.analog_l2;
 	state->analog_r2          = right.analog_r2;
+	state->finger_touch       = left.finger_touch | right.finger_touch;
 	state->timestamp          = std::max(left.timestamp, right.timestamp);
 	for (int hand = 0; hand < 2; hand++) {
 		const auto& from = hands[hand];
 		std::memcpy(state->acceleration[hand], from.acceleration, sizeof(from.acceleration));
 		std::memcpy(state->angular_velocity[hand], from.angular_velocity, sizeof(from.angular_velocity));
 		std::memcpy(state->orientation[hand], from.orientation, sizeof(from.orientation));
+		state->analog_finger_touch[hand]     = from.analog_finger_touch[hand];
+		state->analog_finger_touch[2 + hand] = from.analog_finger_touch[2 + hand];
 		state->connected[hand]       = from.connected;
 		state->connected_count[hand] = from.connected_count;
 	}

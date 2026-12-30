@@ -378,10 +378,10 @@ inline std::string StatusLine(const std::string& mode, int ps5_h, bool ps5_upto,
 	std::vector<std::string> parts;
 	if (!mode.empty()) parts.push_back("Game mode: " + mode);
 	if (ps5_h > 0 || (dyn_lo > 0 && dyn_hi > 0)) {
-		std::string p = "PS5 renders ";
+		std::string p = "PS5: ";
 		if (ps5_h > 0) p += (ps5_upto ? "up to " : "") + std::to_string(ps5_h) + "p";
 		if (dyn_lo > 0 && dyn_hi > 0 && dyn_lo != dyn_hi) {
-			p += (ps5_h > 0 ? " (dynamic " : "dynamic ") + std::to_string(dyn_lo) + "-" + std::to_string(dyn_hi) + (ps5_h > 0 ? ")" : "p");
+			p += (ps5_h > 0 ? " (" : "") + std::to_string(dyn_lo) + "-" + std::to_string(dyn_hi) + (ps5_h > 0 ? ")" : "p");
 		} else if (ps5_h <= 0 && dyn_hi > 0) {
 			p += std::to_string(dyn_hi) + "p";
 		}
@@ -393,19 +393,6 @@ inline std::string StatusLine(const std::string& mode, int ps5_h, bool ps5_upto,
 		out += (out.empty() ? "" : " \xc2\xb7 ") + p;
 	}
 	return out;
-}
-
-// The two help texts of a title whose dynamic resolution takes bounds (renderDrsBounds.h): `lo` and `hi`, its own on a PS5, and `out`, what they are a share of.
-inline std::string BoundsNote(int lo, int hi, int out) {
-	const std::string range = std::to_string(lo) + "p to " + std::to_string(hi) + "p";
-	std::string       n     = "Changes now. The game's resolution is dynamic (" + range + " on a PS5): Scale and Fixed set the upper limit, the Lowest row the lower one. ";
-	if (hi < out) n += "Above " + std::to_string(hi) + "p the game allocates larger render buffers once. ";
-	return n + "The game's own upscaler, or the one chosen in its place, makes the full picture from it.";
-}
-inline std::string LowestNote(int lo) {
-	return "Lowest: the smallest size the game's dynamic resolution may drop to when a scene is heavy (" + std::to_string(lo) +
-	       "p on a PS5). Lower keeps the frame rate up in heavy scenes with a softer picture; higher keeps the picture sharper and lets "
-	       "the frame rate drop. Never above the upper limit. Changes now; kept for the next start.";
 }
 
 } // namespace RenderResolution

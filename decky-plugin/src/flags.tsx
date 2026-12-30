@@ -59,8 +59,8 @@ function HlxSkipRows(props: { skip: NonNullable<Flags["hlx_skip"]>; reload: () =
       <DialogControlsSectionHeader>HLX FSR 4</DialogControlsSectionHeader>
       {/* (tier 0 is the fast shader set; the tiers themselves are in the game's log) */}
       <Field
-        label={`HLX FSR 4 ${props.skip.tiers.includes(0) ? "leaves" : "may leave"} out its fast version`}
-        description="A game ended while that version was being prepared, so a slower one runs. For every game"
+        label={`HLX FSR 4: slower version ${props.skip.tiers.includes(0) ? "runs" : "may run"}`}
+        description="A game ended while the fast one was prepared. Applies to all games."
       />
       <ButtonItem layout="below" description="At the next game start" onClick={clear}>
         Try the fast version again

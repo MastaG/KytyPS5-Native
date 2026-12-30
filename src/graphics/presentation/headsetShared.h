@@ -21,6 +21,7 @@ struct HeadsetShared {
 
 	std::mutex        input_mutex; // for all until the blank line
 	VrControllerInput input[2];
+	std::string       hands_kind; // which controllers they are, as OpenXR calls them; empty: not known
 	VrPose            head;
 	HeadReading       last_read;
 	VrGaze            gaze;

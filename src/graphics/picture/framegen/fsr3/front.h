@@ -15,7 +15,7 @@ namespace Picture::FrameGen::Fsr3 {
 struct Front {
 	GuideSource guides;
 	void (*running)();            // to the player: frame generation works
-	void (*off)(const char* why); // it does not, and why
+	void (*off)(Trouble why);     // it does not, and why
 	TellUnusable unusable;        // nothing can be made from this frame, and why
 };
 
