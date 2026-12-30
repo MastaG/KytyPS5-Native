@@ -1,4 +1,11 @@
 # Tests that the build script starts in parts side by side: name, number of parts. The program takes k/n and ends with "<word>: <ran> of <all> ok".
-# These wait for real time: more parts cost no processor. (A third word moves a test to a lane: side, waits or quiet.)
-picture_run_tests 25
+# A third word moves a test to a lane: side, waits or quiet.
+# These wait for real time: more parts cost no processor.
+picture_run_tests 28
 picture_generator_tests 4
+cancel_wait_tests 4
+picture_tests 4
+# These compute one case after the other: in parts they use the processors that are free.
+hud_moves_tests 5
+picture_cost_tests 7
+sync_on_address_tests 2
