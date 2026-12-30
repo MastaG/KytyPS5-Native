@@ -26,7 +26,8 @@ stands (4 bytes, counted from behind them). The number is a float in seconds. Su
 long and so runs too fast above its own frame rate; with the entry Kyty lowers the number while the frame rate cap allows more frames.
 
 `own_upscaler` names what the game makes its picture with by itself, for the performance overlay: `"own_upscaler": "TSR"` shows as "TSR (game)", up to 12 plain
-characters. Needed only where the game has no upscaler profile, or the profile's word (TAA, FSR 3) is not right; without either the overlay says "Game".
+characters. Needed only where the game has no upscaler profile, or the profile's word (TAA, FSR 3) is not right; without either the overlay says "Game". The profile's word is shown once the
+running game has proved to be the one it was made for; this one is not checked, so it needs evidence (say in the commit which).
 
 | File | Game (version tested) | Defaults |
 |---|---|---|

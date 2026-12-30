@@ -7,8 +7,9 @@
 
 namespace Picture::Titles {
 
-OwnUpscaler FindOwnUpscaler(const Facts::TitleProfile& profile, bool pssr_route) {
+OwnUpscaler FindOwnUpscaler(const Facts::TitleProfile& profile, bool proven, bool pssr_route) {
 	if (pssr_route) return OwnUpscaler::None;
+	if (!proven) return OwnUpscaler::NotKnown;
 	return profile.fsr3 ? OwnUpscaler::Fsr3 : profile.taa ? OwnUpscaler::Taa : OwnUpscaler::NotKnown;
 }
 
