@@ -2996,6 +2996,28 @@ static void WhileTheAppsPadIsAway() {
 	Check(IsOne(1), "the machine's pad did not get its place back from two apps in a row");
 }
 
+// A pad of the app that is player 1 because that was chosen on it itself: whoever had the place gets it back when the app goes, all the same.
+static void AnAppsPadThatJoins() {
+	using Choice = FarPad::Choice;
+	::Controller controller;
+	Press(1);
+	Check(PadAssign(1, 0), "pad 1 could not be put on player 1");
+	{
+		App     app;
+		Plugged first(3, {}, 1, Choice {2, 51});
+		Check(PadPlayer(3) == 1 && PadJoin(3, 0) && IsOne(3) && PadPlayer(1) == 1, "the app's pad did not change places with player 1");
+		Check(PadJoin(3, 1) && IsOne(1) && PadPlayer(3) == 1, "the two did not change back");
+	}
+	Check(IsOne(1), "player 1 changed when the app went");
+	PlayerLeave(1);
+	{
+		App     app;
+		Plugged first(3, {}, 1, Choice {1, 52});
+		Check(PadJoin(1, 0) && IsOne(1) && PadJoin(3, 0) && IsOne(3) && PadPlayer(1) == -1, "the app's pad could not take the place back");
+	}
+	Check(IsOne(1) && IsPinned(1), "whoever gave way to a pad that joined did not get his place back when the app went");
+}
+
 // The app is in a headset. A title in VR: its controllers have no choice, and are player 1's by turns. Another one: the choice counts for them, too.
 static void AHeadsetAndTheChoice() {
 	using Choice = FarPad::Choice;
@@ -3212,6 +3234,7 @@ int main() {
 	TheAppsPadsAndALostConnection();
 	BetweenTheAppsPads();
 	WhileTheAppsPadIsAway();
+	AnAppsPadThatJoins();
 	HeadsetTakesTurns();
 	AHeadsetAndTheChoice();
 	Config::Shutdown();

@@ -2325,6 +2325,8 @@ static bool PadPut(int id, int player) {
 		return false;
 	}
 	if (self->second != player) {
+		const auto had = PadOf(0);
+		const int  one = had != g_pad_players.end() ? had->first : NO_PAD; // player 1's pad until now
 		for (auto& other: g_pad_players) {
 			if (other.first != id && other.second == player) {
 				other.second = self->second; // a swap; -1 (waiting) when this pad had no player
@@ -2343,6 +2345,8 @@ static bool PadPut(int id, int player) {
 				g_gave_way      = NO_PAD;
 				g_first_is_apps = false;
 				g_taken_back    = true;
+			} else if (one != NO_PAD && !PadIsChosen(one) && one != g_headset_pad) {
+				g_gave_way = one; // to the app, though it was chosen on its pad: he has the place again when that goes
 			}
 		}
 	}
