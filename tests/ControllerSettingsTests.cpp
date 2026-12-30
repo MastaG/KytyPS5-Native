@@ -760,6 +760,14 @@ void TestChosenPlaceAmongAll() {
 		Plugged far(3, {}, 1, FarPad::Choice {2, 2});
 		Check(far.pad->refused == 1 && PadPlayer(1) == 0 && PadPlayer(2) == 1, "all: player 2 lost its place to the app");
 	}
+	{
+		App     app;
+		Plugged far(3, {}, 1, FarPad::Choice {FarPad::WATCHES, 4});
+		SetButton(3, PAD_BUTTON_CROSS, true);
+		Connect(4);
+		Check(PadPlayer(3) == -1 && PadPlayer(4) == 2 && PadPlayer(1) == 0, "all: a watcher's pad is a player");
+		Disconnect(4);
+	}
 	Disconnect(2);
 	App app;
 	Plugged far(3, {}, 1, FarPad::Choice {2, 3});
@@ -3018,6 +3026,123 @@ static void AnAppsPadThatJoins() {
 	Check(IsOne(1) && IsPinned(1), "whoever gave way to a pad that joined did not get his place back when the app went");
 }
 
+// "Watch" at the app: its pads are there and are nobody's, whatever is pressed on them.
+static void WhoeverOnlyWatches() {
+	using Choice             = FarPad::Choice;
+	constexpr int WATCHES    = FarPad::WATCHES;
+	const auto    everything = [](int id) {
+        Press(id);
+        for (const auto axis: {Axis::LeftX, Axis::RightY, Axis::TriggerRight}) {
+            SetAxis(id, axis, axis == Axis::TriggerRight ? 0 : 128);
+            SetAxis(id, axis, 255);
+        }
+        SetButton(id, PAD_BUTTON_CIRCLE, true); // and stays so
+        SetTouchPad(id, 0, true, 0.5f, 0.5f, false);
+	};
+	{ // The machine's pad plays on, and nothing of the watcher's gets to the title.
+		::Controller controller;
+		Press(1);
+		SetButton(1, PAD_BUTTON_CROSS, true);
+		{
+			App app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 61}), second(4, {}, 2, Choice {WATCHES, 61});
+			for (const int id: {3, 4}) {
+				everything(id);
+				Check(IsOne(1) && PadPlayer(id) == -1 && PadWatches(id) && Joined(false), "a watcher's pad has a player, or took a place");
+				Check(Held().buttons == PAD_BUTTON_CROSS && Held().left_stick_x == 128 && Held().touch_data.touch_num == 0 && first.pad->refused == 0, "a watcher's press or stick reached the title");
+			}
+			Check(!PadWatches(1), "the machine's pad watches");
+		}
+		Check(IsOne(1) && Held().buttons == PAD_BUTTON_CROSS, "player 1 noticed that the watcher went");
+	}
+	{ // Not even a place that nobody has, nor that of a pad that was never used, which a first press takes otherwise.
+		::Controller controller;
+		App     app;
+		Plugged first(3, {}, 1, Choice {WATCHES, 62});
+		everything(3);
+		Check(IsOne(1) && PadPlayer(3) == -1, "a watcher took the place of a pad that was never used");
+		Disconnect(1);
+		everything(3);
+		Check(PadPlayer(3) == -1 && GetActiveControllerId() == HOST_INPUT_CONTROLLER_ID, "a watcher took a place that nobody has");
+		Connect(2);
+		Check(IsOne(2), "a pad that is switched on at the machine did not get the free place beside a watcher");
+	}
+	{ // He joins on his pad, and is a player then as any other; the app stays, and he watches again by choosing that.
+		::Controller controller;
+		Press(1);
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 63}), second(4, {}, 2, Choice {WATCHES, 63});
+			SetAxis(3, Axis::LeftX, 0);
+			Check(PadJoin(3, 1) && IsOne(1) && PadPlayer(3) == 1 && Joined(true) && !PadWatches(3), "a watcher could not join as player 2");
+			const auto watch = [&](uint32_t number) {
+				first.pad->choice = second.pad->choice = {WATCHES, number};
+				AppPlayer(WATCHES);
+				PadChosen();
+				Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && Joined(false) && PadWatches(3), "a player who only watches from now on kept a place");
+				everything(3);
+				Check(IsOne(1), "he took it back with a press");
+			};
+			watch(64);
+			SetAxis(3, Axis::LeftX, 0);
+			Check(PadJoin(3, 0) && IsOne(3) && PadPlayer(1) == -1 && Held().left_stick_x == 0, "a watcher could not join as player 1, or not with what he holds");
+			watch(71);
+			first.pad->choice = second.pad->choice = {1, 72};
+			PadChosen();
+			Check(IsOne(3) && !PadWatches(3) && !PadWatches(4), "a watcher who chose Play is not player 1");
+		}
+		Check(IsOne(1), "the machine's pad did not get its place back when the app went");
+	}
+	{ // Both of the app's pads play, one of them beside player 1's: from now on neither does.
+		::Controller controller;
+		Press(1);
+		App     app;
+		Plugged first(3, {}, 1, Choice {1, 66}), second(4, {}, 2, Choice {1, 66});
+		Check(PadJoin(4, 2) && IsOne(3) && Joined(false, true), "two pads of the app do not play");
+		first.pad->choice = second.pad->choice = {WATCHES, 67};
+		PadChosen();
+		Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && Joined(false), "one of the watcher's pads still plays");
+	}
+	{ // A lost connection: he goes on watching, or playing if he had joined.
+		::Controller controller;
+		Press(1);
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 68});
+		}
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 68});
+			everything(3);
+			Check(IsOne(1) && PadPlayer(3) == -1, "a watcher who is back plays");
+			Check(PadJoin(3, 0) && IsOne(3), "a watcher who is back could not join");
+		}
+		Check(IsOne(1), "the machine's pad did not get its place back from a watcher who had joined");
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 68}), second(4, {}, 2, Choice {WATCHES, 68});
+			Check(IsOne(3) && PadPlayer(4) == -1, "a watcher who had joined does not play when he is back");
+		}
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 69});
+			Check(IsOne(1) && PadPlayer(3) == -1, "who chose to watch has the place that he had before");
+		}
+	}
+	{ // His controllers in the headset, on a screen there: the same.
+		::Controller controller;
+		Press(1);
+		const uint64_t revision = PadRouterRevision();
+		App            app;
+		Plugged        hands(5, {.headset = true}, -1, Choice {WATCHES, 70});
+		const uint64_t came = PadRouterRevision();
+		everything(5);
+		Check(IsOne(1) && PadPlayer(5) == -1 && came != revision && PadRouterRevision() == came && !HeadsetPadsUsedLast(), "the watcher's hands took a turn, or changed the names of the buttons");
+		Press(1);
+		Check(IsOne(1), "player 1 is out of turn");
+	}
+}
+
 // The app is in a headset. A title in VR: its controllers have no choice, and are player 1's by turns. Another one: the choice counts for them, too.
 static void AHeadsetAndTheChoice() {
 	using Choice = FarPad::Choice;
@@ -3235,6 +3360,7 @@ int main() {
 	BetweenTheAppsPads();
 	WhileTheAppsPadIsAway();
 	AnAppsPadThatJoins();
+	WhoeverOnlyWatches();
 	HeadsetTakesTurns();
 	AHeadsetAndTheChoice();
 	Config::Shutdown();

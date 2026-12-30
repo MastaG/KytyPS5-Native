@@ -141,7 +141,7 @@ bool Host::Listen(Lack& lack) {
 	}
 	KytyLink::HostSettings settings;
 	(void)gethostname(settings.name.data(), settings.name.size() - 1);
-	settings.players      = m_settings.pads ? 2 : 1;
+	settings.players      = {.last = m_settings.pads ? uint8_t {2} : uint8_t {1}, .watch = m_settings.pads};
 	settings.service      = &m_at.Library();
 	settings.tell         = Told;
 	settings.tell_context = this;
@@ -245,7 +245,7 @@ KytyLink::TitleNow Host::GoesOn() {
 	const bool      headset = Config::VrEnabled() && (asked || !Vr::HeadsetName().empty());
 	const auto      second  = !m_settings.pads ? KytyLink::PlaceTwo::NotOffered : Config::VrEnabled() ? KytyLink::PlaceTwo::InVr : Controller::IsPlayerConnected(1) ? KytyLink::PlaceTwo::Taken : KytyLink::PlaceTwo::Free;
 	std::lock_guard lock(m_mutex);
-	return {.step = Vr::g_title_draws ? KytyLink::RunStep::Running : KytyLink::RunStep::Loading, .takes_app = m_listening && !m_over, .headset = headset, .second = second};
+	return {.step = Vr::g_title_draws ? KytyLink::RunStep::Running : KytyLink::RunStep::Loading, .takes_app = m_listening && !m_over, .headset = headset, .second = second, .watch = m_settings.pads};
 }
 
 void Host::HomeNews() {
@@ -454,7 +454,7 @@ void Host::Choose(const KytyLink::HostStatus& status) {
 	const auto& app     = status.app;
 	const bool  another = status.connection != m_connection && (std::exchange(m_left, false) || app.instance == KytyLink::AppInstance {} || app.instance != m_instance);
 	m_instance          = app.instance;
-	m_chosen.Is(app.player, another);
+	m_chosen.Is(app.player != 0 ? app.player : Controller::FarPad::WATCHES, another);
 }
 
 void Host::SendAway(const char* why) {
@@ -530,10 +530,10 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 		return m_over || m_connection != number;
 	};
 	const std::string name = Vr::LinkAppName(app.name.data());
-	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' connected: {}x{}{}, {} pictures a second{}{}\n", name, status.agreed.width, status.agreed.height,
-	                                      status.agreed.eyes ? " for both eyes" : "", status.agreed.rate / 1000, status.agreed.sound ? ", sound" : "", app.head ? ", a headset" : ""));
+	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' connected: {}x{}{}, {} pictures a second{}{}{}\n", name, status.agreed.width, status.agreed.height,
+	                                      status.agreed.eyes ? " for both eyes" : "", status.agreed.rate / 1000, status.agreed.sound ? ", sound" : "", app.head ? ", a headset" : "", app.player == 0 ? ", to watch" : ""));
 	Vr::g_link_revision++;
-	if (app.player == 2 && Config::VrEnabled()) { // (it is not offered there)
+	if (app.player != 1 && Config::VrEnabled()) { // (it is not offered there)
 		SendAway("VR game");
 	}
 	m_pictures.Open(status.connection, app, status.agreed);

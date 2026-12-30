@@ -72,6 +72,7 @@ Kyty asks who plays with it, there as on the TV. Pressing anything else on one t
   While one of the app's controllers is away, with an empty battery or because the hands in the headset are down, the place waits for it or for another one of the app; a press at the machine does not take it. When the connection is lost the app counts as gone as soon as that is noticed.
   Whoever is at the machine gets the place at any time with Share and Options together on his controller, or its PS button; then the app's has to join in the same way.
 - **Play as Player 2**: player 1 notices nothing. When somebody is player 2 the app shows it ("Taken"), and one that comes too late is told and sent away. A player whose controller is off keeps his place on the console, but an app may have it. In VR there is no player 2 ("VR game").
+- **Watch**: he only looks on. His controllers are there, are no player's and take no place, whatever is pressed on them; to play he joins with Share and Options together as above, or chooses Play. Not in VR ("VR game"), where the picture follows the head that wears the headset.
 - He may change it while the game runs: the app's page Library, the game. After a lost connection it is as it was, also when somebody at the machine had taken the place back meanwhile.
 - With `KYTY_PAD_PLAYERS=all` it is the same, but whoever gives way gets the next free place.
 - What is held on a controller comes with it when it gets a place; what is held in the menu counts once it is pressed again.

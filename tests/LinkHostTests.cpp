@@ -2227,6 +2227,19 @@ void TheChosenPlayer(Gpu& gpu) {
 	CHECK(there(1) && Controller::PadPlayer(one) == 0 && Pad(1).buttons == Controller::PAD_BUTTON_CROSS && Pad(1).left_stick_x == 0); // as it is held
 	app.session.Wish(app.can);
 	CHECK(there(0) && Controller::PadPlayer(one) == -1 && !Controller::HasPlayerJoined(1));
+	// He only watches from now on: the pad of this machine has what it had, and hears nothing of the stick and the presses there. Then he plays again.
+	CHECK(app.session.Status().problem == Problem::None);
+	const auto pressed = [&](PadButton button, bool down) {
+		state.Set(button, down);
+		pads.State(1, state);
+	};
+	app.session.Wish({.width = app.can.width, .height = app.can.height, .player = 0});
+	CHECK(there(-1) && Controller::PadPlayer(one) == 0 && Controller::PadWatches(id) && !Controller::HasPlayerJoined(1));
+	pressed(PadButton::East, true);
+	CHECK(!until([&] { return Pad(1).buttons != Controller::PAD_BUTTON_CROSS || Pad(1).left_stick_x != 0 || Controller::PadPlayer(id) != -1; }, 200));
+	pressed(PadButton::East, false);
+	app.session.Wish(app.can);
+	CHECK(there(0) && Controller::PadPlayer(one) == -1 && !Controller::PadWatches(id));
 	// The menu closes with the app's pad held: the stick is with the title again, and the button that closed it is not.
 	const auto press = [&](PadButton button, bool down) {
 		state.Set(button, down);
@@ -2249,6 +2262,10 @@ void TheChosenPlayer(Gpu& gpu) {
 	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, true);
 	CHECK(until([] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS; }));
 	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, false);
+	// "Watch" from the start, and back after a lost connection or not: nobody here notices.
+	come(0);
+	CHECK(there(-1) && Controller::PadPlayer(one) == 0 && Pad(1).left_stick_x == 0);
+	gone();
 	// Player 1 takes his place back while the app is there, and keeps it when that goes. "Play" once more is the newer word.
 	come(1);
 	CHECK(there(0) && Controller::PadJoin(one, 0) && Controller::PadPlayer(id) == -1);
@@ -2282,6 +2299,9 @@ void TheChosenPlayer(Gpu& gpu) {
 	Config::SetVrEnabled(true);
 	other->plug.Unplug();
 	come(2);
+	CHECK(until([&] { return app.session.Status().problem == Problem::Busy; }) && std::strcmp(app.session.Status().note.data(), "VR game") == 0);
+	CHECK(until([] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; })); // nor anything to watch: the picture follows a head
+	come(0);
 	CHECK(until([&] { return app.session.Status().problem == Problem::Busy; }) && std::strcmp(app.session.Status().note.data(), "VR game") == 0);
 	Config::SetVrEnabled(false);
 	Link::Stop();

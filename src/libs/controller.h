@@ -159,7 +159,9 @@ uint64_t PadRouterRevision();
 void PadPartsChanged();
 // Whoever plays with far pads has chosen another player (FarPad::Chosen): the one that had the place goes there.
 void PadChosen();
-// The app's player is 1 or 2 now, also while none of its pads is there; 0: the app has gone, or its connection was given up. Any thread, before or behind the end of its pads. Until then
+// Whether whoever has pad `id` only watches at his app: then it has nothing to do with a menu or a dialog here either, but to ask for a player.
+[[nodiscard]] bool PadWatches(int id);
+// The app's player is 1 or 2 now, or watches (FarPad::WATCHES), also while none of its pads is there; 0: the app has gone, or its connection was given up. Any thread, before or behind the end of its pads. Until then
 // player 1's place is the app's if it was that, and whoever gave way has to wait or to ask for it.
 void AppPlayer(int player);
 // Whether it is the app's now, with a pad there or without one.
