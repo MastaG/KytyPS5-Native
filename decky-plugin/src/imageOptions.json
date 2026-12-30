@@ -700,6 +700,11 @@
       "text": "It could not start"
     },
     {
+      "code": "not_this_size",
+      "short": "can't use size",
+      "text": "It could not start at this picture size"
+    },
+    {
       "code": "files_missing",
       "start": true,
       "short": "files missing",

@@ -455,43 +455,43 @@ PICTURE_TEST(StageLateGenerator) { // it gave no answer in time: a pause, whatev
 		w.Choose(kProgram);
 		w.Look(3);
 		CHECK(w.Is(State::Running));
-		w.stage.Lost(w.made, true);
+		w.stage.Lost(w.made, Ended::Late);
 		CHECK(KeepLog::Count("\"why\":\"late\"") == 1 && w.notices == 1);
 		CHECK(comes_back(10 * kLooksASecond));
-		w.stage.Lost(w.made, true); // each that does not last doubles it
+		w.stage.Lost(w.made, Ended::Late); // each that does not last doubles it
 		CHECK(comes_back(20 * kLooksASecond));
 		for (int i = 0; i < 4; i++) {
-			w.stage.Lost(w.made, true);
+			w.stage.Lost(w.made, Ended::Late);
 			w.Look(81 * kLooksASecond);
 			CHECK(w.Is(State::Running)); // 80 s at most
 		}
-		w.stage.Lost(w.made, true); // the player does not wait, and it is not made to by what was
+		w.stage.Lost(w.made, Ended::Late); // the player does not wait, and it is not made to by what was
 		w.Look();
 		w.Choose(kProgram);
 		w.Look(2);
 		CHECK(w.Is(State::Running));
-		w.stage.Lost(w.made, true); // another generator has nothing to do with it
+		w.stage.Lost(w.made, Ended::Late); // another generator has nothing to do with it
 		w.Choose(kFsr3);
 		w.Look(2);
 		CHECK(w.Is(State::Running) && w.made.choice == kFsr3);
 		w.Look(61 * kLooksASecond);
-		w.stage.Lost(w.made, true); // it has run for a minute
+		w.stage.Lost(w.made, Ended::Late); // it has run for a minute
 		CHECK(comes_back(5 * kLooksASecond));
-		w.stage.Lost(w.made, true);
+		w.stage.Lost(w.made, Ended::Late);
 		w.Look(3);
 		w.Choose({}); // off is off
 		w.Look(100 * kLooksASecond);
 		CHECK(w.Is(State::Off) && w.told.empty() && w.HasNothing());
 		w.Choose(kProgram);
 		w.Look(2);
-		w.stage.Lost(w.made, false); // it has ended: for good, as ever
+		w.stage.Lost(w.made, Ended::ForGood); // it has ended: for good, as ever
 		w.Look(100 * kLooksASecond);
 		CHECK(w.Is(State::Failed) && w.told == Off(Because::Stopped));
 	}
 	{
 		World      w; // a run of a minute does not lengthen the wait, nor shorten one that has grown
 		const auto back_after = [&](int sec) {
-			w.stage.Lost(w.made, true);
+			w.stage.Lost(w.made, Ended::Late);
 			w.Look((sec - 1) * kLooksASecond);
 			CHECK(w.Is(State::Paused, Why::Late));
 			w.Look(2 * kLooksASecond);
@@ -505,19 +505,19 @@ PICTURE_TEST(StageLateGenerator) { // it gave no answer in time: a pause, whatev
 		w.Look(121 * kLooksASecond);
 		CHECK(back_after(5));
 		w.works = false; // a start that hangs for two minutes is no run
-		w.stage.Lost(w.made, true);
+		w.stage.Lost(w.made, Ended::Late);
 		w.Look(12 * kLooksASecond);
 		CHECK(w.Is(State::Starting));
 		w.Look(125 * kLooksASecond);
 		CHECK(w.Is(State::Starting));
-		w.stage.Lost(w.made, true);
+		w.stage.Lost(w.made, Ended::Late);
 		w.Look(19 * kLooksASecond);
 		CHECK(w.Is(State::Paused, Why::Late));
 	}
 	World w; // when its time is over there has to be room
 	w.Choose(kProgram);
 	w.Look(3);
-	w.stage.Lost(w.made, true);
+	w.stage.Lost(w.made, Ended::Late);
 	w.Look(2);
 	w.free = 100;
 	w.Look(5 * kLooksASecond);
@@ -528,7 +528,7 @@ PICTURE_TEST(StageLateGenerator) { // it gave no answer in time: a pause, whatev
 	w.Look(6 * kLooksASecond);
 	CHECK(w.Is(State::Running));
 	// Something else that comes first is what is read, and does not shorten the wait.
-	w.stage.Lost(w.made, true);
+	w.stage.Lost(w.made, Ended::Late);
 	w.Look(4 * kLooksASecond);
 	w.facts.upscaler_ahead = true;
 	w.Look(2);
@@ -536,6 +536,169 @@ PICTURE_TEST(StageLateGenerator) { // it gave no answer in time: a pause, whatev
 	w.facts.upscaler_ahead = false;
 	w.Look(2);
 	CHECK(w.Is(State::Paused, Why::Late));
+}
+
+// Its program did not take frames of this size: nobody asks it again until they have another, and the choice stays.
+PICTURE_TEST(StageRefusedSize) {
+	for (const bool ran: {false, true}) {
+		World w;
+		w.works = ran;
+		w.Choose(kProgram);
+		w.Look(2);
+		w.stage.Lost(w.made, Ended::Refused);
+		const auto words = Off(Because::NotThisSize);
+		const auto        rows  = Control::FrameGenShortfalls(w.stage.Now(), "MAKO FG", w.stage.Told());
+		CHECK(w.Is(State::Failed, Why::Frames) && w.told == words && rows.failed && rows.failed->keeps && !rows.waits && w.notices == 1);
+		w.Look(400);
+		CHECK(w.Is(State::Failed, Why::Frames) && w.told == words && w.starts == 1 && w.HasNothing() && w.notices == 1);
+		w.stage.FramesAre({1280, 720}); // smaller ones too: which it takes is not known
+		w.works = true;
+		w.Look(2);
+		CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 2);
+		w.stage.Lost(w.made, Ended::Refused);
+		w.Look(3);
+		w.Choose(kProgram); // or by the player
+		w.Look(2);
+		CHECK(w.Is(State::Running) && w.starts == 3);
+		w.stage.Lost(w.made, Ended::ForGood); // it has ended: that is no matter of frames
+		const auto ended = Control::FrameGenShortfalls(w.stage.Now(), "MAKO FG", w.stage.Told());
+		CHECK(w.Is(State::Failed) && ended.failed && !ended.failed->keeps);
+	}
+}
+
+PICTURE_TEST(StageShortAtItsEnd) { // short of memory for less than 3 s when it ended for something else: the next run has its own 3 s
+	World w;
+	w.Choose(kFsr3);
+	w.Look(3);
+	const long short_of = World::NeedOf(kFsr3) + 40;
+	w.free              = short_of;
+	w.Look(11);
+	CHECK(w.Is(State::Running));
+	w.Choose({});
+	w.Look(2);
+	w.free = 5000;
+	w.Choose(kFsr3);
+	for (int i = 0; i < 10 && !w.stage.Runs(); i++) w.Look();
+	CHECK(w.stage.Runs());
+	w.free = short_of; // at its first look
+	w.Look(11);
+	CHECK(w.Is(State::Running));
+	w.Look(2);
+	CHECK(w.Is(State::Paused, Why::Memory));
+}
+
+// The game has filled the memory since the start (PPSA21564, 2026-12-30: 131 MiB left beside the program, 380 to 427 without it, and 468 is what it is counted at).
+// What was only late comes back into the memory that it ran in, and no further.
+PICTURE_TEST(StageLateInAFullGame) {
+	constexpr long kTakes = 325, kAgain = 328, kEnough = kAgain + Memory::kKeepMiB;
+	const auto     late_in_a_full_game = [](World& w) {
+        w.program = kTakes;
+        w.Choose(kProgram);
+        w.Look(3);
+        w.free = kTakes + 131;
+        w.Look(3);
+        CHECK(w.Is(State::Running));
+        w.stage.Lost(w.made, Ended::Late);
+        w.Look(3);
+        CHECK(w.Is(State::Paused, Why::Late) && w.HasNothing());
+	};
+	{
+		World w;
+		late_in_a_full_game(w);
+		w.free = kEnough - 1; // the game has taken some of it
+		w.Look(60 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory) && w.HasNothing());
+		w.stall = 3; // (a full game always waits a little for memory)
+		w.free++;
+		w.Look(2);
+		CHECK(w.Is(State::Running) && KeepLog::Count("\"need_mib\":328") > 0);
+		// It has started. Given back for lack of memory, it is asked for all that it is counted at, and the margin, as ever.
+		w.stall = 0;
+		w.free  = kTakes + 10;
+		w.Look(3);
+		CHECK(w.Is(State::Paused, Why::Memory));
+		w.free = World::NeedOf(kProgram) + Memory::kKeepMiB + Memory::ReturnRule::kFrameGen.margin_mib - 1;
+		w.Look(60 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory));
+		w.free++;
+		w.Look(12 * kLooksASecond);
+		CHECK(w.Is(State::Running));
+	}
+	{
+		World w; // one that hangs again at its start gets the same, after its longer wait
+		late_in_a_full_game(w);
+		w.works = false;
+		w.free  = 5000;
+		w.Look(12 * kLooksASecond);
+		CHECK(w.Is(State::Starting));
+		w.stage.Lost(w.made, Ended::Late);
+		w.free = kEnough;
+		w.Look(18 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Late));
+		w.Look(4 * kLooksASecond);
+		CHECK(w.Is(State::Starting));
+	}
+	{
+		World w; // chosen again meanwhile, it does not wait, and is no larger than it was
+		late_in_a_full_game(w);
+		w.free = kEnough;
+		w.Choose(kProgram);
+		w.Look(2);
+		CHECK(w.Is(State::Running));
+	}
+	{
+		World w; // the frames have grown meanwhile: so has it
+		late_in_a_full_game(w);
+		w.free = kEnough;
+		w.stage.FramesAre({5120, 2880});
+		w.Look(60 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory));
+	}
+	{
+		World      w; // of a generator that is no such program nobody knows what its end gives back: its full count, and the margin once it was refused
+		const long need = World::NeedOf(kFsr3);
+		w.Choose(kFsr3);
+		w.Look(3);
+		w.stage.Lost(w.made, Ended::Late);
+		w.Look(3);
+		w.free = need + Memory::kKeepMiB - 1;
+		w.Look(12 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory));
+		w.free = need + Memory::kKeepMiB + Memory::ReturnRule::kFrameGen.margin_mib - 1;
+		w.Look(60 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory));
+		w.free++;
+		w.Look(6 * kLooksASecond);
+		CHECK(w.Is(State::Running));
+		w.stage.Lost(w.made, Ended::Late);
+		w.Look(3);
+		w.free = need + Memory::kKeepMiB; // (asked for the first time, it needs no margin)
+		w.Look(22 * kLooksASecond);
+		CHECK(w.Is(State::Running));
+	}
+	World w; // another one has nothing to do with it, and then the program's own next start is a first one
+	late_in_a_full_game(w);
+	w.free = 5000;
+	w.Choose(kRuntime);
+	w.Look(3);
+	CHECK(w.Is(State::Running) && w.made.choice == kRuntime);
+	w.Choose({});
+	w.Look(4 * kLooksASecond);
+	w.free = kEnough;
+	w.Choose(kProgram);
+	w.Look(60 * kLooksASecond);
+	CHECK(w.stage.Now().why == Why::Memory && !w.stage.Runs());
+	w.Choose({});
+	w.Look();
+	World x; // nor when that other one never got its memory
+	late_in_a_full_game(x);
+	x.free = kEnough;
+	x.Choose(kRuntime);
+	x.Look(12);
+	CHECK(x.stage.Now().why == Why::Memory);
+	x.Choose(kProgram);
+	x.Look(12 * kLooksASecond);
+	CHECK(x.stage.Now().why == Why::Memory && !x.stage.Runs());
 }
 
 PICTURE_TEST(StageLeavesNoSecondProgram) { // the last one hangs, and has its memory still
@@ -546,7 +709,7 @@ PICTURE_TEST(StageLeavesNoSecondProgram) { // the last one hangs, and has its me
 		w.Choose(kProgram);
 		w.Look(3);
 		w.made.errands->LeaveBehind([] { return there; });
-		w.stage.Lost(w.made, true);
+		w.stage.Lost(w.made, Ended::Late);
 		w.Look(100 * kLooksASecond);
 		CHECK(w.Is(State::Paused, Why::LastRun) && w.starts == 1 && w.told == Waits(Because::LastRun));
 		w.Choose(kProgram); // nor by the player
@@ -758,7 +921,7 @@ PICTURE_TEST(StageTwoInTheWay) {
 		CHECK(w.told == words(what));
 		w.stage.Unusable(what);
 		w.stage.Worked();
-		w.stage.Lost(w.made, true);
+		w.stage.Lost(w.made, Ended::Late);
 		CHECK(w.Is(State::Paused, Why::Late) && w.told == Waits(Because::NoAnswer));
 		w.Look(4 * kLooksASecond);
 		CHECK(w.Is(State::Paused, Why::Late) && w.told == Waits(Because::NoAnswer) && w.HasNothing());

@@ -115,7 +115,10 @@ private:
 		m_requests++;
 		CHECK(request.op == Op::Schedule);
 		if (g_behaviour.mute == Mute::Frame) return;
-		if (m_requests == g_behaviour.refuse_at) return Answer(m_context, Refusal("no frame"));
+		if (m_requests == g_behaviour.refuse_at) {
+			if (g_behaviour.before_answer) g_behaviour.before_answer(m_requests, request.count == 0);
+			return Answer(m_context, Refusal("no frame"));
+		}
 		if (m_requests == g_behaviour.end_at) {
 			Close(m_control);
 			if (!g_behaviour.then_answer) return;

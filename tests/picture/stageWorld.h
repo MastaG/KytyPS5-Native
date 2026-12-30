@@ -35,6 +35,7 @@ struct World {
 	bool         control   = true;
 	long         free      = 5000; // MiB without what the stage has taken
 	double       stall     = 0;
+	long         program   = -1; // MiB that MAKO FG's program takes; -1: what it is counted at
 	int          memory_reads = 0, notices = 0;
 	std::string  told; // the row of the menu that is not as asked
 	Choice       chosen;
@@ -75,6 +76,7 @@ struct World {
 	static constexpr long kGuides = 236; // as on the board: 235 and a bit
 
 	[[nodiscard]] long Taken() const {
+		if (made.choice == kProgram && program >= 0) return (kfd.created - kfd.freed) * kGuides + program;
 		return (kfd.created - kfd.freed) * kGuides + (made.choice.maker != Maker::None ? NeedOf(made.choice) - (made.choice != kProgram ? kGuides : 0) : 0);
 	}
 	Memory::SystemMemory Reads() {

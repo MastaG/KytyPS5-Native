@@ -3,6 +3,7 @@
 #pragma once
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 #include "graphics/presentation/window/presenterFrames.h"
 
 #include <cstdint>
@@ -34,7 +35,7 @@ public:
 	virtual ~Driver() = default;
 
 	[[nodiscard]] virtual bool Failed() const { return false; } // it has ended by itself, and makes no picture any more
-	[[nodiscard]] virtual bool OnlyLate() const { return false; } // ... because it gave no answer in time: another one may be made after a while
+	[[nodiscard]] virtual Picture::FrameGen::Ended HowEnded() const { return Picture::FrameGen::Ended::ForGood; } // ... and what that says about another one
 	[[nodiscard]] virtual bool Ready() const { return true; }   // false: it is not there yet, or has failed; it is given no frame then
 	[[nodiscard]] virtual bool CanDynamic() const { return true; }
 	// It records what a compute queue does not run (a blit). The same answer as long as it lives.

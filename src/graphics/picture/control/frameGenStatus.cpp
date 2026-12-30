@@ -26,6 +26,7 @@ Because BecauseOf(Picture::FrameGen::Trouble trouble) {
 		case Trouble::TooSlow: return Because::FramesLate;
 		case Trouble::Stopped: return Because::Stopped;
 		case Trouble::NoStart: return Because::NoStart;
+		case Trouble::NotThisSize: return Because::NotThisSize;
 		case Trouble::OnlyDouble: return Because::NoDynamic;
 		case Trouble::NoFiles: return Because::FramegenFiles;
 		case Trouble::NoProton: return Because::FramegenProton;

@@ -16,6 +16,7 @@ enum class Trouble : uint8_t {
 	Format, Guides, TooSlow, // Unfit
 	Stopped,                 // by itself, after its first picture
 	NoStart,
+	NotThisSize,             // it did not take frames of this size (why: in the program's own words, in the log)
 	OnlyDouble,              // the program that was chosen cannot do the dynamic cadence
 	NoFiles,
 	NoProton,
@@ -29,6 +30,13 @@ enum class Trouble : uint8_t {
 	return Trouble::None;
 }
 using TellUnusable = void (*)(Unfit what);
+
+// What the end of a generator that ended by itself says about another one (Stage::Lost).
+enum class Ended : uint8_t {
+	ForGood, // nothing speaks for another try
+	Late,    // it gave no answer in time: one after a while may
+	Refused, // it did not take frames of this size: one for others may
+};
 
 // Guides that cannot be used are usual at a loading screen: told only from so many in a row on.
 class UnusableGuides {
