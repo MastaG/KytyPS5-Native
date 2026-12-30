@@ -53,5 +53,8 @@ rm -rf "$T/share" "$T/out"
 printf '{"id": "%s", "version": "01.000.000", "process": "eboot.bin", "mods": []}\n' "$ID" > "$C/patches/$ID.json"
 run
 check "the Decky plugin's file goes first, and the log says so" 'given "$C/patches/$ID.json" && ! grep -qx "$mine" "$T/emu-args" && grep -rhq "$ID.xml not used" "$T/out" "$T/share" && grep -qx "unused=.*/bin/patches/$ID.xml" "$T/emu-args"'
+printf '{"id": "%s", "version": "02.000.000", "process": "eboot.bin", "mods": []}\n' "$ID" > "$C/patches/$ID.json"
+run
+check "the Decky plugin's file for another version: no patch file is given, and Kyty is told of the shipped one" '! grep -qx -- --game-patch "$T/emu-args" && grep -qx "unused=.*/bin/patches/$ID.xml" "$T/emu-args"'
 echo "$FAILS failed"
 exit $((FAILS > 0))

@@ -293,10 +293,10 @@ static void AnotherFile(Title& title) {
 	Rows()[0].activate(); // a change of the player's own patch does not write the other one's name into the file
 	CHECK(selection().find(title.file.name) == std::string::npos && Rows()[0].value == "Off at next start");
 	SetCheatMessage("");
-	for (const auto& used: {decky, std::string("-")}) { // (none: the Decky plugin's file is for another version)
-		title.Start(0, used);
-		CHECK(title.Untouched() && Row().value == "Not applied" && Says(Row(), "Decky plugin"));
-	}
+	title.Start(0, decky);
+	CHECK(title.Untouched() && Row().value == "Not applied" && Says(Row(), "chosen in the Decky plugin are used in its place"));
+	title.Start(0, "-"); // the Decky plugin's file is for another version: nothing is in use, and the row must not say otherwise
+	CHECK(title.Untouched() && Row().value == "Not applied" && Says(Row(), "for another version of this game") && !Says(Row(), "in its place"));
 	patch(title.file.name); // the player's file has the patch itself: one row, and that file decides
 	title.Start(0, own);
 	CHECK(Row().value == "Off");

@@ -100,6 +100,7 @@ constexpr const char* kNothing   = "Not applied: the patch file does not say wha
 constexpr const char* kTwoPlaces = "Not applied: the patch fits more than one place in this game.";
 constexpr const char* kOwnFile   = "Not applied: your own patch file for this game is used in its place.";
 constexpr const char* kDeckyFile = "Not applied: the patches chosen in the Decky plugin are used in its place.";
+constexpr const char* kDeckyNone = "Not applied: the Decky plugin has patches for another version of this game. While they are there, no patch file is used.";
 constexpr const char* kPreset    = "Not applied: with a Kyty upscaler the Render resolution row sets the size.";
 std::string g_live_status = kNoPatches;
 std::vector<CheatInfo> g_unused_cheats; // of a file that is not used (ListUnused): listed behind the others, and nothing else
@@ -1048,9 +1049,10 @@ void ListUnused(const std::filesystem::path& used) {
 		CheatInfo info;
 		info.name    = cheat.name;
 		info.enabled = true;
-		info.refused = own ? kOwnFile : kDeckyFile;
+		info.refused = used.empty() ? kDeckyNone : own ? kOwnFile : kDeckyFile;
 		info.note    = cheat.note;
-		::printf("Game patch: '%s' left out: another patch file is used in place of %s\n", cheat.name.c_str(), shipped);
+		::printf("Game patch: '%s' left out: %s %s\n", cheat.name.c_str(),
+		         used.empty() ? "the Decky plugin's patches are for another version, and no patch file is used; not used:" : "another patch file is used in place of", shipped);
 		g_unused_cheats.push_back(std::move(info));
 	}
 }

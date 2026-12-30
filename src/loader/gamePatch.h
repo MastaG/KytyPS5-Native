@@ -36,7 +36,7 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
            const std::vector<Program*>& programs);
 bool ApplyPending(Program* program);
 // KYTY_PATCH_UNUSED (kytyps5-run.sh sets it): a patch file that came with Kyty and is not used, because the player or the Decky plugin has one for the
-// game (used; empty: that one does not fit either). Its patches that are on from the start are listed as not applied. After Apply.
+// game (used; empty: the plugin's is for another version and was left out by the run script, so no file is in use). Its patches that are on from the start are listed as not applied. After Apply.
 void ListUnused(const std::filesystem::path& used);
 void Clear();
 
