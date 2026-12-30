@@ -1184,6 +1184,12 @@ void Flat(Gpu& gpu) {
 
 // A device that is new here: it finds this machine, gets in by a code on the TV and then by its key, until the menu unpairs it.
 // How the title is seen at the app, as the performance overlay is told (linkFigures.h): there while the app is, right in what was arranged, and gone with it.
+// Of the pictures that did not come to the app: three in four at least are counted by one cause, and no more than there are (but for a few that are still on their way). A busy machine
+// draws fewer, and then fewer are missing: what is counted is held against that, and not against a number.
+bool IsNearlyAll(int64_t counted, int64_t missed) {
+	return counted * 4 >= missed * 3 && counted <= missed + 5;
+}
+
 // Frame generation: the app gets the picture that is made and the title's frame, in the order and at the time in which the display does.
 void MadeOnes(Gpu& gpu) {
 	Link::Start(gpu.graphics);
@@ -1211,6 +1217,25 @@ void MadeOnes(Gpu& gpu) {
 	const int all = painter.drawn - drawn;
 	std::printf("frame generation: %d of %d pictures came, %d right behind another one\n", count, all, close);
 	CHECK(count * 10 >= all * 9 && close * 10 <= count);
+	if (app.takes_ms != nullptr) { // sixty a second, and a coder that takes two pictures' time for each: what it does not get to is left out and counted, and the others come in their order
+		painter.rate      = 30;
+		*app.takes_ms     = 35;
+		const auto before = Link::GetFigures().value_or(Link::Figures {}).dropped_in_all.uncoded;
+		const auto open   = [&] { return static_cast<int64_t>(painter.drawn) - app.pictures; };
+		int64_t    missed = -open();
+		uint64_t   number = app.facts.frame;
+		bool       rises  = true;
+		CHECK(app.Until([&, from = missed] {
+			rises  = rises && app.facts.frame > number;
+			number = app.facts.frame;
+			missed = from + open();
+			return missed >= 60;
+		}, 20000));
+		const auto counted = static_cast<int64_t>(Link::GetFigures().value_or(Link::Figures {}).dropped_in_all.uncoded - before);
+		std::printf("frame generation with a busy coder: %lld pictures did not come, %lld are counted as not coded\n", static_cast<long long>(missed), static_cast<long long>(counted));
+		CHECK(rises && IsNearlyAll(counted, missed));
+		*app.takes_ms = 0;
+	}
 	painter.generates = false;
 	CHECK(app.Until([&, before = app.pictures] { return app.pictures > before + 10; })); // and the title's frames alone go on
 	app.session.Disconnect();
@@ -1231,11 +1256,14 @@ void AsItIsSeen(Gpu& gpu) {
 	app.Connect();
 	CHECK(app.Until([&] { return app.facts.flat_width == 640; }));
 	CHECK(Link::GetFigures());
+	int64_t    came = 0;
+	const auto open = [&] { return static_cast<int64_t>(title.drawn) - came; }; // so many the title has drawn that did not come (yet)
 	// Shown a moment after each came.
 	const auto shows = [&](const std::function<bool(const Link::Figures&)>& is, int ms = 6000) {
 		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
 			app.session.Player().Wait(NowUs() + 5000);
 			if (const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 16667); p != nullptr) {
+				came++;
 				std::this_thread::sleep_for(std::chrono::milliseconds(3));
 				app.session.Player().Shown(p->number, NowUs());
 			}
@@ -1258,24 +1286,35 @@ void AsItIsSeen(Gpu& gpu) {
 	CHECK(seen.display->middle_us >= 3000 && seen.display->middle_us < 30000 && seen.encode->worst_us >= seen.encode->middle_us && seen.width == 640 && seen.height == 360 && !seen.headset && !seen.input);
 	CHECK(seen.total->middle_us > seen.network->middle_us && seen.total->worst_us >= seen.encode->middle_us + 3000);
 	if (app.takes_ms != nullptr) { // a coder that takes six pictures' time: what it does not get to is counted, and as its fault
-		*app.takes_ms     = 100; // (counted since then, and not in one second: how many that has is up to this machine)
-		const auto before = seen.dropped_in_all;
+		const auto before = Link::GetFigures().value_or(Link::Figures {}).dropped_in_all.uncoded;
+		const auto from   = open();
+		int64_t    missed = 0;
+		*app.takes_ms     = 100;
 		CHECK(shows([&](const Link::Figures& f) {
-			seen = f;
-			return f.dropped_in_all.uncoded >= before.uncoded + 20 && f.dropped.uncoded != 0 && f.encode && f.encode->middle_us >= 100000;
-		}));
-		CHECK(seen.dropped_in_all.lost - before.lost + seen.dropped_in_all.late - before.late < seen.dropped_in_all.uncoded - before.uncoded && seen.dropped_in_all.uncoded >= seen.dropped.uncoded);
+			seen   = f;
+			missed = open() - from;
+			return missed >= 60 && f.dropped.uncoded != 0 && f.encode && f.encode->middle_us >= 100000;
+		}, 20000));
+		const auto counted = static_cast<int64_t>(seen.dropped_in_all.uncoded - before);
+		std::printf("a slow coder: %lld pictures did not come, %lld are counted as not coded\n", static_cast<long long>(missed), static_cast<long long>(counted));
+		CHECK(IsNearlyAll(counted, missed) && seen.dropped_in_all.uncoded >= seen.dropped.uncoded);
 		*app.takes_ms = 0;
 	}
 	// An app that shows ten in a second, of a title that makes more: no fault.
-	const auto usual = app.can.rate, spare = static_cast<uint32_t>(Link::GetFigures().value_or(Link::Figures {}).spare_in_all);
-	app.can.rate     = 10000;
+	const auto usual  = app.can.rate;
+	const auto before = Link::GetFigures().value_or(Link::Figures {}).spare_in_all;
+	const auto from   = open();
+	app.can.rate      = 10000;
 	app.session.Wish(app.can);
-	CHECK(shows([&](const Link::Figures& f) { return f.spare_in_all > spare + 30 && f.spare != 0 && f.spare_in_all >= f.spare && f.spare > f.dropped.All(); }));
+	CHECK(shows([&](const Link::Figures& f) { return open() - from >= 60 && f.spare != 0 && f.spare_in_all >= f.spare && f.spare > f.dropped.All(); }, 20000));
 	app.can.rate = usual;
 	app.session.Wish(app.can);
 	title.still = true; // the picture that stands still goes out now and then, and none is missed
 	CHECK(shows([&](const Link::Figures& f) { return f.shown <= 2 && f.dropped.All() == 0 && f.spare == 0 && f.longest_gap_us > 500000; }, 12000));
+	// (by now the app has said what it left out itself, which it does once a second)
+	const auto missed = open() - from, spare = static_cast<int64_t>(Link::GetFigures().value_or(Link::Figures {}).spare_in_all - before);
+	std::printf("ten in a second: %lld pictures did not come, %lld are counted as more than it shows\n", static_cast<long long>(missed), static_cast<long long>(spare));
+	CHECK(IsNearlyAll(spare, missed));
 	app.session.Disconnect();
 	CHECK(Within(3000, [] { return !Link::GetFigures(); }));
 	Link::Stop();
