@@ -1,6 +1,7 @@
 // MAKO FG's own program and one context of it: what Kyty shares with it and says to it. It is in one hand at a time. PRESENT has it while it is
 // Ready, for the frames; whatever takes long, the start, a context, the end, is an errand of the stage's thread, which has it until it is over.
 #pragma once
+#include "common/standstill.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/mako/copyPass.h"
@@ -23,15 +24,19 @@ class CommandScheduler;
 
 namespace Picture::FrameGen::Mako {
 
+constexpr uint64_t ToUs(double sec) { return static_cast<uint64_t>(sec * 1e6); } // (common/standstill.h)
+
 class ProgramLink final: public std::enable_shared_from_this<ProgramLink> {
 public:
 	ProgramLink(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, ProgramSettings settings);
 
 	[[nodiscard]] bool Ready() const { return m_ready.load(std::memory_order_acquire) && !Failed(); }
-	[[nodiscard]] bool Failed() const { return m_failed.load(); }
+	[[nodiscard]] bool Failed() const { return m_end.load() != Over::No; }
+	[[nodiscard]] bool OnlyLate() const { return m_settings.patient && m_end.load() == Over::Late; }
+	[[nodiscard]] bool Patient() const { return m_settings.patient; }
 	// The program refuses, is too slow, has ended or is hung: it is asked for nothing more. Any thread; the first one is told. What it has promised is still
 	// its to make, and PRESENT's queue may be waiting for it: only the watch over the program lets that go (Gone).
-	void Fail(const std::string& why);
+	void Fail(const std::string& why, bool late = false);
 
 	// ---- PRESENT. Each hands it to the stage's thread; `last_tick`: PRESENT's last submission that uses it.
 	void Start();                                                                  // the program
@@ -59,9 +64,14 @@ private:
 	bool StepOpen(vk::Extent2D extent, Protocol::Encoding encoding);
 	bool StepClose(uint64_t last_tick);
 	bool StepAwait(const std::optional<uint64_t>& frame, bool* answered);
+
+	// For the program, kReplySeconds from BeginWait on. The time once more, but only once, where the machine stood still for most of it (`patient`).
+	void               BeginWait();
+	[[nodiscard]] bool WaitGoesOn();
 	bool StepEnd(uint64_t last_tick);
 
-	void        Gone(const std::string& why); // the watch's thread: it has ended, or is stuck. Nothing may wait for it any longer
+	void        LeaveContext(); // the program has not closed its end, and nobody waits for it
+	void        Gone(const std::string& why, bool late = false); // the watch's thread: it has ended, or is stuck. Nothing may wait for it any longer
 	std::string Prepare(); // empty: what the program needs of Kyty is there; else what is not
 	const char* MakeContext(vk::Extent2D extent, Protocol::Encoding encoding); // null: made, and the program asked to open it
 	bool        IsOver(const std::string& why); // an errand that failed
@@ -74,7 +84,8 @@ private:
 	const VkDevice                    m_device = static_cast<VkDevice>(m_graphics.device);
 
 	std::atomic<bool> m_ready {false};   // PRESENT has it
-	std::atomic<bool> m_failed {false};
+	enum class Over : uint8_t { No, Failed, Late };
+	std::atomic<Over> m_end {Over::No}; // the first one that is told
 	std::atomic<bool> m_leaving {false}; // PRESENT has let go of it: what is under way is not worth going on with
 
 	VulkanFunctions            m_vk;
@@ -89,6 +100,10 @@ private:
 	bool                m_prepared = false, m_closing = false; // how far the steps are
 	HostProcess::GpuIds m_gpu {};
 	double              m_until = 0; // for the program's answer
+	// Of BeginWait's. (PRESENT begins one before it hands the program over; from then on it is the stage's thread's.)
+	Common::StandstillWatch m_still;
+	double              m_next_look = 0;
+	bool                m_once_more = false; // it has had it
 
 	HostProcess m_host {m_settings}; // the last: its watch uses what is above, and ends with it
 };

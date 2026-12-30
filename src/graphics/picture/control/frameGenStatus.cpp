@@ -6,6 +6,7 @@ namespace Picture::Control {
 
 namespace {
 constexpr const char* kUpscalerFirst = "the upscaler starts first";
+constexpr const char* kLateAnswer    = "no answer in time. It starts by itself";
 constexpr const char* kLastRun       = "the images of its last run are still in use";
 } // namespace
 
@@ -34,6 +35,7 @@ const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 		case Why::Settling: return kWaitsForMemory;
 		case Why::Stuck: return "frame generation got stuck twice. Restart the game to use it again";
 		case Why::LastRun: return kLastRun;
+		case Why::Late: return kLateAnswer;
 		case Why::Format: return Words(Picture::FrameGen::Unfit::Format);
 		case Why::Frames:
 		case Why::TooSlow: break; // (the generator's words)

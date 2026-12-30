@@ -1265,6 +1265,7 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	add_executable(picture_generator_tests EXCLUDE_FROM_ALL
 		${picture_generator_tests_src}
 		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/common/standstill.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/dumpNumber.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fidelityFxBytes.cpp")

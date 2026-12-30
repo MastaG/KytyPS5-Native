@@ -29,7 +29,7 @@ void            FgWorks();
 void            FgBroke(const char* why);
 void            FgUnusable(FrameGen::Unfit what);
 bool            FgHudMoves(); // HUD elements go with the scene in generated pictures (framegen/hud/step.h); before each real frame
-void            FgLost(const FrameGen::Grant& grant); // ... and its generator has ended for good
+void            FgLost(const FrameGen::Grant& grant, bool only_late); // ... and its generator has ended by itself
 void            FgFramesAre(Size size);
 
 // ---- The guides ----

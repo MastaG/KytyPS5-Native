@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <span>
+#include <utility>
 
 namespace Picture::FrameGen::Mako {
 
@@ -13,6 +14,7 @@ public:
 	~Channel() { Close(); }
 	Channel(const Channel&)            = delete;
 	Channel& operator=(const Channel&) = delete;
+	Channel(Channel&& from) noexcept: m_fd(std::exchange(from.m_fd, -1)) {}
 
 	// A new pair of sockets: this end becomes the channel, `theirs` is for the program (the caller closes it). False: none was made.
 	bool Open(int* theirs);
