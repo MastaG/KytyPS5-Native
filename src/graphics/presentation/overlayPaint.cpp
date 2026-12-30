@@ -182,10 +182,10 @@ float TextWidth(ImFont* font, std::string_view text, float size) {
 	return font->CalcTextSizeA(size * OF_EM, FLT_MAX, 0.0f, text.data(), text.data() + text.size()).x;
 }
 
-Painting Compose(const Judge& judge, const Figures& figures, Level level, const Measure& measure) {
+Painting Compose(const Judge& judge, const Figures& figures, Level level, const Measure& measure, float size) {
 	Painting painting;
 	auto&    a = painting.arranged;
-	a          = Arrange(judge, figures, level, measure);
+	a          = Arrange(judge, figures, level, measure, size);
 	for (const auto& group: a.head) {
 		if (std::ranges::any_of(group.pieces, [](const Piece& p) { return p.kind == Piece::Kind::Graph; })) {
 			painting.in_head = MakeGraph(judge, Arranged::GRAPH_WIDTH, Arranged::GRAPH_HEIGHT, false);

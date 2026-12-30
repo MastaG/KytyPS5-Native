@@ -181,6 +181,7 @@ std::jthread                g_sampler;
 
 // The same for the overlay of KYTY_OVERLAY_NEW=1: its OverlayRules::Level, never Off. Without a choice the panel, as `g_view` has it.
 std::atomic<int> g_level {static_cast<int>(OverlayRules::Level::Panel)};
+std::atomic<int> g_scale {100};
 constexpr int    FULL = static_cast<int>(OverlayRules::Level::Full);
 
 // The sampler reads the GPU's busy counters (the GRBM status register) only while a view that shows them is up.
@@ -1208,6 +1209,7 @@ void StartPerformanceOverlay() noexcept {
 	if (!OverlayLive::Chosen()) {
 		return;
 	}
+	g_scale.store(OverlayRules::ScaleOfKey(std::getenv("KYTY_OVERLAY_SCALE")), std::memory_order_release);
 	const int level = OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_LEVEL"));
 	if (level > 0) {
 		g_level.store(level, std::memory_order_release);
@@ -1231,6 +1233,15 @@ void SetPerformanceOverlayMode(int mode) noexcept {
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
+int PerformanceOverlayScale() noexcept {
+	return g_scale.load(std::memory_order_acquire);
+}
+
+void SetPerformanceOverlayScale(int percent) noexcept {
+	g_scale.store(percent, std::memory_order_release);
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
 uint64_t PerformanceOverlayRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire);
 }
@@ -1244,7 +1255,7 @@ PerformanceOverlayEdges DrawPerformanceOverlay(const GraphicContext& graphics, v
 		return {};
 	}
 	if (OverlayLive::Chosen()) {
-		const auto corner = OverlayLive::Draw(extent, static_cast<OverlayRules::Level>(g_level.load(std::memory_order_acquire)));
+		const auto corner = OverlayLive::Draw(extent, static_cast<OverlayRules::Level>(g_level.load(std::memory_order_acquire)), PerformanceOverlayScale());
 		return {corner.right, corner.bottom};
 	}
 	EnsureSampler();

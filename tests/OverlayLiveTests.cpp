@@ -91,6 +91,7 @@ std::optional<OverlayLive::PictureNow> GameOverlayPicture() {
 int main() {
 	setenv("KYTY_OVERLAY_NEW", "1", 1);
 	setenv("KYTY_OVERLAY_LEVEL", "bar", 1);
+	setenv("KYTY_OVERLAY_SCALE", "100", 1);
 	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();
 	auto& io       = ImGui::GetIO();
@@ -147,6 +148,15 @@ int main() {
 	const auto bar = ImGui::GetDrawData()->TotalVtxCount;
 	(void)draw();
 	CHECK(ImGui::GetDrawData()->TotalVtxCount == bar); // (between two refreshes it is the same)
+
+	// Another scale is there with the next picture, not with the next refresh.
+	const auto asked = PerformanceOverlayRevision();
+	SetPerformanceOverlayScale(50);
+	CHECK(PerformanceOverlayRevision() > asked);
+	const auto half = draw();
+	CHECK(PerformanceOverlayScale() == 50 && std::abs(half.right - corner.right / 2) < 25 && half.bottom * 2 < corner.bottom + 3);
+	SetPerformanceOverlayScale(100);
+	CHECK(OverlayRules::ScaleOfKey(nullptr) == 100 && OverlayRules::ScaleOfKey("200") == 200 && OverlayRules::ScaleOfKey("60") == 100 && OverlayRules::ScaleOfKey("") == 100);
 
 	{
 		std::scoped_lock lock(OverlayLive::TheFed().mutex);

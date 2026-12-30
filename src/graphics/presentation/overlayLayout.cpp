@@ -16,7 +16,6 @@ constexpr float  LINE_MOST = 672;                           // a third of the di
 constexpr float  BAR_MOST = 1640, BAR_MOST_HEADSET = 1440;  // KytyLink's sign begins at 1666. In a headset both sides stay free
 constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // the picture's edges are out of sight there
 constexpr float  PANEL_LEAST = 372, LABEL_LEAST = 84;
-constexpr float  LARGEST = DISPLAY_WIDTH * DISPLAY_HEIGHT / 8; // what can have an image of its own (SystemOverlay::PanelOf)
 constexpr double SHOWN_FOR = 10000;                            // the graph
 constexpr double STILL_AFTER = 30000, WANDERS = 180000;
 
@@ -336,7 +335,7 @@ float WidthOf(const std::vector<Group>& head, const Measure& measure) {
 	return width;
 }
 
-std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level, const Measure& measure) {
+std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level, const Measure& measure, float size) {
 	std::vector<Group> head;
 	const auto         rate = judge.Rate();
 	head.push_back(One(Words(rate ? std::to_string(*rate) : "–", Tint::Text)));
@@ -360,11 +359,14 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 	if (!parts.empty()) {
 		head.push_back(TailGroup(parts));
 	}
-	const auto shorten = [&](float most) { // the last resort, reasons first, then what is not as asked: a trouble and a weak link come before it, and the panels have it all
+	const auto unreason = [&](float most) {
 		for (size_t i = parts.size(); i > 0 && wide(most); i--) {
 			parts[i - 1].text.resize(std::min(parts[i - 1].text.size(), parts[i - 1].text.find(": ")));
 			head[static_cast<size_t>(tail)] = TailGroup(parts);
 		}
+	};
+	const auto shorten = [&](float most) { // the last resort, reasons first, then what is not as asked: a trouble and a weak link come before it, and the panels have it all
+		unreason(most);
 		if (!parts.empty() && wide(most)) {
 			head.erase(head.begin() + tail);
 		}
@@ -391,10 +393,10 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 	const auto& f     = figures;
 	const auto  share = GpuShare(judge, f);
 	AddFigure(head, "GPU", Tint::Gpu,
-	          {{share ? Percent(*share * 100) : "", Tint::Text}, {Degrees(f.gpu_celsius), TintOf(f.heat)}, {f.heat == Warn::Hot && f.gpu_mhz ? Text("%.0f MHz", *f.gpu_mhz) : "", Tint::Hot}});
+	          {{share ? Percent(*share * 100) : "", Tint::Text}, {Degrees(f.gpu_celsius), TintOf(f.heat)}, {f.heat == Warn::Hot && f.gpu_mhz ? Text("%.0f MHz", *f.gpu_mhz) : "", Tint::Hot}}, 5);
 	AddFigure(head, "CPU", Tint::Cpu, {{Percent(f.cpu_percent), Tint::Text}, {Degrees(f.cpu_celsius), Tint::Text}}, 3);
-	AddFigure(head, "Free", Tint::Free, {{Free(f), TintOf(f.memory)}});
-	AddLink(head, judge, figures, level);
+	AddFigure(head, "Free", Tint::Free, {{Free(f), TintOf(f.memory)}}, 4);
+	AddLink(head, judge, figures, size > 1.5f ? Level::Line : level); // (without its Mbit/s)
 	if (judge.All().End() != 0) {
 		head.push_back(One(Mark(Piece::Kind::Rule), 2));
 		head.back().pieces.push_back(Mark(Piece::Kind::Graph));
@@ -402,9 +404,19 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 	if (!f.clock.empty()) {
 		head.push_back(One(Words(f.clock, Tint::Dim), 1));
 	}
-	const float most = f.link && f.link->headset ? BAR_MOST_HEADSET : BAR_MOST;
-	for (int turn = 1; turn <= 3 && wide(most); turn++) {
-		std::erase_if(head, [turn](const Group& g) { return g.goes == turn; });
+	const float most = (f.link && f.link->headset ? BAR_MOST_HEADSET : BAR_MOST) / std::max(size, 1.0f);
+	const auto  drop = [&](int from, int to) {
+		for (int turn = from; turn <= to && wide(most); turn++) {
+			std::erase_if(head, [turn](const Group& g) { return g.goes == turn; });
+		}
+	};
+	drop(1, 3);
+	if (size > 1) { // (in the design's size there is room for these two)
+		unreason(most);
+		drop(4, 5);
+		if (wide(most) && judge.Now()) {
+			head[1] = TroubleGroup(TroubleText(judge.Now(), false));
+		}
 	}
 	shorten(most);
 	return head;
@@ -448,15 +460,15 @@ float Arranged::Area() const {
 	return (width + SHADOW + std::min(x, SHADOW) + WHOLE) * (height + SHADOW + SHADOW_DOWN + std::min(y, SHADOW - SHADOW_DOWN) + WHOLE);
 }
 
-Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure) {
+Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure, float size) {
 	Arranged a;
-	a.head           = Head(judge, figures, level, measure);
+	a.head           = Head(judge, figures, level, measure, size);
 	const float head = WidthOf(a.head, measure) + 2 * Arranged::PAD;
 	a.width          = std::ceil(head);
 	a.height         = Arranged::HEAD_HEIGHT;
 	if (figures.link && figures.link->headset) {
-		a.x = HEADSET_X;
-		a.y = HEADSET_Y;
+		a.x = HEADSET_X / size;
+		a.y = HEADSET_Y / size;
 	}
 	if (level != Level::Panel && level != Level::Full) {
 		return a;
@@ -513,7 +525,9 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 		}
 	};
 	fit();
-	while (a.Area() >= LARGEST) {
+	const float largest = DISPLAY_WIDTH * DISPLAY_HEIGHT / static_cast<float>(LargestPart(size)) / (size * size);
+	const float lowest  = DISPLAY_HEIGHT / size - Arranged::SHADOW - Arranged::SHADOW_DOWN - 1;
+	while (a.Area() >= largest || a.y + a.height > lowest) {
 		const auto most = std::max_element(a.rows.rbegin(), a.rows.rend(), [](const Row& l, const Row& r) { return l.goes < r.goes; }); // of the same, the last
 		if (most != a.rows.rend() && most->goes > 0) {
 			a.rows.erase(std::next(most).base());

@@ -28,7 +28,10 @@ void TogglePerformanceOverlayDetails() noexcept;
 [[nodiscard]] int PerformanceOverlayMode() noexcept;
 [[nodiscard]] int PerformanceOverlayModes() noexcept; // how many there are, with 0
 void              SetPerformanceOverlayMode(int mode) noexcept;
-// Once, before the first picture: the level that the player chose for every game (KYTY_OVERLAY_LEVEL), with KYTY_OVERLAY_NEW=1.
+// How large the one of KYTY_OVERLAY_NEW=1 is drawn, in percent: one of OverlayRules::SCALES.
+[[nodiscard]] int PerformanceOverlayScale() noexcept;
+void              SetPerformanceOverlayScale(int percent) noexcept;
+// Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE), with KYTY_OVERLAY_NEW=1.
 void StartPerformanceOverlay() noexcept;
 
 // Changes when the panel needs a repaint without a guest flip (toggled, or the guest stalled).

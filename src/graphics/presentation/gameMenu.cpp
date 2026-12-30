@@ -1340,8 +1340,8 @@ const char* MonitoringLabel(int mode) {
 	}
 }
 
-bool OwnMonitoring() { // this game's env file has a level of its own
-	return OverlayLive::Chosen() && MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), "KYTY_OVERLAY_LEVEL");
+bool OwnMonitoring(const char* key = "KYTY_OVERLAY_LEVEL") { // this game's env file has a level (or scale) of its own
+	return OverlayLive::Chosen() && MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), key);
 }
 
 // The level is kept for every game (menuEveryGame.h): KYTY_OVERLAY_LEVEL, no line for Off.
@@ -1359,6 +1359,16 @@ void StepMonitoring(int step) {
 	SetPerformanceOverlayMode((PerformanceOverlayMode() + step + modes) % modes);
 	KeepMonitoring();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+// Kept for every game as the level is; no line for 100 %.
+void SetOverlayScale(int percent) {
+	SetPerformanceOverlayScale(percent);
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+	if (OwnMonitoring("KYTY_OVERLAY_SCALE")) return;
+	if (!MenuEveryGame::SetValue(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), "KYTY_OVERLAY_SCALE", percent == 100 ? "" : std::to_string(percent))) {
+		std::fprintf(stderr, "game menu: the performance overlay's scale is not kept: no file for every game\n");
+	}
 }
 
 // "The game's own" flip rate chosen in the menu (or KYTY_FLIP_RATE=title at start, which is how the menu file keeps
@@ -2312,9 +2322,11 @@ std::shared_ptr<const LibNpTrophy2::TrophyList> V2TrophiesNow() {
 	return cached;
 }
 
-enum class V2Main : uint8_t { Resume, Overlay, Settings, Trophies, Restart, Exit };
+enum class V2Main : uint8_t { Resume, Overlay, OverlayScale, Settings, Trophies, Restart, Exit };
 std::vector<V2Main> V2MainRows() {
-	std::vector<V2Main> m {V2Main::Resume, V2Main::Overlay, V2Main::Settings};
+	std::vector<V2Main> m {V2Main::Resume, V2Main::Overlay};
+	if (OverlayLive::Chosen() && PerformanceOverlayEnabled()) m.push_back(V2Main::OverlayScale);
+	m.push_back(V2Main::Settings);
 	if (V2TrophiesNow()) m.push_back(V2Main::Trophies);
 	if (RestartExitCode() != 0) m.push_back(V2Main::Restart);
 	m.push_back(V2Main::Exit);
@@ -3141,6 +3153,21 @@ void V2OverlayRows(V2Page& p) {
 	p.rows.push_back(std::move(r));
 }
 
+void V2OverlayScaleRow(V2Page& p) {
+	const auto& all = OverlayRules::SCALES;
+	const int   at  = static_cast<int>(std::find(all.begin(), all.end(), PerformanceOverlayScale()) - all.begin()), last = static_cast<int>(all.size()) - 1;
+	V2Row       r;
+	r.label     = "Performance overlay scale";
+	r.value     = std::to_string(PerformanceOverlayScale()) + " %";
+	r.can_left  = at > 0;
+	r.can_right = at < last;
+	r.desc      = OwnMonitoring("KYTY_OVERLAY_SCALE") ? "This game starts with its own scale (Decky, Flags). A change here lasts until it is closed."
+	                                                  : "The overlay's size. When large, it leaves out what has no room.";
+	r.step      = [at, last](int d) { SetOverlayScale(OverlayRules::SCALES[static_cast<size_t>(std::clamp(at + (d < 0 ? -1 : 1), 0, last))]); };
+	r.reset     = [] { SetOverlayScale(100); };
+	p.rows.push_back(std::move(r));
+}
+
 constexpr const char* kTrophyGradeNames[] = {"", "Platinum", "Gold", "Silver", "Bronze"};
 
 // The Trophies page: earned ones first (newest first), then the rest in the game's order; a hidden trophy not earned
@@ -3754,6 +3781,10 @@ V2Page V2Build(const MenuState& state) {
 			for (const V2Main m: V2MainRows()) {
 				if (m == V2Main::Overlay) { // Left / Right from the first page, as before the rework
 					V2OverlayRows(p);
+					continue;
+				}
+				if (m == V2Main::OverlayScale) {
+					V2OverlayScaleRow(p);
 					continue;
 				}
 				V2Row r;

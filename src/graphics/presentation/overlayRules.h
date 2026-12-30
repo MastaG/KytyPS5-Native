@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYRULES_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYRULES_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -24,6 +25,9 @@ enum class PictureKind : uint8_t { Real, Generated };
 enum class Level : uint8_t { Off, Fps, Line, Bar, Panel, Full };
 [[nodiscard]] const char* LevelKey(Level level); // in files: "off", "fps", "line", ...
 [[nodiscard]] int         LevelOfKey(const char* key); // -1: null, or none of them
+// How large it is drawn, in percent of the design's size.
+inline constexpr std::array SCALES {50, 75, 100, 125, 150, 175, 200};
+[[nodiscard]] int ScaleOfKey(const char* key); // "125"; null, or none of them: 100
 
 // Of the machine and of what runs on it, once a second or so.
 struct Machine {

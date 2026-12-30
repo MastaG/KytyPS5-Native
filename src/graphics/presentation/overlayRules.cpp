@@ -608,6 +608,15 @@ const char* LevelKey(Level level) {
 	return KEYS[static_cast<size_t>(level)];
 }
 
+int ScaleOfKey(const char* key) {
+	for (const int percent: SCALES) {
+		if (key != nullptr && std::to_string(percent) == key) {
+			return percent;
+		}
+	}
+	return 100;
+}
+
 int LevelOfKey(const char* key) {
 	for (int i = 0; key != nullptr && i <= static_cast<int>(Level::Full); i++) {
 		if (std::string_view(key) == LevelKey(static_cast<Level>(i))) {

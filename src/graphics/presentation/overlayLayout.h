@@ -107,12 +107,15 @@ struct Arranged {
 [[nodiscard]] float WidthOf(const std::vector<Group>& head, const Measure& measure);
 
 // The head: the rate, a trouble or a limit, what runs, the link; in the bar the machine too. Without `measure` nothing is left out for its width.
-[[nodiscard]] std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level, const Measure& measure);
+// `size`: how large it is drawn (1: the design's size). All lengths are of the design, so the display is smaller for a larger one.
+[[nodiscard]] std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level, const Measure& measure, float size = 1);
 // As a text: "33 fps +33 ▲ FG uneven  DLSS · FG 2x".
 [[nodiscard]] std::string TextOf(const std::vector<Group>& head);
 [[nodiscard]] std::string LineText(const Judge& judge, const Running& running, Level level);
 
-[[nodiscard]] Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure);
+[[nodiscard]] Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure, float size = 1);
+// What of the display it may take, one part of so many: an image of its own is made up to there (SystemOverlay::PanelOf).
+[[nodiscard]] constexpr int LargestPart(float size) { return size > 1 ? 4 : 8; }
 
 // The last ten seconds, a mark for each picture: across when, up how long it stood. In a box of `width` and `height` from its upper left corner.
 struct GraphMark {

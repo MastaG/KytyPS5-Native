@@ -14,6 +14,7 @@
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/overlayLive.h"
+#include "graphics/presentation/overlayLayout.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/tvOnly.h"
 #include "graphics/presentation/window/hostInput.h"
@@ -2139,11 +2140,12 @@ struct SystemOverlay::Impl {
 		const auto bottom = static_cast<int32_t>(std::min(static_cast<float>(display.height), std::ceil(high.y)));
 		if (right <= left || bottom <= top) return std::nullopt;
 		const vk::Rect2D rect {{left, top}, {static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)}};
-		if (uint64_t {rect.extent.width} * rect.extent.height * 8 > uint64_t {display.width} * display.height) {
+		const int part = OverlayRules::LargestPart(static_cast<float>(PerformanceOverlayScale()) / 100);
+		if (uint64_t {rect.extent.width} * rect.extent.height * static_cast<uint64_t>(part) > uint64_t {display.width} * display.height) {
 			static bool said = false;
 			if (!std::exchange(said, true)) {
-				std::fprintf(stderr, "system overlay: %ux%u of %ux%u is more than an eighth: it is drawn into the picture, on the graphics queue, not laid over it from an image of its own\n",
-				             rect.extent.width, rect.extent.height, display.width, display.height);
+				std::fprintf(stderr, "system overlay: %ux%u of %ux%u is more than one part in %d: it is drawn into the picture, on the graphics queue, not laid over it from an image of its own\n",
+				             rect.extent.width, rect.extent.height, display.width, display.height, part);
 			}
 			return std::nullopt;
 		}

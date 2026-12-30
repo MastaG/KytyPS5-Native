@@ -16,6 +16,7 @@
 namespace {
 
 int     g_failed = 0, g_pictures = 0;
+int g_measured = 0;
 ImFont* g_font = nullptr;
 bool    g_wide = false;
 
@@ -138,13 +139,14 @@ std::vector<Case> Cases() {
 
 constexpr std::array LEVELS {std::pair {Level::Fps, "1-fps"}, std::pair {Level::Line, "2-line"}, std::pair {Level::Bar, "3-bar"}, std::pair {Level::Panel, "4-panel"}, std::pair {Level::Full, "5-full"}};
 
-void Draw(const Case& c, Level level, const char* mode, int width, int height, const std::string& folder) {
-	const std::string of      = c.name + " " + mode + " " + std::to_string(height);
-	const float       scale   = static_cast<float>(height) / 1080;
+void Draw(const Case& c, Level level, const char* mode, int width, int height, const std::string& folder, int percent = 100, bool painted = true) {
+	const std::string of      = c.name + " " + mode + " " + std::to_string(height) + " " + std::to_string(percent) + " %";
+	const float       larger  = static_cast<float>(percent) / 100;
+	const float       scale   = static_cast<float>(height) / 1080 * larger;
 	const auto        measure = [scale](std::string_view text, float size) { return TextWidth(g_font, text, size * scale) / scale; };
 	const double      end     = c.series.frames.empty() ? 1000 : Length(c.series);
 	const auto        judge   = Replay(c.series, end);
-	const auto        picture = Compose(judge, c.figures, level, measure);
+	const auto        picture = Compose(judge, c.figures, level, measure, larger);
 	const auto&       a       = picture.arranged;
 
 	ImGui::GetIO().DisplaySize = {static_cast<float>(width), static_cast<float>(height)};
@@ -157,18 +159,23 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 		high = {std::max(high.x, v.pos.x), std::max(high.y, v.pos.y)};
 	}
 	ImGui::Render();
-	const MenuPicture drawn(width, height, GROUND);
-	g_pictures++;
 
 	const float w = high.x - std::max(0.0f, low.x), h = high.y - std::max(0.0f, low.y);
 	CHECK(corner.x <= static_cast<float>(width) && corner.y <= static_cast<float>(height), of);
 	CHECK(high.x <= corner.x + Arranged::SHADOW * scale + 1.5f && high.y <= corner.y + (Arranged::SHADOW + Arranged::SHADOW_DOWN) * scale + 1.5f, of);
-	CHECK(w * h * 8 <= static_cast<float>(width) * static_cast<float>(height), of);
+	CHECK(w * h * static_cast<float>(LargestPart(larger)) <= static_cast<float>(width) * static_cast<float>(height), of);
+	CHECK(high.y < static_cast<float>(height), of);
 	CHECK(level != Level::Line || g_wide || a.width <= 672, of);
-	CHECK(level != Level::Bar || a.width <= (c.figures.link && c.figures.link->headset ? 1440 : 1640), of);
-	if (c.figures.picture && c.figures.picture->upscaler.empty() && (level == Level::Panel || level == Level::Full)) { // the title's upscaler
+	CHECK(level != Level::Bar || a.width <= (c.figures.link && c.figures.link->headset ? 1440.0f : 1640.0f) / std::max(larger, 1.0f), of);
+	if (c.figures.picture && c.figures.picture->upscaler.empty() && (level == Level::Panel || level == Level::Full) && percent <= 125) { // the title's upscaler
 		CHECK(std::ranges::any_of(a.rows, [](const Row& row) { return row.label == "Upscaler" && row.values.size() == 1 && row.values[0].text == "TAA (game)"; }), of);
 	}
+	if (!painted) {
+		g_measured++;
+		return;
+	}
+	const MenuPicture drawn(width, height, GROUND);
+	g_pictures++;
 	// The panel's own right edge is free: nothing runs over it.
 	const auto ground = [&](float x, float y) { return drawn.At(x, y); };
 	for (float y = (a.y > 0 ? a.y + 8 : 1) * scale; y < corner.y - 8 * scale; y++) {
@@ -176,10 +183,10 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 		CHECK((at & 255u) < 60 && (at >> 8u & 255u) < 60, of + " at the edge, line " + std::to_string(static_cast<int>(y)));
 		if (g_failed > 20) return;
 	}
-	if (height == 1080) std::printf("  %-14s %-8s %4.0f x %3.0f  %s\n", c.name.c_str(), mode, a.width, a.height, TextOf(a.head).c_str());
+	if (height == 1080 && percent == 100) std::printf("  %-14s %-8s %4.0f x %3.0f  %s\n", c.name.c_str(), mode, a.width, a.height, TextOf(a.head).c_str());
 	if (!folder.empty()) {
 		MenuPicture save = drawn;
-		CHECK(save.Save(folder + "/" + c.name + "-" + mode + "-" + std::to_string(height) + ".bmp"), of);
+		CHECK(save.Save(folder + "/" + c.name + "-" + mode + "-" + std::to_string(height) + (percent != 100 ? "-" + std::to_string(percent) : "") + ".bmp"), of);
 	}
 }
 
@@ -214,9 +221,14 @@ int main(int argc, char** argv) {
 				for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 720}}) {
 					if (height == 1080 || (!g_wide && (c.name == "fg_uneven" || c.name == "headset_weak"))) Draw(c, level, mode, width, height, font == narrow ? folder : "");
 				}
+				for (const int percent: SCALES) {
+					if (percent == 100) continue;
+					const bool shown = !g_wide && (percent == 50 || percent == 150 || percent == 200) && (c.name == "fg_uneven" || c.name == "headset_weak"); // (the others are measured: painting takes the time)
+					Draw(c, level, mode, 1920, 1080, shown ? folder : "", percent, shown);
+				}
 			}
 		}
 	}
-	std::printf("OverlayPictureTests: %d pictures, %d failed\n", g_pictures, g_failed);
+	std::printf("OverlayPictureTests: %d pictures, %d more measured, %d failed\n", g_pictures, g_measured, g_failed);
 	return g_failed != 0 ? 1 : 0;
 }

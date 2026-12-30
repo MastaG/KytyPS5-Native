@@ -334,27 +334,30 @@ void AddFont() {
 	}
 }
 
-Corner Draw(vk::Extent2D extent, Level level) {
+Corner Draw(vk::Extent2D extent, Level level, int percent) {
 	static Painting     painting;
 	static Rest         rest;
 	static Level        painted = Level::Off;
 	static vk::Extent2D size;
+	static int          sized = 0;
 	static double       at = -1e9, began = 0;
 
 	auto&       fed   = TheFed();
 	ImFont*     font  = g_font != nullptr ? g_font : GameMenuFont() != nullptr ? GameMenuFont() : ImGui::GetFont();
-	const float scale = std::min(static_cast<float>(extent.width) / 1920, static_cast<float>(extent.height) / 1080);
+	const float larger = static_cast<float>(percent) / 100;
+	const float scale  = std::min(static_cast<float>(extent.width) / 1920, static_cast<float>(extent.height) / 1080) * larger;
 	{
 		std::scoped_lock lock(fed.mutex);
 		const double     now = fed.Ms(Picture::MonoSec());
 		// Twice a second for what moves in the panels, else once: between two of them the display's own image of it stays as it is.
-		if (level != painted || extent != size || began != fed.began || now - at >= (level >= Level::Panel ? 500 : 1000)) {
+		if (level != painted || extent != size || percent != sized || began != fed.began || now - at >= (level >= Level::Panel ? 500 : 1000)) {
 			OfNow(fed.figures, fed.hdr);
-			painting                = Compose(fed.judge, fed.figures, level, [&](std::string_view text, float em) { return TextWidth(font, text, em * scale) / scale; });
+			painting                = Compose(fed.judge, fed.figures, level, [&](std::string_view text, float em) { return TextWidth(font, text, em * scale) / scale; }, larger);
 			painting.arranged.still = rest.Still(TextOf(painting.arranged.head), now);
 			painting.off            = Rest::Wander(now);
 			painted                 = level;
 			size                    = extent;
+			sized                   = percent;
 			at = fed.drawn = now;
 			began          = fed.began;
 		}

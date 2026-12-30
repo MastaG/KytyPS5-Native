@@ -282,6 +282,18 @@ export const FLAG_TABS: FlagTab[] = [
             with: "KYTY_OVERLAY_NEW",
           },
           {
+            ...f("KYTY_OVERLAY_SCALE", "Performance overlay scale", "100 %", "For the new performance overlay: its size. When large, it leaves out what has no room. The Home menu has the same choice while the overlay is shown", [
+              ["50", "50 %"],
+              ["75", "75 %"],
+              ["125", "125 %"],
+              ["150", "150 %"],
+              ["175", "175 %"],
+              ["200", "200 %"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
             ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "On", "On by default: when an image option stops running as set (for example the upscaler stops by itself), the notice comes up within a quarter of a second, also while no menu or overlay is drawn. Own thread: the same, checked from a thread of its own so that nothing of it runs while a frame is shown (being measured). Off: it waits until a menu or overlay is next shown", [
               ["2", "Own thread"],
               ["0", "Off"],
