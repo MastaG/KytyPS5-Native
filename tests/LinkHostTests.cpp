@@ -66,7 +66,6 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -707,7 +706,8 @@ private:
 				}
 				CHECK(packet.size() >= sizeof(place));
 				std::memcpy(&place, packet.data(), sizeof(place));
-				CHECK(place.magic == StandIn::MAGIC && (place.full != 0) == KytyLink::IsFullColour(facts.codec) && packet.size() == sizeof(place) + size_t {place.count} * 4);
+				CHECK(place.magic == StandIn::MAGIC && (place.full & 1u) == (KytyLink::IsFullColour(facts.codec) ? 1u : 0u) &&
+				      (place.full & 2u) == (facts.colour == KytyLink::Colour::Hdr10 ? 2u : 0u) && packet.size() == sizeof(place) + size_t {place.count} * 4);
 				m_step         = place.step;
 				const auto all = StandIn::Count(facts.coded_width, facts.coded_height, m_step);
 				CHECK(place.first + place.count <= all);

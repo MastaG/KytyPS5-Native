@@ -58,6 +58,7 @@ struct pyrowave_encoder_opaque {
 	std::vector<StandIn::Place> places; // one for each packet
 	size_t                      boundary = 0;
 	VkFormat                    plane    = VK_FORMAT_UNDEFINED;
+	bool                        hdr      = false; // as it was told with the picture
 };
 
 EXPORTED int pyrowave_stand_in = 1;
@@ -230,6 +231,7 @@ EXPORTED pyrowave_result pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder e, 
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 	}
 	e->plane = plane;
+	e->hdr   = space == VK_COLOR_SPACE_HDR10_ST2084_EXT; // (the image does not say it: the app's end compares it with what the picture's facts say)
 	const VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
 	(void)v->d.vkBeginCommandBuffer(v->command, &begin);
 	VkImageMemoryBarrier take {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -266,7 +268,7 @@ EXPORTED pyrowave_result pyrowave_encoder_compute_num_packets(pyrowave_encoder e
 		// (the first one is larger than was asked for, as PyroWave makes a few)
 		const size_t   bytes = first == 0 ? boundary * 2 + 100 : boundary;
 		const uint32_t some  = std::min(static_cast<uint32_t>((bytes - sizeof(StandIn::Place)) / 4), all - first);
-		e->places.push_back({StandIn::MAGIC, first, some, e->full ? 1u : 0u, e->step});
+		e->places.push_back({StandIn::MAGIC, first, some, (e->full ? 1u : 0u) | (e->hdr ? 2u : 0u), e->step});
 		first += some;
 	}
 	*count = e->places.size();
