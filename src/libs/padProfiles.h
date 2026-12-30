@@ -23,6 +23,9 @@
 //   trigger_start=10                 L2 and R2: up to this percent of its way a trigger is not pulled, 0-50 (absent: 0)
 //   trigger_end=80                   from this percent on it is fully pulled, 50-100 (absent: 100). Both before the
 //                                    mapping: LeftTrigger=L2@128 gives 128 from there on
+//   grip=1                           a headset's controllers, for a title that has them as Sense controllers: how the grip
+//                                    gives L1 and R1. 0: pulled half of the way (absent), 1: pressed on beyond the
+//                                    pull, where it has a second stage, 2: not at all, where there is a bumper
 //   grip_speaker=1                   the pad speaker port plays on the grips (Steam Controller (2026)); 0: on the
 //                                    main output; absent: KYTY_STEAM_GRIP_SPEAKER decides (off unless 1)
 //   receiver_mono=1                  over the wireless receiver, 8 kHz mono to both grips instead of 4 kHz stereo
@@ -62,6 +65,7 @@ enum class Strength {
 	StickDeadZone,
 	TriggerStart,
 	TriggerEnd,
+	Grip,
 	Count
 };
 
@@ -81,6 +85,7 @@ void NotePad(int id, uint16_t vendor, uint16_t product, SDL_GamepadType type);
 void ForgetPad(int id);
 // The pad that a headset's controllers are together: kind "headset".
 void NoteHeadset(int id);
+[[nodiscard]] bool IsHeadset(std::string_view kind);
 // "" when the pad has not been noted.
 std::string PadKind(int id);
 
@@ -91,7 +96,7 @@ const std::string& Title();
 int  StrengthPercent(int id, Strength strength);
 // Sets the line for every game; -1 removes it. Values are bounded to the key's range (vibration, trigger_effects
 // 0-100; speaker_volume, trackpad_click 0-200; light_brightness 10-100; stick_dead_zone 0-30; trigger_start 0-50;
-// trigger_end 50-100).
+// trigger_end 50-100; grip 0-2).
 void SetStrengthPercent(int id, Strength strength, int percent);
 // One layer only (this game: title true), -1 when it has no line. Setting this game's layer needs a known title.
 int  StrengthPercentIn(int id, Strength strength, bool title);

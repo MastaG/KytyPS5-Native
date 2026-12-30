@@ -58,9 +58,10 @@ namespace {
 
 constexpr std::array<const char*, static_cast<size_t>(Strength::Count)> kStrengthKeys = {
     "vibration",        "trigger_effects", "speaker_volume", "trackpad_click",
-    "light_brightness", "stick_dead_zone", "trigger_start",  "trigger_end"};
-constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMin = {0, 0, 0, 0, 10, 0, 0, 50};
-constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMax = {100, 100, 200, 200, 100, 30, 50, 100};
+    "light_brightness", "stick_dead_zone", "trigger_start",  "trigger_end",
+    "grip"};
+constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMin = {0, 0, 0, 0, 10, 0, 0, 50, 0};
+constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMax = {100, 100, 200, 200, 100, 30, 50, 100, 2};
 constexpr std::array<const char*, static_cast<size_t>(Option::Count)> kOptionKeys = {"grip_speaker", "receiver_mono"};
 constexpr const char* kHeadsetKind = "headset";
 // Bounds: profiles kept (kinds seen in this run), mapping lines per layer, lines of other games kept per file.
@@ -336,6 +337,10 @@ void SetOptionLocked(int id, Profile& p, size_t i, bool title, int value) {
 
 } // namespace
 
+bool IsHeadset(std::string_view kind) {
+	return kind == kHeadsetKind;
+}
+
 std::string KindFor(uint16_t vendor, uint16_t product, SDL_GamepadType type) {
 	if (vendor == 0x28de) {
 		return "steam";
@@ -361,7 +366,7 @@ std::string KindLabel(std::string_view kind) {
 	if (kind == "xbox") {
 		return "Xbox controllers";
 	}
-	if (kind == kHeadsetKind) {
+	if (IsHeadset(kind)) {
 		return "VR controllers";
 	}
 	return "controllers with USB id " + std::string(kind.size() > 4 ? kind.substr(4) : kind);

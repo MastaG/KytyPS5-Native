@@ -33,6 +33,17 @@ inline void ShapeHand(Vr::VrControllerInput& hand, int zone, int start, int end)
 	}
 }
 
+// How the grip gives L1 or R1: the setting "Grip" of the profile. A bumper gives them in all three.
+enum class GripUse : int {
+	Light = 0, // pulled half of the way
+	Firm  = 1, // pressed on beyond the pull, for a grip that the player holds the controller by
+	Off   = 2  // not at all
+};
+// Without a second stage there is no Firm, and without a bumper no Off: those are Light.
+[[nodiscard]] inline bool GripCan(const Vr::VrControllerInput& in, GripUse how) {
+	return how == GripUse::Light || (how == GripUse::Firm ? in.stages : (in.has & Vr::VR_BUTTON_BUMPER) != 0);
+}
+
 // KYTY_VR_FINGERS=0: a title hears nothing of fingers that rest on the controllers, as before.
 inline std::atomic_bool g_vr_fingers {[] {
 	const char* v = std::getenv("KYTY_VR_FINGERS");
@@ -49,9 +60,10 @@ public:
 		uint8_t  trigger = 0;
 	};
 
-	// L1 or R1: the grip, pulled half of the way, or a bumper. For each reading of the title, as Feel.
-	bool Shoulder(const Vr::VrControllerInput& in) {
-		m_gripped = in.squeeze > (m_gripped ? GRIP_OFF : GRIP_ON);
+	// L1 or R1. For each reading of the title, as Feel.
+	bool Shoulder(const Vr::VrControllerInput& in, GripUse how) {
+		how      = GripCan(in, how) ? how : GripUse::Light;
+		m_gripped = how == GripUse::Light ? in.squeeze > (m_gripped ? GRIP_OFF : GRIP_ON) : how == GripUse::Firm && in.second > GRIP_ON;
 		return m_gripped || (in.buttons & in.has & Vr::VR_BUTTON_BUMPER) != 0;
 	}
 

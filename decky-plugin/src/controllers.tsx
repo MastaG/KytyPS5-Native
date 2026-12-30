@@ -77,6 +77,19 @@ const TRIGGER_WAY: Setting[] = [
     opts: pct(100, 95, 90, 85, 80, 70, 60, 50),
   },
 ];
+// A headset's controllers (Kyty's headsetPad.h GripUse).
+const GRIP: Setting = {
+  key: "grip",
+  label: "Grip",
+  desc: "L1 and R1 in VR games. Light: pulled. Firm: pressed on. Off: only the bumpers. Where the controllers cannot do it, Light",
+  unset: "Default (Light)",
+  opts: [
+    ["0", "Light"],
+    ["1", "Firm"],
+    ["2", "Off"],
+  ],
+};
+const isHeadset = (kind: string) => kind === "headset";
 // The rows of the Home menu's controller page, by kind, with its names.
 export const SETTINGS: Record<string, Setting[]> = {
   steam: [
@@ -129,9 +142,10 @@ const partsOf = (kind: string, values: Record<string, string>): Setting[] => [
   STICK_ZONE,
   ...(kind.startsWith("usb-057e-") ? [] : TRIGGER_WAY),
 ];
-// shaping: the Kyty in use has the settings of partsOf. values: every line of the kind that is shown.
-export const settingsOf = (kind: string, shaping: boolean, values: Record<string, string>) => [
+// shaping: the Kyty in use has the settings of partsOf; hands: those of a headset's controllers. values: every line of the kind that is shown.
+export const settingsOf = (kind: string, shaping: boolean, hands: boolean, values: Record<string, string>) => [
   ...(SETTINGS[kind] ?? [VIBRATION("Vibration strength")]),
+  ...(hands && isHeadset(kind) ? [GRIP] : []),
   ...(shaping ? partsOf(kind, values) : []),
 ];
 // A value that is not an option (set by hand): as the file has it, or for a shown scale the percent shown.
@@ -196,7 +210,7 @@ export function ControllersPage() {
         {data.profiles.map((p) => (
           <DialogControlsSection key={p.kind}>
             <DialogControlsSectionHeader>{kindName(p.kind)}</DialogControlsSectionHeader>
-            {settingsOf(p.kind, data.shaping, p.values).map((s) => {
+            {settingsOf(p.kind, data.shaping, data.hands, p.values).map((s) => {
               const value = p.values[s.key] ?? "";
               const opts = optionsWith(s, value);
               return (

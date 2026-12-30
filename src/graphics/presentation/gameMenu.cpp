@@ -57,6 +57,7 @@
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
 #include "libs/farPad.h"
+#include "libs/headsetPad.h"
 #include "libs/padProfiles.h"
 #include "libs/padShaping.h"
 #include "libs/steamGripHaptics.h"
@@ -1102,7 +1103,7 @@ void ActivateControllers(int selected, int step) {
 namespace Profiles   = Libs::Controller::PadProfiles;
 namespace PadShaping = Libs::Controller::PadShaping;
 enum class PadRow : uint8_t {
-	Player, Scope, Vibration, Triggers, GripSpeaker, Speaker, Receiver, Click, Light, StickZone, TriggerStart, TriggerEnd,
+	Player, Scope, Vibration, Triggers, GripSpeaker, Speaker, Receiver, Click, Light, Grip, StickZone, TriggerStart, TriggerEnd,
 	Mapping, Back
 };
 constexpr int kVibrationSteps[] = {-1, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
@@ -1113,6 +1114,7 @@ constexpr int kLightSteps[]     = {-1, PadShaping::kLightBright, PadShaping::kLi
 constexpr int kStickZoneSteps[] = {-1, 0, 5, 10, 15, 20, 25, 30};
 constexpr int kStartSteps[]     = {-1, 0, 5, 10, 15, 20, 30, 40, 50};
 constexpr int kEndSteps[]       = {-1, 100, 95, 90, 85, 80, 70, 60, 50};
+constexpr int kGripSteps[]      = {-1, 0, 1, 2}; // GripUse
 
 const Libs::Controller::PadEntry* FindPad(const PadRows& rows, int id) {
 	for (int i = 0; i < rows.n; i++) {
@@ -1172,6 +1174,9 @@ std::vector<PadRow> PadPageRows(int id) {
 		}
 		rows.push_back(PadRow::Click);
 	}
+	if (Profiles::IsHeadset(Profiles::PadKind(id))) {
+		rows.push_back(PadRow::Grip);
+	}
 	PadPartRows(id, &rows);
 	rows.push_back(PadRow::Mapping);
 	rows.push_back(PadRow::Back);
@@ -1217,6 +1222,7 @@ constexpr PadNumber kPadNumbers[] = {
     {PadRow::Speaker, Profiles::Strength::SpeakerVolume, kSpeakerSteps, "Speaker volume"},
     {PadRow::Click, Profiles::Strength::TrackpadClick, kClickSteps, "Trackpad click feedback"},
     {PadRow::Light, Profiles::Strength::LightBrightness, kLightSteps, "Light brightness"},
+    {PadRow::Grip, Profiles::Strength::Grip, kGripSteps, "Grip"},
     {PadRow::StickZone, Profiles::Strength::StickDeadZone, kStickZoneSteps, "Stick dead zone"},
     {PadRow::TriggerStart, Profiles::Strength::TriggerStart, kStartSteps, "Trigger start"},
     {PadRow::TriggerEnd, Profiles::Strength::TriggerEnd, kEndSteps, "Trigger end"},
@@ -2883,8 +2889,30 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
 	V2PadPromptsRow(p);
 }
 
+// Whether one of the headset's controllers that are there can do this.
+template <typename Can>
+bool AnyHand(Can can) {
+	const auto left = Vr::ReadController(0), right = Vr::ReadController(1);
+	return (left.connected && can(left)) || (right.connected && can(right));
+}
+
+// The row that only a headset's controllers have: greyed, with the reason, where it does nothing.
+void V2GripRow(V2Row& r, int value) {
+	using Libs::Controller::GripUse;
+	const auto can = [](GripUse how) { return AnyHand([how](const Vr::VrControllerInput& in) { return Libs::Controller::GripCan(in, how); }); };
+	r.desc         = "L1 and R1 in VR games. Light: pulled. Firm: pressed on. Off: only the bumpers.";
+	if (const bool firm = value == static_cast<int>(GripUse::Firm); (firm || value == static_cast<int>(GripUse::Off)) && !can(static_cast<GripUse>(value))) {
+		r.greyed = true;
+		r.desc   = firm ? "Light is used: this grip has no second stage." : "Light is used: these controllers have no bumpers.";
+	}
+}
+
 // A number row's value in words: `percent` as the profile has it, -1 without a line.
 std::string PadNumberText(PadRow row, const std::string& kind, int percent) {
+	if (row == PadRow::Grip) {
+		constexpr const char* kUses[] = {"Default (Light)", "Light", "Firm", "Off"};
+		return kUses[std::clamp(percent + 1, 0, 3)];
+	}
 	if (percent < 0) {
 		switch (row) {
 			case PadRow::Click:
@@ -2944,6 +2972,7 @@ void V2PadRows(V2Page& p, const MenuState& state) {
 			case PadRow::Speaker:
 			case PadRow::Click:
 			case PadRow::Light:
+			case PadRow::Grip:
 			case PadRow::StickZone:
 			case PadRow::TriggerStart:
 			case PadRow::TriggerEnd: {
@@ -2958,6 +2987,7 @@ void V2PadRows(V2Page& p, const MenuState& state) {
 				if (pr == PadRow::StickZone) r.desc = "Ignored up to here.";
 				if (pr == PadRow::TriggerStart) r.desc = "Ignored up to here.";
 				if (pr == PadRow::TriggerEnd) r.desc = "Fully pulled from here.";
+				if (pr == PadRow::Grip) V2GripRow(r, percent);
 				V2Sides(r, V2IndexIn(number->steps, stepped), static_cast<int>(number->steps.size()));
 				r.repeat = true;
 				break;

@@ -1563,6 +1563,7 @@ void TestSenseControllersComeWithTheHeadset() {
 
 // Where fingers are on a Sense controller, and how its L1 and R1 come from the grip, for a title that reads them.
 void TestSenseFingers() {
+	using Profiles = PadProfiles::Strength;
 	constexpr int left = PAD_HANDLE_VR_LEFT, right = PAD_HANDLE_VR_LEFT + 1;
 	ProfileFolder         folder("controller_settings_fingers");
 	Config::ConfigOptions options;
@@ -1659,7 +1660,7 @@ void TestSenseFingers() {
 	Check(read() == Got {0, 0, {10, 30, 20, 40}}, "how near a finger is went to another place");
 	r.felt = Vr::VR_PART_TRIGGER;
 	Check(read().near_by == std::array<uint8_t, 4> {10, 30, 20, 255}, "a finger that is on it is only near");
-	// The grip: from the half on, until 0.4. The bumper beside it.
+	// The grip, light: from the half on, until 0.4. The bumper beside it.
 	rest();
 	const auto r1 = [&](float pull, float second = 0.0f) {
 		r.squeeze = pull;
@@ -1671,6 +1672,21 @@ void TestSenseFingers() {
 	Check(r1(0.0f) && read().touch == 0x800, "the bumper is no R1");
 	r.has = 0;
 	Check(!r1(0.3f) && r1(0.6f), "a grip that stands in for the bumper counts by its press and not by its pull");
+	// Firm: by the second stage alone; without one it is light.
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, 1);
+	rest();
+	Check(!r1(1.0f) && r1(1.0f, 1.0f) && !r1(1.0f, 0.0f) && read().touch == 0x800, "a firm grip");
+	r.stages = false;
+	Check(r1(1.0f) && !r1(0.0f), "a firm grip without a second stage is not light");
+	// Off: the bumper alone; without one it is light.
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, 2);
+	rest();
+	Check(!r1(1.0f, 1.0f), "a grip that is off");
+	r.buttons = Vr::VR_BUTTON_BUMPER;
+	Check(r1(0.0f), "the bumper went with the grip");
+	r.buttons = r.has = 0;
+	Check(r1(1.0f) && !r1(0.0f), "off without a bumper is not light");
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, -1);
 	// Under the menu nothing is touched; after it a finger is there at once, and a grip that was held waits.
 	rest();
 	r.felt    = Vr::VR_PART_A | Vr::VR_PART_GRIP;

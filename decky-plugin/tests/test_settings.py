@@ -2231,6 +2231,33 @@ class Controllers(unittest.TestCase):
         with open(os.path.join(main.PAD_DIR, "dualsense")) as f:
             self.assertEqual(f.read(), "vibration=40\nPPSA07631.stick_dead_zone=0\n")
 
+    def test_grip_of_a_headsets_controllers(self):
+        emu = os.path.join(main.PAD_DIR, "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"old build\0" + main.PAD_GAME_STRENGTHS + b"\0stick_dead_zone\0")
+        saved = main._emulator
+        main._emulator = lambda: emu
+        self.addCleanup(setattr, main, "_emulator", saved)
+        p = main.Plugin()
+        kind = "headset"
+        self.assertFalse(asyncio.run(p.get_controllers())["hands"])
+        self.assertFalse(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])  # old Kyty
+        with open(emu, "ab") as f:
+            f.write(main.PAD_HANDS + b"\0")
+        os.utime(emu, ns=(1, 2))  # another size and time: read again
+        self.assertTrue(asyncio.run(p.get_controllers())["hands"])
+        self.assertTrue(asyncio.run(p.get_game_controllers("PPSA07631"))["hands"])
+        for value in ("0", "1", "2"):
+            self.assertTrue(asyncio.run(p.set_controller(kind, "grip", value))["ok"])
+        for value in ("3", "-1", "", "firm"):
+            self.assertFalse(asyncio.run(p.set_controller(kind, "grip", value))["ok"], value)
+        # What the Home menu wrote stays.
+        with open(os.path.join(main.PAD_DIR, kind), "a") as f:
+            f.write("hand_angle=-5\n")
+        self.assertTrue(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])
+        with open(os.path.join(main.PAD_DIR, kind)) as f:
+            self.assertEqual(sorted(f.read().split()), ["grip=1", "hand_angle=-5"])
+
     def test_shaping_agrees_with_kyty(self):
         """The keys and bounds here are the ones of padProfiles.cpp."""
         here = os.path.dirname(os.path.abspath(__file__))

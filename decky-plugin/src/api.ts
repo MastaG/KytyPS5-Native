@@ -444,6 +444,7 @@ export interface PadProfiles {
   game_running: boolean;
   // The Kyty in use has the light brightness, the stick dead zone and the triggers' start and end.
   shaping: boolean;
+  hands: boolean; // the Kyty in use has the settings that only a headset's controllers have
 }
 export const getControllers = callable<[], PadProfiles>("get_controllers");
 export const setController = callable<[kind: string, key: string, value: string | null], Result>("set_controller");
@@ -464,6 +465,7 @@ export interface GamePads {
   game_strengths: boolean;
   // As in PadProfiles.
   shaping: boolean;
+  hands: boolean; // the Kyty in use has the settings that only a headset's controllers have
 }
 export const getGameControllers = callable<[titleId: string], GamePads | null>(
   "get_game_controllers",

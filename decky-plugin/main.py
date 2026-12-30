@@ -222,7 +222,7 @@ PAD_KINDS = ("steam", "dualsense", "xbox")
 PAD_KIND = re.compile(r"steam|dualsense|xbox|headset|usb-[0-9a-f]{4}-[0-9a-f]{4}")
 PAD_PERCENT = {"vibration": (0, 100), "trigger_effects": (0, 100), "speaker_volume": (0, 200), "trackpad_click": (0, 200),
                "light_brightness": (10, 100), "stick_dead_zone": (0, 30), "trigger_start": (0, 50),
-               "trigger_end": (50, 100)}  # key: least, most
+               "trigger_end": (50, 100), "grip": (0, 2)}  # key: least, most
 PAD_SWITCHES = ("grip_speaker", "receiver_mono")
 # Mappings (padProfiles.cpp kSources / kTargets): "map.<source>=<target>" for every game, "<title id>.map.<source>="
 # for one game, over the every-game line and over the shipped title-defaults' "controllers" block.
@@ -250,6 +250,8 @@ PAD_GAME_STRENGTHS = b"per-game strengths and switches for"
 # Kyty that knows the light brightness and the dead zones has their keys; an older one would ignore the lines.
 PAD_SHAPING = b"stick_dead_zone"
 PAD_SHAPING_KEYS = ("light_brightness", "stick_dead_zone", "trigger_start", "trigger_end")
+# Kyty that knows how the grip of a headset's controllers gives L1 and R1 has the switch that came with it.
+PAD_HANDS = b"KYTY_VR_FINGERS"
 
 
 def _pad_value_refused(key, value):
@@ -261,7 +263,8 @@ def _pad_value_refused(key, value):
         ok = key in PAD_SWITCHES and value in (None, "0", "1")
     if not ok:
         return "not a value for that setting"
-    if key in PAD_SHAPING_KEYS and not _binary_has(_emulator(), PAD_SHAPING):
+    if (key in PAD_SHAPING_KEYS and not _binary_has(_emulator(), PAD_SHAPING)) or \
+            (key == "grip" and not _binary_has(_emulator(), PAD_HANDS)):
         return "the Kyty in use does not have this setting"
     return ""
 
@@ -4917,7 +4920,8 @@ class Plugin:
                             "mappings": maps})
             return out
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
-                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING)}
+                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING),
+                "hands": await asyncio.to_thread(_binary_has, _emulator(), PAD_HANDS)}
 
     async def get_game_controllers(self, title_id):
         """A game's mappings by kind of controller: this game's lines, the every-game lines and the shipped ones
@@ -4941,7 +4945,8 @@ class Plugin:
         # Strengths per game are offered only when the Kyty in use reads them; an older one would ignore the lines.
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
                 "game_strengths": await asyncio.to_thread(_binary_has, _emulator(), PAD_GAME_STRENGTHS),
-                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING)}
+                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING),
+                "hands": await asyncio.to_thread(_binary_has, _emulator(), PAD_HANDS)}
 
     async def set_game_strength(self, title_id, kind, key, value):
         """A strength or switch for one game ("<title id>.<key>=<value>", over the kind's line for every game); None

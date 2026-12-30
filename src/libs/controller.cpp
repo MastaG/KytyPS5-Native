@@ -2694,6 +2694,7 @@ bool HeadsetPadsUsedLast() {
 // profile. Only for a reading of the title (MenuPresses).
 HeadsetHands HeadsetControllers() {
 	HeadsetHands hands;
+	const auto   grip = static_cast<GripUse>(std::max(PadProfiles::StrengthPercent(g_headset_pad, PadProfiles::Strength::Grip), 0));
 	{
 		std::lock_guard lock(g_headset_mutex); // (also around the reading: one from before the menu closed must not count after it)
 		const bool      held = g_headset_held != 0;
@@ -2708,7 +2709,7 @@ HeadsetHands HeadsetControllers() {
 				in.stick_x = in.stick_y = in.trigger = in.squeeze = in.second = 0.0f;
 				in.felt = in.near_trigger = in.near_grip = 0;
 			}
-			in.shoulder = g_headset_sense[i].Shoulder(in);
+			in.shoulder = g_headset_sense[i].Shoulder(in, grip);
 			if (g_vr_fingers.load(std::memory_order_relaxed)) {
 				hands.fingers[i] = g_headset_sense[i].Feel(in, i);
 			}

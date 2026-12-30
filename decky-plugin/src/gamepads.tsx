@@ -132,7 +132,7 @@ export function ControllersTab({ game }: { game: GameInfo }) {
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>{kindName(p.kind)}</DialogControlsSectionHeader>
-        {settingsOf(p.kind, data.shaping, { ...p.values, ...p.game_values }).map((s) => {
+        {settingsOf(p.kind, data.shaping, data.hands, { ...p.values, ...p.game_values }).map((s) => {
           const every = p.values[s.key] ?? "";
           const mine = p.game_values[s.key] ?? "";
           // This game, with a Kyty that reads strengths per game: its own line over the one for all games.
