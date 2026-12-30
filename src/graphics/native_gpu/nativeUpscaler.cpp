@@ -256,6 +256,7 @@ void FgNoteFlip(int index) {
 // ---- run/present.h: VideoOut and the presenter ----
 FrameGenMode FrameGen() { return g_run.choices.Now().framegen; }
 bool FrameGenRuns() { return g_run.guides.Stage().Now() == FrameGen::Machine {FrameGen::State::Running}; }
+FrameGen::Machine FrameGenNow() { return g_run.guides.Stage().Now(); }
 FrameGen::Grant FgAllowed() { return g_run.guides.Stage().Allowed(g_run.guides.Chosen()); }
 bool FgHold(const FrameGen::Grant& grant) { return g_run.guides.Stage().Hold(grant); }
 void FgLetGo() { g_run.guides.Stage().LetGo(); }

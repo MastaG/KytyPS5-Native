@@ -61,6 +61,7 @@ Presenter::Frame& NewGenerated(GraphicContext& graphics, FramePool& frames, cons
 	Presenter::Frame&  f      = *frames.Acquire(extent, real.image.format);
 	f.source_flags            = real.source_flags;
 	f.blank                   = false;
+	f.generated               = true;
 	f.fg_boundary             = 0;
 	f.Configure(graphics, extent, real.image.format);
 	return f;

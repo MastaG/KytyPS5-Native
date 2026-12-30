@@ -17,6 +17,7 @@ namespace {
 
 int     g_failed = 0, g_pictures = 0;
 ImFont* g_font = nullptr;
+bool    g_wide = false;
 
 #define CHECK(x, of)                                                                                                    \
 	do {                                                                                                                \
@@ -65,7 +66,7 @@ Figures Usual(const Series& s) {
 
 Libs::Link::Figures App(bool weak, bool headset) {
 	using Libs::Link::Times;
-	Libs::Link::Figures f {.input = Times {8400, 17900}, .encode = Times {1900, 2600}, .network = Times {10800, 12100}, .display = Times {3300, 8100}, .total = Times {24200, 31000}, .kbit = 118000, .quality = 100, .dropped = {}, .dropped_in_all = {}};
+	Libs::Link::Figures f {.input = Times {8400, 17900}, .encode = Times {1900, 2600}, .network = Times {10800, 12100}, .display = Times {3300, 8100}, .total = Times {24200, 31000}, .kbit = 118000, .quality = 100, .dropped = {}, .dropped_in_all = {}, .headset = {}};
 	if (weak) {
 		f.total        = Times {61400, 96000};
 		f.kbit         = 41000;
@@ -99,6 +100,8 @@ std::vector<Case> Cases() {
 	const Running dlss {As("DLSS"), As("2x")};
 	add("fg_even", "fg_even").figures.running     = dlss;
 	add("fg_uneven", "fg_uneven").figures.running = dlss;
+	add("reasons", "hard_case").figures.running         = {As("FSR 4", State::Paused, "restart the game"), As("2x", State::Paused, "can't use picture")}; // (the longest)
+	add("reasons_quiet", "smooth60").figures.running = {As("FSR 4", State::Paused, "no 3D scene yet"), As("2x", State::Paused, "upscaler first")};
 	auto& hard                                    = add("hard", "hard_case");
 	hard.figures.running                          = {As("FSR 4"), As("2x", State::Paused, "memory")};
 	hard.figures.memory                           = Warn::Near;
@@ -154,7 +157,7 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	CHECK(corner.x <= static_cast<float>(width) && corner.y <= static_cast<float>(height), of);
 	CHECK(high.x <= corner.x + Arranged::SHADOW * scale + 1.5f && high.y <= corner.y + (Arranged::SHADOW + Arranged::SHADOW_DOWN) * scale + 1.5f, of);
 	CHECK(w * h * 8 <= static_cast<float>(width) * static_cast<float>(height), of);
-	CHECK(level != Level::Line || a.width <= 672, of);
+	CHECK(level != Level::Line || g_wide || a.width <= 672, of);
 	CHECK(level != Level::Bar || a.width <= (c.figures.link && c.figures.link->headset ? 1440 : 1640), of);
 	// The panel's own right edge is free: nothing runs over it.
 	const auto ground = [&](float x, float y) { return drawn.At(x, y); };
@@ -181,15 +184,27 @@ int main(int argc, char** argv) {
 	io.IniFilename  = nullptr;
 	io.LogFilename  = nullptr;
 	io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-	for (const char* path: {"/usr/share/fonts/TTF/DejaVuSansCondensed.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-	                        "/usr/share/fonts/TTF/DejaVuSans.ttf"}) {
-		if (g_font == nullptr && std::filesystem::exists(path)) g_font = io.Fonts->AddFontFromFileTTF(path);
-	}
-	if (g_font == nullptr) g_font = io.Fonts->AddFontDefault();
-	for (const auto& c: Cases()) {
-		for (const auto& [level, mode]: LEVELS) {
-			for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 720}}) {
-				if (height == 1080 || c.name == "fg_uneven" || c.name == "headset_weak") Draw(c, level, mode, width, height, folder);
+	// The narrow font, and the menu's, a tenth wider, which stands in for it. A computer that has only one of them tests that.
+	const auto first = [&io](const char* name) -> ImFont* {
+		for (const char* where: {"/usr/share/fonts/TTF/", "/usr/share/fonts/truetype/dejavu/"}) {
+			if (const std::string path = std::string(where) + name; std::filesystem::exists(path)) return io.Fonts->AddFontFromFileTTF(path.c_str());
+		}
+		return nullptr;
+	};
+	ImFont* const narrow = first("DejaVuSansCondensed.ttf");
+	ImFont*       wide   = first("DejaVuSans.ttf");
+	if (narrow == nullptr && wide == nullptr) wide = io.Fonts->AddFontDefault(); // (the build's container has neither: ImGui's own, wider still)
+	const auto    cases  = Cases();
+	for (ImFont* font: {narrow != nullptr ? narrow : wide, narrow != nullptr ? wide : nullptr}) {
+		if (font == nullptr) continue;
+		std::printf("  %s\n", font == narrow ? "narrow" : "wide");
+		g_font = font;
+		g_wide = font == wide;
+		for (const auto& c: cases) {
+			for (const auto& [level, mode]: LEVELS) {
+				for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 720}}) {
+					if (height == 1080 || (!g_wide && (c.name == "fg_uneven" || c.name == "headset_weak"))) Draw(c, level, mode, width, height, font == narrow ? folder : "");
+				}
 			}
 		}
 	}

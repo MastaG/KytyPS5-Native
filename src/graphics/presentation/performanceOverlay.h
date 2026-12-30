@@ -2,8 +2,10 @@
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_PERFORMANCEOVERLAY_H_
 
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/presentation/overlayRules.h"
 
 #include <cstdint>
+#include <optional>
 
 namespace Libs::Graphics {
 
@@ -12,8 +14,8 @@ struct GraphicContext;
 // Called for each main-bus guest flip, with the guest's video-out size.
 void PerformanceOverlayRecordFlip(uint32_t guest_width, uint32_t guest_height) noexcept;
 // Every image presented to the display, generated frames included (the overlay shows their rate next to the
-// game's with frame generation on). Any thread.
-void PerformanceOverlayRecordPresent() noexcept;
+// game's with frame generation on). `at`: when, by Picture::MonoSec. `picture`: nothing for one that is only shown again. Any thread.
+void PerformanceOverlayRecordPresent(double at, std::optional<OverlayRules::PictureKind> picture, bool hdr) noexcept;
 
 [[nodiscard]] bool PerformanceOverlayEnabled() noexcept;
 void               TogglePerformanceOverlay() noexcept;
@@ -22,16 +24,25 @@ void TogglePerformanceOverlayDetails() noexcept;
 
 // 0 hidden, 1 FPS and the graph, 2 compact, 3 detailed, 4 the machine: cores, temperatures, GPU
 // (the game menu's monitoring switch).
+// With KYTY_OVERLAY_NEW=1 (overlayLive.h): OverlayRules::Level.
 [[nodiscard]] int PerformanceOverlayMode() noexcept;
+[[nodiscard]] int PerformanceOverlayModes() noexcept; // how many there are, with 0
 void              SetPerformanceOverlayMode(int mode) noexcept;
+// Once, before the first picture: the level that the player chose for every game (KYTY_OVERLAY_LEVEL), with KYTY_OVERLAY_NEW=1.
+void StartPerformanceOverlay() noexcept;
 
 // Changes when the panel needs a repaint without a guest flip (toggled, or the guest stalled).
 [[nodiscard]] uint64_t PerformanceOverlayRevision() noexcept;
+void                   PerformanceOverlayRepaint() noexcept;
 
 // Must run between ImGui::NewFrame() and ImGui::Render(), on the present thread while the
-// graphics subsystem is alive. Draws in the top-right corner and returns the panel's bottom
-// edge, or 0 when hidden.
-float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent);
+// graphics subsystem is alive. Draws in the top-right corner, KYTY_OVERLAY_NEW=1 in the top-left one. Its lower right corner, or 0 when hidden.
+struct PerformanceOverlayEdges {
+	float right = 0, bottom = 0;
+	// Below what something beside it with its left edge at `left` has to stay.
+	[[nodiscard]] float Above(float left) const { return right > left ? bottom : 0; }
+};
+PerformanceOverlayEdges DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent);
 
 } // namespace Libs::Graphics
 

@@ -22,6 +22,8 @@ enum class PictureKind : uint8_t { Real, Generated };
 
 // How much is shown: the rate, one line of what runs, one bar with the machine too, a panel, and a panel with the developer's figures.
 enum class Level : uint8_t { Off, Fps, Line, Bar, Panel, Full };
+[[nodiscard]] const char* LevelKey(Level level); // in files: "off", "fps", "line", ...
+[[nodiscard]] int         LevelOfKey(const char* key); // -1: null, or none of them
 
 // Of the machine and of what runs on it, once a second or so.
 struct Machine {
@@ -77,7 +79,7 @@ enum class RateLimit : uint8_t { None, Gpu, Cpu };
 [[nodiscard]] const char* LimitText(RateLimit limit);
 
 // An upscaler or a frame generation beside what was asked for.
-enum class State : uint8_t { AsAsked, Paused, Off, NotNeeded, Instead };
+enum class State : uint8_t { AsAsked, Starts, Paused, Off, NotNeeded, Instead };
 struct Feature {
 	std::string name;    // as the player reads it: "FSR 4", "DLSS", "2x"; empty: nothing was asked for (the game's own upscaler, no frame generation)
 	State       state = State::AsAsked;

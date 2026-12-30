@@ -1,0 +1,356 @@
+#include "graphics/presentation/overlayLive.h"
+
+#include "common/debugCounters.h"
+#include "common/emulatorConfig.h"
+#include "common/hostStats.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/memory/pressure.h"
+#include "graphics/picture/memory/systemMemory.h"
+#include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/governorLimits.h"
+#include "graphics/presentation/linkFigures.h"
+#include "graphics/presentation/linkStatus.h"
+#include "graphics/presentation/menuPause.h"
+#include "graphics/presentation/overlayPaint.h"
+#include "graphics/presentation/overlayStates.h"
+#include "graphics/presentation/performanceOverlay.h"
+#include "graphics/presentation/vrr.h"
+#include "imgui.h"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <mutex>
+#include <optional>
+#include <stop_token>
+#include <thread>
+#include <utility>
+
+const char* KytyBuildInfo(); // (buildTime.cpp)
+
+namespace Libs::Graphics::OverlayLive {
+
+namespace {
+
+namespace PC = Picture::Control;
+using namespace OverlayRules;
+
+// Generated pictures come as a rule from three within a second on, until none has come for so many milliseconds. The dynamic cadence leaves most out while the title
+// is fast enough: one now and then is no other rhythm, and the judge would learn anew at each.
+constexpr double RESTS_2X = 2000, RESTS_DYNAMIC = 10000;
+constexpr int    GENERATES_FROM = 3;
+constexpr auto   LOOKS_EVERY   = std::chrono::milliseconds(static_cast<int>(Judge::TICK_MS));
+constexpr int    MEASURES      = 4; // every so many looks the machine is measured
+
+// The judge and what it is given. From the present thread, the one that flips, and the one below: a lock around each, and none of them waits for anything in it.
+struct Fed {
+	std::mutex mutex;
+	Judge      judge;
+	double     began = 0; // Picture::MonoSec
+	double     shown = -1, flipped = -1, generated = -1e9, drawn = 0; // milliseconds since then; -1: none yet
+	double     rests_for = RESTS_2X;
+	int        in_a_row  = 0; // generated ones, less than a second apart
+	uint64_t   flips = 0;
+	bool       hdr   = false;
+	Figures    figures;
+
+	[[nodiscard]] double Ms(double at) const { return (at - began) * 1000; }
+};
+Fed& TheFed() { // made when the overlay is first shown, and then there for good
+	static Fed fed;
+	return fed;
+}
+std::mutex                  g_begin;
+std::condition_variable_any g_wake;
+uint64_t                    g_begun = 0; // under g_begin
+ImFont*                     g_font = nullptr;
+
+// Once a second, of the last two: how much of a frame the GPU has work, whoever gave it, as its own status register says (common/hostStats.cpp). Kyty's own count
+// (ShadowGfxBusySeconds) knows the title's graphics alone, and would look like room while an upscaler or a generator fills the rest.
+class GpuWork {
+public:
+	void Measure(uint64_t flips, double flipped, std::optional<double> percent, Figures& to) {
+		const Seen now {percent, flips, flipped};
+		const auto &older = m_seen[m_next], &newer = m_seen[1 - m_next];
+		const bool  two   = older.flips != 0;
+		if (const auto& then = two ? older : newer; then.flips != 0 && now.flips > then.flips && now.flipped > then.flipped) {
+			to.frame_ms = (now.flipped - then.flipped) / static_cast<double>(now.flips - then.flips);
+			if (percent) {
+				to.gpu_ms = *to.frame_ms * std::clamp((*percent + (two && newer.percent ? *newer.percent : *percent)) / 200, 0.0, 1.0);
+			}
+		}
+		m_seen[m_next] = now;
+		m_next         = 1 - m_next;
+	}
+
+private:
+	struct Seen {
+		std::optional<double> percent; // since the one before
+		uint64_t              flips   = 0;
+		double                flipped = 0;
+	};
+	Seen   m_seen[2];
+	size_t m_next = 0;
+};
+
+// What nobody has to ask the present thread for. May take some milliseconds.
+class Looker {
+public:
+	Looker(): m_limits(AskGovernor()) {}
+
+	void Measure(Level level, uint64_t flips, double flipped, double fps, Figures& f, Machine& machine) {
+		m_host.SetGpuLoadWanted(level >= Level::Line); // (200 reads a second; the first level shows nothing of it)
+		const auto host = m_host.Sample();
+		m_gpu.Measure(flips, flipped, host.gpu_percent, f);
+		f.gpu_celsius    = host.gpu_temp_c;
+		f.gpu_mhz        = host.gpu_clock_mhz;
+		f.cpu_percent    = host.system_cpu_percent;
+		f.cpu_celsius    = host.cpu_temp_c;
+		f.busiest_thread = host.busiest_threads.empty() ? std::nullopt : std::optional(host.busiest_threads[0].cpu_percent);
+		f.stall_percent  = host.memory_full_stall_percent.value_or(0);
+		if (host.system_memory_total && host.system_memory_used) {
+			f.free_bytes = *host.system_memory_total - std::min(*host.system_memory_total, *host.system_memory_used);
+		}
+		namespace Vrr = VideoOut::Vrr;
+		const auto hz = Vrr::DisplayHz();
+		f.refresh_hz  = hz;
+		f.vrr         = Vrr::InUseOnDisplay();
+		f.frame_limit = Vrr::LimitShown(hz, Vrr::FrameLimit(), f.vrr, Vrr::PictureHz());
+
+		const auto stage = NativeUpscaler::FrameGenNow();
+		States(stage, f);
+		machine.refresh_hz     = f.refresh_hz;
+		machine.frame_limit    = f.frame_limit;
+		machine.vrr            = f.vrr;
+		machine.busiest_thread = f.busiest_thread.value_or(0);
+		machine.stall_percent  = f.stall_percent;
+		machine.memory_rule    = Picture::Memory::Pressure::Short(Picture::Memory::ReadSystemMemory(false));
+		machine.memory_told    = f.running.upscaler.reason == "memory" || f.running.frame_generation.reason == "memory";
+		f.memory               = MemoryWarn(machine);
+		f.heat                 = m_heat.Step(m_limits, f.gpu_celsius, f.gpu_mhz, f.gpu_ms && f.frame_ms ? std::optional(100 * *f.gpu_ms / *f.frame_ms) : std::nullopt);
+
+		const bool had = m_had_link;
+		f.link         = Link::GetFigures();
+		m_had_link     = f.link.has_value();
+		if (!had) {
+			m_link = {};
+		}
+		if (f.link) {
+			f.link_limit = m_link.Step(*f.link, fps, Config::GetVblankFrequency());
+			machine.link = Machine::Link {static_cast<uint32_t>(f.link->dropped.All()), f.link->total ? f.link->total->middle_us / 1000.0 : 0, f.link->headset.has_value()};
+		}
+	}
+
+private:
+	static void States(const Picture::FrameGen::Machine& stage, Figures& f) {
+		const auto all  = PC::RunningFallbacks().All();
+		const auto find = [&all](const char* row) {
+			const auto it = std::ranges::find(all, row, &PC::Fallback::row);
+			return it != all.end() ? &*it : nullptr;
+		};
+		const auto chosen          = NativeUpscaler::FrameGen();
+		f.running.frame_generation = FrameGenFeature({chosen, stage, find("framegen"), find("framegen_cadence"), find("framegen_pause"), find("framegen_inputs"), find("framegen_room"), f.frame_limit, f.refresh_hz});
+		f.generator                = ShortName(Picture::FrameGen::Of(chosen).maker);
+		if (const auto picture = GameOverlayPicture()) {
+			f.running.upscaler = picture->feature;
+			f.picture          = Figures::Picture {picture->render_h, picture->up_to, picture->upscaler, picture->output_h};
+		}
+	}
+
+	const std::optional<Heat::Limits> m_limits;
+	Common::HostStatsSampler          m_host;
+	GpuWork                           m_gpu;
+	Heat                              m_heat;
+	Link::LimitRule                   m_link;
+	bool                              m_had_link = false;
+};
+
+// While the overlay is shown: judges four times a second, measures the machine once, and asks for a picture when the title gives none.
+void Look(const std::stop_token& stop) {
+	std::optional<Looker> looker;
+	uint64_t              begun = 0;
+	Machine               machine;
+	int                   turn = 0;
+	auto                  due  = std::chrono::steady_clock::now();
+	while (!stop.stop_requested()) {
+		{
+			std::unique_lock lock(g_begin);
+			if (!Common::DebugCounters::Enabled()) {
+				looker.reset();
+				g_wake.wait(lock, stop, [] { return Common::DebugCounters::Enabled(); });
+				due = std::chrono::steady_clock::now();
+				continue;
+			}
+			if (std::exchange(begun, g_begun) != g_begun || !looker) {
+				lock.unlock();
+				looker.emplace();
+				turn = 0;
+			}
+		}
+		auto& fed = TheFed();
+		if (turn++ % MEASURES == 0) {
+			uint64_t flips   = 0;
+			double   flipped = 0, fps = 0;
+			{
+				std::scoped_lock lock(fed.mutex);
+				flips   = fed.flips;
+				flipped = fed.flipped;
+				fps     = fed.judge.MeasuredRate();
+			}
+			Figures figures;
+			machine = {};
+			looker->Measure(static_cast<Level>(PerformanceOverlayMode()), flips, flipped, fps, figures, machine);
+			const auto chosen = NativeUpscaler::FrameGen();
+			std::scoped_lock lock(fed.mutex);
+			fed.figures  = std::move(figures);
+			fed.rests_for = Picture::FrameGen::Of(chosen).dynamic ? RESTS_DYNAMIC : RESTS_2X;
+		}
+		bool repaint = false;
+		{
+			std::scoped_lock lock(fed.mutex);
+			const double     now = fed.Ms(Picture::MonoSec());
+			if (now - fed.generated > fed.rests_for) {
+				fed.judge.Generates(false);
+			}
+			fed.judge.Paused(MenuPause::On() && GameMenuOpen());
+			fed.judge.Tick(now, machine);
+			repaint = now - std::max(fed.shown, fed.drawn) >= 1000;
+		}
+		if (repaint) {
+			PerformanceOverlayRepaint();
+		}
+		due = std::max(due + LOOKS_EVERY, std::chrono::steady_clock::now());
+		std::unique_lock lock(g_begin);
+		g_wake.wait_until(lock, stop, due, [&] { return begun != g_begun || !Common::DebugCounters::Enabled(); });
+	}
+}
+
+// "v0.9 · 1a2b3c4d5 · built …": the middle.
+std::string BuildName() {
+	const std::string          all = KytyBuildInfo();
+	constexpr std::string_view DOT = " \xc2\xb7 ";
+	const auto                 from = all.find(DOT);
+	if (from == std::string::npos) {
+		return all;
+	}
+	const auto to = all.find(DOT, from + DOT.size());
+	return all.substr(from + DOT.size(), to == std::string::npos ? to : to - from - DOT.size());
+}
+
+// What is only known on the present thread, or changes with the second.
+void OfNow(Figures& f, bool hdr) {
+	static const std::string build = BuildName();
+	const auto&              title = RunningTitle();
+	const std::time_t        t     = std::time(nullptr);
+	std::tm                  tm {};
+	localtime_r(&t, &tm);
+	f.clock         = ClockNow();
+	f.second_of_day = tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec;
+	f.title         = title.id.empty() ? "" : title.id + (title.version.empty() ? "" : " v" + title.version);
+	f.build         = build;
+	f.hdr           = hdr;
+}
+
+} // namespace
+
+void Begin() {
+	auto&               fed = TheFed();
+	static std::jthread looker([] {
+		std::fprintf(stderr, "performance overlay: the new one (KYTY_OVERLAY_NEW=1)\n"); // (the Decky plugin looks for this text)
+		return Look;
+	}());
+	std::scoped_lock    lock(g_begin);
+	{
+		std::scoped_lock fed_lock(fed.mutex);
+		fed.judge            = Judge();
+		fed.began            = Picture::MonoSec();
+		fed.shown = fed.flipped = -1;
+		fed.generated           = -1e9;
+		fed.in_a_row            = 0;
+		fed.drawn               = 0;
+		fed.flips               = 0;
+		fed.figures             = {};
+	}
+	g_begun++;
+	g_wake.notify_all();
+}
+
+void Presented(double at, PictureKind kind, bool hdr) {
+	auto&            fed = TheFed();
+	std::scoped_lock lock(fed.mutex);
+	const double     now = fed.Ms(at);
+	if (kind == PictureKind::Generated) {
+		fed.in_a_row  = now - fed.generated < 1000 ? fed.in_a_row + 1 : 1;
+		fed.generated = now;
+		if (fed.in_a_row >= GENERATES_FROM) {
+			fed.judge.Generates(true);
+		}
+	}
+	const double before = std::exchange(fed.shown, now);
+	fed.hdr             = hdr;
+	if (before >= 0) {
+		fed.judge.Shown(now, now - before, kind);
+	}
+}
+
+void Flipped(double at) {
+	auto&            fed = TheFed();
+	std::scoped_lock lock(fed.mutex);
+	const double     now    = fed.Ms(at);
+	const double     before = std::exchange(fed.flipped, now);
+	fed.flips++;
+	if (before >= 0) {
+		fed.judge.Frame(now, now - before);
+	}
+}
+
+void AddFont() {
+	for (const char* path: {"/usr/share/fonts/TTF/DejaVuSansCondensed.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed.ttf"}) {
+		std::error_code error;
+		if (g_font != nullptr || !std::filesystem::is_regular_file(path, error)) {
+			continue;
+		}
+		ImFontConfig config;
+		config.Flags = ImFontFlags_NoLoadError;
+		g_font       = ImGui::GetIO().Fonts->AddFontFromFileTTF(path, 0.0f, &config);
+	}
+	if (g_font == nullptr) {
+		std::fprintf(stderr, "performance overlay: no DejaVu Sans Condensed: it is drawn in the menu's font, a tenth wider\n");
+	}
+}
+
+Corner Draw(vk::Extent2D extent, Level level) {
+	static Painting     painting;
+	static Rest         rest;
+	static Level        painted = Level::Off;
+	static vk::Extent2D size;
+	static double       at = -1e9, began = 0;
+
+	auto&       fed   = TheFed();
+	ImFont*     font  = g_font != nullptr ? g_font : GameMenuFont() != nullptr ? GameMenuFont() : ImGui::GetFont();
+	const float scale = std::min(static_cast<float>(extent.width) / 1920, static_cast<float>(extent.height) / 1080);
+	{
+		std::scoped_lock lock(fed.mutex);
+		const double     now = fed.Ms(Picture::MonoSec());
+		// Twice a second for what moves in the panels, else once: between two of them the display's own image of it stays as it is.
+		if (level != painted || extent != size || began != fed.began || now - at >= (level >= Level::Panel ? 500 : 1000)) {
+			OfNow(fed.figures, fed.hdr);
+			painting                = Compose(fed.judge, fed.figures, level, [&](std::string_view text, float em) { return TextWidth(font, text, em * scale) / scale; });
+			painting.arranged.still = rest.Still(TextOf(painting.arranged.head), now);
+			painting.off            = Rest::Wander(now);
+			painted                 = level;
+			size                    = extent;
+			at = fed.drawn = now;
+			began          = fed.began;
+		}
+	}
+	const auto corner = Paint(ImGui::GetBackgroundDrawList(), painting, font, scale);
+	return {corner.x, corner.y};
+}
+
+} // namespace Libs::Graphics::OverlayLive

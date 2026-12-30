@@ -13,6 +13,7 @@
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/overlayLive.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/tvOnly.h"
 #include "graphics/presentation/window/hostInput.h"
@@ -991,6 +992,9 @@ struct SystemOverlay::Impl {
 		io.BackendPlatformName = "Kyty system overlay input";
 		AddSystemFontFallbacks(io);
 		AddGameMenuFont(io);
+		if (OverlayLive::Chosen()) {
+			OverlayLive::AddFont();
+		}
 		ImGui::StyleColorsDark();
 		auto& style          = ImGui::GetStyle();
 		style.WindowRounding = 10.0f;
@@ -1797,7 +1801,7 @@ struct SystemOverlay::Impl {
 		}
 	}
 
-	void DrawTrophyNotification(vk::Extent2D frame_extent, Clock::time_point now, float min_top) {
+	void DrawTrophyNotification(vk::Extent2D frame_extent, Clock::time_point now, const PerformanceOverlayEdges& performance) {
 		std::erase_if(retired_trophy_images, [](const auto& texture) {
 			if (texture->Status != ImTextureStatus_Destroyed) {
 				return false;
@@ -1870,7 +1874,7 @@ struct SystemOverlay::Impl {
 		const float  slide    = (1.0f - fade_in) * (width + 24.0f);
 		const float  margin = static_cast<float>(frame_extent.height) * 0.05f; // (the menu's 5 %)
 		const ImVec2 top_left {static_cast<float>(frame_extent.width) - margin - width + slide,
-		                       std::max(margin, min_top + 12.0f)};
+		                       std::max(margin, performance.Above(static_cast<float>(frame_extent.width) - margin - width) + 12.0f)};
 		const ImVec2 bottom_right {top_left.x + width, top_left.y + height};
 		auto*        draw = ImGui::GetForegroundDrawList();
 		const auto   fade = [alpha](int r, int g, int b, int a) {
@@ -1972,7 +1976,7 @@ struct SystemOverlay::Impl {
 		ImGui::NewFrame();
 		TvOnly::NewFrame();
 		DrawSplash(frame_extent);
-		const float performance_bottom = DrawPerformanceOverlay(graphics, frame_extent);
+		const auto performance = DrawPerformanceOverlay(graphics, frame_extent);
 		GetOverlaySnapshot(&snapshot);
 		if (has_overlay && snapshot.session == prepared_session) {
 			if (snapshot.session.kind == OverlayKind::Dialog) {
@@ -1981,12 +1985,12 @@ struct SystemOverlay::Impl {
 				DrawIme(snapshot.ime, frame_extent);
 			}
 		}
-		DrawTrophyNotification(frame_extent, now, performance_bottom);
+		DrawTrophyNotification(frame_extent, now, performance);
 		DrawTouchPadCursor(GetHostInputTouchPadVisualState());
 		DrawGameMenu(frame_extent);
 		if (Link::g_code_shown.load(std::memory_order_relaxed)) {
 			if (const auto now = Link::GetNewDevices(); !now.code.empty()) {
-				DrawCodeCard(now.code, now.device, std::max(static_cast<float>(frame_extent.height) * 0.05f, performance_bottom + 12.0f), frame_extent);
+				DrawCodeCard(now.code, now.device, performance, frame_extent);
 			}
 		}
 		ImGui::Render();

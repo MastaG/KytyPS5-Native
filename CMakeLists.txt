@@ -498,6 +498,12 @@ add_executable(overlay_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayRu
 target_compile_definitions(overlay_rules_tests PRIVATE KYTY_OVERLAY_RECORDINGS="${KYTY_TESTS_DIR}/data/overlay-recordings.txt")
 target_include_directories(overlay_rules_tests PRIVATE ${inc_headers})
 
+add_executable(overlay_states_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayStatesTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayStates.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/upscalerStatus.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/frameGenStatus.cpp")
+target_include_directories(overlay_states_tests PRIVATE ${inc_headers})
+
 # The same overlay painted by the real ImGui, on the processor.
 add_executable(overlay_picture_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayPictureTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/overlayLayout.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayPaint.cpp")
@@ -1025,6 +1031,7 @@ if(BUILD_TESTING)
 	add_test(NAME overlay_code COMMAND $<TARGET_FILE:overlay_code_tests>)
 	add_test(NAME overlay_rules COMMAND $<TARGET_FILE:overlay_rules_tests>)
 	add_test(NAME overlay_picture COMMAND $<TARGET_FILE:overlay_picture_tests>)
+	add_test(NAME overlay_states COMMAND $<TARGET_FILE:overlay_states_tests>)
 	add_test(NAME headset_overlay COMMAND $<TARGET_FILE:headset_overlay_tests>)
 	add_test(NAME headset_link COMMAND $<TARGET_FILE:headset_link_tests>)
 	add_test(NAME video_out_vrr COMMAND $<TARGET_FILE:video_out_vrr_tests>)
@@ -1141,6 +1148,7 @@ if(BUILD_TESTING)
 		overlay_code_tests
 		overlay_rules_tests
 		overlay_picture_tests
+		overlay_states_tests
 		headset_overlay_tests
 		headset_link_tests
 		video_out_vrr_tests

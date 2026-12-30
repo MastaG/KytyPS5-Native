@@ -152,6 +152,7 @@ std::string StateText(const Feature& feature) {
 	const std::string why = feature.reason.empty() ? "" : ": " + feature.reason;
 	switch (feature.state) {
 		case State::AsAsked: break;
+		case State::Starts: return feature.name + " starts";
 		case State::Paused: return feature.name + " paused" + why;
 		case State::Off: return feature.name + " off" + why;
 		case State::NotNeeded: return feature.name + " not needed" + why;
@@ -359,7 +360,7 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 		if (figures.heat == Warn::Hot) {
 			head.push_back(One(Words("GPU hot", Tint::Hot)));
 		}
-		// Too wide: the upscaler's name goes, then how long the trouble was. What is not as asked, and why, stays.
+		// Too wide: the upscaler's name goes, then how long the trouble was. What is not as asked stays.
 		if (wide(LINE_MOST) && std::erase_if(parts, [](const Part& p) { return p.upscaler && !p.differs; }) != 0) {
 			head.erase(head.begin() + tail);
 			if (!parts.empty()) {
@@ -368,6 +369,10 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 		}
 		if (wide(LINE_MOST) && judge.Now()) {
 			head[1] = TroubleGroup(TroubleText(judge.Now(), false));
+		}
+		for (size_t i = parts.size(); i > 0 && wide(LINE_MOST); i--) { // the last resort: the panels have the reasons
+			parts[i - 1].text.resize(std::min(parts[i - 1].text.size(), parts[i - 1].text.find(": ")));
+			head[static_cast<size_t>(tail)] = TailGroup(parts);
 		}
 		return head;
 	}
@@ -426,7 +431,8 @@ float Arranged::HeightOf(const Row& row) const {
 }
 
 float Arranged::Area() const {
-	return (width + SHADOW + std::min(x, SHADOW)) * (height + SHADOW + SHADOW_DOWN + std::min(y, SHADOW - SHADOW_DOWN));
+	constexpr float WHOLE = 2; // (its edges come to whole pixels, and a smoothed one reaches a little into the next)
+	return (width + SHADOW + std::min(x, SHADOW) + WHOLE) * (height + SHADOW + SHADOW_DOWN + std::min(y, SHADOW - SHADOW_DOWN) + WHOLE);
 }
 
 Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure) {
@@ -496,10 +502,15 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	fit();
 	while (a.Area() >= LARGEST) {
 		const auto most = std::max_element(a.rows.rbegin(), a.rows.rend(), [](const Row& l, const Row& r) { return l.goes < r.goes; }); // of the same, the last
-		if (most == a.rows.rend() || most->goes <= 0) {
+		if (most != a.rows.rend() && most->goes > 0) {
+			a.rows.erase(std::next(most).base());
+		} else if (!a.corner.empty()) { // (what follows happens in a wide font only)
+			a.corner.clear();
+		} else if (const auto last = std::ranges::find(a.rows.rbegin(), a.rows.rend(), Row::Kind::Fact, &Row::kind); last != a.rows.rend()) {
+			a.rows.erase(std::next(last).base());
+		} else {
 			break;
 		}
-		a.rows.erase(std::next(most).base());
 		tidy();
 		fit();
 	}

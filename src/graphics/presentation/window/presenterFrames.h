@@ -26,6 +26,7 @@ struct Presenter::Frame {
 	bool          busy         = false;
 	uint32_t      source_flags = 0;
 	bool          blank        = false;
+	bool          generated    = false; // by frame generation, between two of the title's
 	uint64_t      fg_boundary  = 0; // frame generation: the boundary whose guides are this frame's (SetFrameGuides)
 	// Changes each time the frame leaves the pool: tells a prepared frame from a later one in the same object.
 	uint64_t      serial       = 0;

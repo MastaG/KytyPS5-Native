@@ -107,7 +107,7 @@ struct Player {
 				if (Reading r; g_text != before && std::sscanf(g_text.c_str(), "%lf FPS|%*[^|]| %lf shown", &r.fps, &r.shown) >= 1) out.push_back(r);
 				before = g_text;
 				g_now += part - drawn;
-				PerformanceOverlayRecordPresent();
+				PerformanceOverlayRecordPresent(0, OverlayRules::PictureKind::Real, false);
 			}
 			PerformanceOverlayRecordFlip(1920, 1080);
 		}

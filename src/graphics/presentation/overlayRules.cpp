@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <string_view>
 #include <cstdarg>
 #include <cstdio>
 #include <iterator>
@@ -587,6 +588,7 @@ std::vector<Part> TailParts(const Running& running) {
         }
         switch (f.state) {
             case State::AsAsked: parts.push_back({own, false, upscaler}); break;
+            case State::Starts: parts.push_back({in_a_state + " starts", true, upscaler}); break;
             case State::Paused: parts.push_back({in_a_state + " paused" + why, true, upscaler}); break;
             case State::Off: parts.push_back({in_a_state + " off" + why, true, upscaler}); break;
             case State::NotNeeded: parts.push_back({in_a_state + " not needed", false, upscaler}); break; // (nothing is wrong: the game fills the limit by itself)
@@ -599,6 +601,20 @@ std::vector<Part> TailParts(const Running& running) {
 		std::erase_if(parts, [](const Part& p) { return !p.differs; });
 	}
 	return parts;
+}
+
+const char* LevelKey(Level level) {
+	constexpr const char* KEYS[] = {"off", "fps", "line", "bar", "panel", "full"};
+	return KEYS[static_cast<size_t>(level)];
+}
+
+int LevelOfKey(const char* key) {
+	for (int i = 0; key != nullptr && i <= static_cast<int>(Level::Full); i++) {
+		if (std::string_view(key) == LevelKey(static_cast<Level>(i))) {
+			return i;
+		}
+	}
+	return -1;
 }
 
 } // namespace Libs::Graphics::OverlayRules

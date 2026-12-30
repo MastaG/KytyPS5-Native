@@ -10,6 +10,7 @@
 #include "graphics/picture/control/optionValues.h"
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/guideFrame.h"
+#include "graphics/picture/framegen/stageState.h"
 
 namespace Picture::Run {
 
@@ -18,6 +19,7 @@ using FgFrame = FrameGen::GuideFrame;
 
 FrameGenMode FrameGen(); // the player's choice, whether it runs or not. Any thread
 bool         FrameGenRuns(); // it makes pictures now. Any thread
+FrameGen::Machine FrameGenNow(); // or what it waits for. Any thread
 
 // ---- What may run now, and what becomes of it: FrameGen::Stage's functions of these names. The player's choice is read here, once a call ----
 FrameGen::Grant FgAllowed();
