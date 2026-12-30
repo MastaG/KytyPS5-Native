@@ -39,6 +39,7 @@
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "libs/controller.h"
+#include "libs/dialog.h"
 #include "libs/dualSenseHaptics.h"
 #include "libs/farPad.h"
 #include "libs/hdrCalibrationStore.h"
@@ -1815,7 +1816,8 @@ void InTheHeadset(Gpu& gpu) {
 }
 
 // The window's part (window/window.cpp): SDL's events, first to Kyty's menu.
-int  g_quits = 0; // so often was the title to end
+int  g_quits       = 0; // so often was the title to end
+int  g_dialog_took = 0; // presses that a dialog of the title's got
 void PumpAxis(int id, SDL_GamepadAxis a, Sint16 value) {
 	if (a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || a == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
 		HostInputPadTrigger(id, a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER, Controller::controller_get_trigger(value));
@@ -1841,6 +1843,10 @@ void Pump() {
 			SDL_free(ids);
 		}
 		if (took) {
+			continue;
+		}
+		if (ProcessSystemOverlayInput(e)) {
+			g_dialog_took += e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? 1 : 0;
 			continue;
 		}
 		switch (e.type) {
@@ -2288,6 +2294,27 @@ void TheChosenPlayer(Gpu& gpu) {
 	// "Watch" from the start: whoever plays here goes on.
 	come(0);
 	CHECK(there(-1) && Controller::PadPlayer(one) == 0 && Pad(1).left_stick_x == 0);
+	{ // A dialog of the title's is for whoever plays it.
+		CHECK(SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy") && SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1") && SDL_InitSubSystem(SDL_INIT_VIDEO)); // (its window has no focus)
+		SDL_Window* const window = SDL_CreateWindow("LinkHostTests", 64, 64, SDL_WINDOW_HIDDEN);
+		CHECK(window != nullptr);
+		InitializeSystemOverlayInput(window);
+		namespace Shown = Dialog::SystemDialog;
+		Shown::HostNotice("A title", "says something");
+		Pump();
+		pressed(PadButton::South, true);
+		CHECK(!until([] { return g_dialog_took != 0; }, 200));
+		pressed(PadButton::South, false);
+		here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, true);
+		CHECK(until([] { return g_dialog_took == 1; }));
+		here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, false);
+		CHECK(!until([] { return g_dialog_took != 1; }, 50));
+		Shown::HostSnapshot notice;
+		CHECK(Shown::GetHostSnapshot(&notice) && Shown::HostClose(notice.generation));
+		ShutdownSystemOverlayInput();
+		SDL_DestroyWindow(window);
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
+	}
 	// The connection is lost without a word, and the app is back by itself: he still watches, and once he has joined he still plays.
 	const auto lost = [&] {
 		const auto was = std::exchange(id, -1);

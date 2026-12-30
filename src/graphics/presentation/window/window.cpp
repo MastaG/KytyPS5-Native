@@ -616,8 +616,7 @@ void WindowContext::ProcessEvent(double time_s) {
 	if (menu_took) {
 		return;
 	}
-	// (a dialog of the title is for whoever plays it)
-	if (!to_title && !(pad >= 0 && Controller::PadWatches(pad)) && ProcessSystemOverlayInput(*event)) {
+	if (!to_title && ProcessSystemOverlayInput(*event)) {
 		return;
 	}
 	if (event->type >= SDL_EVENT_WINDOW_FIRST && event->type <= SDL_EVENT_WINDOW_LAST) {
