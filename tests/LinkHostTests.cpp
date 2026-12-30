@@ -2433,6 +2433,17 @@ void InTheHeadset(Gpu& gpu) {
 		*app.fails_fine = false;
 		title.fine_eyes = false;
 		CHECK(app.Until([&] { return FourColours(app); }));
+		// PyroWave takes no image with 10 bits from the start: the app gets 8, and is not sent away.
+		app.session.Disconnect();
+		CHECK(Within(5000, [&] { return !app.IsConnected() && !Vr::HeadsetThere(); }));
+		*app.refuses    = 3;
+		title.fine_eyes = true;
+		app.Connect();
+		CHECK(app.Until([&] { return app.facts.bits == 8 && app.facts.eye_width == 960 && std::abs(app.At(0)[1] - 25 / 255.0f) < 1e-3f; }) && app.IsConnected());
+		app.session.Pads().Describe(about);
+		*app.refuses    = 0;
+		title.fine_eyes = false;
+		CHECK(app.Until([&] { return FourColours(app); }));
 	}
 
 	// The controllers shake, and stop with the headset taken off.

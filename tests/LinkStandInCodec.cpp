@@ -64,7 +64,7 @@ struct pyrowave_encoder_opaque {
 EXPORTED int pyrowave_stand_in = 1;
 // It has memory for pictures of so many pixels (a test), and in 4:4:4 of half as many.
 EXPORTED uint64_t pyrowave_stand_in_room = UINT64_MAX;
-// Says no to a picture: 1: before it has taken the descriptor, 2: after that.
+// Says no to a picture: 1: before it has taken the descriptor, 2: after that, 3: as 1, to one with 10 bits a colour alone.
 EXPORTED std::atomic<int> pyrowave_stand_in_refuses {0};
 EXPORTED std::atomic<int> pyrowave_stand_in_opened {-1}; // then: a file that has got the descriptor's number, as another thread's might
 // Cannot code in 4:4:4 after all, as when there is no memory for what PyroWave takes with the first picture.
@@ -136,7 +136,7 @@ EXPORTED pyrowave_result pyrowave_image_create(const pyrowave_image_create_info*
 	create.pNext                           = &external;
 	auto* image                            = new pyrowave_image_opaque {v, VK_NULL_HANDLE, VK_NULL_HANDLE, create.extent.width, create.extent.height, create.format};
 	const int fd                           = static_cast<int>(info->external_handle);
-	if (pyrowave_stand_in_refuses == 1 || v->d.vkCreateImage(v->device, &create, nullptr, &image->image) != VK_SUCCESS) {
+	if (pyrowave_stand_in_refuses == 1 || (pyrowave_stand_in_refuses == 3 && create.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) || v->d.vkCreateImage(v->device, &create, nullptr, &image->image) != VK_SUCCESS) {
 		delete image; // (the descriptor is the caller's still)
 		return PYROWAVE_ERROR_FAILED_EXTERNAL_HANDLE;
 	}

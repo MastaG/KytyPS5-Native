@@ -504,6 +504,12 @@ PictureSource::Served PictureSource::MakeImages(const Kind& kind, std::string& w
 	FreeViews();
 	std::string lack; // (`why` is for the app that goes: smaller ones may do)
 	const auto  made = m_coder.Make(size.width, size.height, kind.hdr, kind.fine, kind.full, Images(), lack);
+	if (made == Coder::Made::Cannot && kind.fine) { // (8 may do)
+		LOGF("KytyLink: %s with 10 bits a colour: the app gets 8\n", lack.c_str());
+		std::lock_guard lock(m_mutex);
+		m_no_fine = true;
+		return Served::Nothing;
+	}
 	if (made == Coder::Made::Cannot) {
 		why = lack;
 		return Served::CannotCode;
