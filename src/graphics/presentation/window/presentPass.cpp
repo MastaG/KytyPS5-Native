@@ -59,7 +59,7 @@ void PresentPass::Make() {
 }
 
 void PresentPass::Record(vk::CommandBuffer command, vk::ImageView from, vk::Image image, vk::ImageView to, vk::Extent2D size, const vk::Rect2D& rect,
-                         uint32_t flags, const std::optional<OverlayPanel::Shown>& panel, const MarkPass* marks, const Fkat::Fills& fills) {
+                         uint32_t flags, const std::optional<OverlayPanel::Shown>& panel, const MarkPass* marks, const Fkat::Fills* fills) {
 	if (m_pipeline == nullptr) Make();
 	const auto turn = [&](vk::PipelineStageFlagBits2 before, vk::AccessFlags2 wrote, vk::PipelineStageFlagBits2 after, vk::AccessFlags2 does, vk::ImageLayout old,
 	                      vk::ImageLayout now) {
@@ -103,9 +103,9 @@ void PresentPass::Record(vk::CommandBuffer command, vk::ImageView from, vk::Imag
 	                 lies.offset.x, lies.offset.y, static_cast<int32_t>(lies.extent.width), static_cast<int32_t>(lies.extent.height)};
 	command.pushConstants(m_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), &push);
 	command.dispatch((size.width + 7) / 8, (size.height + 7) / 8, 1);
-	if (marks != nullptr) {
+	if (marks != nullptr && fills != nullptr) {
 		turn(Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eComputeShader, Access::eShaderStorageWrite, vk::ImageLayout::eGeneral, vk::ImageLayout::eGeneral);
-		marks->Record(command, to, fills);
+		marks->Record(command, to, *fills);
 	}
 	turn(Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eAllCommands, Access::eMemoryRead, vk::ImageLayout::eGeneral, vk::ImageLayout::ePresentSrcKHR);
 }

@@ -7,6 +7,7 @@
 #include "graphics/host_gpu/vulkanCommon.h" // IWYU pragma: export
 
 #include <array>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <span>
@@ -78,16 +79,24 @@ struct GraphicContext {
 
 	// A compute shader can write an image of this format with optimal tiling, also where it does not name the format (`writeonly image2D`).
 	[[nodiscard]] bool WritesWithoutFormat(vk::Format format) const {
-		std::scoped_lock lock(m_format_properties_mutex);
-		auto [it, inserted] = m_writes_without_format.try_emplace(format);
-		if (inserted) {
+		// (asked for every picture, by several threads, about a handful of formats: remembered without a lock)
+		const auto asks = [&] {
 			vk::FormatProperties3 all {};
 			vk::FormatProperties2 properties {.pNext = &all};
 			physical_device.getFormatProperties2(format, &properties);
 			constexpr auto need = vk::FormatFeatureFlagBits2::eStorageImage | vk::FormatFeatureFlagBits2::eStorageWriteWithoutFormat;
-			it->second          = (all.optimalTilingFeatures & need) == need;
+			return (all.optimalTilingFeatures & need) == need;
+		};
+		const uint64_t known = (uint64_t {static_cast<uint32_t>(format)} + 1) << 1u;
+		for (auto& one: m_writes_without_format) {
+			uint64_t had = one.load(std::memory_order_relaxed);
+			if (had == 0) {
+				const uint64_t now = known | (asks() ? 1u : 0u);
+				if (one.compare_exchange_strong(had, now, std::memory_order_relaxed)) had = now;
+			}
+			if ((had & ~uint64_t {1}) == known) return (had & 1u) != 0;
 		}
-		return it->second;
+		return asks();
 	}
 
 	[[nodiscard]] vk::Result GetImageFormatProperties(vk::Format format, vk::ImageType type,
@@ -138,7 +147,7 @@ struct GraphicContext {
 private:
 	mutable std::mutex                                 m_format_properties_mutex;
 	mutable std::map<vk::Format, vk::FormatProperties> m_format_properties;
-	mutable std::map<vk::Format, bool>                 m_writes_without_format;
+	mutable std::array<std::atomic<uint64_t>, 16>      m_writes_without_format {}; // 0: free; else the format + 1, and the lowest bit is the answer
 	mutable std::mutex                                 m_image_format_properties_mutex;
 	mutable std::map<std::tuple<vk::Format, vk::ImageType, vk::ImageTiling, vk::ImageUsageFlags,
 	                            vk::ImageCreateFlags>,

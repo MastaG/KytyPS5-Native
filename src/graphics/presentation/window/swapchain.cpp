@@ -455,7 +455,8 @@ void Swapchain::Create() {
 		create_info.imageSharingMode      = vk::SharingMode::eConcurrent; // (pictures that need draws are drawn on the graphics queue)
 		create_info.queueFamilyIndexCount = static_cast<uint32_t>(graphics.both_queue_families.size());
 		create_info.pQueueFamilyIndices   = graphics.both_queue_families.data();
-		m_storage = (surface.capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eStorage) && (swapchain_features & vk::FormatFeatureFlagBits::eStorageImage);
+		m_storage = (surface.capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eStorage) && (swapchain_features & vk::FormatFeatureFlagBits::eStorageImage) &&
+		            graphics.WritesWithoutFormat(format.format); // (the pass names no format)
 		if (m_storage) {
 			create_info.imageUsage |= vk::ImageUsageFlagBits::eStorage;
 		} else {
@@ -1053,8 +1054,9 @@ void Swapchain::RecordPresentPass(CommandBuffer& command, Presenter::Frame& sour
 	// As RecordPresentCommands and DrawLayer have it: a picture that needs no conversion is shown as it is.
 	const uint32_t flags = VideoOutSourceNeedsDraw(source.source_flags, m_hdr_active) ? (m_hdr_active ? 2u : 0u) | source.source_flags | 16u | HdrToSdrFlag() : 16u;
 	if (!panel || !source.mark.Is()) marks = nullptr; // (they are in the picture; over what is laid on it they come once more)
-	m_present_pass->Record(command.Handle(), source.view, m_images[m_image_index], m_image_views[m_image_index], m_extent, rect, flags, panel, marks,
-	                       marks != nullptr ? Fkat::FillsOf(rect, m_hdr_active ? 4u : 0u, source.mark, Fkat::Part::Blocks) : Fkat::Fills {});
+	std::optional<Fkat::Fills> fills; // (4 KB: only where there are marks)
+	if (marks != nullptr) fills = Fkat::FillsOf(rect, m_hdr_active ? 4u : 0u, source.mark, Fkat::Part::Blocks);
+	m_present_pass->Record(command.Handle(), source.view, m_images[m_image_index], m_image_views[m_image_index], m_extent, rect, flags, panel, marks, fills ? &*fills : nullptr);
 }
 
 uint64_t Swapchain::Submit(CommandScheduler& scheduler, bool again) {
