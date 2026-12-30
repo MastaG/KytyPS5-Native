@@ -127,6 +127,7 @@ void TestAllowed() {
 	    {"a debug marker with a text", Cat({ready, Marker()})},
 	    {"events and a cache command", Cat({ready, Event(0x407), Event(0x410), Event(0x2c), Event(0x2e), Acquire()})},
 	    {"a fill", Cat({ready, Fill(Va(g_context), 4096)})},
+	    {"a copy of nothing, a wait for the copies before it", Cat({ready, Fill(0, 0)})},
 	    {"all of it", Whole()},
 	};
 	for (const auto& g: good) {
@@ -196,7 +197,11 @@ void TestRefused() {
 	    {"a marker's text under a condition", {Pkt(0x37, 4) | 5u, 0x6010000u, 0xc343u, 0, 1}, "a command under a condition"},
 	    {"a write by another engine", with(Write(Label(), {1}), 1, (2u << 8u) | (1u << 30u)), "a write in a form"},
 	    {"a fill elsewhere", Fill(outside - 64, 128), "it writes outside of its memory"},
-	    {"a fill of a register", with(Fill(Va(g_context), 4), 6, 4u | (1u << 27u)), "a copy in a form"},
+	    {"a fill of a register", with(Fill(Va(g_context), 4), 6, 4u | (1u << 27u)), "a copy from or to registers"},
+	    {"a fill by the prefetcher", with(Fill(Va(g_context), 4), 1, (1u << 31u) | (2u << 29u) | (3u << 20u) | 1u), "a copy that the prefetcher does"},
+	    {"a fill of the GDS", with(Fill(Va(g_context), 4), 1, (1u << 31u) | (2u << 29u) | (1u << 20u)), "a copy to a kind of place"},
+	    {"a copy from the GDS", with(Fill(Va(g_context), 4), 1, (1u << 31u) | (1u << 29u) | (3u << 20u)), "a copy from a kind of place"},
+	    {"a copy of nothing without the wait", with(Fill(0, 0), 1, (2u << 29u) | (3u << 20u)), "a copy of nothing"},
 	    {"a copy from elsewhere", Cat({with(with(with(Fill(Va(g_context), 64), 1, (3u << 29u) | (3u << 20u)), 2, 0x1000), 3, 0)}), "it copies from memory that is not its own"},
 	    {"an event with an address", {Pkt(0x46, 3), 0x115, 0x1000, 0}, "an event that is not known"},
 	    {"another event", Event(0x16), "an event that is not known"},

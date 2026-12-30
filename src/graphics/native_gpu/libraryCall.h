@@ -149,8 +149,13 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 				if (n != 6u) return refuse("a copy in a form that is not known");
 				const uint32_t from = (b[0] >> 29u) & 3u, to = (b[0] >> 20u) & 3u;
 				const uint64_t bytes = b[5] & 0x3ffffffu;
-				if ((from != 0 && from != 2u && from != 3u) || (to != 0 && to != 3u) || (b[0] & 1u) != 0 || (b[5] & (0xfu << 26u)) != 0 || bytes == 0) {
-					return refuse("a copy in a form that is not known");
+				if (from != 0 && from != 2u && from != 3u) return refuse("a copy from a kind of place that is not known");
+				if (to != 0 && to != 3u) return refuse("a copy to a kind of place that is not known");
+				if ((b[0] & 1u) != 0) return refuse("a copy that the prefetcher does");
+				if ((b[5] & (0xfu << 26u)) != 0) return refuse("a copy from or to registers");
+				if (bytes == 0) { // no memory is touched: with CP_SYNC it is a wait for the copies before it (Mesa, radv_cp_dma_wait_for_idle)
+					if ((b[0] >> 31u) == 0) return refuse("a copy of nothing that waits for nothing");
+					break;
 				}
 				if (!Memory::Holds(own, va(3), bytes)) return refuse("it writes outside of its memory");
 				const bool copies_own = from != 2u && Memory::Holds(own, va(1), bytes);
