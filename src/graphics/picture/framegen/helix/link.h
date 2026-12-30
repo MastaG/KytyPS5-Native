@@ -6,6 +6,7 @@
 // no submission waits for ever: the one picture that was being waited for then shows what its image held before.
 #pragma once
 #include "common/childLauncher.h"
+#include "common/standstill.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/framegen/errands.h"
@@ -14,6 +15,7 @@
 #include "graphics/picture/framegen/mako/copyPass.h"
 #include "graphics/picture/framegen/mako/sharedImage.h"
 #include "graphics/picture/framegen/mako/vulkanFunctions.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 
 #include <array>
 #include <atomic>
@@ -42,8 +44,9 @@ public:
 	    : m_graphics(graphics), m_scheduler(scheduler), m_errands(errands), m_settings(std::move(settings)) {}
 
 	[[nodiscard]] bool Ready() const { return m_ready.load(std::memory_order_acquire) && !Failed(); }
-	[[nodiscard]] bool Failed() const { return m_failed.load(); }
-	void               Fail(const std::string& why); // any thread; the first one is told
+	[[nodiscard]] bool Failed() const { return m_over.load() != Over::No; }
+	[[nodiscard]] Ended HowEnded() const { return m_over.load() == Over::Late ? Ended::Late : Ended::ForGood; } // it has Failed: what that says about another program
+	void               Fail(const std::string& why, bool late = false); // any thread; the first one is told and counts
 
 	// ---- PRESENT. `last_tick`: its last submission that uses the images
 	void Start();
@@ -61,6 +64,7 @@ public:
 
 private:
 	enum class At : uint8_t { Spawn, Connect, Answer };
+	enum class Over : uint8_t { No, Late, Failed };
 	struct Job {
 		uint64_t    input;
 		Wire::Frame frame;
@@ -71,14 +75,15 @@ private:
 	bool StepClose(uint64_t last_tick);
 	bool StepEnd(uint64_t last_tick);
 
-	bool        IsOver(const std::string& why);
+	bool        IsOver(const std::string& why, bool late = false);
 	bool        Spawn(std::string* why);
-	bool        Connect(const Kind& kind, std::string* why); // false and an empty `why`: not yet
+	bool        Connect(const Kind& kind, std::string* why, bool* late); // false and an empty `why`: not yet
 	std::string TakeImages(const Kind& kind);                // the answer is there
 	bool        Import(Wire::Image which, const Kind& kind, uint64_t bytes, int fd);
 
 	void Work();
-	bool Make(const Job& job); // one picture, by the program
+	bool AnswerIsThere();
+	bool Make(const Job& job); // one picture, by the program. False: it has Failed
 	void Signal(uint64_t value);
 
 	Libs::Graphics::GraphicContext&   m_graphics;
@@ -87,7 +92,8 @@ private:
 	const Settings                    m_settings;
 	const VkDevice                    m_device = static_cast<VkDevice>(m_graphics.device);
 
-	std::atomic<bool> m_ready {false}, m_failed {false}, m_leaving {false};
+	std::atomic<bool> m_ready {false}, m_leaving {false};
+	std::atomic<Over> m_over {Over::No};
 
 	Mako::VulkanFunctions                         m_vk;
 	Mako::CopyPass                                m_copy {m_vk, m_device};
@@ -107,6 +113,7 @@ private:
 	std::thread             m_worker;
 	uint64_t                m_made = 0; // the worker's
 	bool                    m_told = false;
+	Common::StandstillWatch m_still;
 };
 
 } // namespace Picture::FrameGen::Helix
