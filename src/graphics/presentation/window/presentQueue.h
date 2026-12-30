@@ -85,12 +85,12 @@ struct PictureNeeds {
 }
 [[nodiscard]] inline bool ByComputePass(const PictureNeeds& n) { return NeedsDraws(n) == WhyDrawn::Not; }
 
-// KYTY_PRESENT_DETOUR_NEEDS=1: what a generator runs on the graphics queue waits there for the pictures that it touches alone, and not for all that the presenter gave its own queue before it
-// (CommandScheduler::Behind). `alternate`, for a test: off and on in turn, kEach seconds each, so that both are seen in the same scene and state of the title. Off by default.
+// What a generator runs on the graphics queue waits there for the pictures that it touches alone, and not for all that the presenter gave its own queue before it (CommandScheduler::Behind).
+// KYTY_PRESENT_DETOUR_NEEDS=0: for all of it. `alternate`, for a test: off and on in turn, kEach seconds each, so that both are seen in the same scene and state of the title.
 class DetourNeeds {
 public:
 	explicit DetourNeeds(const char* value)
-	    : m_on(value != nullptr && std::string_view(value) == "1"), m_alternates(value != nullptr && std::string_view(value) == "alternate") {}
+	    : m_on(value == nullptr || std::string_view(value) != "0"), m_alternates(value != nullptr && std::string_view(value) == "alternate") {}
 	[[nodiscard]] bool Alternates() const { return m_alternates; }
 	[[nodiscard]] bool At(double now) {
 		if (!m_alternates) return m_on;

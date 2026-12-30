@@ -2629,9 +2629,11 @@ void Presenter::Impl::WatchOwnQueue() {
 void Presenter::Impl::ChooseDetourWaits() {
 	const bool on = detour_needs.At(Picture::MonoSec());
 	if (detours_name == on || !present_scheduler.OwnQueue()) return;
-	if (!detours_name && (on || detour_needs.Alternates())) {
-		std::fprintf(stderr, "presenter: KYTY_PRESENT_DETOUR_NEEDS: frame generation on the graphics queue waits for the pictures it touches alone%s\n",
-		             detour_needs.Alternates() ? ", and for all before it, 5 s each in turn (a test)" : "");
+	if (!detours_name) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_DETOUR_NEEDS: frame generation on the graphics queue waits for %s\n",
+		             detour_needs.Alternates() ? "the pictures it touches alone, and for all before it, 5 s each in turn (a test)"
+		             : on                      ? "the pictures it touches alone"
+		                                       : "all that the presenter's own queue was given before it (=0)");
 	}
 	detours_name = on;
 	if (detour_needs.Alternates()) std::fprintf(stderr, "presenter: KYTY_PRESENT_DETOUR_NEEDS: %d from now on\n", on ? 1 : 0);

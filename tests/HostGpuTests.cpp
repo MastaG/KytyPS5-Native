@@ -1026,8 +1026,8 @@ public:
     VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit = s_submit;
     m_device.destroySemaphore(gate, nullptr);
 
-    DetourNeeds off(nullptr), zero("0"), on("1"), turns("alternate");
-    Require(name, "switch", !off.At(1) && !zero.At(1) && on.At(1) && !on.Alternates() && turns.Alternates(), "the switch is read wrong");
+    DetourNeeds unset(nullptr), zero("0"), on("1"), turns("alternate");
+    Require(name, "switch", unset.At(1) && !unset.Alternates() && !zero.At(1) && !zero.Alternates() && on.At(1) && !on.Alternates() && turns.Alternates(), "the switch is read wrong");
     Require(name, "in turn", !turns.At(100) && !turns.At(104.9) && turns.At(105.1) && turns.At(109.9) && !turns.At(110.1), "the two do not take turns");
     std::printf("[host]    %-32s ok\n", name);
   }
