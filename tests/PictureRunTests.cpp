@@ -1514,6 +1514,8 @@ static void GuidesBesideAWaitingUpscaler() {
 	MemoryIs({.available = Memory::Pressure::kGoneMiB - 1}); // (frame generation may have started beside the upscaler by now: it goes too)
 	CHECK(game.Until([&] { return session.Now().phase == Phase::Waiting && !stage.Holds(); }));
 	CHECK(!run.frames.StageFacts().upscaler_ahead);
+	MemoryIs({.available = 100}); // not gone any more, and still too little for either
+	CHECK(!game.Until([&] { return session.Now().phase != Phase::Waiting || stage.Holds(); }, 700));
 	// Enough for frame generation, and too little for the upscaler.
 	const long need = run.upscaler.NeedMiB(UpscalerKind::Fsr3, way == AnyRoute::Way::Packets ? 1080 : 1440, 2160), cost = stage.CostMiB(run.guides.Chosen());
 	CHECK(need > cost + 128);
@@ -1835,9 +1837,8 @@ PICTURE_TEST(RunSizesChangeInPlay) {
 	};
 	const auto lines = [&] { return static_cast<int>(Titles::LevelSize(run.choices.Now().level).h); };
 	Control::Apply({.up = true, .rr = true, .upscaler = UpscalerKind::Fsr3, .render = {Kind::Fixed, 1440}}, menu.Sets());
-	starts(); // (waits 5 s for the images of the game's own FSR 3, which nobody has located; from here on they are)
+	starts(); // (each start waits 5 s for the images of the game's own FSR 3, which nobody locates here)
 	CHECK(lines() == 1440);
-	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
 	Control::Apply({.rr = true, .render = {Kind::Fixed, 1080}}, menu.Sets());
 	CHECK(lines() == 1080 && Soon([&] { return session.Off(); }));
 	starts();

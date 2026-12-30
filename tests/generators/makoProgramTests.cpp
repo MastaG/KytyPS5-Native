@@ -165,11 +165,12 @@ double KeptWaiting() {
 	}
 	return waiting_ns / 1e9;
 }
-double Took(const std::function<void()>& call) { // seconds
+double Took(const std::function<void()>& call, double* real = nullptr) { // seconds without that; `real`: with it
 	const double kept  = KeptWaiting();
 	const auto   since = std::chrono::steady_clock::now();
 	call();
 	const double all = std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+	if (real != nullptr) *real = all;
 	return all - (KeptWaiting() - kept);
 }
 void AtOnce(const std::function<void()>& call) { CHECK(Took(call) < 0.2); } // (some checkers make it slow)
@@ -294,8 +295,9 @@ PICTURE_TEST(MakoProgramAnswersLate) {
 	MakoWorld w(MakoWorld::OwnProgram {});
 	CHECK(!w.Fixed() && w.Fixed());
 	w.at_once         = true;
-	const double once = Took([&] { CHECK(!w.Fixed()); });
-	CHECK(once > 0.09 && once < 0.6);
+	double       real = 0;
+	const double once = Took([&] { CHECK(!w.Fixed()); }, &real);
+	CHECK(real > 0.09 && once < 0.6);
 	const auto given = GeneratorTests::TheBooks().frame;
 	const auto alone = [&] { // the game's frames, and nobody waits
 		AtOnce([&] {

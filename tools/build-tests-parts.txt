@@ -3,9 +3,9 @@
 # These wait for real time: more parts cost no processor.
 picture_run_tests 28
 picture_generator_tests 4
+# These compute one case after the other: in parts they use the processors that are free.
 cancel_wait_tests 4
 picture_tests 4
-# These compute one case after the other: in parts they use the processors that are free.
 hud_moves_tests 5
 picture_cost_tests 7
 sync_on_address_tests 2
