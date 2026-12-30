@@ -16,6 +16,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/titleExit.h"
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
@@ -77,10 +78,17 @@ static void KytyClose() {
 	Common::Subsystems::EmergencyShutdownActive();
 }
 
-// The title has called exit: on the thread that did, before KytyClose. Without an error that is its own menu's way out, unless it has not shown anything yet: then it has given up.
+// The title has called exit: on the thread that did, before KytyClose.
 static void TitleExits(int status, void* /*context*/) {
-	using Libs::Link::Ends;
-	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0 ? Ends::Failed : Libs::Vr::g_title_draws ? Ends::Quit : Ends::NotKnown);
+	const auto [how, because] = Libs::Link::HowItEnded({status, Libs::Graphics::UserLeft(), Libs::Vr::SinceFirstPictureMs(), Libs::Controller::SincePressMs()});
+	Log::WriteToConsoleAndLog(fmt::format("The title has ended itself (status {}): {}, for {}\n", status, how == Libs::Link::Ends::Quit ? "its player's wish" : "not known as its player's wish", because));
+	if (Libs::Link::StopWithin(Libs::Link::LEAVE_MS, how)) {
+		return;
+	}
+	// Its threads still run, and use what exit destroys next: who plays with which pad, the app's screen, the lenses. So nothing is destroyed.
+	KytyClose();
+	std::fflush(nullptr);
+	std::_Exit(status);
 }
 
 static void MountOrCreateDir(const std::filesystem::path& dir, const std::string& point) {
