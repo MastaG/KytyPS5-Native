@@ -41,7 +41,7 @@ fi
 # The program: what the emulator's own install rules put out, minus what runs as root or updates itself.
 mkdir -p "$app/program" "$app/helper"
 cp -a "$install_dir/." "$app/program/"
-rm -f "$app/program/kyty-lodhw" "$app/program/install-helper.sh" "$app/program/kyty-lodhw.service" \
+rm -f "$app/program/kyty-lodhw" "$app/program/kyty-gpu-right" "$app/program/kyty-gpu-right.sh" "$app/program/install-helper.sh" "$app/program/kyty-lodhw.service" \
 	"$app/program/kyty_updater"
 for f in kyty_launcher kyty_emulator kytyps5-run.sh kyl4conv; do
 	test -x "$app/program/$f" || { echo "missing $f in $install_dir" >&2; exit 1; }
@@ -75,6 +75,11 @@ fi
 
 # The GPU helper: installed out of the AppImage as a system service (--install-helper).
 install -m755 "$install_dir/kyty-lodhw" "$app/helper/kyty-lodhw"
+# (The one the plugin brings, where it is in here: of two built ones that differ each installer would replace the other's.)
+right=$install_dir/kyty-gpu-right
+[ -z "${DECKY_BUNDLE:-}" ] || right=$DECKY_BUNDLE/KytyPS5-Native/kyty-gpu-right
+install -m755 "$right" "$app/helper/kyty-gpu-right"
+install -m755 "$src/tools/bc250-gpu-right/kyty-gpu-right.sh" "$app/helper/kyty-gpu-right.sh"
 install -m755 "$here/install-helper.sh" "$app/helper/install-helper.sh"
 install -m644 "$here/kyty-lodhw.service" "$app/helper/kyty-lodhw.service"
 install -m755 "$src/tools/kytyps5-native/kytylink-firewall.sh" "$app/helper/kytylink-firewall.sh"

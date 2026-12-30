@@ -194,6 +194,10 @@ inline bool DisplayDccTextureReadable(uint32_t control) {
 	return ((control >> 2u) & 3u) == 2u && ((control >> 5u) & 3u) == 0u && (control & (1u << 9u)) != 0 &&
 	       (control & (1u << 20u)) == 0;
 }
+// Whether an import of the buffer has to be decompressed by the colour block before it is read, which only a queue that draws can do.
+inline bool DisplayDccNeedsColourBlock(const NativeDisplayDcc& d) {
+	return d.dcc != 0 && !DisplayDccTextureReadable(d.control);
+}
 inline bool DisplayDccImportable(uint32_t control) {
 	return ((control >> 2u) & 3u) == 2u && ((control >> 5u) & 3u) <= 2u;
 }
@@ -291,6 +295,8 @@ void ShadowRewindSet(const uint32_t* cmd);
 // present CS is about to be queued on gfx_0.0.0: lets an open native stream end cleanly at the
 // next chunk boundary instead of trapping the present copy behind the rest of the frame.
 void ShadowYieldGfxRing();
+// All that the presenter does for a picture runs beside the title's frame, on a compute queue (KYTY_PRESENT_QUEUE), or not, or not now.
+void ShadowPresentsApart(bool apart);
 
 // Stops the title's native GPU work where it stands before the process goes (the game menu's exit,
 // exec, a fatal error; SIGTERM, SIGINT and SIGHUP do it themselves), as the PS5 kernel stops a title's

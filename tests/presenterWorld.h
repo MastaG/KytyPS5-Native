@@ -65,6 +65,7 @@ struct World {
 	std::vector<std::unique_ptr<Frame>> frames;
 	std::vector<const Frame*>           recorded; // those that the commands of the next submission use
 	std::map<const Frame*, uint64_t>    used;     // the last submission that uses a frame
+	std::set<const Frame*>              waited;   // those that the next submission waits for (Frame::WhenMade)
 	std::vector<Frame*>                 free;
 	uint64_t                            serial = 0, tick = 0;
 	std::map<uint64_t, double>          done; // when the GPU has finished a submission
@@ -284,13 +285,21 @@ void Frame::Transit(vk::CommandBuffer, vk::ImageLayout, vk::AccessFlags2) {
 	g.recorded.push_back(this);
 }
 void Frame::EnsureView(GraphicContext&) {}
+void Frame::WhenMade(CommandScheduler&) const { g.waited.insert(this); }
 
 // ---- The scheduler: a submission is done a while after it was made ----
-CommandBuffer&    CommandScheduler::BeginCommand() { return reinterpret_cast<CommandBuffer&>(g_command); }
+CommandBuffer&    CommandScheduler::BeginCommand(bool graphics) {
+	CHECK(graphics); // (these generators blit)
+	return reinterpret_cast<CommandBuffer&>(g_command);
+}
 vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
 uint64_t          CommandScheduler::Submit(SubmitInfo) {
 	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency + (++g.submissions % 2 == 0 ? g.swing : 0) : 0.001 + 1e-5 * (g.random() % 600));
-	for (const Frame* f: std::exchange(g.recorded, {})) g.used[f] = g.tick;
+	for (const Frame* f: std::exchange(g.recorded, {})) {
+		CHECK(g.waited.contains(f)); // (its copy can still be under way on another queue)
+		g.used[f] = g.tick;
+	}
+	g.waited.clear();
 	return g.tick;
 }
 void CommandScheduler::Wait(uint64_t t) { g.now = std::max(g.now, g.done[t]); }
