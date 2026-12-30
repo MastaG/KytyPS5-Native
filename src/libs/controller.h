@@ -3,6 +3,9 @@
 
 #include "common/abi.h"
 #include "common/common.h"
+
+#include <string>
+
 namespace Libs::Controller {
 
 void Initialize();
@@ -134,7 +137,11 @@ void PadUsed(int id);
 int PadPlayer(int id);
 // The player a pad that joins now would become: one whose pad is off, else a new one; -1 when all have a pad.
 int NextPlayer();
-// Pad `id` becomes `player` (0-based) from its own PS button: as PadAssign, but not pinned.
+// The two buttons of pad `id` that open Kyty's menu together, by what is written on it: "Share + Options". For a pad that has not both of them, the one that opens it alone.
+std::string PadMenuButtons(int id);
+// Whether pad `id` is one that Steam makes of a real pad, which may be there as well.
+bool PadIsSteams(int id);
+// Pad `id` becomes `player` (0-based), as was chosen on it itself (Share and Options together, or its PS button): as PadAssign, but not pinned.
 bool PadJoin(int id, int player);
 // The player (2 to 4) takes no part any more; its pad, if any, is left without a player.
 void PlayerLeave(int player);

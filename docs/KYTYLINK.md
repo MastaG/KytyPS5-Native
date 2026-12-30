@@ -61,11 +61,12 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 ## Controllers
 
 Each controller of the app is one of Kyty's, as if it was plugged in here: with its own kind, name, buttons, touchpad, gyro and battery, a row in the
-menu's Controllers, and the settings and the mapping of its kind. Others than the first join with their PS button.
+menu's Controllers, and the settings and the mapping of its kind. Others than the first join with Share and Options together (View and Menu on a Steam Controller or an Xbox pad, Minus and Plus on a Switch pad), or their PS button:
+Kyty asks who plays with it, there as on the TV. Pressing anything else on one that has no player shows a line that says so.
 
 **Which player** the one at the app is, he says there, and his first controller has that place as soon as it comes, without a press:
 
-- **Play**, also with an app that knows no other choice: player 1. The controller at this machine that was player 1 is nobody's then and does nothing until its PS button, for which the menu asks who plays with it. When the app goes, whichever of its controllers was player 1 last, it is player 1 again at once,
+- **Play**, also with an app that knows no other choice: player 1. The controller at this machine that was player 1 is nobody's then and does nothing until Share and Options are pressed on it together, or its PS button: then the menu asks who plays with it. When the app goes, whichever of its controllers was player 1 last, it is player 1 again at once,
   unless it was switched off or has joined as another player; then the place is free, and the first press takes it. One that was put on player 1 on the menu's Controllers page gives way too, and is there again afterwards. So does a keyboard that is player 1 (`--keyboard-player 1`):
   while the app is there it is shared with player 1.
 - **Play as Player 2**: player 1 notices nothing. When somebody is player 2 the app shows it ("Taken"), and one that comes too late is told and sent away. A player whose controller is off keeps his place on the console, but an app may have it. In VR there is no player 2 ("VR game").

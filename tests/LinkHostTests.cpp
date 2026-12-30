@@ -146,6 +146,13 @@ struct Gpu {
 		app.apiVersion = VK_API_VERSION_1_3;
 		vk::InstanceCreateInfo instance {};
 		instance.pApplicationInfo = &app;
+		// (the window's overlay looks up what it could need of a surface too)
+		const char* surface = VK_KHR_SURFACE_EXTENSION_NAME;
+		const auto  offers  = vk::enumerateInstanceExtensionProperties();
+		if (std::ranges::any_of(offers.value, [surface](const auto& e) { return std::strcmp(e.extensionName.data(), surface) == 0; })) {
+			instance.enabledExtensionCount   = 1;
+			instance.ppEnabledExtensionNames = &surface;
+		}
 		CHECK(vk::createInstance(&instance, nullptr, &graphics.instance) == vk::Result::eSuccess);
 		VULKAN_HPP_DEFAULT_DISPATCHER.init(graphics.instance);
 		const auto  devices    = graphics.instance.enumeratePhysicalDevices();
@@ -2133,26 +2140,27 @@ void ThePads(Gpu& gpu) {
 	Config::SetVrEnabled(false);
 }
 
+// A pad of this machine, but for its cable.
+struct Here final: Controller::FarPad {
+	std::mutex              mutex;
+	Controller::FarPadState state;
+	Controller::VirtualPad  plug;
+
+	Controller::FarPadState Look() override {
+		std::lock_guard lock(mutex);
+		return state;
+	}
+	void Motors(uint16_t, uint16_t) override {}
+	void Hold(SDL_GamepadButton button, bool down) {
+		std::lock_guard lock(mutex);
+		state.held = down ? state.held | 1u << button : state.held & ~(1u << button);
+		state.presses[button] += down ? 1 : 0;
+	}
+};
+
 // Which player the one at the app is: as he has chosen there, in a title that is not in VR, with somebody at this machine.
 void TheChosenPlayer(Gpu& gpu) {
 	using namespace KytyLink;
-	// A pad of this machine, but for its cable.
-	struct Here final: Controller::FarPad {
-		std::mutex              mutex;
-		Controller::FarPadState state;
-		Controller::VirtualPad  plug;
-
-		Controller::FarPadState Look() override {
-			std::lock_guard lock(mutex);
-			return state;
-		}
-		void Motors(uint16_t, uint16_t) override {}
-		void Hold(SDL_GamepadButton button, bool down) {
-			std::lock_guard lock(mutex);
-			state.held = down ? state.held | 1u << button : state.held & ~(1u << button);
-			state.presses[button] += down ? 1 : 0;
-		}
-	};
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
 	CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO));
 	Config::ConfigOptions options;
@@ -2269,6 +2277,183 @@ void TheChosenPlayer(Gpu& gpu) {
 	Pump();
 	Controller::Shutdown();
 	SDL_Quit();
+}
+
+// Kyty's overlay as the window draws it, and what of it the app has got.
+class Drawn {
+public:
+	explicit Drawn(Gpu& gpu): m_gpu(gpu), m_overlay(gpu.graphics), m_present(*gpu.renderer, gpu.graphics) {}
+	~Drawn() {
+		m_present.Wait(m_last);
+		m_overlay.ReleaseVulkan();
+		m_gpu.graphics.device.destroyImageView(m_frame.view, nullptr);
+		m_gpu.graphics.DeleteImage(m_frame.image);
+	}
+	void Once(App& app) {
+		constexpr vk::Extent2D SIZE {1280, 720};
+		constexpr vk::Format   FORMAT = vk::Format::eR8G8B8A8Unorm;
+		if (m_overlay.PrepareFrame(SIZE, FORMAT, 2)) {
+			auto&      command = m_present.BeginCommand();
+			const auto far     = Link::Overlay();
+			m_frame.Configure(m_gpu.graphics, SIZE, FORMAT);
+			m_frame.EnsureView(m_gpu.graphics);
+			m_frame.Transit(command.Handle(), vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite);
+			m_overlay.Record(command.Handle(), m_frame.view);
+			const bool draws = far != nullptr && m_overlay.RecordForHeadset(command.Handle(), *far);
+			m_last           = m_present.Submit();
+			if (draws) {
+				far->Submitted(m_present.GetMasterSemaphore(), m_last);
+			}
+			m_present.Wait(m_last);
+		}
+		std::vector<uint8_t> room(size_t {SIZE.width} * SIZE.height * 4);
+		for (KytyLink::OverlayChange c; app.session.Player().TakeOverlay(room, c); m_has = c) {
+			m_seen.resize(size_t {c.width} * c.height * 4);
+			for (uint32_t y = 0; y < c.part_height; y++) {
+				std::memcpy(m_seen.data() + ((size_t {c.y} + y) * c.width + c.x) * 4, room.data() + size_t {y} * c.part_width * 4, size_t {c.part_width} * 4);
+			}
+		}
+	}
+	// Whether there is something in that part of the picture, in hundredths of it.
+	[[nodiscard]] bool Has(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) const {
+		for (uint32_t y = m_has.height * y0 / 100; y < m_has.height * y1 / 100; y++) {
+			for (uint32_t x = m_has.width * x0 / 100; x < m_has.width * x1 / 100; x++) {
+				if (m_seen[(size_t {y} * m_has.width + x) * 4 + 3] > 200) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	[[nodiscard]] bool TakesPads() const { return m_has.width != 0 && m_has.wants_input; }
+	// Over one colour, into a file that every viewer reads.
+	void Save(const char* folder, const char* name) const {
+		if (folder == nullptr) {
+			return;
+		}
+		std::FILE* to = std::fopen((std::filesystem::path(folder) / name).c_str(), "wb");
+		CHECK(to != nullptr);
+		std::fprintf(to, "P6 %u %u 255\n", m_has.width, m_has.height);
+		constexpr std::array<uint32_t, 3> GROUND {70, 96, 120};
+		for (size_t i = 0; i < m_seen.size(); i += 4) {
+			for (size_t c = 0; c < 3; c++) {
+				(void)std::fputc(static_cast<int>(std::min(255u, m_seen[i + c] + GROUND[c] * (255u - m_seen[i + 3]) / 255u)), to);
+			}
+		}
+		std::fclose(to);
+	}
+
+private:
+	Gpu&                    m_gpu;
+	SystemOverlay           m_overlay;
+	CommandScheduler        m_present;
+	Presenter::Frame        m_frame;
+	uint64_t                m_last = 0;
+	KytyLink::OverlayChange m_has;
+	std::vector<uint8_t>    m_seen;
+};
+
+// Whoever plays at the app is player 1, and somebody takes the pad of this machine: he is told how he gets to play, is asked, and does. Then the other one, with the same press on
+// the app's pad. Both see it in the app's picture too.
+void AnotherPlays(Gpu& gpu, const char* folder) {
+	using namespace KytyLink;
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+	setenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1", 1); // as Steam does for what it starts
+	CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO));
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	Config::Load(options);
+	Controller::Initialize();
+	CHECK(Controller::PadInit() == 0 && Controller::PadOpen(Config::GetUserId(), 0, 0, nullptr) == 1);
+	const auto until = [](const std::function<bool()>& is, int ms = 5000) {
+		return Within(ms, [&] {
+			Pump();
+			return is();
+		});
+	};
+	auto                       here = std::make_shared<Here>(), copy = std::make_shared<Here>();
+	Controller::VirtualPadKind kind {.name = "DualSense Wireless Controller"};
+	kind.vendor  = 0x054c;
+	kind.product = 0x0ce6;
+	kind.type    = SDL_GAMEPAD_TYPE_PS5;
+	CHECK(here->plug.Plug(kind, here) && until([&] { return Controller::PadPlayer(here->plug.Id()) == 0; }));
+	const int one = here->plug.Id();
+	{ // one that Steam made, by SDL's own word for it
+		kind.vendor  = 0x28de;
+		kind.product = 0x11ff;
+		CHECK(copy->plug.Plug(kind, copy) && until([] { return Controller::PadList(nullptr, 0) == 2; }));
+		CHECK(Controller::PadIsSteams(copy->plug.Id()) && !Controller::PadIsSteams(one) && !Controller::PadIsSteams(9999));
+		copy->plug.Unplug();
+		CHECK(until([] { return Controller::PadList(nullptr, 0) == 1; }));
+	}
+	CHECK(Controller::PadMenuButtons(one) == "Share + Options");
+
+	Link::Start(gpu.graphics);
+	App            app;
+	Drawn          drawn(gpu);
+	auto&          pads = app.session.Pads();
+	PadDescription steam {.pad = 1, .maker = 0x28de, .product = 0x1142, .type = SDL_GAMEPAD_TYPE_STANDARD};
+	std::strcpy(steam.name.data(), "Steam Controller");
+	PadState state;
+	app.Connect();
+	CHECK(until([&] { return app.IsConnected(); }));
+	pads.Describe(steam);
+	pads.State(1, state);
+	CHECK(until([&] { return Controller::PadPlayer(one) == -1; }));
+	Controller::PadEntry list[4];
+	CHECK(Controller::PadList(list, 4) == 2 && list[1].player == 0);
+	const int id = list[1].id;
+	CHECK(Controller::PadMenuButtons(id) == "View + Menu" && !GetSystemOverlayVisualState().active);
+	const auto sees = [&](const std::function<bool()>& is) {
+		return until([&] {
+			drawn.Once(app);
+			return is();
+		});
+	};
+	const auto press = [&](SDL_GamepadButton button) {
+		for (const bool down: {true, false}) {
+			here->Hold(button, down);
+			(void)until([] { return false; }, 60);
+		}
+	};
+	// The line, at the top on the right. (One a second after the pad has come counts.)
+	CHECK(until([&] {
+		press(SDL_GAMEPAD_BUTTON_SOUTH);
+		return GetSystemOverlayVisualState().active;
+	}));
+	CHECK(sees([&] { return drawn.Has(60, 5, 95, 20); }) && !drawn.TakesPads() && !GameMenuOpen() && Controller::PadPlayer(one) == -1);
+	(void)sees([from = NowUs()] { return NowUs() - from > 500000; }); // (it slides in)
+	drawn.Save(folder, "line.ppm");
+	// Share and Options on it, and Cross on "Player 1".
+	here->Hold(SDL_GAMEPAD_BUTTON_BACK, true);
+	here->Hold(SDL_GAMEPAD_BUTTON_START, true);
+	CHECK(until([] { return GameMenuOpen(); }) && sees([&] { return drawn.TakesPads() && drawn.Has(40, 40, 60, 60); }));
+	drawn.Save(folder, "question.ppm");
+	here->Hold(SDL_GAMEPAD_BUTTON_BACK, false);
+	here->Hold(SDL_GAMEPAD_BUTTON_START, false);
+	(void)until([] { return false; }, 60);
+	press(SDL_GAMEPAD_BUTTON_SOUTH);
+	CHECK(!GameMenuOpen() && Controller::PadPlayer(one) == 0 && Controller::PadPlayer(id) == -1);
+	// The same from the app's room.
+	const auto hold = [&](PadButton button, bool down) {
+		state.Set(button, down);
+		pads.State(1, state);
+	};
+	hold(PadButton::Back, true);
+	hold(PadButton::Start, true);
+	CHECK(until([] { return GameMenuOpen(); }) && sees([&] { return drawn.TakesPads(); }));
+	hold(PadButton::Back, false);
+	hold(PadButton::Start, false);
+	(void)until([] { return false; }, 60);
+	hold(PadButton::South, true);
+	CHECK(until([&] { return !GameMenuOpen() && Controller::PadPlayer(id) == 0 && Controller::PadPlayer(one) == -1; }));
+	app.session.Disconnect();
+	Link::Stop();
+	here->plug.Unplug();
+	Pump();
+	Controller::Shutdown();
+	SDL_Quit();
+	unsetenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD");
 }
 
 // The title ends while the GPU does not get on with an app's picture: the app is told all the same, and Kyty does not wait for ever. The last of all, for that end is
@@ -2642,6 +2827,7 @@ int main(int argc, char** argv) {
 	if (argc > 1 && std::strcmp(argv[1], "pads") == 0) { // the app's controllers alone: these do not hang on how fast this machine codes pictures
 		ThePads(gpu);
 		TheChosenPlayer(gpu);
+		AnotherPlays(gpu, argc > 2 ? argv[2] : nullptr);
 		std::filesystem::remove_all(config);
 		std::printf("LinkHostTests: ok\n");
 		std::fflush(stdout);
@@ -2664,6 +2850,7 @@ int main(int argc, char** argv) {
 	InTheHeadset(gpu);
 	ThePads(gpu);
 	TheChosenPlayer(gpu);
+	AnotherPlays(gpu, nullptr);
 	EndWithoutTheGpu(gpu);
 	{ // the lines of KYTY_FKAT for all of these: what was taken was coded and given to be sent, or it is said why not
 		Picture::FrameGen::PaceLog& log = Picture::Control::ThePaceLog();

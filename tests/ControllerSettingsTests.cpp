@@ -1746,6 +1746,25 @@ void TestJoinAndLeave() {
 	Check(HasPlayerJoined(0) && PadPlayer(1) == 0, "player 1 left");
 }
 
+// What the two buttons are called that open Kyty's menu, or its question of who plays.
+void TestMenuButtonNames() {
+	Controller controller;
+	const auto was = fake_type;
+	for (const auto& [type, name]: {std::pair {SDL_GAMEPAD_TYPE_PS5, "Share + Options"}, std::pair {SDL_GAMEPAD_TYPE_PS4, "Share + Options"}, std::pair {SDL_GAMEPAD_TYPE_PS3, "Select + Start"},
+	                                std::pair {SDL_GAMEPAD_TYPE_STANDARD, "View + Menu"}, std::pair {SDL_GAMEPAD_TYPE_XBOX360, "View + Menu"}, std::pair {SDL_GAMEPAD_TYPE_XBOXONE, "View + Menu"},
+	                                std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, "Minus + Plus"}, std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, "Minus + Plus"},
+	                                std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT, "Capture"}, std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT, "Home"}}) {
+		fake_type = type;
+		Check(PadMenuButtons(1) == name, name);
+	}
+	fake_type = was;
+	const Plugged hands(3, {.headset = true});
+	Check(PadMenuButtons(3) == "Menu + left stick pressed", "a headset's controllers without View have it");
+	Vr::headset_hands[0].has = Vr::VR_BUTTON_VIEW;
+	Check(PadMenuButtons(3) == "Menu + View" && PadMenuButtons(1) == "Share + Options", "a headset's View has no name");
+	Vr::headset_hands[0] = {};
+}
+
 void TestTakingPlayerOne() {
 	Controller controller;
 	Connect(2);
@@ -2778,6 +2797,7 @@ int main() {
 	Config::Initialize();
 	TestSparePadIsNoPlayer();
 	TestJoinAndLeave();
+	TestMenuButtonNames();
 	TestTakingPlayerOne();
 	TestFirstPadUsedIsPlayerOne();
 	TestSteamOrder();

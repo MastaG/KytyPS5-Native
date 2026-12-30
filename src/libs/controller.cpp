@@ -364,7 +364,7 @@ static void BringHeld(GameController& player, int id) {
 	}
 }
 
-// KYTY_PAD_PLAYERS. join (default), as on a PS5: a connected pad is a player only once it joins with its PS button (the
+// KYTY_PAD_PLAYERS. join (default), as on a PS5: a connected pad is a player only once it joins with Share and Options or its PS button (the
 // menu asks for whom) or is put on a player on the menu's Controllers page. The first pad is player 1. A player whose pad
 // goes off keeps its place, and a pad switched on takes the lowest place without one. While player 1 has no pad, any
 // button, stick or trigger of a pad without a player takes that place. A pad of KytyLink's app has the place that was
@@ -2174,6 +2174,29 @@ int PadPlayer(int id) {
 	return self != g_pad_players.end() ? self->second : -1;
 }
 
+std::string PadMenuButtons(int id) {
+	if (id == g_headset_pad) { // (Vr::OpensMenu)
+		return ((Vr::ReadController(0).has | Vr::ReadController(1).has) & Vr::VR_BUTTON_VIEW) != 0 ? "Menu + View" : "Menu + left stick pressed";
+	}
+	auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+	switch (pad != nullptr ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN) {
+		case SDL_GAMEPAD_TYPE_PS3: return "Select + Start";
+		case SDL_GAMEPAD_TYPE_PS4:
+		case SDL_GAMEPAD_TYPE_PS5: return "Share + Options";
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return "Minus + Plus";
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT: return "Capture"; // (what SDL has as its PS button)
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: return "Home";
+		default: return "View + Menu"; // Valve's, and an Xbox pad's, whose names most others have
+	}
+}
+
+bool PadIsSteams(int id) {
+	Uint16 vendor = 0, product = 0; // (SDL_GetGamepadVendor gives the real pad's, where Steam says it)
+	SDL_GetJoystickGUIDInfo(SDL_GetJoystickGUIDForID(static_cast<SDL_JoystickID>(id)), &vendor, &product, nullptr, nullptr);
+	return vendor == 0x28de && product == 0x11ff;
+}
+
 int NextPlayer() {
 	Common::LockGuard lock(g_router_mutex);
 	for (const bool joined: {true, false}) {
@@ -2273,7 +2296,7 @@ bool PadJoin(int id, int player) {
 	if (!PadPut(id, player)) {
 		return false;
 	}
-	std::fprintf(stderr, "pad: controller %d is player %d now (its PS button)\n", id, player + 1);
+	std::fprintf(stderr, "pad: controller %d is player %d now (chosen on it)\n", id, player + 1);
 	RefreshPlayers(true);
 	return true;
 }

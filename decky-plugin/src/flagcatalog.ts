@@ -391,7 +391,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Controllers",
         flags: [
-          f("KYTY_PAD_PLAYERS", "More than one controller", "Join", "Join: a second controller plays only after its PS button and Player 2, as on a PS5, so a game that counts players starts solo. All: every connected controller is a player", [
+          f("KYTY_PAD_PLAYERS", "More than one controller", "Join", "Join: a second controller plays only after Share + Options (or its PS button) and Player 2, as on a PS5, so a game that counts players starts solo. All: every connected controller is a player", [
             ["join", "Join"],
             ["all", "All"],
           ]),
