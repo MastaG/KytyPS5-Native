@@ -48,6 +48,7 @@ public:
 	}
 
 	[[nodiscard]] bool Failed() const override { return m_generator->Failed(); }
+	[[nodiscard]] Picture::FrameGen::Ended HowEnded() const override { return m_generator->HowEnded(); }
 	[[nodiscard]] bool Ready() const override { return m_generator->Ready(); }
 	[[nodiscard]] bool NeedsGraphicsQueue() const override { return false; } // (copies and compute passes)
 	[[nodiscard]] bool WantsEveryPair() const override { return true; }      // (a history begins with a frame alone: no picture for the whole next pair)

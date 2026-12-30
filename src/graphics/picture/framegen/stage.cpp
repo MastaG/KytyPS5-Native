@@ -339,7 +339,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	const bool late  = late_waits_;
 	if ((guard_ || late) && !first && !RuleIsDue()) return;
 	if (WaitsForLate(seen)) return;
-	if (plan.generator.program && errands_.HasLeft()) return hold(Why::LastRun); // (it has that memory, and a second one that hangs would have as much)
+	if ((plan.generator.program || seen.choice.maker == Maker::Helix) && errands_.HasLeft()) return hold(Why::LastRun); // (it has that memory, and a second one that hangs would have as much)
 	after_late_ &= seen.choice == late_choice_ && plan.generator.program; // (chosen again meanwhile it is no larger than it was; of others no end was measured)
 	Need need = NeedOf(plan, after_late_);
 	if (IsThere(images_.State()) && Suits(plan)) need.guides = 0; // (it is there)

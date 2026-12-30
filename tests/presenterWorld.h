@@ -452,6 +452,7 @@ struct Fake final: Generator { // it checks the order that helix/generator.h ask
 	void     Asks(const Order& order) { ready = std::max({ready, g.done[input], g.now}) + (order.before != 0 ? 2 : 1) * g.program; }
 
 	[[nodiscard]] bool Failed() const override { return g.ended; }
+	[[nodiscard]] Ended HowEnded() const override { return g.ends; }
 	[[nodiscard]] bool Ready() const override {
 		reset |= !g.ready; // (its program starts anew: what it had is gone)
 		return g.ready && !g.ended;

@@ -24,6 +24,7 @@ public:
 	virtual ~Generator() = default;
 
 	[[nodiscard]] virtual bool Failed() const = 0; // for good; it logs the cause itself
+	[[nodiscard]] virtual Ended HowEnded() const = 0; // it has Failed: Late, if its program gave no answer in time and is to be tried again (Settings::patient)
 	[[nodiscard]] virtual bool Ready() const  = 0; // false: it is not there yet, or has failed
 	virtual void               Reset()        = 0; // the next frame begins a new history
 	virtual void               SetHudMoves(bool on) = 0; // before each real frame

@@ -60,6 +60,7 @@ constexpr struct {
     {"framegen/fsr3/", "FidelityFX/"},
     {"framegen/helix/", "graphics/host_gpu/"},
     {"framegen/helix/", "common/childLauncher.h"},                  // starts the program that has HelixSR's library
+    {"framegen/helix/", "common/standstill.h"},                     // whether the whole machine stood still while the program was waited for
     {"framegen/hud/", "graphics/host_gpu/"},
     {"framegen/mako/", "graphics/host_gpu/"},
     {"framegen/mako/", "FidelityFX/"},
