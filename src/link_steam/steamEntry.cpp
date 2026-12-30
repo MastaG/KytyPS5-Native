@@ -77,7 +77,7 @@ bool SteamEntry::Run(int end) {
 		return true;
 	}
 	Offer(screen);
-	KytyLink::HostSettings here {.secret = m_settings.secret, .service = &m_service, .tell = Told, .tell_context = this};
+	KytyLink::HostSettings here {.service = &m_service, .tell = Told, .tell_context = this};
 	KytyLink::SetText(here.name, m_settings.name.c_str());
 	if (!m_session.Begin(here, m_offer, error)) {
 		Say(error.Text());
@@ -189,8 +189,9 @@ void SteamEntry::Look(uint64_t now_us) {
 		m_over = Over {KytyLink::RunEnd::Stopped, "System busy"};
 		return;
 	}
-	if (const auto device = m_session.Status().device; device && !m_settings.may_start(*device)) { // the service has asked that as well, before it handed the device on
-		Say("a device came that may not start titles");
+	const auto device = m_session.Status().device;
+	if (device ? !m_settings.may_start(*device) : !m_settings.without_key) { // of a paired one the service has asked that as well, before it handed the device on
+		Say(device ? "a device came that may not start titles" : "an app came that is not paired");
 		m_refused = m_connection;
 		KytyLink::Close word {.reason = KytyLink::CloseReason::Other};
 		KytyLink::SetText(word.text, "Not allowed");
@@ -198,7 +199,6 @@ void SteamEntry::Look(uint64_t now_us) {
 		return;
 	}
 	// Before the first pad, and before anything is taken: whoever sits there is to know of it.
-	const auto device = m_session.Status().device;
 	if (!m_seen.By(device ? KytyLink::TextOf(*device).data() : "")) {
 		Say("the machine cannot be told that it is seen");
 		m_over = Over {KytyLink::RunEnd::Stopped, "Not announced"};

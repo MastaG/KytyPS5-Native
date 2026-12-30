@@ -1,7 +1,6 @@
 #include "link_steam/steamProgram.h"
 
 #include "graphics/presentation/link/pairing.h"
-#include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
 #include "link_service/program.h"
 #include "link_steam/busySign.h"
@@ -46,10 +45,6 @@ int Main() {
 	                               .sound  = asked.sound,
 	                               .hdr    = asked.hdr,
 	                               .colour = asked.colour};
-	if (std::string lack; !Link::ReadSecret(asked, settings.secret, lack)) {
-		std::fprintf(stderr, "KytyLink: %s\n", lack.c_str());
-		return 1;
-	}
 	(void)LinkService::RunProgram({"sh", "-c", "exec gamescope --version 2>&1"}, 3000, &settings.gamescope); // (it says so where errors go)
 	const int end = signalfd(-1, &ends, SFD_CLOEXEC | SFD_NONBLOCK);
 	return std::make_unique<SteamEntry>(std::move(settings))->Run(end) ? 0 : 1;

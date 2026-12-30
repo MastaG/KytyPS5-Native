@@ -31,7 +31,7 @@ namespace Libs::LinkSteam {
 //   - Nothing of the screen is taken while nobody looks. Whatever ends the looking - the player leaves, the app vanishes, the network goes, the service ends, a title comes, somebody ends this
 //     program - goes the same way: the pads are unplugged at once, the capture pauses, and closes only when gamescope has its pictures back (capture.h).
 //   - It is there only while the machine's switch is on (entrySwitch.h), also for an app that is there already.
-//   - Only a device that may start titles gets in: here it can start anything.
+//   - Only a paired device that may start titles gets in: here it can start anything. Whoever came to the service by a secret (docs/KYTYLINK.md, "Without pairing") does not.
 //   - It does not run beside a measurement: while the machine gives the sign that it is busy (busySign.h) it takes nothing, and ends.
 class SteamEntry {
 public:
@@ -43,7 +43,7 @@ public:
 		std::filesystem::path   busy;        // the machine's sign
 		std::filesystem::path   choice;      // the machine's switch (entrySwitch.h)
 		std::function<bool(const KytyLink::PublicKey&)> may_start; // whether a device may start titles: only such a one may see this
-		KytyLink::SessionSecret secret = {}; // for tests
+		bool                    without_key = false; // for tests, and by no switch: an app that came to the service by a secret gets in as well
 		std::string             name;        // this machine's
 		AppPads::Maker          pads;
 		std::filesystem::path   seen;        // seenSign.h

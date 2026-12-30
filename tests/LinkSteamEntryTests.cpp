@@ -67,7 +67,7 @@ int Entry(char** words) {
 	sigaddset(&ends, SIGTERM);
 	(void)pthread_sigmask(SIG_BLOCK, &ends, nullptr);
 	std::FILE* const     pads = std::fopen(words[2], "a");
-	const fs::path       may_not = std::string(words[1]) + ".may-not", no_pads = std::string(words[1]) + ".no-pads", seen = std::string(words[1]) + ".seen";
+	const fs::path       may_not = std::string(words[1]) + ".may-not", no_pads = std::string(words[1]) + ".no-pads", keys_only = std::string(words[1]) + ".keys-only", seen = std::string(words[1]) + ".seen";
 	const auto           make    = [=]() -> std::unique_ptr<PadOut> {
         if (!IsBusy(seen)) {
             std::fprintf(pads, "unannounced\n");
@@ -76,7 +76,7 @@ int Entry(char** words) {
 	};
 	int gamescope = 0;
 	std::ifstream(std::string(words[1]) + ".gamescope") >> gamescope;
-	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .secret = Secret(), .name = "Machine", .pads = make, .seen = seen, .redraw = [gamescope] { (void)kill(gamescope, SIGUSR2); }};
+	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .without_key = !fs::exists(keys_only), .name = "Machine", .pads = make, .seen = seen, .redraw = [gamescope] { (void)kill(gamescope, SIGUSR2); }};
 	return std::make_unique<SteamEntry>(std::move(settings))->Run(signalfd(-1, &ends, SFD_CLOEXEC)) ? 0 : 1;
 }
 
@@ -219,8 +219,11 @@ public:
 	pid_t                 gamescope = -1, entry = -1;
 	const fs::path        screen, pads, busy, choice, may_not;
 
-	Scene(World& w, const std::string& name, const std::vector<std::string>& gamescope_is = {}): world(w), screen(w.folder / (name + ".screen")), pads(w.folder / (name + ".pads")), busy(w.folder / (name + ".busy")), choice(busy.string() + ".choice"), may_not(busy.string() + ".may-not") {
+	Scene(World& w, const std::string& name, const std::vector<std::string>& gamescope_is = {}, bool keys_only = false): world(w), screen(w.folder / (name + ".screen")), pads(w.folder / (name + ".pads")), busy(w.folder / (name + ".busy")), choice(busy.string() + ".choice"), may_not(busy.string() + ".may-not") {
 		std::ofstream(choice) << "on\n";
+		if (keys_only) { // as the program itself has it
+			std::ofstream(busy.string() + ".keys-only") << "";
+		}
 		KytyLink::Error error;
 		gamescope = world.Gamescope((name + ".screen").c_str(), gamescope_is);
 		std::ofstream(busy.string() + ".gamescope") << gamescope;
@@ -565,20 +568,22 @@ void Busy(World& world) {
 }
 
 // Who is in there can start everything: a device that may not start titles is not let in, by the service nor, should that be mistaken, by the entry. And it does not stay when that right is taken from it.
+// An app that is not paired and came by the service's secret is not let in by the entry (the service lets it do all).
 void WhoMay(World& world) {
-	Scene      scene(world, "may");
-	const auto refused = [&](KytyLink::Problem how) {
-		Viewer     viewer(scene.port, 640, 360, scene.Paired());
+	Scene      scene(world, "may", {}, true);
+	const auto refused = [&](KytyLink::Problem how, const KytyLink::Introduction& by) {
+		Viewer     viewer(scene.port, 640, 360, by);
 		const auto is = [&] { return viewer.session.Status().problem == how && std::strcmp(viewer.session.Status().note.data(), "Not allowed") == 0; };
 		return Within(3000, is) && !viewer.Next(500);
 	};
 	scene.machine.may = false;
-	CHECK(refused(KytyLink::Problem::NotStarted));
+	CHECK(refused(KytyLink::Problem::NotStarted, scene.Paired()));
 	scene.machine.may = true;
 	std::ofstream(scene.may_not) << ""; // the service has not heard of it yet
-	CHECK(refused(KytyLink::Problem::Ended)); // (it was in there for a moment, without a picture)
-	CHECK(scene.Times("agreed") == 0 && Read(scene.pads).empty() && !IsBusy(scene.busy.string() + ".seen") && scene.service.Status().now.step == RunStep::Running); // nothing was taken, and it waits for one that may
+	CHECK(refused(KytyLink::Problem::Ended, scene.Paired())); // (it was in there for a moment, without a picture)
 	fs::remove(scene.may_not);
+	CHECK(refused(KytyLink::Problem::Ended, Secret()));
+	CHECK(scene.Times("agreed") == 0 && Read(scene.pads).empty() && !IsBusy(scene.busy.string() + ".seen") && scene.service.Status().now.step == RunStep::Running); // nothing was taken, and it waits for one that may
 
 	Viewer viewer(scene.port, 640, 360, scene.Paired());
 	CHECK(viewer.Next(8000) && Read(scene.busy.string() + ".seen") == std::string(KytyLink::TextOf(scene.device.Shown()).data()) + "\n");
