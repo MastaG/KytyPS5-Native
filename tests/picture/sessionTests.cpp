@@ -352,9 +352,9 @@ PICTURE_TEST(RunFailsWhileMemoryIsShort) {
 		CHECK(f.Start());
 		g_measured = g_short = 0;
 		f.session.FrameOk();
-		if (c.short_for >= 0) f.session.NoteShort();
+		if (c.short_for >= 0) FindsMemoryShort(f.session);
 		g_now += std::max(0.0, c.short_for);
-		f.session.FrameFailed();
+		f.session.FrameFailed(Refused());
 		const uint32_t run = f.session.Now().generation;
 		CHECK(Is(f.session, Phase::Draining, FailedAt::Frame) && f.session.Now().no_room == c.for_memory && !f.session.RoomAgain(run));
 		Notes::The().Take();
@@ -370,20 +370,216 @@ PICTURE_TEST(RunFailsWhileMemoryIsShort) {
 	}
 	FakeSession f; // one that had failed before memory ran short: a later frame of it changes nothing of that
 	CHECK(f.Start());
-	f.session.FrameFailed();
-	f.session.NoteShort();
-	f.session.FrameFailed();
+	f.session.FrameFailed(Refused());
+	FindsMemoryShort(f.session);
+	f.session.FrameFailed(Refused());
 	CHECK(!f.session.Now().no_room);
 	g_now += 2;
 	f.session.StopWhenDrained(kNothingOwed);
 	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame));
 }
 
+// What a wait says of the server that was waited for. With memory above the margin a standstill for it is still one; with none the server lives, and gets a trial.
+PICTURE_TEST(RunJudgesALateFrame) {
+	struct Case {
+		Common::Standstill stood_still;
+		bool               for_memory;
+	};
+	for (const Case& c: {Case {{.full_stall_ms = 300}, true}, {{.full_stall_ms = 300, .late_ms = 400}, true}, {{.full_stall_ms = 250}, false}, {{.late_ms = 400}, false}, {{}, false}}) {
+		FakeSession f;
+		CHECK(f.Start());
+		f.session.FrameOk();
+		f.session.NoteMemory({.available = 244, .stalled_ms = 100});
+		f.session.FrameFailed(Late(c.stood_still));
+		CHECK(f.session.ServedInARow() == 0 && f.session.Now().no_room == c.for_memory);
+		if (c.for_memory) {
+			CHECK(Is(f.session, Phase::Draining, FailedAt::Frame));
+			g_now += 2;
+			f.session.StopWhenDrained(kNothingOwed);
+			CHECK(Is(f.session, Phase::Waiting, FailedAt::Frame));
+			continue;
+		}
+		CHECK(Is(f.session, Phase::Building) && !f.session.Now().late);
+		f.server->Done(0); // (the frame's own answer has come, or not: helperLinkTests.cpp)
+		Notes::The().Take();
+		f.session.BuildWhenServed(kNothingOwed);
+		CHECK(Soon([&] { return Is(f.session, Phase::Running); }));
+		CHECK(Notes::The().Take() == "hlx_trial, network new");
+		const auto again = f.server->Take<Wire::WireFrame>();
+		CHECK(again.id == 0 && again.reset == 1 && again.rw == f.trial.rw && again.oh == f.trial.oh); // the same as at the start
+	}
+}
+
+// Late again and again while the machine ran: then it is stopped, and comes back by itself later. Not where the machine stood still, nor once in a while, nor for
+// what another choice did.
+PICTURE_TEST(RunLateTooOften) {
+	const auto late = [](FakeSession& f, const Common::Standstill& stood_still = {}) { // and catches up, if it may
+		f.session.FrameFailed(Late(stood_still));
+		if (!f.session.Builds()) return false;
+		f.server->Done(0);
+		f.session.BuildWhenServed(kNothingOwed);
+		CHECK(Soon([&] { return f.session.Running(); }));
+		f.server->TakeAll();
+		return true;
+	};
+	{
+		FakeSession f;
+		CHECK(f.Start() && late(f));
+		g_now += 59;
+		CHECK(late(f));
+		g_now += 59;
+		CHECK(!late(f) && Is(f.session, Phase::Draining, FailedAt::Frame) && f.session.Now().late);
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+		CHECK(Is(f.session, Phase::Waiting, FailedAt::Frame) && !f.session.Now().no_room);
+		CHECK(f.session.RoomAgain(f.session.Now().generation) && f.Start() && late(f) && late(f) && !late(f)); // it comes back, and has its three again
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+		f.session.NewAttempt(); // so has another choice
+		CHECK(f.Start() && late(f) && late(f));
+	}
+	{
+		FakeSession f;
+		CHECK(f.Start());
+		for (int i = 0; i < 20; i++) CHECK(late(f, {.late_ms = 400}));
+		for (int i = 0; i < 20; i++, g_now += 61) CHECK(late(f));
+		CHECK(late(f) && late(f) && !late(f));
+	}
+}
+
+// A helper gives its GPU 500 ms as well, says that the frame has failed when they are over, and ends. That is the same lateness: it comes back by itself. One whose
+// connection is gone has ended, late or not.
+PICTURE_TEST(RunLateServerEndsItself) {
+	for (const bool says_so: {true, false}) {
+		FakeSession f;
+		CHECK(f.Start());
+		CHECK(f.session.Link()->Render(7, {}, [](uint64_t) {}).end == FrameEnd::Timeout);
+		f.session.FrameFailed(Late());
+		if (says_so) f.server->Done(7, Wire::kStatusFailed);
+		f.server->TakeAll();
+		shutdown(f.server->own.Get(), SHUT_WR);
+		f.session.BuildWhenServed(kNothingOwed);
+		CHECK(Soon([&] { return Is(f.session, Phase::Draining, FailedAt::Frame); }));
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+		CHECK(Is(f.session, says_so ? Phase::Waiting : Phase::Failed, FailedAt::Frame) && !f.session.Now().no_room);
+		CHECK(f.session.RoomAgain(f.session.Now().generation) == says_so);
+	}
+}
+
+// KYTY_HLX_PATIENCE off: a run ends for lack of memory when less than the margin was available, whatever was waited for, and not for what was waited for alone.
+PICTURE_TEST(RunWithoutPatienceAsksForTheDipAlone) {
+	for (const bool dip: {true, false}) {
+		for (const FrameAnswer& answer: {Late(), Late({.full_stall_ms = 400}), Refused()}) {
+			FakeSession m({}, {}, false, false);
+			CHECK(m.Start());
+			m.session.NoteMemory({.available = 500, .stalled_ms = 100});
+			m.session.NoteMemory({.available = dip ? 40 : 500, .stalled_ms = 100});
+			m.session.FrameFailed(answer);
+			CHECK(m.session.Now().no_room == dip);
+			g_now += 2;
+			m.session.StopWhenDrained(kNothingOwed);
+			CHECK(Is(m.session, dip ? Phase::Waiting : Phase::Failed, FailedAt::Frame));
+		}
+	}
+}
+
+PICTURE_TEST(RunWithoutPatience) { // KYTY_HLX_PATIENCE
+	FakeSession f({}, {}, false, false);
+	f.trial_ms = 50;
+	CHECK(f.Start());
+	f.session.FrameFailed(Late());
+	g_now += 2;
+	f.session.StopWhenDrained(kNothingOwed);
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && !f.session.Now().late);
+	f.session.NewAttempt();
+	f.server.emplace();
+	g_kytys_end = std::move(f.server->kyty);
+	CHECK(f.session.Start(Always(Kind::Fsr3), [&] { return f.Connect(); }));
+	f.server->Reply(FakeServer::Accepts());
+	Notes::The().Take();
+	CHECK(Soon([&] { return Is(f.session, Phase::Failed, FailedAt::Start); }) && Notes::The().Count("hlx_late") == 0);
+}
+
+// The server lives and does not answer the trial that is to show that it goes on: two seconds, and it is given up. It has not failed for good, and the choice stays.
+// During that time the watch cannot take its memory from it; the watch itself needs three seconds to want that (Memory::SecondPressure).
+PICTURE_TEST(RunDoesNotCatchUp) {
+	for (const bool short_of_memory: {false, true}) {
+		FakeSession f;
+		CHECK(f.Start());
+		f.session.FrameFailed(Late());
+		CHECK(Is(f.session, Phase::Building) && !f.session.GiveWay(f.session.Now().generation));
+		f.session.BuildWhenServed(kNothingOwed);
+		CHECK(f.server->Take<Wire::WireFrame>(nullptr, 0).id == 0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(20)); // (it waits)
+		if (short_of_memory) FindsMemoryShort(f.session);
+		CHECK(Soon([&] { return Is(f.session, Phase::Draining, FailedAt::Frame); }));
+		CHECK(g_line_of["hlx_build_failed"].find("\"why\":\"trial_timeout\"") != std::string::npos && g_line_of["hlx_build_failed"].find("\"limit_ms\":2000,") != std::string::npos);
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+		CHECK(Is(f.session, Phase::Waiting, FailedAt::Frame) && f.session.Now().no_room == short_of_memory && f.session.Now().late == !short_of_memory);
+	}
+}
+
+// The trial at the start is late. Where the machine stood still it is waited for once more: it answers, or the machine stands still again. Where the machine ran, that was
+// it. The start comes back by itself in either case.
+PICTURE_TEST(RunTrialIsLate) {
+	enum class Then { Answers, StandsStill, Runs, Stops };
+	for (const Then then: {Then::Answers, Then::StandsStill, Then::Runs, Then::Stops}) {
+		FakeSession f;
+		f.trial_ms = then == Then::Runs ? 50 : HelperLink::kTrialMs;
+		f.server.emplace();
+		g_kytys_end = std::move(f.server->kyty);
+		CHECK(f.session.Start(Always(Kind::Fsr3), [&] { return f.Connect(); }));
+		f.server->Reply(FakeServer::Accepts());
+		(void)f.server->Take<Wire::WireLayout>(nullptr, 0);
+		CHECK(f.server->Take<Wire::WireFrame>(nullptr, 0).id == 0);
+		const double began = g_now;
+		if (then == Then::Stops) f.session.AskStop();
+		if (then != Then::Runs) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(20)); // (it waits)
+			g_now = g_now + 25; // in which nobody ran, this thread's waits neither
+		}
+		if (then == Then::Stops) {
+			CHECK(Soon([&] { return Is(f.session, Phase::Off); }));
+			continue;
+		}
+		if (then == Then::Answers || then == Then::StandsStill) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (it has looked, and waits again)
+			CHECK(Is(f.session, Phase::Starting));
+		}
+		if (then == Then::Answers) {
+			f.server->Done(0);
+			CHECK(Soon([&] { return f.session.Running(); }));
+		} else if (then == Then::StandsStill) {
+			g_now = g_now + 25;
+			CHECK(Soon([&] { return Is(f.session, Phase::Waiting, FailedAt::Start); }));
+			CHECK(f.session.Now().late && !f.session.Now().no_room && Why() == "trial_timeout");
+		} else {
+			CHECK(Soon([&] { return Is(f.session, Phase::Waiting, FailedAt::Start); }) && f.session.Now().late);
+			CHECK(g_line_of["hlx_start_failed"].find("\"limit_ms\":50,") != std::string::npos && g_now == began); // (not once more as long)
+		}
+		CHECK(Notes::The().Count("hlx_late") == 1 && (then != Then::Answers || f.server->Nothing())); // (no second trial behind the first)
+	}
+}
+
+// Nor has a server failed that has not laid out in its 40 s.
+PICTURE_TEST(RunLayoutIsLate) {
+	FakeSession f;
+	f.server.emplace();
+	g_kytys_end = std::move(f.server->kyty);
+	CHECK(f.session.Start(Always(Kind::Fsr3), [&] { return f.Connect(); }));
+	(void)f.server->Take<Wire::WireLayout>(nullptr, 0);
+	std::this_thread::sleep_for(std::chrono::milliseconds(20)); // (it waits)
+	g_now = g_now + 45;
+	CHECK(Soon([&] { return Is(f.session, Phase::Waiting, FailedAt::Start); }) && f.session.Now().late && Why() == "layout_timeout");
+}
+
 // The same for a start that a server has begun. What cannot be started at all has nothing to do with memory.
 PICTURE_TEST(RunStartFailsWhileMemoryIsShort) {
 	FakeSession f;
 	f.trial_status = Wire::kStatusFailed;
-	f.session.NoteShort();
+	FindsMemoryShort(f.session);
 	CHECK(!f.Start() && Is(f.session, Phase::Waiting, FailedAt::Start));
 	f.session.NewAttempt();
 	auto refuses   = FakeServer::Accepts();
@@ -414,7 +610,7 @@ PICTURE_TEST(RunFrameFails) {
 	f.session.FrameOk();
 	f.session.FrameOk();
 	CHECK(f.session.ServedInARow() == 2);
-	f.session.FrameFailed();
+	f.session.FrameFailed(Refused());
 	CHECK(f.session.ServedInARow() == 0 && Is(f.session, Phase::Draining, FailedAt::Frame));
 	g_now += 2;
 	f.session.StopWhenDrained(kNothingOwed);
@@ -442,14 +638,14 @@ PICTURE_TEST(RunLateFailureOfTheFormerChoice) {
 	CHECK(f.Start());
 	f.session.AskStop();
 	f.session.NewAttempt();
-	f.session.FrameFailed();
+	f.session.FrameFailed(Refused());
 	CHECK(Is(f.session, Phase::Draining));
 	stops();
 	CHECK(Is(f.session, Phase::Off) && f.Start());
 
-	f.session.FrameFailed(); // the present one's, before the player chooses another
+	f.session.FrameFailed(Refused()); // the present one's, before the player chooses another
 	f.session.NewAttempt();
-	f.session.FrameFailed(); // and one more of it
+	f.session.FrameFailed(Refused()); // and one more of it
 	CHECK(Is(f.session, Phase::Draining));
 	stops();
 	CHECK(Is(f.session, Phase::Off) && f.Start());
@@ -627,7 +823,7 @@ PICTURE_TEST(RunHelperEndsAtAFrame) {
         CHECK(StartHelperThat(f, does));
         Notes::The().Take();
         CHECK(f.session.Link()->Render(1, {}, [](uint64_t) {}).end == FrameEnd::Closed);
-        f.session.FrameFailed();
+        f.session.FrameFailed(Refused());
         if (other_choice) f.session.NewAttempt();
         StopNow(f);
         if (!other_choice) CHECK(f.session.Now().phase == (f.session.Now().no_room ? Phase::Waiting : Phase::Failed));
@@ -680,7 +876,8 @@ PICTURE_TEST(RunHelperIsLateAtTheTrial) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
 	f.trial_ms = 100;
-	CHECK(!StartHelperThat(f, "is late at the trial") && Is(f.session, Phase::Failed, FailedAt::Start) && !f.session.Now().no_room);
+	CHECK(!StartHelperThat(f, "is late at the trial") && Is(f.session, Phase::Waiting, FailedAt::Start) && !f.session.Now().no_room);
+	CHECK(f.session.Now().late && Notes::The().Count("hlx_late") == 1);
 	CHECK(g_line_of["hlx_start_failed"].find("\"why\":\"trial_timeout\"") != std::string::npos);
 	CHECK(g_last_line == "{\"event\":\"hlx_ended\",\"exit_code\":4,\"signal\":0}"); // by itself
 }
@@ -819,7 +1016,7 @@ PICTURE_TEST(RunBuildEndsOtherwise) {
 	{
 		Dlss d;
 		d.f.session.AskBuild(At(1600, 900));
-		d.f.session.FrameFailed();
+		d.f.session.FrameFailed(Refused());
 		CHECK(Is(d.f.session, Phase::Draining, FailedAt::Frame) && d.f.server->Nothing());
 		const auto m = ends(d);
 		CHECK(m.phase == Phase::Failed && m.failed == FailedAt::Frame && !m.no_room);
@@ -839,7 +1036,7 @@ PICTURE_TEST(RunBuildEndsOtherwise) {
 		d.f.session.AskBuild(At(1600, 900));
 		d.Turn();
 		(void)d.f.server->Take<Wire::WireFrame>(nullptr, 0);
-		d.f.session.NoteShort();
+		FindsMemoryShort(d.f.session);
 		d.f.server->Done(0, Wire::kStatusFailed);
 		CHECK(Soon([&] { return Is(d.f.session, Phase::Draining, FailedAt::Frame); }) && ends(d).phase == Phase::Waiting);
 	}

@@ -17,6 +17,7 @@ namespace Picture::Control {
 inline constexpr const char* kPlainScaling   = "Plain scaling (softer)"; // where there is no upscaler of the game's to go back to
 inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler files on this PC";
 inline constexpr const char* kWaitsForMemory = "too little memory. It starts by itself"; // (short: with the longest name one line above the menu's rows)
+inline constexpr const char* kNoAnswer       = "no answer in time. It starts by itself"; // (what is known; why it was late is not)
 inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
 inline constexpr const char* kFirstScene     = "it starts with the game's first 3D scene";
 inline constexpr const char* kNoSceneNow     = "it finds no 3D scene in the game's picture now";
@@ -47,7 +48,7 @@ struct UpscalerFacts {
 	bool frame_failed   = false;
 	bool start_failed   = false;
 	bool no_memory      = false; // what failed did so for memory
-	bool waits_for_room = false; // and it starts again by itself when there is enough (Upscale::Phase::Waiting)
+	bool waits_for_room = false; // and it starts again by itself, when there is enough memory or, where it was late, after a while (Upscale::Phase::Waiting)
 	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
 	bool runs           = false;

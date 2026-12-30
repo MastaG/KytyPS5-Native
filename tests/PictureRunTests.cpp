@@ -1147,8 +1147,8 @@ PICTURE_TEST(RunServerDiesForLackOfMemory) {
 	Leaves(run);
 }
 
-// The server is late with memory to spare: that is a failure of its own, as before, and lasts.
-PICTURE_TEST(RunStopsForALateServer) {
+// The server is late with memory to spare. KYTY_HLX_PATIENCE off: that is a failure of its own, and lasts.
+PICTURE_TEST(RunEndsWithALateServer) {
 	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
 	auto& session = run.upscaler.Session();
 	Proves(run);
@@ -1159,6 +1159,66 @@ PICTURE_TEST(RunStopsForALateServer) {
 	run.frames.InputsPassed(1, true);
 	CHECK(Opens(run, 1) && Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && !session.Now().no_room);
 	CHECK(RowOfUpscaler(run) == "Game's own: it stopped by itself");
+}
+
+// With it: the server lives, so once is no failure, and it goes on after a trial. The third time within a minute each it is stopped, and comes back by itself after a time,
+// whether or not anybody looks for memory, and whatever memory is waited for meanwhile (a stall of 1 % is seen in games that run well).
+PICTURE_TEST(RunStopsForALateServer) {
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},
+	                        {"KYTY_HLX_MEMORY_GUARD", "0"}, {"KYTY_HLX_PATIENCE", "1"}}, "PPSA01341");
+	auto& session = run.upscaler.Session();
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }));
+	const uint32_t first = session.Now().generation;
+	for (const uint64_t id: {1, 2, 3}) {
+		FakeBoard::g_server.late = true;
+		Owes(run, id);
+		run.frames.InputsPassed(id, true);
+		CHECK(Opens(run, id));
+		FakeBoard::g_server.late = false;
+		if (id != 3) CHECK(Soon([&] { return session.Running(); }) && session.Now().generation == first && run.upscaler.TakeHistoryBegins());
+	}
+	MemoryIs({.available = 100, .stall = 2.0});
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && !session.Now().no_room);
+	CHECK(RowOfUpscaler(run) == "Game's own: no answer in time. It starts by itself" && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || !Control::FallbackLasting(f));
+	CHECK(Soon([&] { return session.Off(); }, 14000)); // (10 s after the first run that did not last)
+	Leaves(run);
+}
+
+// The first late frame, and then no answer at all: the run is given up, the choice stays, and nothing is saved over it.
+PICTURE_TEST(RunGivesUpASilentServer) {
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},
+	                        {"KYTY_HLX_PATIENCE", "1"}}, "PPSA01341");
+	auto& session = run.upscaler.Session();
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }));
+	FakeBoard::g_server.late = FakeBoard::g_server.holds_trial = true;
+	Owes(run, 1);
+	run.frames.InputsPassed(1, true);
+	CHECK(Opens(run, 1) && Soon([&] { return session.Builds(); }) && Soon([&] { return !session.Builds(); }) && !session.Running()); // (2 s)
+	FakeBoard::g_server.late = FakeBoard::g_server.holds_trial = false;
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && !session.Now().no_room);
+	CHECK(RowOfUpscaler(run) == "Game's own: no answer in time. It starts by itself" && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || !Control::FallbackLasting(f));
+	Leaves(run);
+}
+
+// It stood still with the whole machine, for which memory was short though 244 MiB are left: the player reads that it waits, his choice stays, and it comes back.
+PICTURE_TEST(RunWaitsAfterAStandstill) {
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},
+	                        {"KYTY_HLX_PATIENCE", "1"}}, "PPSA01341");
+	auto& session = run.upscaler.Session();
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }));
+	session.FrameFailed({.end = Upscale::FrameEnd::Timeout, .waited_ms = 700, .limit_ms = 500, .stood_still = {.full_stall_ms = 600}});
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && RowOfUpscaler(run) == "Game's own: " + kWaits);
+	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || !Control::FallbackLasting(f));
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Fsr3); // (its way back is that of every lack of memory: RunComesBackAfterALoad)
+	Leaves(run);
 }
 
 // Without the guard nobody looks for room, so nothing waits: that memory was short is still what the player reads, for the frame worker has looked itself.

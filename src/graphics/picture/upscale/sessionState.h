@@ -16,7 +16,7 @@ enum class Phase : uint8_t {
 	Draining, // a stop is wanted: no frame is let in any more, those let in are still served, well or not
 	Stopping, // nobody reads the shared images any more: the process goes, and the memory with it
 	Failed,   // the start or a frame failed: no new start before the player makes another choice
-	Waiting,  // the same for lack of memory, where somebody looks for room (Machine::waits): a new start when there is some again, or with another choice
+	Waiting,  // the same for something that passes (ComesBack): a new start when there is room again or, where it was late, after a while, or with another choice
 };
 enum class FailedAt : uint8_t { None, Start, Frame /* or in play without one: GiveWay */ };
 
@@ -34,6 +34,7 @@ enum class Event : uint8_t {
 	BuildFailed,
 	GiveWay, // the system has too little memory left for it
 	NoRoom,  // what fails, or has just failed, does so for lack of memory
+	Late,    // ... because its server, which lives, gave no answer in time
 	RoomAgain, // there is room again for the run that has failed so (memory/returnRule.h)
 	Drained, // no frame is owed and nobody reads the shared images
 	StopDone,
@@ -47,6 +48,7 @@ struct Machine {
 	// Failed and Waiting: what failed. Draining and Stopping: whether a failure was why they began, and so whether they end in one of the two or in Off.
 	FailedAt    failed  = FailedAt::None;
 	bool        no_room = false; // for lack of memory. Only while CountsForTheChoice
+	bool        late    = false; // likewise: for an answer that did not come in time
 	bool        waits   = true;  // somebody looks for room, so a run that ends for lack of memory ends in Waiting. False: in Failed, as nobody would start it again
 	friend bool operator==(const Machine&, const Machine&) = default;
 };
@@ -65,10 +67,15 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 	return m.phase == Phase::Starting || m.phase == Phase::Building ? !m.stop_asked : m.failed != FailedAt::None;
 }
 
+// Whether why it failed says nothing of the next start, and it is started again by itself.
+constexpr bool ComesBack(const Machine& m) {
+	return m.late || (m.no_room && m.waits);
+}
+
 // What `e` does to `m`. `generation`: the run a working thread reports about. `asked`: with StartAsked, what to start.
 [[nodiscard]] inline Act Step(Machine& m, Event e, uint32_t generation = 0, Kind asked = Kind::Game) {
 	const auto end = [&m](FailedAt failed) {
-		m.phase      = failed == FailedAt::None ? Phase::Off : m.no_room && m.waits ? Phase::Waiting : Phase::Failed;
+		m.phase      = failed == FailedAt::None ? Phase::Off : ComesBack(m) ? Phase::Waiting : Phase::Failed;
 		m.failed     = failed;
 		m.stop_asked = false;
 		return Act::None;
@@ -79,6 +86,16 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 		m.stop_asked = false;
 		return Act::CloseAdmission;
 	};
+	const auto forget_why = [&m] {
+		m.no_room = false;
+		m.late    = false;
+	};
+	const auto because = [&m](auto say) { // (the word can come after the end)
+		if (!CountsForTheChoice(m)) return Act::Ignore;
+		say();
+		if (m.phase == Phase::Failed && ComesBack(m)) m.phase = Phase::Waiting;
+		return Act::None;
+	};
 	if (e >= Event::StartDone && generation != m.generation) return Act::Ignore;
 	switch (e) {
 		case Event::StartAsked:
@@ -88,7 +105,7 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 		case Event::StopAsked:
 			if (m.phase == Phase::Starting || m.phase == Phase::Building) {
 				m.stop_asked = true;
-				m.no_room    = false;
+				forget_why();
 				return Act::None;
 			}
 			if (m.phase != Phase::Running) return Act::Ignore;
@@ -96,8 +113,8 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 			return Act::CloseAdmission;
 		case Event::NewAttempt:
 			if (m.failed == FailedAt::None) return Act::Ignore; // (a start that no stop was asked for is the new choice's own)
-			m.failed  = FailedAt::None;
-			m.no_room = false;
+			m.failed = FailedAt::None;
+			forget_why();
 			if (m.phase == Phase::Failed || m.phase == Phase::Waiting) m.phase = Phase::Off;
 			return Act::None;
 		case Event::BuildAsked:
@@ -106,8 +123,8 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 			return Act::CloseAdmission;
 		case Event::StartDone:
 			if (m.phase != Phase::Starting) return Act::Unexpected;
-			m.phase   = m.stop_asked ? Phase::Draining : Phase::Running;
-			m.no_room = false;
+			m.phase = m.stop_asked ? Phase::Draining : Phase::Running;
+			forget_why();
 			return std::exchange(m.stop_asked, false) ? Act::CloseAdmission : Act::None;
 		case Event::StartFailed: // (after a stop was asked for, it was the start of a choice that no longer holds: the new one has not been tried)
 			if (m.phase != Phase::Starting) return Act::Unexpected;
@@ -119,8 +136,8 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 		case Event::BuildDone:
 			if (m.phase != Phase::Building) return Act::Unexpected;
 			if (m.stop_asked) return stop_for(FailedAt::None);
-			m.phase   = Phase::Running;
-			m.no_room = false;
+			m.phase = Phase::Running;
+			forget_why();
 			return Act::None;
 		case Event::BuildFailed:
 			if (m.phase != Phase::Building) return Act::Unexpected;
@@ -131,16 +148,13 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 			m.no_room = true;
 			m.phase   = Phase::Draining;
 			return Act::CloseAdmission;
-		case Event::NoRoom:
-			if (!CountsForTheChoice(m)) return Act::Ignore;
-			m.no_room = true;
-			if (m.phase == Phase::Failed && m.waits) m.phase = Phase::Waiting;
-			return Act::None;
+		case Event::NoRoom: return because([&m] { m.no_room = true; });
+		case Event::Late: return because([&m] { m.late = true; });
 		case Event::RoomAgain:
 			if (m.phase != Phase::Waiting) return Act::Ignore;
-			m.phase   = Phase::Off;
-			m.failed  = FailedAt::None;
-			m.no_room = false;
+			m.phase  = Phase::Off;
+			m.failed = FailedAt::None;
+			forget_why();
 			return Act::None;
 		case Event::Drained:
 			if (m.phase != Phase::Draining) return Act::Unexpected;

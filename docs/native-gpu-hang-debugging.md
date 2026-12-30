@@ -13,9 +13,13 @@ board) and `tools/bc250-native-probe/`.
 The emulator log says which submission stopped:
 
 ```
-native shadow: ring slot 1 submission 600 TIMED OUT; disabling native path
-native shadow: tracker stuck at 2999 (slot 1) for 12 s; draining
+native shadow: ring slot 1 stands at 2999 (first point 3001) for 24 s: it neither moves nor waits; draining
+native shadow: ring slot 1 submission 600 TIMED OUT ...
 ```
+
+With `KYTY_NATIVE_GPU_RING_WAITS=1` a line that ends in `it waits for the title at 0x..., no limit` is no hang of the ring: it stands
+at a wait for a label of the title's, and Kyty lets it. When the title does not go on either, look for who writes that label.
+`its next work has not been submitted yet (...)` comes every minute while Kyty itself holds the work, and says what holds it.
 
 Slot 0 is the gfx ring; slot n > 0 is amdgpu compute ring n - 1 (ACBs with
 `KYTY_NATIVE_GPU_ACB_RINGS`). At SIGTERM the backend releases the GPU waits it knows about
