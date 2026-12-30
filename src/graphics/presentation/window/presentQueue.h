@@ -45,7 +45,7 @@ struct HighPriority {
 }
 
 // Why a picture is drawn, on the graphics queue, and does not go by the compute pass.
-enum class WhyDrawn : uint8_t { Not, OwnQueue, Display, NoPicture, SecondBus, PostEffects, Marks, Taken, Menu, Headset, Panel, Follows, Count };
+enum class WhyDrawn : uint8_t { Not, OwnQueue, Display, NoPicture, SecondBus, PostEffects, Marks, MarksFormat, Taken, Menu, Headset, Panel, Follows, Count };
 [[nodiscard]] inline const char* Name(WhyDrawn why) {
 	switch (why) {
 		case WhyDrawn::OwnQueue: return "the own queue is left for now";
@@ -54,6 +54,7 @@ enum class WhyDrawn : uint8_t { Not, OwnQueue, Display, NoPicture, SecondBus, Po
 		case WhyDrawn::SecondBus: return "the title lays a second picture over it";
 		case WhyDrawn::PostEffects: return "effects of the Picture tab";
 		case WhyDrawn::Marks: return "KYTY_FKAT's marks are drawn";
+		case WhyDrawn::MarksFormat: return "KYTY_FKAT's marks are drawn: no compute pass writes this format here";
 		case WhyDrawn::Taken: return "KytyLink's app gets it by draws";
 		case WhyDrawn::Menu: return "a menu or a notice";
 		case WhyDrawn::Headset: return "a headset gets Kyty's overlay";
@@ -71,12 +72,13 @@ struct PictureNeeds {
 	bool storage    = false; // the display's images can be written by a compute shader
 	bool picture    = false; // there is one
 	bool second_bus = false, post_effects = false, marks = false; // drawn over it, or into it
-	bool taken      = false; // KytyLink's app gets it, by draws too, by draws
+	bool marks_format = false; // with marks: a compute pass was asked for, and cannot write the format
+	bool taken        = false; // KytyLink's app gets it too, by draws
 };
 // The first reason there is.
 [[nodiscard]] inline WhyDrawn NeedsDraws(const PictureNeeds& n) {
 	return !n.own_queue ? WhyDrawn::OwnQueue : !n.storage ? WhyDrawn::Display : !n.picture ? WhyDrawn::NoPicture : n.second_bus ? WhyDrawn::SecondBus
-	       : n.post_effects ? WhyDrawn::PostEffects : n.marks ? WhyDrawn::Marks : n.taken ? WhyDrawn::Taken : WhyDrawn::Not;
+	       : n.post_effects ? WhyDrawn::PostEffects : n.marks ? (n.marks_format ? WhyDrawn::MarksFormat : WhyDrawn::Marks) : n.taken ? WhyDrawn::Taken : WhyDrawn::Not;
 }
 [[nodiscard]] inline bool ByComputePass(const PictureNeeds& n) { return NeedsDraws(n) == WhyDrawn::Not; }
 
@@ -84,17 +86,19 @@ struct PictureNeeds {
 struct CopyNeeds {
 	bool headset    = false; // a headset's picture is put together by draws
 	bool other_bits = false; // the frame has another format: a blit
-	bool marks      = false; // drawn into it
+	bool marks      = false, marks_format = false; // drawn into it; as in PictureNeeds
 	bool follows    = false; // the presenter draws: the copy stays on its queue (CopyRoute)
 };
-enum class WhyCopyDrawn : uint8_t { Not, Headset, OtherBits, Marks, Follows, Compression, Count };
+enum class WhyCopyDrawn : uint8_t { Not, Headset, OtherBits, Marks, MarksFormat, Follows, Compression, Shares, Count };
 [[nodiscard]] inline const char* Name(WhyCopyDrawn why) {
 	switch (why) {
 		case WhyCopyDrawn::Headset: return "a headset's picture";
 		case WhyCopyDrawn::OtherBits: return "another format";
 		case WhyCopyDrawn::Marks: return "KYTY_FKAT's marks are drawn";
+		case WhyCopyDrawn::MarksFormat: return "KYTY_FKAT's marks are drawn: no compute pass writes this format here";
 		case WhyCopyDrawn::Follows: return "the presenter draws";
 		case WhyCopyDrawn::Compression: return "compression that only that queue undoes";
+		case WhyCopyDrawn::Shares: return "in the same commands as something that is drawn";
 		case WhyCopyDrawn::Not:
 		case WhyCopyDrawn::Count: break;
 	}
@@ -103,7 +107,7 @@ enum class WhyCopyDrawn : uint8_t { Not, Headset, OtherBits, Marks, Follows, Com
 // `dcc`: the title's colour compression that the buffer is read with, null: none. In a layout that the texture unit cannot read the driver has the colour block undo it first,
 // and it leaves that step out without a word on a queue that does not draw (RADV with patch 0009, ac_bc250_kyty_dcc_texture_readable).
 [[nodiscard]] inline WhyCopyDrawn CopyNeedsGraphics(const CopyNeeds& n, const NativeGpu::NativeDisplayDcc* dcc) {
-	return n.headset ? WhyCopyDrawn::Headset : n.other_bits ? WhyCopyDrawn::OtherBits : n.marks ? WhyCopyDrawn::Marks : n.follows ? WhyCopyDrawn::Follows
+	return n.headset ? WhyCopyDrawn::Headset : n.other_bits ? WhyCopyDrawn::OtherBits : n.marks ? (n.marks_format ? WhyCopyDrawn::MarksFormat : WhyCopyDrawn::Marks) : n.follows ? WhyCopyDrawn::Follows
 	       : dcc != nullptr && NativeGpu::DisplayDccNeedsColourBlock(*dcc) ? WhyCopyDrawn::Compression : WhyCopyDrawn::Not;
 }
 [[nodiscard]] inline bool CopyOnGraphics(const CopyNeeds& n, const NativeGpu::NativeDisplayDcc* dcc) { return CopyNeedsGraphics(n, dcc) != WhyCopyDrawn::Not; }

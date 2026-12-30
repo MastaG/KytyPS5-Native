@@ -239,6 +239,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	const bool can_draw  = scheduler.RecordingFamily() == m_graphics.queue_family;
 	const bool by_pass   = m_compute != nullptr && over.frame == nullptr && (!effects || !can_draw); // (effects that came on this very moment: from the next picture on)
 	if (!by_pass && !can_draw) { // (the app has just gone or come: ByPass was asked before)
+		s_refused.fetch_add(1, std::memory_order_relaxed);
 		m_ask.Refused(now);
 		return;
 	}
@@ -314,6 +315,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	slot->facts.flat_height = shown.height;
 	m_screen_done           = std::max(m_screen_done, main.serial);
 	m_ask.Over();
+	(by_pass ? s_by_pass : s_drawn).fetch_add(1, std::memory_order_relaxed);
 	Finish(cmd, *slot, scheduler, by_pass);
 }
 
@@ -550,7 +552,8 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 				m_compute = std::move(compute);
 			}
 		}
-		if (m_compute == nullptr) {
+		static std::atomic_bool told {false};
+		if (m_compute == nullptr && !told.exchange(true)) { // (the next app's are, too)
 			Log::WriteToConsoleAndLog("KytyLink: the app's pictures are drawn: this GPU or driver cannot make them by a compute pass (KYTY_KYTYLINK_PASS)\n");
 		}
 	}

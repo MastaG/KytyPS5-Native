@@ -52,6 +52,8 @@ public:
 	[[nodiscard]] bool TakesScreen() const { return m_open.load(std::memory_order_relaxed) && !EyesNow(); }
 	// A screen's picture with nothing laid over it needs no draws: Screen makes it by a compute pass, on whichever queue it is recorded for.
 	[[nodiscard]] bool ByPass() const { return m_by_pass.load(std::memory_order_relaxed); }
+	// Of all of these there were: also after the last one has gone, for the line at the title's end.
+	[[nodiscard]] static ScreenWays Ways() { return {s_by_pass.load(std::memory_order_relaxed), s_drawn.load(std::memory_order_relaxed), s_refused.load(std::memory_order_relaxed)}; }
 	// It has not got the one that is there: nothing has been flipped since it came, or for a while.
 	[[nodiscard]] bool AsksForScreen() const;
 
@@ -116,6 +118,8 @@ private:
 	[[nodiscard]] bool MayGo() const { return !m_waiting.IsEmpty() && !m_slots[static_cast<size_t>(m_waiting.First())].hold; } // under m_mutex: the first one waits for no display
 	bool               WaitFor(Graphics::MasterSemaphore& semaphore, uint64_t tick) const;
 	[[nodiscard]] Coder::Images Images();
+
+	static inline std::atomic<uint64_t> s_by_pass {0}, s_drawn {0}, s_refused {0};
 
 	Graphics::GraphicContext& m_graphics;
 	KytyLink::HostSession&    m_session;

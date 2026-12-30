@@ -21,8 +21,9 @@ compute pass and that queue**: it tested the way of pictures with a menu over th
 `KYTY_FKAT_PASS=1` puts the same rectangles in the same colours into the picture by a compute pass (`src/graphics/presentation/window/markPass.h`), so that a marked picture goes the way that one without marks
 goes. `link_host_tests` compares both, bit by bit. It is off by default; without it, or with `=0`, the marks are drawn. For a picture's format that a compute shader cannot write on this GPU they are drawn as well.
 
-The log says which way the pictures of a run went: each reason to go over the graphics queue once, when it first comes ("a picture is drawn, on the graphics queue: ..."), and every 3600 pictures how many
-went by the pass, how many did not, and why.
+The log says which way the pictures of a run went. At the start: whether the marks are drawn or put in by the pass, and later once for each format in which they are drawn all the same. Each reason to go
+over the graphics queue once, when it first comes ("a picture is drawn, on the graphics queue: ..."). And how many went by the pass, how many did not, and why, for the display, for the copies of the title's
+buffers and for KytyLink's app: every 3600 pictures, when an app comes or goes, and at the end.
 
 ## What it shows
 

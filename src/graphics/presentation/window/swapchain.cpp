@@ -285,16 +285,23 @@ struct Presenter::Impl {
 	uint64_t Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what = DrawnFor::Now);
 	// KYTY_FKAT: which picture it is, into the frame itself, when it is first drawn to be put up, for the display or KytyLink's app: they are drawn in the order in which they are shown.
 	void     PutMark(CommandBuffer& command, Frame& frame);
-	[[nodiscard]] bool DrawsMarks(vk::Format format) const { return Fkat::On() && (mark_pass == nullptr || !MarkPass::Takes(window.graphic_ctx, format)); }
+	[[nodiscard]] bool DrawsMarks(vk::Format format) const;
+	mutable SeenOnce<8> marks_drawn; // formats in which they are though the pass was asked for
 	void               PutInto(CommandBuffer& command, Frame& frame, Fkat::Part part) const;
 	uint64_t marks = 0; // so many were
 	std::unique_ptr<OverlayPanel> panel; // KYTY_PRESENT_QUEUE: the performance overlay
-	uint64_t pass_pictures = 0, drawn_pictures = 0; // pictures by the compute pass (KYTY_PRESENT_QUEUE), and drawn
-	// Which way each went, with a queue of the presenter's own, and why not by it: the pictures for the display, those for KytyLink's app that go ahead of the display's (Stream), and
-	// the copies of the title's display buffers.
+	// The present thread's; the line at the end of the process reads them from another.
+	std::atomic<uint64_t> pass_pictures {0}, drawn_pictures {0}, slow_pictures {0}; // pictures by the compute pass (KYTY_PRESENT_QUEUE), drawn, and passes that were slow
+	// Which way each went, with a queue of the presenter's own, and why not by it: the pictures for the display, the title's frames that come for KytyLink's app (Stream; what became of the app's
+	// pictures says Link::GetScreenWays), and the copies of the title's display buffers.
 	Detours<WhyDrawn>     picture_ways, stream_ways;
 	Detours<WhyCopyDrawn> copy_ways;
-	void                  TellWays(const std::string& times) const;
+	void                  TellWays(const char* when, const std::string& times) const;
+	// Once more when it goes or the process ends, which is by quick_exit, without a destructor.
+	void                  TellAtTheEnd() const;
+	void                  Gone() const; // the end
+	static inline std::atomic<const Impl*> to_tell {nullptr};
+	bool                  app_there  = false; // when the ways were told last: they are told when that changes too, so that the times with and without an app can be told apart
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
@@ -1963,7 +1970,12 @@ static DccCompare& GetDccCompare() {
 	return c;
 }
 
-Presenter::Presenter(WindowContext& window): m_impl(std::make_unique<Impl>(window)) {}
+Presenter::Presenter(WindowContext& window): m_impl(std::make_unique<Impl>(window)) {
+	if (Fkat::On()) {
+		std::fprintf(stderr, "presenter: KYTY_FKAT's marks are %s\n", m_impl->mark_pass != nullptr ? "put in by a compute pass (KYTY_FKAT_PASS=1)" : "drawn (KYTY_FKAT_PASS is off)");
+	}
+	m_impl->TellAtTheEnd();
+}
 
 static void FreeFrame(GraphicContext& graphics, Presenter::Frame& frame) {
 	graphics.device.destroyImageView(frame.view, nullptr);
@@ -1972,6 +1984,7 @@ static void FreeFrame(GraphicContext& graphics, Presenter::Frame& frame) {
 }
 
 Presenter::~Presenter() {
+	m_impl->Gone();
 	if (m_impl->display_convert != nullptr) {
 		m_impl->renderer.GetCommandScheduler().Finish();
 		FreeFrame(m_impl->window.graphic_ctx, *m_impl->display_convert);
@@ -2009,10 +2022,11 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	const bool by_import = !headset && same_bits && PresentDccImport() != 0 && NativeGpu::ShadowShowsNativeFrames();
 	NativeGpu::NativeDisplayDcc title_dcc;
 	const bool has_dcc = (by_import || PresentDccCompareEvery() != 0) && NativeGpu::ShadowDisplayDccOf(info.data.address, &title_dcc);
-	if (const auto why = CopyNeedsGraphics({.headset = headset, .other_bits = !same_bits, .marks = m_impl->DrawsMarks(frame_format), .follows = with_draws}, has_dcc ? &title_dcc : nullptr);
+	if (auto why = CopyNeedsGraphics({.headset = headset, .other_bits = !same_bits, .marks = m_impl->DrawsMarks(frame_format), .marks_format = m_impl->mark_pass != nullptr, .follows = with_draws}, has_dcc ? &title_dcc : nullptr);
 	    maker.OwnQueue()) {
-		if (m_impl->copy_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a copy of the game's display buffer goes over the graphics queue: %s\n", Name(why));
 		if (why != WhyCopyDrawn::Not) maker.NeedGraphics();
+		else if (maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family) why = WhyCopyDrawn::Shares;
+		if (m_impl->copy_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a copy of the game's display buffer goes over the graphics queue: %s\n", Name(why));
 	}
 	frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
 	// Then no picture waits for the title's frame, and it need not be cut. Not measured: a copy that is itself on the graphics queue, for a buffer of another format (10 bits
@@ -2598,17 +2612,39 @@ PictureNeeds Presenter::Impl::NeedsOf(const Frame* main) const {
 	        .second_bus   = layers[1].frame != nullptr,
 	        .post_effects = PostFx::Active(),
 	        .marks        = Fkat::On() && (main == nullptr || DrawsMarks(main->image.format)),
+	        .marks_format = mark_pass != nullptr,
 	        .taken        = Link::TakesScreen() && !Link::TakesByPass()};
 }
 
-void Presenter::Impl::TellWays(const std::string& times) const {
-	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %" PRIu64 " pictures by the compute pass (%" PRIu64 " slow%s), %" PRIu64 " drawn on the graphics queue%s\n", pass_pictures,
-	             own_queue.Slow(), times.c_str(), drawn_pictures, picture_ways.Text().c_str());
+bool Presenter::Impl::DrawsMarks(vk::Format format) const {
+	if (!Fkat::On()) return false;
+	if (mark_pass == nullptr) return true;
+	if (MarkPass::Takes(window.graphic_ctx, format)) return false;
+	if (marks_drawn.First(static_cast<uint32_t>(format))) {
+		std::fprintf(stderr, "presenter: KYTY_FKAT_PASS=1, but the marks are drawn in pictures of format %d: a compute shader cannot write it with this driver\n", static_cast<int>(format));
+	}
+	return true;
+}
+
+void Presenter::Impl::TellAtTheEnd() const {
+	if (!present_scheduler.OwnQueue()) return;
+	to_tell.store(this, std::memory_order_release);
+	[[maybe_unused]] static const int once = std::at_quick_exit([] {
+		if (const auto* one = to_tell.exchange(nullptr, std::memory_order_acquire); one != nullptr) one->TellWays("at the end, ", {});
+	});
+}
+
+void Presenter::Impl::Gone() const {
+	if (const Impl* me = this; to_tell.compare_exchange_strong(me, nullptr, std::memory_order_acq_rel)) TellWays("at the end, ", {});
+}
+
+void Presenter::Impl::TellWays(const char* when, const std::string& times) const {
+	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s%" PRIu64 " pictures by the compute pass (%" PRIu64 " slow%s), %" PRIu64 " drawn on the graphics queue%s\n", when, pass_pictures.load(),
+	             slow_pictures.load(), times.c_str(), drawn_pictures.load(), picture_ways.Text().c_str());
 	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: copies of the game's display buffers: %" PRIu64 " on a compute queue, %" PRIu64 " on the graphics queue%s\n", copy_ways.None(),
 	             copy_ways.All(), copy_ways.Text().c_str());
-	if (stream_ways.None() + stream_ways.All() != 0) {
-		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures for KytyLink's app ahead of the display: %" PRIu64 " by the compute pass, %" PRIu64 " drawn on the graphics queue%s\n",
-		             stream_ways.None(), stream_ways.All(), stream_ways.Text().c_str());
+	if (const auto app = Link::GetScreenWays(); app.by_pass + app.drawn + app.refused != 0) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures for KytyLink's app: %" PRIu64 " by the compute pass, %" PRIu64 " drawn, %" PRIu64 " refused\n", app.by_pass, app.drawn, app.refused);
 	}
 }
 
@@ -2643,12 +2679,14 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	// While pictures are drawn a generator works on the graphics queue too: what is drawn waits for it, and nobody would notice if it starved on the own one.
 	present_scheduler.AllOverGraphics(!pass);
 	auto&      command = present_scheduler.BeginCommand(!pass);
-	(pass ? pass_pictures : drawn_pictures)++;
+	(pass ? pass_pictures : drawn_pictures).fetch_add(1, std::memory_order_relaxed);
+	slow_pictures.store(own_queue.Slow(), std::memory_order_relaxed);
 	if (present_scheduler.OwnQueue() && picture_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a picture is drawn, on the graphics queue: %s\n", Name(why));
-	if (present_scheduler.OwnQueue() && (pass_pictures + drawn_pictures) % 3600 == 0) {
+	const bool app = Link::TakesScreen(), app_changes = std::exchange(app_there, app) != app;
+	if (present_scheduler.OwnQueue() && (app_changes || (pass_pictures + drawn_pictures) % 3600 == 0)) {
 		const auto took  = own_queue.TakeTimes();
 		const auto times = took.passes == 0 ? std::string() : fmt::format("; the last {} took {:.2f} ms of the GPU in the middle, {:.2f} at most", took.passes, took.middle * 1e3, took.longest * 1e3);
-		TellWays(times);
+		TellWays(!app_changes ? "" : app ? "as an app comes, " : "as the app goes, ", times);
 	}
 	const uint32_t ts = PresentGpuTimes::On() ? PresentGpuTimes::Get().Begin(window.graphic_ctx, command.Handle(), 1)
 	                                          : PresentGpuTimes::kNone;
@@ -2761,7 +2799,7 @@ void Presenter::Stream(Frame& frame, bool ahead) {
 		if (why == WhyDrawn::Not && m_impl->present_scheduler.AllGoesOverGraphics()) why = WhyDrawn::Follows; // (behind the display's last one: no wait from one queue to the other and back)
 		// The own queue takes its work in turn: what waits there for the title's GPU work holds up every picture for the display behind it. On the graphics queue it stands behind that work anyway.
 		if (why == WhyDrawn::Not && ahead) return;
-		if (m_impl->stream_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a picture for KytyLink's app goes over the graphics queue: %s\n", Name(why));
+		if (m_impl->stream_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a frame of the title's for KytyLink's app goes over the graphics queue: %s\n", Name(why));
 	}
 	frame.streamed = frame.serial;
 	auto& command = m_impl->present_scheduler.BeginCommand(why != WhyDrawn::Not);

@@ -35,4 +35,22 @@ private:
 	std::array<std::atomic<uint64_t>, static_cast<size_t>(Why::Count)> m_counts {};
 };
 
+// Which of a few numbers have been seen: what is told once for each of them.
+template <size_t MOST>
+class SeenOnce { // any thread
+public:
+	// True: for the first time. More than MOST of them are not told.
+	bool First(uint32_t number) {
+		for (auto& one: m_seen) {
+			uint64_t had = 0;
+			if (one.compare_exchange_strong(had, uint64_t {number} + 1, std::memory_order_relaxed)) return true;
+			if (had == uint64_t {number} + 1) return false;
+		}
+		return false;
+	}
+
+private:
+	std::array<std::atomic<uint64_t>, MOST> m_seen {};
+};
+
 } // namespace Libs::Graphics

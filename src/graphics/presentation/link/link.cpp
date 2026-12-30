@@ -85,6 +85,10 @@ bool TakesByPass() {
 	return host != nullptr && host->Pictures().ByPass();
 }
 
+ScreenWays GetScreenWays() {
+	return PictureSource::Ways();
+}
+
 bool AsksForScreen() {
 	auto* host = g_host.load();
 	return host != nullptr && host->Pictures().AsksForScreen();

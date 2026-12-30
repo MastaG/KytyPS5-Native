@@ -41,6 +41,7 @@ void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Pre
 void Shown(uint64_t) {}
 bool TakesScreen() { return false; }
 bool TakesByPass() { return false; }
+ScreenWays GetScreenWays() { return {}; }
 bool AsksForScreen() { return false; }
 std::vector<LinkedDevice> LinkedDevices() { return {}; }
 void Unpair(const std::string&) {}

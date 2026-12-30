@@ -946,6 +946,13 @@ public:
     Require(name, "what is drawn", drawn(&PictureNeeds::own_queue, false) && drawn(&PictureNeeds::storage, false) && drawn(&PictureNeeds::picture, false) &&
             drawn(&PictureNeeds::second_bus, true) && drawn(&PictureNeeds::post_effects, true) && drawn(&PictureNeeds::marks, true) && drawn(&PictureNeeds::taken, true),
             "a picture that needs draws goes by the compute pass");
+    PictureNeeds format = alone;
+    format.marks_format = true;
+    Require(name, "marks by the pass", ByComputePass(format), "without a mark to draw a picture is drawn");
+    format.marks = true;
+    Require(name, "a format that no pass writes", NeedsDraws(format) == WhyDrawn::MarksFormat && CopyNeedsGraphics({.marks = true, .marks_format = true}, nullptr) == WhyCopyDrawn::MarksFormat, "it reads as if the switch were off");
+    SeenOnce<2> once;
+    Require(name, "once for each", once.First(0) && once.First(64) && !once.First(0) && !once.First(64) && !once.First(65), "told twice, or not at all, or more than there is room for");
     // Why, and how often: each reason has words of its own, is told the first time, and stands in the line with its number.
     PictureNeeds two = alone;
     two.marks = two.taken = true;
