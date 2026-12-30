@@ -11,7 +11,7 @@ import sys
 
 KINDS = {1: "Flip", 2: "GemWait", 3: "GemHold", 4: "Block", 5: "GuestWait", 6: "Piece", 7: "Submission", 8: "ReadWait",
          9: "Scan", 10: "Rewind", 11: "FlipAhead", 12: "Cs", 13: "Flush", 14: "Winmap", 15: "Sound", 16: "Pad",
-         17: "Thread", 18: "System", 19: "Counter", 20: "GpuBusy"}
+         17: "Thread", 18: "System", 19: "Counter", 20: "GpuBusy", 21: "ListWait"}
 REC = struct.Struct("<QIIQQQQ")
 Event = collections.namedtuple("Event", "end dur tid kind a b c")  # end: ns, dur: us
 SIGNED = 1 << 63
@@ -126,6 +126,8 @@ def report(path):
     table("Waits for the backing lock over 0.5 ms", ev["GemWait"],
           lambda e: [(f"{dip.name(e.a)} behind {dip.name(e.b)} on {dip.thread(e.tid)}", e.dur / 1000)], "ms per second")
     table("Backing lock held over 1 ms", ev["GemHold"], lambda e: [(f"{dip.name(e.a)} on {dip.thread(e.tid)}", e.dur / 1000)], "ms per second")
+    table("Buffer closes that waited over 0.5 ms for a submission", ev["ListWait"],
+          lambda e: [(f"{dip.name(e.a)} on {dip.thread(e.tid)}", e.dur / 1000)], "ms per second")
     table("Work", [e for k in ("Block", "GpuBusy", "Scan", "Rewind", "FlipAhead", "Cs", "Flush", "Winmap", "Sound", "Pad", "ReadWait", "Piece")
                    for e in ev[k]] and sorted((e for k in ("Block", "GpuBusy", "Scan", "Rewind", "FlipAhead", "Cs", "Flush", "Winmap", "Sound", "Pad",
                                                            "ReadWait", "Piece") for e in ev[k]), key=lambda e: e.end),
@@ -152,7 +154,7 @@ def report(path):
                   f"free {min(e.b for e in inside)} MiB at least, available {min(e.c for e in inside)}, "
                   f"sampler late by {max(e.dur for e in inside) / 1000:.1f} ms at most")
     print("\nLongest single events (ms, ms from the trigger)")
-    for kind in ("Flip", "GemWait", "GemHold", "Block", "Flush", "Cs", "Winmap", "Scan", "Rewind", "FlipAhead", "ReadWait", "Sound", "Pad", "Piece"):
+    for kind in ("Flip", "GemWait", "GemHold", "ListWait", "Block", "Flush", "Cs", "Winmap", "Scan", "Rewind", "FlipAhead", "ReadWait", "Sound", "Pad", "Piece"):
         top = sorted(ev[kind], key=lambda e: -e.dur)[:3]
         if top:
             print(f"  {kind:10s} " + ", ".join(f"{e.dur / 1000:.1f} at {(e.end - dip.trigger) / 1e6:.0f}" for e in top))
@@ -164,7 +166,7 @@ def events(first, last, path):
     for e in dip.events:
         at = (e.end - dip.trigger) / 1e6
         if first <= at <= last and e.kind not in ("Thread", "Counter"):
-            named = {"GemWait": f"{dip.name(e.a)} behind {dip.name(e.b)}", "GemHold": dip.name(e.a), "Pad": dip.name(e.a),
+            named = {"GemWait": f"{dip.name(e.a)} behind {dip.name(e.b)}", "GemHold": dip.name(e.a), "ListWait": dip.name(e.a), "Pad": dip.name(e.a),
                      "GuestWait": f"{dip.name(e.a)} {e.b:#x}" + (f" woken by {dip.thread(e.c >> 32)}" if e.c else "")}
             print(f"{at:9.2f} {e.dur / 1000:8.2f} ms {e.kind:10s} {dip.thread(e.tid):34s} {named.get(e.kind, f'{e.a} {e.b} {e.c}')}")
 

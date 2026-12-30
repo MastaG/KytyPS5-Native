@@ -64,6 +64,7 @@ void Initialize() {}
 } // namespace Libs::Network
 namespace Picture::Run {
 void ReadTitleFiles() {}
+void TakeQssr(const std::filesystem::path&) {}
 } // namespace Picture::Run
 namespace Loader {
 void SetTitleSupportsVr(bool supports) { g_title = supports ? "yes" : "no"; }
