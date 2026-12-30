@@ -311,7 +311,7 @@ What became of each picture, on the TV and at the app, and which were torn: `KYT
 
 ## Building
 
-The library is taken from `3rdparty/kytylink`, which is not a submodule yet: `git clone https://git.positron.app/Etisare/KytyLink.git 3rdparty/kytylink`. Without it CMake warns,
+The library is the submodule `3rdparty/kytylink`, pinned to a release of KytyLink: `git submodule update --init` brings it. Without it CMake warns,
 and Kyty is built without KytyLink, as with `-DKYTY_KYTYLINK=OFF`. It is otherwise the same. Then the plugin's switch is greyed ("Not in this Kyty"), and with `KYTY_KYTYLINK=1` the menu
 says "Not running", "Not in this build", and the log as well.
 `link_off_tests` are for such a build.

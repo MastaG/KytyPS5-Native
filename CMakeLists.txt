@@ -170,8 +170,8 @@ endif()
 option(KYTY_BUILD_LAUNCHER "Build Qt launcher" ON)
 # KytyLink (graphics/presentation/link): a title on another device in the home network. OFF, or without its library: a Kyty that has none of it and says so when it
 # is asked for (link/linkOff.cpp).
-# TO DO, with the library's first push: 3rdparty/kytylink becomes a submodule, https://git.positron.app/Etisare/KytyLink.git, in .gitmodules and pinned to the commit
-# this was built with, as the others there. Until then it is an untracked copy of the library's main (git archive), and a fresh clone of Kyty has none.
+# The library is the submodule 3rdparty/kytylink, pinned to the commit this is built with: `git submodule update --init` brings it. A commit of it is pushed
+# before one of Kyty's points to it.
 option(KYTY_KYTYLINK "Build KytyLink's end" ON)
 if(KYTY_KYTYLINK AND NOT EXISTS "${KYTY_THIRD_PARTY_DIR}/kytylink/CMakeLists.txt")
 	message(WARNING "3rdparty/kytylink is not there: this Kyty is built WITHOUT KytyLink. See docs/KYTYLINK.md, Building. -DKYTY_KYTYLINK=OFF if that is meant.")
