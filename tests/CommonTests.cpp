@@ -6,6 +6,7 @@
 #include "common/hostException.h"
 #include "common/logging/log.h"
 #include "common/platform/sysDbg.h"
+#include "common/standstill.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
 #include "common/virtualMemory.h"
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -301,6 +303,113 @@ TEST(Thread, SleepsAtLeastTheRequestedTimeAndIdsAreUniquePerThread) {
 	}).join();
 	EXPECT_NE(other_id, id);
 	EXPECT_FALSE(other_main);
+}
+
+// A machine whose tasks all waited for memory for `full_us` so far, and how often it was asked.
+struct Machine {
+	std::optional<uint64_t>  full_us = 5000000;
+	int                      reads   = 0;
+	Common::StandstillWatch  watch {[this] { return ++reads, full_us; }};
+};
+
+TEST(Standstill, SaysNothingOfAMachineThatRan) {
+	Machine  m;
+	uint64_t now = 1000000;
+	m.watch.Begin(now);
+	for (int i = 0; i < 100; i++) { // 500 ms in polls of 5 ms, each 60 us late, with the 3 % of a game that runs well
+		now += 5060;
+		*m.full_us += 150;
+		m.watch.Look(now, now - 60);
+	}
+	const auto since = m.watch.Since(now);
+	EXPECT_NEAR(since.late_ms, 6.0, 0.001);
+	EXPECT_LE(since.full_stall_ms, 15.0);
+	EXPECT_FALSE(since.Explains(506));
+	EXPECT_FALSE(Common::Standstill {}.Explains(0));
+}
+
+TEST(Standstill, ExplainsAWaitThatItFillsForTheMostPart) {
+	Machine m;
+	m.watch.Begin(1000000);
+	*m.full_us += 300000; // memory, while the asking thread itself was in time
+	m.watch.Look(1500000, 1500000);
+	EXPECT_EQ(m.watch.Since(1500000).full_stall_ms, 300.0);
+	EXPECT_EQ(m.watch.Since(1500000).late_ms, 0.0);
+	EXPECT_TRUE(m.watch.Since(1500000).Explains(500));
+	EXPECT_FALSE(m.watch.Since(1600000).Explains(600)); // half of it is not most of it
+
+	m.watch.Begin(2000000); // the thread itself: one poll that was to take 5 ms
+	m.watch.Look(9000000, 2005000);
+	EXPECT_EQ(m.watch.Since(9000000).late_ms, 6995.0);
+	EXPECT_TRUE(m.watch.Since(9000000).Explains(7000));
+
+	m.watch.Begin(10000000); // both at once are the same time, not twice as much
+	*m.full_us += 200000;
+	m.watch.Look(10500000, 10300000);
+	EXPECT_FALSE(m.watch.Since(10500000).Explains(500));
+	m.watch.Begin(11000000); // and the next wait begins at nothing
+	m.watch.Look(11500000, 11500000);
+	EXPECT_EQ(m.watch.Since(11500000).full_stall_ms, 0.0);
+	EXPECT_EQ(m.watch.Since(11500000).late_ms, 0.0);
+}
+
+// A wait of half a second, looked at every 100 ms, as an upscaler's frame is.
+TEST(Standstill, CountsWhatLiesWithinTheWait) {
+	Machine    m;
+	const auto wait = [&m](uint64_t from, uint64_t stall_us, uint64_t stalls_at_ms) {
+		m.watch.Begin(from);
+		for (uint64_t ms = 100; ms <= 500; ms += 100) {
+			*m.full_us += ms == stalls_at_ms ? stall_us : 0;
+			m.watch.Look(from + ms * 1000, from + ms * 1000);
+		}
+		return m.watch.Since(from + 500000);
+	};
+	for (const uint64_t at: {100, 300, 500}) { // wherever in it
+		EXPECT_EQ(wait(1000000 + at * 10000, 300000, at).full_stall_ms, 300.0);
+	}
+	m.watch.Begin(20000000);
+	*m.full_us += 240000; // just before it, and 20 ms within
+	const auto since = wait(20240000, 20000, 200);
+	EXPECT_EQ(since.full_stall_ms, 20.0);
+	EXPECT_FALSE(since.Explains(500));
+	*m.full_us += 9000000; // more than the wait it cannot be
+	m.watch.Begin(30000000);
+	*m.full_us += 9000000;
+	EXPECT_EQ(m.watch.Since(30300000).full_stall_ms, 300.0);
+}
+
+TEST(Standstill, ReadsSeldomHoweverOftenItIsAsked) {
+	Machine  m;
+	uint64_t now = 1000000;
+	for (int i = 0; i < 1000; i++, now += 2000) { // for 2 s, with a new wait at every other poll
+		if (i % 2 == 0) {
+			m.watch.Begin(now);
+		} else {
+			m.watch.Look(now, now);
+		}
+	}
+	EXPECT_GE(m.reads, 80);
+	EXPECT_LE(m.reads, 101);
+}
+
+TEST(Standstill, WorksWithoutTheFile) {
+	Machine m;
+	m.full_us.reset();
+	m.watch.Begin(1000000);
+	m.watch.Look(3000000, 1100000);
+	EXPECT_EQ(m.watch.Since(3000000).full_stall_ms, 0.0);
+	EXPECT_TRUE(m.watch.Since(3000000).Explains(2000));
+	m.watch.Begin(4000000);
+	m.full_us = 7000000; // it can be read all at once: that is no stall of 7 s
+	EXPECT_EQ(m.watch.Since(5000000).full_stall_ms, 0.0);
+
+	EXPECT_EQ(Common::FullStallUs("some avg10=4.89 avg60=16.44 avg300=7.04 total=40082488\nfull avg10=4.76 avg60=15.94 avg300=6.81 total=38681339\n"), 38681339u);
+	for (const char* none: {"", "some avg10=0.00 avg60=0.00 avg300=0.00 total=5\n", "full avg10=0.00", "full avg10=0.00 total=\n"}) {
+		EXPECT_FALSE(Common::FullStallUs(none).has_value());
+	}
+	Common::StandstillWatch real; // this machine's own, where it has one
+	real.Begin(1000000);
+	EXPECT_LE(real.Since(1300000).full_stall_ms, 300.0);
 }
 
 } // namespace

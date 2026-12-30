@@ -21,6 +21,7 @@
 #include "graphics/picture/adapters/hud/ways.h"
 #include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/control/frameGenStatus.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/framegen/stageState.h"
@@ -122,6 +123,7 @@ constexpr Emulator kEmulator {
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },
+    .helix_size         = Picture::Control::HelixSizeEpoch,
     .hud_moves          = HudMoves,
     .wake_held          = Libs::Graphics::NativeGpu::ShadowWakeHeld,
     .graphics_waits_for = Libs::Graphics::NativeGpu::ShadowSetGfxInFence,
@@ -262,9 +264,9 @@ void FgLetGo() { g_run.guides.Stage().LetGo(); }
 void FgWorked() { g_run.guides.Stage().Worked(); }
 void FgWorks() { g_run.guides.Stage().Works(); }
 void FgBroke(const char* why) { g_run.guides.Stage().Broke(why); }
-void FgUnusable(const char* why) { g_run.guides.Stage().Unusable(why); }
+void FgUnusable(FrameGen::Unfit what) { g_run.guides.Stage().Unusable(what); }
 bool FgHudMoves() { return HudMoves(); }
-void FgLost(const FrameGen::Grant& grant) { g_run.guides.Stage().Lost(grant); }
+void FgLost(const FrameGen::Grant& grant, bool only_late) { g_run.guides.Stage().Lost(grant, only_late); }
 void FgFramesAre(Size size) { g_run.guides.Stage().FramesAre(size); }
 bool FgHasHudless() { return Adapters::Hud::HasWay(g_run.title.Profile()); }
 uint32_t FgDepthFlags() { return g_run.guides.DepthFlags(); }

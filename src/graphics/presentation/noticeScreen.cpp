@@ -171,7 +171,7 @@ NoticeStatus ReadNotice(const char* path) {
 	std::ifstream in(path);
 	if (!in) return s;
 	s.present = true;
-	const std::pair<const char*, std::string*> keys[] = {{"state", &s.state}, {"title", &s.title}, {"text", &s.text}, {"note", &s.note}, {"again", &s.again}, {"face", &s.face},
+	const std::pair<const char*, std::string*> keys[] = {{"state", &s.state}, {"title", &s.title}, {"text", &s.text}, {"note", &s.note}, {"left", &s.left}, {"again", &s.again}, {"face", &s.face},
 	                                                     {"game", &s.game}, {"game_id", &s.game_id}, {"game_version", &s.game_version}, {"log", &s.log}};
 	for (std::string line; std::getline(in, line);) {
 		const auto eq = line.find('=');
@@ -216,7 +216,8 @@ struct NoticeScreen::Impl {
 	std::vector<std::unique_ptr<Font>>            fonts;
 	std::map<std::pair<std::string, int>, Texture> lines;
 	std::map<std::string, Texture>                faces;
-	std::map<std::pair<bool, int>, Texture>       buttons;
+	enum class Sign : uint8_t { Cross, Circle, None };
+	std::map<std::pair<Sign, int>, Texture>       buttons;
 	std::string                                   qr_text;
 	Texture                                       qr;
 
@@ -320,10 +321,24 @@ struct NoticeScreen::Impl {
 		}
 		return it->second;
 	}
-	// A button of the pad as the Home menu draws it: a ring with a cross or a circle in it. Returns where it ends.
-	float Button(bool cross, float x, float y, float side, Color c) {
+	// A button of the pad as the Home menu draws it: a ring with a cross or a circle in it, or with `key` when that is a letter. A longer one is
+	// a key of the keyboard: a frame around its name. Returns where it ends.
+	float Button(bool yes, const std::string& key, float x, float y, float side, Color c) {
+		const float px_text = side * 0.62f;
+		if (key.size() > 1) {
+			const float wide = Width(key, px_text) + side * 0.6f, thick = std::max(std::round(side * 0.07f), 1.0f);
+			for (const auto& edge: {SDL_FRect {x, y, wide, thick}, {x, y + side - thick, wide, thick}, {x, y, thick, side}, {x + wide - thick, y, thick, side}}) {
+				Fill(edge.x, edge.y, edge.w, edge.h, c);
+			}
+			Line(key, x + side * 0.3f, y, px_text, side, c);
+			return x + wide;
+		}
+		if (!key.empty()) Line(key, x + (side - Width(key, px_text)) / 2, y, px_text, side, c);
+		return Ring(!key.empty() ? Sign::None : yes ? Sign::Cross : Sign::Circle, x, y, side, c);
+	}
+	float Ring(Sign sign, float x, float y, float side, Color c) {
 		const int px    = std::max(static_cast<int>(std::lround(side)), 8);
-		auto [it, made] = buttons.try_emplace({cross, px});
+		auto [it, made] = buttons.try_emplace({sign, px});
 		if (made) {
 			std::vector<uint8_t> rgba(static_cast<size_t>(px) * static_cast<size_t>(px) * 4, 255);
 			const float          s = static_cast<float>(px), half = s * 0.045f;
@@ -333,9 +348,9 @@ struct NoticeScreen::Impl {
 					// the distance to the nearest stroke: the ring, then the sign
 					float       to = std::abs(d - (s / 2 - half - 0.5f));
 					const float a = std::abs(dx) - s * 0.17f, b = std::abs(dy) - s * 0.17f; // (past the ends of the cross's arms)
-					if (cross) {
+					if (sign == Sign::Cross) {
 						to = std::min(to, a > 0 && b > 0 ? std::hypot(a, b) : std::abs(std::abs(dx) - std::abs(dy)) / 1.41421f + std::max({a, b, 0.0f}));
-					} else {
+					} else if (sign == Sign::Circle) {
 						to = std::min(to, std::abs(d - s * 0.2f));
 					}
 					rgba[(static_cast<size_t>(j) * static_cast<size_t>(px) + static_cast<size_t>(i)) * 4 + 3] = static_cast<uint8_t>(std::lround(std::clamp(half - to + 0.5f, 0.0f, 1.0f) * 255));
@@ -394,7 +409,7 @@ NoticeScreen::NoticeScreen(SDL_Renderer* renderer, std::string assets, std::stri
 }
 NoticeScreen::~NoticeScreen() = default;
 
-void NoticeScreen::Draw(const NoticeStatus& s, double seconds) {
+void NoticeScreen::Draw(const NoticeStatus& s, double seconds, NoticePrompt prompt, const NoticeKeys& keys) {
 	int out_w = 0, out_h = 0;
 	SDL_GetRenderOutputSize(m->r, &out_w, &out_h);
 	SDL_SetRenderDrawColor(m->r, kBack.r, kBack.g, kBack.b, 255);
@@ -418,31 +433,51 @@ void NoticeScreen::Draw(const NoticeStatus& s, double seconds) {
 			y += px * line;
 		}
 	};
-	paragraph(s.title.empty() ? "KytyPS5-Native" : s.title, 3.9f * u, 1.3f, 72.2f * u, kText);
+	// The button prompts: Cross with its words, Circle with its own (NoticeKeys).
+	const float words = 2.05f * u;
+	const auto  buttons = [&](const std::string& cross, const std::string& circle, float row_y) {
+		const float tall = 1.5f * words, icon = 2.3f * u, icon_y = row_y + (tall - icon) / 2;
+		float       x    = left;
+		if (!cross.empty()) x = m->Line(cross, m->Button(true, keys.yes, x, icon_y, icon, kText) + 0.8f * u, row_y, words, tall, kText) + 3 * u;
+		m->Line(circle, m->Button(false, keys.no, x, icon_y, icon, kText) + 0.8f * u, row_y, words, tall, kText);
+	};
+	const bool asks = prompt == NoticePrompt::Question, stops = prompt == NoticePrompt::Stopping;
+	paragraph(asks ? "Stop setting up DLSS?" : s.title.empty() ? "KytyPS5-Native" : s.title, 3.9f * u, 1.3f, 72.2f * u, kText);
 	y += 1.2f * u;
 	if (!ended) {
-		paragraph(s.text, 2.05f * u, 1.5f, 72.2f * u, kGrey);
+		paragraph(asks ? "The game starts without it. It is tried again at the next start." : stops ? "Stopping..." : s.text, words, 1.5f, 72.2f * u, kGrey);
+		const float note_y = bottom - 2.56f * u;
+		if (s.state == "cancelled") {
+			m->Line(s.note, left, y, words, 1.5f * words, kGrey);
+			return;
+		}
 		y += 2 * u;
 		// The bar: a percentage when the setup gives one, else a block that moves (still working).
 		const float bar = 60 * u, thick = 0.7f * u;
 		m->Fill(left, y, bar, thick, kTrack);
 		if (s.state == "failed") {
 			m->Fill(left, y, bar, thick, {200, 80, 70});
-		} else if (s.percent >= 0) {
+		} else if (s.percent >= 0 && !stops) {
 			m->Fill(left, y, bar * static_cast<float>(s.percent) / 100, thick, kBlue);
 			m->Line(std::to_string(s.percent) + " %", left + bar + 1.5f * u, y + thick / 2 - 1.3f * u, 1.6f * u, 2.6f * u, kGrey);
 		} else {
 			const float t = static_cast<float>(std::fmod(seconds, 2.0)) / 2;
 			m->Fill(left + bar * 0.8f * (t < 0.5f ? t * 2 : 2 - t * 2), y, bar * 0.2f, thick, kBlue);
 		}
-		m->Line(s.note, left, bottom - 2.56f * u, 1.6f * u, 2.56f * u, kDim);
+		if (!stops) m->Line(s.left, left, y + thick + 0.7f * u, words, 1.5f * words, kText);
+		if (asks) {
+			buttons("Stop", "Go on", note_y - 1.5f * words - 0.9f * u);
+		} else if (prompt == NoticePrompt::Cancel) {
+			buttons("", "Cancel", note_y - 1.5f * words - 0.9f * u);
+		}
+		if (!asks) m->Line(s.note, left, note_y, 1.6f * u, 2.56f * u, kDim);
 		return;
 	}
 	// Bottom right the report as a QR code, bottom left the technical words, the game and the log, the last line at the bottom.
 	const float card = 16.5f * u;
 	m->Qr(NoticeReport(s, m->build, m->driver), right - card, bottom - card, card, u, 0.8f * u);
 	const float px = 1.6f * u, line = 2.56f * u, room = right - card - 2 * u - left;
-	const float words = 2.05f * u, tall = s.again.empty() ? 0.0f : 1.5f * words;
+	const float tall = s.again.empty() ? 0.0f : 1.5f * words;
 	paragraph(s.note, words, 1.5f, room, kGrey);
 	// (two lines of the reason where they keep clear of what is above; the whole of it is in the report)
 	auto reason = m->Wrap(s.text, px, room);
@@ -451,11 +486,7 @@ void NoticeScreen::Draw(const NoticeStatus& s, double seconds) {
 	}
 	float at = bottom - static_cast<float>(reason.size() + 2) * line;
 	// The button prompts, as far from the text above as from the one below.
-	if (!s.again.empty()) {
-		const float line_y = y + std::clamp((at - y - tall) / 2, 0.0f, 1.8f * u), icon = 2.3f * u, icon_y = line_y + (tall - icon) / 2;
-		const float x      = m->Line(s.again, m->Button(true, left, icon_y, icon, kText) + 0.8f * u, line_y, words, tall, kText);
-		m->Line("Back to Steam", m->Button(false, x + 3 * u, icon_y, icon, kText) + 0.8f * u, line_y, words, tall, kText);
-	}
+	if (!s.again.empty()) buttons(s.again, "Back to Steam", y + std::clamp((at - y - tall) / 2, 0.0f, 1.8f * u));
 	for (const auto& l: reason) {
 		m->Line(l, left, at, px, line, kBlue);
 		at += line;

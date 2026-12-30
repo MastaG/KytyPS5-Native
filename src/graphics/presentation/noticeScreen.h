@@ -13,10 +13,11 @@ namespace Libs::Graphics {
 struct NoticeStatus {
 	bool                     present = false;
 	int                      percent = -1; // a setup's progress; -1: none yet
-	std::string              state   = "running"; // running, done, failed: a setup. ended: why a game ended
+	std::string              state   = "running"; // running, done, failed, cancelled: a setup. ended: why a game ended
 	std::string              title;        // the headline
 	std::string              note;         // the grey text under it
 	std::string              again;        // of a game that ended: what Cross does, in two words; "": no button prompts
+	std::string              left;         // a setup: the time left, in words; "": not known
 	std::string              text;         // a setup's step; of a game that ended, the reason in technical words
 	std::string              face = "calm"; // the cat: calm, crash, memory, gpu, missing
 	std::string              game, game_id, game_version;
@@ -25,6 +26,15 @@ struct NoticeStatus {
 	std::vector<std::string> flags;
 };
 NoticeStatus ReadNotice(const char* path);
+
+// A setup's button prompts, which the player's presses change, not the file (setupPrompt.h): that it can be cancelled, the question whether to,
+// and that it is being stopped.
+enum class NoticePrompt { None, Cancel, Question, Stopping };
+
+// What the button prompts name: Cross and Circle, drawn (both empty), or a letter for another pad's buttons in these places, or a key's name.
+struct NoticeKeys {
+	std::string yes, no;
+};
 
 // The QR code's text: Kyty's build, the report's lines, the flags. At most kNoticeReportBytes, so that a phone still reads the
 // code from a photo of the screen; the flags that do not fit are counted.
@@ -40,7 +50,7 @@ public:
 	~NoticeScreen();
 	NoticeScreen(const NoticeScreen&)            = delete;
 	NoticeScreen& operator=(const NoticeScreen&) = delete;
-	void Draw(const NoticeStatus& status, double seconds);
+	void Draw(const NoticeStatus& status, double seconds, NoticePrompt prompt = NoticePrompt::None, const NoticeKeys& keys = {});
 
 private:
 	struct Impl;

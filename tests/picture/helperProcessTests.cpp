@@ -72,10 +72,9 @@ PICTURE_TEST(HelperStartRequest) {
 		// (of Kyty's own what the helper gets another value for is left out: no name comes twice)
 		CHECK(s.request.env == (std::vector<std::string> {
 		                           "A=1", "WINDOW=2", "KYTY_HLX_SOCKET_X=3", "KYTY_UPSCALER_FIT=1", "KYTY_HLX_BACKEND=vulkan", c.name,
-		                           "WINEPREFIX=/h/wine-prefix", "WINEDEBUG=-all",
+		                           "KYTY_HLX_SOCKET=/run/user/1000/kyty-hlx-4242.sock", "KYTY_HLX_NGX_DIR=Z:\\h\\logs\\ngx", "WINEPREFIX=/h/wine-prefix", "WINEDEBUG=-all",
 		                           "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
-		                           "VKD3D_SHADER_CACHE_PATH=/h/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=/h/cache/hlx-game/mesa",
-		                           "KYTY_HLX_SOCKET=/run/user/1000/kyty-hlx-4242.sock", "KYTY_HLX_NGX_DIR=Z:\\h\\logs\\ngx"}));
+		                           "VKD3D_SHADER_CACHE_PATH=/h/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=/h/cache/hlx-game/mesa"}));
 	}
 	p.runtime_dir.reset();
 	CHECK(PrepareHelper(p, Kind::Hlx, {}, 7).socket == "/tmp/kyty-hlx-7.sock");

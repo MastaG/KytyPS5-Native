@@ -18,7 +18,7 @@ void PlayFixed(Side& side, double interval, int frames, uint32_t hz) {
 // ---- Whatever happens: every frame of the game is shown once, in order, or was given up; nothing is lost, kept or freed twice ----
 // `latency`: of each submission, in seconds; below 0: any, up to a few milliseconds.
 void AnyDisplay(int seed, double latency = -1) {
-	Begin("AnyDisplay", seed, kChoices[seed % 5]);
+	Begin("AnyDisplay", seed, kChoices[static_cast<size_t>(seed) % std::size(kChoices)]);
 	g.latency = latency;
 	Side         side({.mode = seed % 7 == 0 ? PaceMode::Off : PaceMode::Midway});
 	bool         vrr       = g.Chance(50);
@@ -35,7 +35,7 @@ void AnyDisplay(int seed, double latency = -1) {
 		flips.pop_front();
 	};
 	for (int step = 0; step < 1500; step++) {
-		if (g.Chance(rare)) g.Allow(kChoices[g.random() % 5]);
+		if (g.Chance(rare)) g.Allow(kChoices[g.random() % std::size(kChoices)]);
 		if (g.Chance(rare)) g.now += 0.3; // a stall
 		if (g.Chance(rare)) g.ready = !g.ready;
 		if (g.Chance(rare)) side.Clear();
@@ -63,7 +63,7 @@ void AnyDisplay(int seed, double latency = -1) {
 				flip();
 				if (!side.framegen.Vblank() && !flips_now) (void)side.framegen.ShowPending();
 			}
-			while (g.now < next_vblank && refreshes > 1) { // pictures between two ticks
+			while (g.now < next_vblank) { // pictures between two ticks (WaitForFixedVblank)
 				g.now += std::max(std::min(side.framegen.SlotIn(), next_vblank - g.now), 0.0001);
 				(void)side.framegen.ShowPending();
 			}
@@ -72,7 +72,8 @@ void AnyDisplay(int seed, double latency = -1) {
 	CHECK(g.frames.size() <= 10); // (four that wait or are queued at the dynamic cadence, two flips, the one on screen, what is being made)
 	CHECK(g.back == 0); // no picture shows an older moment of the game than the one before
 	CHECK(!g.shown.empty() && std::is_sorted(g.shown.begin(), g.shown.end()));
-	if (rare == 0 && g.refuse == 0 && g.grant.choice.maker != Maker::None && interval > 1.5 * refresh) CHECK(g.shown_generated > 0);
+	const bool in_time = g.grant.choice.maker != Maker::Helix || latency < 0.02; // (its picture is asked for only when the frame's copy is done: it can be too late for its turn every time)
+	if (rare == 0 && g.refuse == 0 && g.grant.choice.maker != Maker::None && interval > 1.5 * refresh && in_time) CHECK(g.shown_generated > 0);
 	// The end: off, and one more frame.
 	g.Allow({});
 	for (Frame* f: flips) Pool().Release(f);
@@ -583,6 +584,284 @@ void NothingAcrossAGap() {
 	}
 }
 
+// ---- Frames that come close together: a generator that wants every pair gets those too that no vblank saw, in order, and starts over once only ----
+void EveryPair() {
+	int starts[2] {}, made[2] {};
+	for (const int at_once: {4, 6}) { // more than may wait: those that are given up as they arrive
+		Begin("EveryPair", at_once, {Maker::Helix, true});
+		Side side;
+		for (int i = 0; i < 240; i++) {
+			g.now += 1.0 / 60;
+			for (int k = i % 8 == 0 ? at_once : i % 2 == 0 ? 1 : 0; k > 0; k--) side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+		}
+		CHECK(g.resets == 1 && g.shown_generated > 0);
+		g.Allow({});
+		side.Flip(side.NewFrame());
+		side.Clear();
+	}
+	for (const bool every: {false, true}) {
+		Begin("EveryPair", every ? 1 : 0, {every ? Maker::Helix : Maker::Mako, true});
+		Side side;
+		for (int i = 0; i < 240; i++) { // four vblanks with a frame on the first, and two at once before the third
+			g.now += 1.0 / 60;
+			if (i % 4 == 0 || i % 4 == 2) side.Flip(side.NewFrame());
+			if (i % 4 == 2) side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+		}
+		starts[every ? 1 : 0] = g.resets;
+		made[every ? 1 : 0]   = g.shown_generated;
+		g.Allow({});
+		side.Flip(side.NewFrame()); // (it checks that no guides are out)
+		side.Clear();
+	}
+	CHECK(starts[0] > 10 && starts[1] == 1);
+	CHECK(made[1] >= made[0] - 1); // (the first pair of a history has none)
+}
+
+// ---- A generator whose pictures come later: they are put in while the display's clock runs, and the present thread does not stand still for them ----
+void PicturesThatCome() {
+	struct Case {
+		bool   dynamic, vrr;
+		double program;
+		bool   no_wait; // the present thread stands still for it at no time: never at 2x; at the dynamic cadence where the program is through before the next frame
+	};
+	for (const Case& c: {Case {true, false, 0.006, true}, Case {true, true, 0.006, true}, Case {false, false, 0.006, true}, Case {true, false, 0.013, true}, Case {true, false, 0.03, false},
+	                     Case {false, false, 0.03, true}, Case {true, true, 1.0, false}, Case {false, true, 0.006, true}, Case {false, true, 0.03, true}, Case {false, false, 0.05, true},
+	                     Case {false, true, 0.05, true}, Case {false, true, 1.0, true}, Case {false, false, 1.0, true}}) {
+		Begin("PicturesThatCome", static_cast<int>(c.program * 1000) + (c.dynamic ? 1000 : 0) + (c.vrr ? 2000 : 0), {Maker::Helix, c.dynamic});
+		g.latency = 0.001;
+		g.program = 0.001; // (it starts: until its time is known a picture is shown when it is there)
+		Side side;
+		const auto play = [&](int frames) {
+			if (c.vrr) {
+				PlayVrr(side, [](int) { return 1 / 30.0; }, frames, 60);
+			} else {
+				PlayFixed(side, 1 / 30.0, frames, 60);
+			}
+		};
+		play(60);
+		g.program = c.program;
+		play(60);
+		const int waits = g.waits, copied = g.copied;
+		play(120);
+		if (c.program < 0.03 || (c.program < 0.05 && !(c.vrr && !c.dynamic))) CHECK(g.copied > copied + 60);
+		if (c.no_wait) CHECK(g.waits == waits);
+		g.Allow({}); // (one can still be on its way)
+		side.Flip(side.NewFrame());
+		side.Clear();
+	}
+	// It ends while one is on its way.
+	for (const bool dynamic: {false, true}) {
+		Begin("PicturesThatCome", dynamic ? 2 : 1, {Maker::Helix, dynamic});
+		g.program = 0.02;
+		Side side;
+		for (int i = 0; i < 40; i++) {
+			g.now += 1.0 / 60;
+			if (i % 2 == 0) side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+			if (i == 30) g.ended = true;
+		}
+		CHECK(g.losses == 1 && g.generators == 0 && g.sets.empty() && g.asked > 5);
+		side.Clear();
+	}
+}
+
+// ---- 2x with VRR and a program that is slow: the game's frames do not wait for it, and the player reads why no picture comes ----
+void ProgramThatIsTooSlow() {
+	struct Case {
+		double interval, hz, program;
+		bool   shown; // there is time for its pictures
+	};
+	for (const Case& c: {Case {1 / 30.0, 120, 0.008, true}, Case {1 / 30.0, 120, 0.022, true}, Case {1 / 30.0, 120, 0.032, false}, Case {1 / 30.0, 120, 0.045, false}, Case {1 / 30.0, 120, 1.0, false},
+	                     Case {1 / 60.0, 165, 0.010, true}, Case {1 / 60.0, 165, 0.016, false}, Case {1 / 60.0, 165, 0.030, false}}) {
+		Begin("ProgramThatIsTooSlow", static_cast<int>(c.program * 1000 + 100 / c.interval), {Maker::Helix});
+		g.latency = 0.001;
+		g.program = 0.004;
+		Side       side;
+		const auto play = [&](double program, int frames) { // the longest that one of the game's frames was behind its flip, any and one without a picture; how many pictures were shown
+			g.program            = program;
+			const int    before  = g.shown_generated;
+			const size_t from    = g.handed.size();
+			g.broke.clear();
+			PlayVrr(side, [&](int) { return c.interval; }, frames, c.hz);
+			double longest = 0, alone = 0;
+			for (size_t i = from; i < g.handed.size(); i++) {
+				const auto& h = g.handed[i];
+				if (h.generated) continue;
+				const double behind = h.at - g.taken[static_cast<uint64_t>(g.content[h.serial])];
+				longest             = std::max(longest, behind);
+				if (i > 0 && !g.handed[i - 1].generated) alone = std::max(alone, behind);
+			}
+			return std::array {longest, alone, static_cast<double>(g.shown_generated - before)};
+		};
+		CHECK(play(0.004, 200)[2] > 180 && g.broke.empty());
+		const double first = play(c.program, 100)[1]; // (it learns how long they take)
+		if (!c.shown) CHECK(first < c.interval - 0.5 / c.hz + 0.0013); // one that is late costs its real frame no more than the time that this one would have had (and what looking and drawing take)
+		const int  waits = g.waits;
+		const auto [longest, alone, shown] = play(c.program, 400);
+		CHECK(g.waits == waits && std::max(longest, alone) < c.interval + 0.001);
+		if (c.shown) {
+			CHECK(shown > 380 && g.broke.empty());
+		} else {
+			CHECK(shown <= 4 && g.broke == Words(Picture::FrameGen::Unfit::TooSlow));
+			int late = 0; // the game's frames go out at their flips, but for one picture a second that is made to see whether it is still so
+			for (size_t i = g.handed.size() - 300; i < g.handed.size(); i++) late += g.handed[i].at - g.taken[static_cast<uint64_t>(g.content[g.handed[i].serial])] > 0.002 ? 1 : 0;
+			CHECK(late <= 300 * c.interval + 2);
+		}
+		(void)play(0.004, static_cast<int>(8 / c.interval)); // it is fast again
+		CHECK(play(0.004, 200)[2] > 180 && g.broke.empty());
+		g.Allow({});
+		side.Flip(side.NewFrame());
+		side.Clear();
+	}
+}
+
+// ---- A game that is held at half the display's rate for its pictures (gameHold.h) is let go when none come, and faster then: the program is judged by the held game ----
+void ProgramThatIsFastEnoughForAHeldGame() {
+	Begin("ProgramThatIsFastEnoughForAHeldGame", 0, {Maker::Helix});
+	g.latency = 0.001;
+	Side       side;
+	const auto play = [&](double program, int frames) {
+		g.program        = program;
+		const int before = g.shown_generated;
+		PlayVrr(side, [](int) { return 1 / 45.0; }, frames, 60);
+		return g.shown_generated - before;
+	};
+	CHECK(play(0.016, 200) > 150 && g.hold > 0);
+	(void)play(0.060, 400);
+	CHECK(play(0.060, 200) <= 4 && g.hold == 0);
+	(void)play(0.016, 400);
+	CHECK(play(0.016, 200) > 150 && g.hold > 0);
+	// Let go, the game fills the GPU, and the program waits behind its next frame: fast enough for the held one alone (PPSA38500, the helper on the graphics queue).
+	const auto beside = [&](int frames, double held) {
+		struct Seen {
+			int shown = 0, held = 0, times = 0, longest = 0; // the game's frames that it was held for, how often, and the most in a row
+		} seen;
+		const int before = g.shown_generated;
+		int       row    = 0;
+		PlayVrr(side, [&](int) {
+			g.program = g.hold > 0 ? held : 0.040;
+			row       = g.hold > 0 ? row + 1 : 0;
+			seen.held += row > 0 ? 1 : 0;
+			seen.times += row == 1 ? 1 : 0;
+			seen.longest = std::max(seen.longest, row);
+			return 1 / 45.0;
+		}, frames, 60);
+		seen.shown = g.shown_generated - before;
+		return seen;
+	};
+	(void)play(0.060, 400); // something else for a while
+	(void)beside(1200, 0.012);
+	CHECK(beside(200, 0.012).shown > 150 && g.hold > 0);
+	for (const double program: {0.026, 0.045, 0.200}) { // and one that is too slow for that as well: the game is held for a few frames, seldom
+		(void)beside(100, 0.012);
+		(void)beside(100, program); // (the last pictures)
+		const auto seen = beside(2700, program); // a minute
+		std::printf("  too slow at %.0f ms: in 60 s held %d times, %d frames, at most %d in a row; %d pictures\n", program * 1e3, seen.times, seen.held, seen.longest, seen.shown);
+		CHECK(seen.shown <= 4 && seen.times <= 6 && seen.longest <= 9);
+		(void)beside(8000, 0.012);
+		CHECK(beside(200, 0.012).shown > 150);
+	}
+	// At the limit: fast enough each time that it is tried, and too slow as soon as its pictures are shown. The game is not held and let go all the time for that.
+	int        since = 0, last = 0, held = 0, changes = 0; // since: frames without a picture
+	const auto limit = [&](int frames) {
+		held = 0, changes = g.holds;
+		PlayVrr(side, [&](int) {
+			since     = g.shown_generated != std::exchange(last, g.shown_generated) ? 0 : since + 1;
+			g.program = since > 3 ? 0.012 : 0.040;
+			held += g.hold > 0 ? 1 : 0;
+			return 1 / 45.0;
+		}, frames, 60);
+		changes = g.holds - changes;
+		std::printf("  at the limit: of %d frames held %d, %d changes\n", frames, held, changes);
+	};
+	(void)beside(1200, 0.012);
+	limit(2700);
+	CHECK(held <= 120 && changes <= 14);
+	limit(2700); // the next minute
+	CHECK(held <= 40 && changes <= 4);
+	(void)beside(8000, 0.012); // and in time again, for good
+	(void)beside(100, 0.045);
+	(void)beside(150, 0.012);
+	CHECK(beside(100, 0.012).shown > 80); // (the waits are short again)
+	// A loading screen while it is too slow: frames that the generator does not take are not the program's fault, and nothing says so.
+	(void)beside(100, 0.012);
+	(void)beside(60, 0.045);
+	int row = 0; // the game's frames that it is held for after the screen has begun, in the middle of a try
+	PlayVrr(side, [&](int) {
+		g.program = 0.200; // (no answer to the try before that)
+		if (g.hold > 0) g.refuse = 100;
+		row += g.hold > 0 ? 1 : 0;
+		return 1 / 45.0;
+	}, 400, 60);
+	CHECK(g.refuse == 100 && row <= 12);
+	std::printf("  a loading screen in a try: held for %d frames\n", row);
+	g.broke.clear();
+	(void)beside(200, 0.045);
+	CHECK(g.broke.empty() && g.hold == 0);
+	g.refuse = 0;
+	g.Allow({});
+	side.Flip(side.NewFrame());
+	side.Clear();
+}
+
+// ---- Its program ends in the middle of a picture: that one is never shown, though the program says that it is through with it, and the game's frame behind it is ----
+void ProgramThatEndsAtAPicture() {
+	for (const bool dynamic: {false, true}) {
+		for (const bool vrr: {false, true}) {
+			for (const PaceMode mode: {PaceMode::Midway, PaceMode::Off}) {
+				Begin("ProgramThatEndsAtAPicture", (dynamic ? 1 : 0) + (vrr ? 2 : 0) + (mode == PaceMode::Off ? 4 : 0), {Maker::Helix, dynamic});
+				g.latency = 0.001;
+				g.program = 0.008;
+				Side       side {{.mode = mode}};
+				const auto play = [&](int frames) {
+					if (vrr) {
+						PlayVrr(side, [](int) { return 1 / 30.0; }, frames, 120);
+					} else {
+						PlayFixed(side, 1 / 30.0, frames, 60);
+					}
+				};
+				play(40);
+				CHECK(g.shown_generated > 20);
+				g.ends_at = g.asked + 1; // (HelixSR's stand-in checks that nothing is copied after that, and Show that no frame without its picture is shown)
+				const size_t before = g.shown.size();
+				play(40);
+				CHECK(g.ended && g.losses == 1 && g.generators == 0 && g.sets.empty() && g.shown.size() >= before + 37);
+				side.Clear();
+			}
+		}
+	}
+}
+
+// ---- The dynamic cadence's delay becomes shorter while a picture still waits for the old one: nothing is due that is not shown ----
+void DelayThatBecomesShorter() {
+	Begin("DelayThatBecomesShorter", 0, {Maker::Helix, true});
+	g.latency = 0.001;
+	Side side;
+	for (int i = 0; i < 600; i++) {
+		const double next    = g.now + 1.0 / 120;
+		const bool   follows = i / 25 % 2 == 0; // (the display begins and stops to follow the pictures: the two learn the delay each for itself)
+		g.program            = i % 200 < 25 ? 0.002 : 0.024;
+		if (i % 4 == 0 && i % 90 < 60) side.Flip(side.NewFrame());
+		(void)side.framegen.Vblank();
+		for (int looks = 0; g.now < next; looks++) {
+			CHECK(looks < 100);
+			const double in = follows ? side.framegen.PendingIn(1.0 / 120) : side.framegen.SlotIn();
+			if (in <= 0) {
+				CHECK(side.framegen.ShowPending());
+				g.now += 1e-6;
+			} else {
+				g.now = std::min(g.now + in + 1e-6, next);
+			}
+		}
+	}
+	CHECK(g.shown_generated > 20);
+	g.Allow({});
+	side.Flip(side.NewFrame());
+	side.Clear();
+}
+
 // ---- A pair that is not taken keeps no guides ----
 void PairThatIsNotTaken() {
 	Begin("PairThatIsNotTaken", 0, {Maker::Mako, true});
@@ -636,7 +915,7 @@ void GrantThatEnds() {
 }
 // ---- A generator that ends by itself, between two flips or at its start: the stage hears of it once, everything goes, and none is made again ----
 void GeneratorThatEnds() {
-	for (const Choice& choice: {Choice {Maker::Mako}, Choice {Maker::Mako, true}}) {
+	for (const Choice& choice: {Choice {Maker::Mako}, Choice {Maker::Mako, true}, Choice {Maker::Helix}, Choice {Maker::Helix, true}}) {
 		for (const bool flips: {true, false}) {
 			for (const bool at_start: {true, false}) {
 				Begin("GeneratorThatEnds", 0, choice);
@@ -650,8 +929,10 @@ void GeneratorThatEnds() {
 					for (int i = 0; i < 8; i++) step(true);
 					CHECK(g.generators == 1 && g.made == 1);
 				}
-				g.ended = true;
+				g.ended     = true;
+				g.only_late = flips;
 				step(flips || at_start);
+				CHECK(g.lost_late == (flips && choice.maker == Maker::Mako)); // (HelixSR FG's program that gives no answer is off for good and says no more)
 				CHECK(g.losses == 1 && g.generators == 0 && !g.held && g.spare_frames == 0 && g.sets.empty());
 				for (int i = 0; i < 8; i++) step(true);
 				CHECK(g.losses == 1 && g.made == 1);
@@ -794,6 +1075,12 @@ int main() {
 	DisplayThatStopsFollowing();
 	GeneratorThatMakesNothing();
 	NothingAcrossAGap();
+	EveryPair();
+	PicturesThatCome();
+	ProgramThatIsTooSlow();
+	ProgramThatIsFastEnoughForAHeldGame();
+	ProgramThatEndsAtAPicture();
+	DelayThatBecomesShorter();
 	PairThatIsNotTaken();
 	GrantThatEnds();
 	GeneratorThatEnds();

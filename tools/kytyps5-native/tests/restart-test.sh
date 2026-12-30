@@ -32,7 +32,7 @@ setup() {
 T=$T C=$C S=$S
 EMU
 	cat >> "$T/bin/kyty_emulator" <<'EMU'
-if [ "${1:-}" = --play-video ]; then echo "video $(basename "$2")" >> "$T/calls"; exit 0; fi
+if [ "${1:-}" = --play-video ]; then echo "video $(basename "$2")" >> "$T/calls"; [ -f "$T/video" ] && sleep "$(cat "$T/video")" && echo "video over" >> "$T/calls"; exit 0; fi
 if [ "${1:-}" = --progress-screen ]; then echo "notice $(sed -n 's/^text=//p' "$2")" >> "$T/calls"; cp "$2" "$T/notice-shown"; sed -n 's/^log=/log /p; s/^note=/why /p' "$2" >> "$T/calls"
 	n=$(grep -c '^notice ' "$T/calls"); exit "$(sed -n "${n}p" "$T/answers" 2>/dev/null || echo 0)"; fi
 [ "${1:-}" = --zar-cat ] && exit 1
@@ -138,6 +138,13 @@ setup 0
 start
 finish
 check "Exit game: no notice" '! grep -q "^notice" "$T/calls"'
+check "KytyLink: status 0 without the menu is nobody's quit" 'grep -qx "why=unknown" "$S/data/.ended-TEST00001"'
+rm -rf "$T"
+setup 0
+touch "$T/leaves"
+start
+finish
+check "KytyLink: left from the menu is a quit, without a word" 'grep -qx "why=quit" "$S/data/.ended-TEST00001" && grep -qx "text=" "$S/data/.ended-TEST00001"'
 rm -rf "$T"
 
 echo "== no reason on screen: a hung GPU (70), a stop (143), a crash after the player left from the menu"
@@ -148,8 +155,60 @@ for status in 70 143 139; do
 	finish
 	check "status $status: no notice" '! grep -q "^notice" "$T/calls"'
 	check "status $status: one start" '[ "$(runs)" = 1 ]'
+	[ "$status" = 139 ] && check "KytyLink: a crash after the menu is a quit, and is told" 'grep -qx "why=quit" "$S/data/.ended-TEST00001" && grep -qx "text=It crashed (SIGSEGV)" "$S/data/.ended-TEST00001"'
 	rm -rf "$T"
 done
+echo "== told to end when the game has just ended and the script does not know it yet (it looks every two seconds)"
+for status in 139 0; do
+	setup "$status" 0
+	touch "$T/leaves"
+	start
+	for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
+	kill -TERM "$PID"
+	finish
+	check "status $status after the player left from the menu: a quit" '[ "$RC" = 143 ] && grep -qx why=quit "$S/data/.ended-TEST00001"'
+	rm -rf "$T"
+done
+setup 0
+start
+for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
+kill -TERM "$PID"
+finish
+check "status 0 without the menu: nobody knows, as without the stop" '[ "$RC" = 143 ] && grep -qx why=unknown "$S/data/.ended-TEST00001"'
+rm -rf "$T"
+echo "== the player leaves from the menu, the game crashes, and the exit video is long"
+for stop in no yes; do
+	setup 139 0
+	touch "$T/leaves" "$C/exit.webm"
+	echo 9 > "$T/video"
+	start
+	for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
+	from=$EPOCHREALTIME
+	[ $stop = no ] || kill -TERM "$PID"
+	for _ in $(seq 100); do [ -e "$S/data/.ended-TEST00001" ] && break; sleep 0.05; done
+	took=$(((${EPOCHREALTIME/./} - ${from/./}) / 1000))
+	check "stopped then: $stop: a quit, said while it plays, in less than 3 s ($took ms)" 'grep -qx why=quit "$S/data/.ended-TEST00001" && ! grep -q "^video over" "$T/calls" && [ $took -lt 3000 ]'
+	finish
+	[ $stop = yes ] || check "and the video is played to its end" 'grep -q "^video over" "$T/calls" && [ "$(runs)" = 1 ]'
+	rm -rf "$T"
+done
+echo "== the player leaves from the menu, and the game is ended from outside then"
+setup 143 0
+touch "$T/leaves"
+start
+finish
+check "a quit, with the words" 'grep -qx why=quit "$S/data/.ended-TEST00001" && grep -qx "text=Ended from outside (status 143)" "$S/data/.ended-TEST00001"'
+rm -rf "$T"
+echo "== KytyLink's service ends the game just when it restarts, and says so right behind the script's own look"
+setup 75 0
+mkdir "$T/run"
+printf '#!/bin/bash\n/usr/bin/cat "$@"; rc=$?\nif [ "$1" = %s/run/kytyps5-stopped ] && grep -q "^run 1" %s/calls && [ ! -e %s/late ]; then touch %s/late; echo TEST00001 > "$1"; fi\nexit $rc\n' "$T" "$T" "$T" "$T" > "$T/stub/cat"
+chmod +x "$T/stub/cat"
+start XDG_RUNTIME_DIR="$T/run"
+finish
+check "it does not come back" '[ -e "$T/late" ] && [ "$(runs)" = 1 ] && [ "$RC" = 143 ]'
+check "stopped, and the word is gone" 'grep -qx why=stopped "$S/data/.ended-TEST00001" && [ ! -e "$T/run/kytyps5-stopped" ]'
+rm -rf "$T"
 echo "== ended from outside (137) and an odd status (3): the reason on screen"
 for status in 137 3; do
 	setup "$status" 0
@@ -255,6 +314,7 @@ start
 finish
 check "four starts, the fourth restart refused" '[ "$(runs)" = 4 ]'
 check "log: guard line" 'grep -q "restart not done: 3 restarts in the last 60 s already" "$L"'
+check "KytyLink hears that it did not start again" 'grep -qx "why=not-started" "$S/data/.ended-TEST00001" && grep -qx "text=Not restarted" "$S/data/.ended-TEST00001"'
 check "the fourth start carries the three restart times" '[ "$(field 4 restarts | tr "," " " | wc -w)" = 3 ]'
 check "script status 0" '[ "$RC" = 0 ]'
 rm -rf "$T"
@@ -293,7 +353,7 @@ check "Steam brought back once" '[ "$(grep -c "^systemd-run" "$T/stubs")" = 1 ]'
 check "no second start" '[ "$(runs)" = 1 ]'
 rm -rf "$T"
 
-echo "== Steam running (no trap): SIGTERM from Steam while the game runs, the game then exits with 75"
+echo "== Steam running: SIGTERM from Steam while the game runs, the game then exits with 75"
 setup 75 0
 echo 4 > "$T/sleep"
 start
@@ -303,6 +363,7 @@ kill -TERM "$SCRIPT"
 finish
 sleep 5
 check "script ended by the signal" '[ "$RC" = 143 ]'
+check "which it says" 'grep -qx why=stopped "$S/data/.ended-TEST00001"'
 check "no second start" '[ "$(runs)" = 1 ]'
 rm -rf "$T"
 

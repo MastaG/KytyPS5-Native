@@ -12,10 +12,11 @@ namespace Picture::Control {
 
 struct Fallback {
 	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud", "present_queue", "present_priority"
-	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game's own"); `asked` empty: `running` says all of it, as a sentence
+	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game"); `asked` empty: `running` says all of it, as a sentence
 	std::string why;            // as text for the player, without a final full stop
 	std::string source;         // "start" (found by the run script) or "kyty" (reported while running)
 	bool        waits = false;  // it ends by itself or at the next start
+	bool        keeps = false;  // it lasts, but the choice is right: the depth and motion of the frames so far (a loading screen's) were in its way. The menu does not set the row back
 };
 constexpr size_t kMaxFallbacks = 16;
 // `running` of a frame generation with nothing to do: the game's own frames fill the display. Nothing is wrong, unlike "paused".
@@ -25,7 +26,8 @@ inline constexpr const char* kFrameGenIdle = "idle";
 inline constexpr const char* kQueueShared        = "The GPU is full. Kyty's pictures share the game's GPU queue for now";
 inline constexpr const char* kQueueSharedForGood = "The GPU is full. Kyty's pictures share the game's GPU queue until the game is closed";
 
-// The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields).
+// The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields); with "|waits" behind it
+// Fallback::waits is true: the choice stays the player's.
 // Malformed entries are skipped; at most kMaxFallbacks; source "start".
 std::vector<Fallback> ParseFallbacks(const char* v);
 // The start's and Kyty's own (fallbackStore.h), Kyty's winning for a row both name; at most kMaxFallbacks.
@@ -49,7 +51,7 @@ struct RowState {
 	std::string word, below;
 };
 RowState RowStateOf(const Fallback& f);
-// What the performance overlay's line ends in: "FG paused", "Game's own upscaler", or "FG idle", which is no trouble. Empty: both run as asked.
+// What the performance overlay's line ends in: "FG paused", "Game's upscaler", or "FG idle", which is no trouble. Empty: both run as asked.
 struct OverlayMark {
 	std::string text;
 	bool        trouble = true;

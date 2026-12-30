@@ -1,5 +1,8 @@
 // The server's work on its queue: one command buffer at a time, recorded, run to its end and timed.
 #pragma once
+#include <cstdint>
+#include <functional>
+
 #include "graphics/picture/upscale/fsr31/device.h"
 
 namespace Picture::Upscale::Fsr31 {
@@ -19,7 +22,8 @@ public:
 	void            StopClock();
 	bool            End();
 	bool            Submit();
-	bool            Wait(uint64_t id); // id: the frame, for the log. False: it was not done in kWaitNs
+	// id: the frame, for the log. `wanted` is asked every kWaitNs that the GPU is not done. False: nobody waits for it any more, or Vulkan refuses.
+	bool            Wait(uint64_t id, const std::function<bool()>& wanted);
 	float           GpuMs();           // of what was recorded between the two clock calls; 0: this queue has no timestamps
 
 	// Whether the GPU is done with every job, waited for so long at most. Before that nothing it was given may be destroyed.
@@ -28,8 +32,8 @@ public:
 private:
 	bool Did(VkResult r, const char* what); // false: the log has it
 
-	// Within the time Kyty waits for an answer (HelperLink::kFrameMs, 0.5 s). A trial gets more there, and what takes long
-	// about it, FidelityFX's pipelines, is done before the job is submitted.
+	// Kyty decides what is too late (upscale/session.h, FrameFailed), and closes the connection then. With the last wait for the GPU (server.cpp) this is less than
+	// the 5 s that it gives the server for its end.
 	static constexpr uint64_t kWaitNs = 450'000'000;
 
 	const Device&   device_;

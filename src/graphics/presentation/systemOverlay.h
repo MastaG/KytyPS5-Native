@@ -40,6 +40,8 @@ void                     NotifyTrophyUnlocked(std::string_view name, int32_t gra
 // wrapper passes them in KYTY_NOTICE_TITLE / KYTY_NOTICE_TEXT (a line each); they show once the game
 // is up.
 void                     NotifySystemMessage(std::string_view title, std::string_view text);
+// The same, for as long as Kyty's menu is closed: it goes when that opens, and does not come after it either.
+void                     NotifyOutsideMenu(std::string_view title, std::string_view text);
 
 class SystemOverlay final {
 public:

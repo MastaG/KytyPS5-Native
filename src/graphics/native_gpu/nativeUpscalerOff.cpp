@@ -83,9 +83,9 @@ void FgLetGo() {}
 void FgWorked() {}
 void FgWorks() {}
 void FgBroke(const char*) {}
-void FgUnusable(const char*) {}
+void FgUnusable(FrameGen::Unfit) {}
 bool FgHudMoves() { return false; }
-void FgLost(const FrameGen::Grant&) {}
+void FgLost(const FrameGen::Grant&, bool) {}
 void FgFramesAre(Size) {}
 bool FgHasHudless() { return false; }
 uint32_t FgDepthFlags() { return 0; }

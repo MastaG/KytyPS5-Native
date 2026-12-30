@@ -2908,7 +2908,7 @@ bool FlipQueue::FlipGroup(bool vrr, double now, const VideoOutConfig* except, co
 		}
 		if (requests[0].cfg->bus == 0) {
 			Graphics::PerformanceOverlayRecordFlip(m_width, m_height);
-			Vr::g_title_draws.store(true, std::memory_order_relaxed);
+			Vr::TitleDraws();
 		}
 	}
 
@@ -3356,7 +3356,7 @@ void FlipQueue::OnDirectComplete(uint64_t token, uint64_t msc, uint64_t ust_us, 
 	}
 	if (main) {
 		Graphics::PerformanceOverlayRecordFlip(width, height);
-		Vr::g_title_draws.store(true, std::memory_order_relaxed);
+		Vr::TitleDraws();
 	}
 	Graphics::NativeGpu::ShadowOnDirectFlip();
 	if (mode == Graphics::DirectCompleteMode::Flip) {
