@@ -22,7 +22,7 @@ struct Settings {
 	bool        hdr   = true;  // KYTY_KYTYLINK_HDR=0: the app gets SDR of an HDR title also when its screen shows HDR
 	bool        rate  = true;  // KYTY_KYTYLINK_RATE=0: the app's frame rate is no limit for the title
 	bool        colour = true; // KYTY_KYTYLINK_COLOUR=0: pictures go out in 4:2:0 also when the app asks for full colour
-	bool        fine  = true;  // KYTY_KYTYLINK_BITS=8: a headset gets 8 bits a colour also when the title draws more
+	bool        fine  = false; // KYTY_KYTYLINK_BITS=10: a headset gets 10 bits a colour when the title draws them so and the app can take them
 	bool        service = true; // KYTY_KYTYLINK_SERVICE=0: the title does not look for the service (atService.h), and has the door itself when that leaves it
 	bool        goes_on = false; // KYTY_KYTYLINK_GOES_ON=1: this title was there a moment ago, and an app may wait for it. From the program before it, or the run script
 	uint16_t    port  = PORT;  // KYTY_KYTYLINK_PORT
@@ -49,7 +49,7 @@ template <typename Env>
 	s.hdr   = word("KYTY_KYTYLINK_HDR") != "0";
 	s.rate   = word("KYTY_KYTYLINK_RATE") != "0";
 	s.colour = word("KYTY_KYTYLINK_COLOUR") != "0";
-	s.fine   = word("KYTY_KYTYLINK_BITS") != "8";
+	s.fine   = word("KYTY_KYTYLINK_BITS") == "10";
 	s.service = word("KYTY_KYTYLINK_SERVICE") != "0";
 	s.goes_on = word(GOES_ON) == "1";
 	s.at    = word("KYTY_KYTYLINK_AT");

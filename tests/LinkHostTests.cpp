@@ -2493,6 +2493,7 @@ int main(int argc, char** argv) {
 	}
 	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
 	setenv("KYTY_KYTYLINK", "1", 1);
+	setenv("KYTY_KYTYLINK_BITS", "10", 1);
 	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
 	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
 	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(FreePort())).c_str(), 1);
