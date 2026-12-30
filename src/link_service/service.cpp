@@ -107,8 +107,8 @@ void Service::LookAfterQuit() {
 		}
 		m_follows.clear();
 	}
-	// (What is still there of the run before goes when the script begins.)
-	if (const auto now = m_service.Status().now; m_follows.empty() && now.step != KytyLink::RunStep::Nothing && !m_titles.AfterQuit(now.title.data())) {
+	// Also when nothing was heard of the one before: that never comes any more. (What is still there of the run before goes when the script begins.)
+	if (const auto now = m_service.Status().now; now.step != KytyLink::RunStep::Nothing && m_follows != now.title.data() && !m_titles.AfterQuit(now.title.data())) {
 		m_follows = now.title.data();
 	}
 }

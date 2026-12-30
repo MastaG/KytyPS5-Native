@@ -304,7 +304,7 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 		               : why == "not-started" ? RunEnd::NotStarted
 		               : why == "stopped"     ? RunEnd::Stopped
 		                                      : RunEnd::Unknown,
-		               words["text"]);
+		               why == "quit" ? "" : words["text"]); // (what went wrong after that is for the log: AfterQuit)
 	}
 	const auto now = Now();
 	if (m_ended == id && (!now || now->title != id || now_us >= m_ended_us + KILL_US)) {
