@@ -704,6 +704,29 @@ void EndedAtARestart() {
 	CHECK(ends(2));
 }
 
+// Ended from outside, and the script's shell does not go: after five seconds, and no later, the whole unit is told to.
+void AShellThatStays() {
+	Machine           m("stays");
+	TitleRun          run(m.Where());
+	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
+	Put(m.bin / "kytyps5-run.sh", R"SH(#!/bin/bash
+mkdir -p "$XDG_DATA_HOME/KytyPS5-Native"
+( while :; do /usr/bin/sleep 100; done ) & # (as one whose emulator hangs in the kernel)
+read -r -a f <<< "$(sed 's/.*) //' /proc/$$/stat)"
+printf 'title=MADE00001\npid=%s\nbegan=%s\nunit=kytyps5-MADE00001\nshell=%s\nstate=runs\n' $$ "${f[19]}" $! > "$XDG_DATA_HOME/KytyPS5-Native/.running-title"
+wait
+)SH",
+	    0755);
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(5000, [&] { return m.ScriptIs("runs"); }));
+	const auto from = NowUs();
+	run.EndFromOutside(title.id, -1, from);
+	const auto took = NowUs() - from;
+	std::printf("told to end the unit after %.1f s\n", static_cast<double>(took) / 1000000.0);
+	CHECK(took >= 4900000 && took < 8000000 && m.Said().find("systemctl [--user] [stop] [--no-block] [kytyps5-MADE00001]\n") != std::string::npos);
+	const auto how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Stopped && Within(5000, [&] { return m.IsEmpty(); }));
+}
+
 void WithSteam() {
 	Machine m("steam");
 	Put(m.at / "steam-is", "active\n"); // it is meant to be there, and is not yet
@@ -1021,7 +1044,7 @@ void AsAProgram() {
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
-	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam),
+	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam), CASE(AShellThatStays),
 	CASE(Pictures), CASE(NeverThere), CASE(Art), CASE(TheList)};
 #undef CASE
 

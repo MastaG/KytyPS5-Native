@@ -1184,6 +1184,12 @@ void Flat(Gpu& gpu) {
 
 // A device that is new here: it finds this machine, gets in by a code on the TV and then by its key, until the menu unpairs it.
 // How the title is seen at the app, as the performance overlay is told (linkFigures.h): there while the app is, right in what was arranged, and gone with it.
+// Of the pictures that did not come to the app: three in four at least are counted by one cause, and no more than there are (but for a few that are still on their way). A busy machine
+// draws fewer, and then fewer are missing: what is counted is held against that, and not against a number.
+bool IsNearlyAll(int64_t counted, int64_t missed) {
+	return counted * 4 >= missed * 3 && counted <= missed + 5;
+}
+
 // Frame generation: the app gets the picture that is made and the title's frame, in the order and at the time in which the display does.
 void MadeOnes(Gpu& gpu) {
 	Link::Start(gpu.graphics);
@@ -1211,6 +1217,25 @@ void MadeOnes(Gpu& gpu) {
 	const int all = painter.drawn - drawn;
 	std::printf("frame generation: %d of %d pictures came, %d right behind another one\n", count, all, close);
 	CHECK(count * 10 >= all * 9 && close * 10 <= count);
+	if (app.takes_ms != nullptr) { // sixty a second, and a coder that takes two pictures' time for each: what it does not get to is left out and counted, and the others come in their order
+		painter.rate      = 30;
+		*app.takes_ms     = 35;
+		const auto before = Link::GetFigures().value_or(Link::Figures {}).dropped_in_all.uncoded;
+		const auto open   = [&] { return static_cast<int64_t>(painter.drawn) - app.pictures; };
+		int64_t    missed = -open();
+		uint64_t   number = app.facts.frame;
+		bool       rises  = true;
+		CHECK(app.Until([&, from = missed] {
+			rises  = rises && app.facts.frame > number;
+			number = app.facts.frame;
+			missed = from + open();
+			return missed >= 60;
+		}, 20000));
+		const auto counted = static_cast<int64_t>(Link::GetFigures().value_or(Link::Figures {}).dropped_in_all.uncoded - before);
+		std::printf("frame generation with a busy coder: %lld pictures did not come, %lld are counted as not coded\n", static_cast<long long>(missed), static_cast<long long>(counted));
+		CHECK(rises && IsNearlyAll(counted, missed));
+		*app.takes_ms = 0;
+	}
 	painter.generates = false;
 	CHECK(app.Until([&, before = app.pictures] { return app.pictures > before + 10; })); // and the title's frames alone go on
 	app.session.Disconnect();
@@ -1231,11 +1256,14 @@ void AsItIsSeen(Gpu& gpu) {
 	app.Connect();
 	CHECK(app.Until([&] { return app.facts.flat_width == 640; }));
 	CHECK(Link::GetFigures());
+	int64_t    came = 0;
+	const auto open = [&] { return static_cast<int64_t>(title.drawn) - came; }; // so many the title has drawn that did not come (yet)
 	// Shown a moment after each came.
 	const auto shows = [&](const std::function<bool(const Link::Figures&)>& is, int ms = 6000) {
 		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
 			app.session.Player().Wait(NowUs() + 5000);
 			if (const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 16667); p != nullptr) {
+				came++;
 				std::this_thread::sleep_for(std::chrono::milliseconds(3));
 				app.session.Player().Shown(p->number, NowUs());
 			}
@@ -1258,24 +1286,35 @@ void AsItIsSeen(Gpu& gpu) {
 	CHECK(seen.display->middle_us >= 3000 && seen.display->middle_us < 30000 && seen.encode->worst_us >= seen.encode->middle_us && seen.width == 640 && seen.height == 360 && !seen.headset && !seen.input);
 	CHECK(seen.total->middle_us > seen.network->middle_us && seen.total->worst_us >= seen.encode->middle_us + 3000);
 	if (app.takes_ms != nullptr) { // a coder that takes six pictures' time: what it does not get to is counted, and as its fault
-		*app.takes_ms     = 100; // (counted since then, and not in one second: how many that has is up to this machine)
-		const auto before = seen.dropped_in_all;
+		const auto before = Link::GetFigures().value_or(Link::Figures {}).dropped_in_all.uncoded;
+		const auto from   = open();
+		int64_t    missed = 0;
+		*app.takes_ms     = 100;
 		CHECK(shows([&](const Link::Figures& f) {
-			seen = f;
-			return f.dropped_in_all.uncoded >= before.uncoded + 20 && f.dropped.uncoded != 0 && f.encode && f.encode->middle_us >= 100000;
-		}));
-		CHECK(seen.dropped_in_all.lost - before.lost + seen.dropped_in_all.late - before.late < seen.dropped_in_all.uncoded - before.uncoded && seen.dropped_in_all.uncoded >= seen.dropped.uncoded);
+			seen   = f;
+			missed = open() - from;
+			return missed >= 60 && f.dropped.uncoded != 0 && f.encode && f.encode->middle_us >= 100000;
+		}, 20000));
+		const auto counted = static_cast<int64_t>(seen.dropped_in_all.uncoded - before);
+		std::printf("a slow coder: %lld pictures did not come, %lld are counted as not coded\n", static_cast<long long>(missed), static_cast<long long>(counted));
+		CHECK(IsNearlyAll(counted, missed) && seen.dropped_in_all.uncoded >= seen.dropped.uncoded);
 		*app.takes_ms = 0;
 	}
 	// An app that shows ten in a second, of a title that makes more: no fault.
-	const auto usual = app.can.rate, spare = static_cast<uint32_t>(Link::GetFigures().value_or(Link::Figures {}).spare_in_all);
-	app.can.rate     = 10000;
+	const auto usual  = app.can.rate;
+	const auto before = Link::GetFigures().value_or(Link::Figures {}).spare_in_all;
+	const auto from   = open();
+	app.can.rate      = 10000;
 	app.session.Wish(app.can);
-	CHECK(shows([&](const Link::Figures& f) { return f.spare_in_all > spare + 30 && f.spare != 0 && f.spare_in_all >= f.spare && f.spare > f.dropped.All(); }));
+	CHECK(shows([&](const Link::Figures& f) { return open() - from >= 60 && f.spare != 0 && f.spare_in_all >= f.spare && f.spare > f.dropped.All(); }, 20000));
 	app.can.rate = usual;
 	app.session.Wish(app.can);
 	title.still = true; // the picture that stands still goes out now and then, and none is missed
 	CHECK(shows([&](const Link::Figures& f) { return f.shown <= 2 && f.dropped.All() == 0 && f.spare == 0 && f.longest_gap_us > 500000; }, 12000));
+	// (by now the app has said what it left out itself, which it does once a second)
+	const auto missed = open() - from, spare = static_cast<int64_t>(Link::GetFigures().value_or(Link::Figures {}).spare_in_all - before);
+	std::printf("ten in a second: %lld pictures did not come, %lld are counted as more than it shows\n", static_cast<long long>(missed), static_cast<long long>(spare));
+	CHECK(IsNearlyAll(spare, missed));
 	app.session.Disconnect();
 	CHECK(Within(3000, [] { return !Link::GetFigures(); }));
 	Link::Stop();
@@ -1619,18 +1658,50 @@ bool IsFull(const App& app, bool full, bool hdr = false) { // (what a picture sa
 	return KytyLink::IsFullColour(app.facts.codec) == full && (hdr ? FourInPq(app) : FourColours(app)) && app.facts.flat_width == 960 && app.facts.flat_height == 540;
 }
 
-// Asks up to four times. Whether the network carries full colour the library finds out by how evenly the pictures come. Where others take the processors it may well say no, for a minute, and
-// that is its business; a player who asks again has it tried again at once.
-bool Asks(const std::function<void(bool again)>& ask, const std::function<bool()>& is) {
-	for (int i = 0; i < 4; i++) {
-		ask(i != 0);
-		if (is()) {
-			return true;
+// What is to come in full colour, done over when it does not. That is a way round a fault of the library (G513) and goes when that is mended: it takes an app whose own thread is late, as
+// here beside others that want the processors, for a slow network, and does not try again for a minute; asked anew it tries at once. Only MOST times in a case: with a fault that keeps full
+// colour away each second time, or at one place always, the case fails. How often it was, and each time that the library calls the network slow, with what it says of that second, stands in
+// the log in any case. (How many pictures waited, by which it judges, it does not say.)
+class FullColour {
+public:
+	static constexpr int MOST = 2;
+
+	bool Comes(const std::function<bool(bool again)>& step) {
+		for (bool again = false;; again = true) {
+			std::atomic_bool over {false};
+			m_asks++;
+			std::thread watch([&, from = NowUs()] {
+				bool slow = Link::GetFigures().value_or(Link::Figures {}).slow_for_full; // (still that of the ask before)
+				for (; !over; std::this_thread::sleep_for(std::chrono::milliseconds(20))) {
+					const auto f = Link::GetFigures().value_or(Link::Figures {});
+					if (f.slow_for_full && !slow) {
+						const auto way = f.network.value_or(Link::Times {});
+						m_slow++;
+						std::printf("full colour: the network is called slow %.1f s after ask %d: %s; quality %u %%, on the way %.1f ms, %.1f at worst, left out %llu, lost %llu\n",
+						            static_cast<double>(NowUs() - from) / 1000000.0, m_asks, f.reason.data(), f.quality, way.middle_us / 1000.0, way.worst_us / 1000.0,
+						            static_cast<unsigned long long>(f.dropped.left_out), static_cast<unsigned long long>(f.dropped.lost));
+					}
+					slow = f.slow_for_full;
+				}
+			});
+			const bool comes = step(again);
+			over             = true;
+			watch.join();
+			if (comes) {
+				return true;
+			}
+			std::printf("full colour: not there after ask %d\n", m_asks);
+			if (++m_not_there > MOST) {
+				Say();
+				return false;
+			}
 		}
-		std::printf("no full colour yet\n");
 	}
-	return false;
-}
+	void Say() const { std::printf("full colour: called slow %d times in %d asks, and %d times not there (%d are allowed)\n", m_slow, m_asks, m_not_there, MOST); }
+
+private:
+	int m_asks = 0, m_slow = 0, m_not_there = 0;
+};
 
 // Colour at every pixel, for an app that asks for it: SDR and HDR, and at any time. Without memory for it 4:2:0, at the size that was asked for.
 void InFullColour(Gpu& gpu) {
@@ -1643,31 +1714,49 @@ void InFullColour(Gpu& gpu) {
 	app.Connect();
 	const auto is = [&](bool full, bool hdr = false) { return IsFull(app, full, hdr); };
 	CHECK(app.Until([&] { return is(false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
-	const auto full = [&](KytyLink::PlayerCan wish, bool hdr) {
-		wish.full_colour = true;
-		return Asks([&](bool again) {
-			if (again) {
-				app.session.Wish({.hdr = wish.hdr});
-				CHECK(app.Until([&] { return is(false, hdr); }));
-			}
-			app.session.Wish(wish);
-		}, [&] { return app.Until([&] { return is(true, hdr); }, 5000); });
+	FullColour colour;
+	const auto full = [&](bool again, bool hdr) {
+		if (again) {
+			app.session.Wish({.hdr = hdr});
+			CHECK(app.Until([&] { return is(false, hdr); }));
+		}
+		app.session.Wish({.hdr = hdr, .full_colour = true});
+		return app.Until([&] { return is(true, hdr); }, 5000);
 	};
 	for (int i = 0; i < 3; i++) {
-		CHECK(full({}, false) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full);
+		CHECK(colour.Comes([&](bool again) { return full(again, false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full);
 		CHECK(app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 3 / 2);
 		app.session.Wish({});
 		CHECK(app.Until([&] { return is(false); }));
 	}
-	title.hdr = true;
-	CHECK(full({.hdr = true}, true) && app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 5 / 4 * 3 / 2);
-	for (int i = 0; i < 30; i++) {
-		CHECK(app.Next() && is(true, true));
-	}
-	title.hdr = false;
-	CHECK(app.Until([&] { return is(true) || is(false); }) && (is(true) || full({.hdr = true}, false)) && app.IsConnected()); // (it is SDR now, whatever the app could)
+	// In HDR, and when the title goes to SDR from there it stays in full colour without a picture in 4:2:0, and without being asked anew: else all of this is done over.
+	CHECK(colour.Comes([&](bool again) {
+		title.hdr = true;
+		if (!full(again, true)) {
+			return false;
+		}
+		CHECK(app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 5 / 4 * 3 / 2);
+		for (int i = 0; i < 30; i++) {
+			CHECK(app.Next());
+			if (!is(true, true)) {
+				return false;
+			}
+		}
+		title.hdr = false;
+		bool half = false;
+		return app.Until([&] {
+			half = half || !KytyLink::IsFullColour(app.facts.codec);
+			return half || is(true);
+		}, 5000) && !half;
+	}));
+	CHECK(app.IsConnected());
 	app.can.full_colour = true;
-	CHECK(Asks([&](bool) { app.Connect(); }, [&] { return app.Until([&] { return is(true); }, 5000); }));
+	const auto anew = [&](bool) {
+		app.Connect();
+		return app.Until([&] { return is(true); }, 5000);
+	};
+	CHECK(colour.Comes(anew));
+	colour.Say();
 	app.session.Disconnect();
 	Link::Stop();
 	title.End();
@@ -1685,6 +1774,7 @@ void NoFullColour(Gpu& gpu) {
 	title.height = 540;
 	title.Begin();
 	app.Connect();
+	FullColour colour;
 	const auto is = [&](bool full) { return IsFull(app, full); };
 	CHECK(app.Until([&] { return is(false); }));
 	*app.room = 960 * 540; // enough for 4:2:0
@@ -1696,14 +1786,21 @@ void NoFullColour(Gpu& gpu) {
 	*app.room = UINT64_MAX; // the next connection tries again; and there PyroWave cannot do it only when the first picture comes
 	*app.fails_full     = true;
 	app.can.full_colour = true;
-	CHECK(Asks([&](bool) { app.Connect(); }, [&] { return Within(5000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; }); }));
+	CHECK(colour.Comes([&](bool) {
+		app.Connect();
+		return Within(5000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; });
+	}));
 	CHECK(Within(3000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
 	// It could again from here on, and stays as it is. Only when the coder for 4:4:4 is gone: pictures that were drawn for it before the two agreed anew still go to it, and may come
 	// (feed.h: what was right before stays so, for what is on its way). The one in 4:2:0 above may be from before all that.
 	CHECK(Within(3000, [&] { return *app.full_coders == 0; }));
 	*app.fails_full = false;
 	CHECK(app.Next() && is(false) && app.IsConnected());
-	CHECK(Asks([&](bool) { app.Connect(); }, [&] { return app.Until([&] { return is(true); }, 5000); }));
+	CHECK(colour.Comes([&](bool) {
+		app.Connect();
+		return app.Until([&] { return is(true); }, 5000);
+	}));
+	colour.Say();
 	app.session.Disconnect();
 	Link::Stop();
 	title.End();

@@ -142,6 +142,27 @@ for status in 70 143 139; do
 	[ "$status" = 139 ] && check "KytyLink: a crash after the menu is a quit, and is told" 'grep -qx "why=quit" "$S/data/.ended-TEST00001" && grep -qx "text=It crashed (SIGSEGV)" "$S/data/.ended-TEST00001"'
 	rm -rf "$T"
 done
+echo "== told to end when the game has just ended and the script does not know it yet (it looks every two seconds)"
+for status in 139 0; do
+	setup "$status" 0
+	touch "$T/leaves"
+	start
+	for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
+	kill -TERM "$PID"
+	finish
+	check "status $status after the player left from the menu: a quit" '[ "$RC" = 143 ] && grep -qx why=quit "$S/data/.ended-TEST00001"'
+	rm -rf "$T"
+done
+echo "== KytyLink's service ends the game just when it restarts, and says so right behind the script's own look"
+setup 75 0
+mkdir "$T/run"
+printf '#!/bin/bash\n/usr/bin/cat "$@"; rc=$?\nif [ "$1" = %s/run/kytyps5-stopped ] && grep -q "^run 1" %s/calls && [ ! -e %s/late ]; then touch %s/late; echo TEST00001 > "$1"; fi\nexit $rc\n' "$T" "$T" "$T" "$T" > "$T/stub/cat"
+chmod +x "$T/stub/cat"
+start XDG_RUNTIME_DIR="$T/run"
+finish
+check "it does not come back" '[ -e "$T/late" ] && [ "$(runs)" = 1 ] && [ "$RC" = 143 ]'
+check "stopped, and the word is gone" 'grep -qx why=stopped "$S/data/.ended-TEST00001" && [ ! -e "$T/run/kytyps5-stopped" ]'
+rm -rf "$T"
 echo "== ended from outside (137) and an odd status (3): the reason on screen"
 for status in 137 3; do
 	setup "$status" 0

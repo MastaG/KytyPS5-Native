@@ -35,6 +35,7 @@ constexpr uint64_t QUIET_US = 3000000; // nobody has asked for so long how a tit
 constexpr int COMMAND_MS   = 10000; // systemd answers at once, but for a machine that is short of memory
 constexpr int LISTENS_MS   = 3000;  // a title that is to end may still put things in order
 constexpr int GONE_MS      = 2000;
+constexpr int ENDS_MS      = LISTENS_MS + GONE_MS;
 constexpr int LOOK_MS      = 20;    // between two looks at what a shell has started
 constexpr int STEAM_BACK_S = 360;   // as long as the script gives it at most. A mark that is older is of one that was cut short
 
@@ -91,23 +92,28 @@ bool IsGone(int process, int within_ms) {
 	return poll(&wait, 1, within_ms) == 1;
 }
 
-// First so that they can hear it, all at once, then for good.
-void EndProcesses(const std::vector<int>& processes) {
+int LeftMs(uint64_t until_us) {
+	const uint64_t now = KytyLink::NowUs();
+	return now < until_us ? static_cast<int>((until_us - now) / 1000) : 0;
+}
+
+// First so that they can hear it, all at once, then for good. It takes no longer than until then, also when one does not go: the last GONE_MS of that are for those who did not listen.
+void EndProcesses(const std::vector<int>& processes, uint64_t until_us) {
 	for (const int process: processes) {
 		(void)syscall(SYS_pidfd_send_signal, process, SIGTERM, nullptr, 0);
 	}
-	const uint64_t until = KytyLink::NowUs() + LISTENS_MS * 1000;
 	for (const int process: processes) {
-		const uint64_t now = KytyLink::NowUs();
-		if (!IsGone(process, now < until ? static_cast<int>((until - now) / 1000) : 0)) {
+		if (!IsGone(process, std::max(LeftMs(until_us) - GONE_MS, 0))) {
 			(void)syscall(SYS_pidfd_send_signal, process, SIGKILL, nullptr, 0);
-			(void)IsGone(process, GONE_MS);
 		}
+	}
+	for (const int process: processes) {
+		(void)IsGone(process, LeftMs(until_us));
 	}
 }
 
-// Those that this one has started, and itself when `began` says which it is. False: there is none.
-bool EndChildren(int process, uint64_t began = 0) {
+// Those that this one has started, and itself when `began` says which it is.
+void EndChildren(int process, uint64_t until_us, uint64_t began = 0) {
 	std::vector<int> held;
 	for (const int child: ChildrenOf(process)) {
 		held.push_back(Hold(child, BeganAt(child)));
@@ -116,25 +122,26 @@ bool EndChildren(int process, uint64_t began = 0) {
 		held.push_back(Hold(process, began));
 	}
 	std::erase(held, -1);
-	EndProcesses(held);
+	EndProcesses(held, until_us);
 	for (const int fd: held) {
 		close(fd);
 	}
-	return !held.empty();
 }
 
-// Whatever this shell has for a child, until it goes itself: it may be about to start the emulator. False: there is no such shell.
-bool EndShell(int shell) {
+// Whatever this shell has for a child, until it goes itself: it may be about to start the emulator.
+enum class Shell : uint8_t { None, Gone, Stays };
+Shell EndShell(int shell, uint64_t until_us) {
 	const int held = Hold(shell, BeganAt(shell));
 	if (held < 0) {
-		return false;
+		return Shell::None;
 	}
-	const uint64_t until = KytyLink::NowUs() + (LISTENS_MS + GONE_MS) * 1000;
+	bool gone = false;
 	do {
-		(void)EndChildren(shell);
-	} while (!IsGone(held, LOOK_MS) && KytyLink::NowUs() < until);
+		EndChildren(shell, until_us);
+		gone = IsGone(held, LOOK_MS);
+	} while (!gone && LeftMs(until_us) != 0);
 	close(held);
-	return true;
+	return gone ? Shell::Gone : Shell::Stays;
 }
 
 // systemd puts the environment's values in place of $NAME in a program's words, and $$ is a $.
@@ -336,19 +343,21 @@ void TitleRun::EndFromOutside(const KytyLink::TitleId& title, int process, uint6
 		std::ofstream(m_places.runtime / "kytyps5-stopped", std::ios::trunc) << id << '\n';
 		now = Now();
 	}
+	const uint64_t until = KytyLink::NowUs() + ENDS_MS * 1000;
 	if (process >= 0) {
-		EndProcesses({process});
+		EndProcesses({process}, until);
 	}
 	if (its && now && !now->ended) {
 		// (the emulator. It may have replaced itself by the title's next program, and is the same process then)
-		if (EndShell(now->shell) || process >= 0) { // The script puts things in order: it brings Steam back.
+		const auto shell = EndShell(now->shell, until);
+		if (shell == Shell::Gone || (shell == Shell::None && process >= 0)) { // The script puts things in order: it brings Steam back.
 			return;
 		}
-		// It has not come to the emulator yet. All of a unit hears it at once, and the script can still bring Steam back.
+		// It has not come to the emulator yet, or that does not go. All of a unit hears it at once, and the script can still bring Steam back.
 		if (!now->unit.empty()) {
 			(void)RunProgram({"systemctl", "--user", "stop", "--no-block", now->unit}, COMMAND_MS);
 		} else { // (its children, too: one of them is the shell that is about to start the emulator, and would do so without it)
-			(void)EndChildren(now->process, now->began);
+			EndChildren(now->process, KytyLink::NowUs() + ENDS_MS * 1000, now->began);
 		}
 	} else if (!its && m_started == id && !m_unit.empty()) {
 		(void)RunProgram({"systemctl", "--user", "stop", "--no-block", m_unit}, COMMAND_MS);
