@@ -401,6 +401,7 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 		return;
 	}
 	after_late_ = false;
+	rule_.Starts();
 	std::lock_guard lock(mutex_);
 	if (asked_ != seen.asked) return; // (another choice meanwhile: KeepsGuides looks at the buffer)
 	if (TooSmallNow()) return StartAnew(); // (they grew while it was asked)

@@ -566,6 +566,27 @@ PICTURE_TEST(StageRefusedSize) {
 	}
 }
 
+PICTURE_TEST(StageShortAtItsEnd) { // short of memory for less than 3 s when it ended for something else: the next run has its own 3 s
+	World w;
+	w.Choose(kFsr3);
+	w.Look(3);
+	const long short_of = World::NeedOf(kFsr3) + 40;
+	w.free              = short_of;
+	w.Look(11);
+	CHECK(w.Is(State::Running));
+	w.Choose({});
+	w.Look(2);
+	w.free = 5000;
+	w.Choose(kFsr3);
+	for (int i = 0; i < 10 && !w.stage.Runs(); i++) w.Look();
+	CHECK(w.stage.Runs());
+	w.free = short_of; // at its first look
+	w.Look(11);
+	CHECK(w.Is(State::Running));
+	w.Look(2);
+	CHECK(w.Is(State::Paused, Why::Memory));
+}
+
 // The game has filled the memory since the start (PPSA21564, 2026-12-30: 131 MiB left beside the program, 380 to 427 without it, and 468 is what it is counted at).
 // What was only late comes back into the memory that it ran in, and no further.
 PICTURE_TEST(StageLateInAFullGame) {
