@@ -20,7 +20,8 @@
 //  S <t> ID 0 spare|left-out|nobody|no-image   it does not: the app shows fewer; the network is busy, or there is no memory; no app; the coder has all images
 //  K <t> NUMBER BYTES READY WAITED CODED   it was coded and given to be sent. READY: when the GPU had drawn it, as far as it is known, WAITED, CODED: ms for the GPU and in the coder
 //  X <t> NUMBER passed|replaced|crowded|network|failed|no-room|gone   it was taken, and does not go out: the coder was behind; its real frame never came to the display, or came sooner; the next one
-//                                   took its place, because the title was uneven, or because the network was busy; it could not be coded; no memory; the app is gone
+//                                   took its place, because the title was uneven, or because the network was busy; it could not be coded; no memory; the app is gone, or gets
+//                                   pictures of another size or kind now
 //  H <t> RATE                       so many pictures in 1000 s does KytyLink say that the title makes
 #pragma once
 #include <cstdint>
