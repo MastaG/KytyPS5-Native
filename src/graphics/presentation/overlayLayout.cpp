@@ -206,7 +206,7 @@ void MachineRows(Rows& rows, const Judge& judge, const Figures& f, Level level) 
 	rows.Fact("GPU", Tint::Gpu, {{Degrees(f.gpu_celsius), TintOf(f.heat)}, {f.gpu_mhz && (hot || level == Level::Full) ? Text("%.0f MHz", *f.gpu_mhz) : "", hot ? Tint::Hot : Tint::Text}});
 	rows.Fact("CPU", Tint::Cpu, {{Percent(f.cpu_percent), Tint::Text}, {Degrees(f.cpu_celsius), Tint::Text}});
 	rows.Fact("Free", Tint::Free, {{Free(f), TintOf(f.memory)}});
-	rows.Fact("Drive", Tint::Dim, {{f.read_mb ? Text("%.0f MB/s", *f.read_mb) : "", Tint::Text}, {f.read_mb_most && *f.read_mb_most >= 1 ? Text("peak %.0f", *f.read_mb_most) : "", Tint::Dim}}, 1.1f);
+	rows.Fact("Storage", Tint::Dim, {{f.read_mb ? Text("%.0f MB/s", *f.read_mb) : "", Tint::Text}, {f.read_mb_most && *f.read_mb_most >= 1 ? Text("peak %.0f", *f.read_mb_most) : "", Tint::Dim}}, 1.1f);
 	rows.Fact("Stall", Tint::Free, {{f.stall_percent >= 1 ? Percent(f.stall_percent) : "", f.memory == Warn::Hot ? Tint::Hot : Tint::Text}}, 5.5f);
 }
 

@@ -125,7 +125,7 @@ void PaintGraph(const Painter& p, const Painting& painting, const Row& row, floa
 	const ImU32 dim     = ColorOf(Tint::Dim);
 	p.Marks(graph, from, y + GRAPH_TOP, right - from, GRAPH_HEIGHT);
 	// (two that would lie on each other: the later one)
-	for (size_t i = graph.lines_y.size() == 2 && std::abs(graph.lines_y[0] - graph.lines_y[1]) < 22 ? 1 : 0; i < graph.lines_y.size(); i++) {
+	for (size_t i = graph.lines_y.size() == 2 && std::abs(graph.lines_y[0] - graph.lines_y[1]) < 18 ? 1 : 0; i < graph.lines_y.size(); i++) {
 		p.Text(std::to_string(std::lround(graph.lines_ms[i])) + " ms", left, std::min(y + GRAPH_TOP + graph.lines_y[i] + 7, y + 77), Arranged::ROW_SIZE, dim);
 	}
 	if (!row.legend) {
