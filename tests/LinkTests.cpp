@@ -39,6 +39,7 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#include <utility>
 
 using namespace Libs::Link;
 
@@ -552,6 +553,13 @@ void HandsOfANewerApp() {
 	}
 	headset.aims[1].reset();
 	CHECK(!near_to(step(on), PoseOf(headset.hands[1])) && out[1].points);
+	// Changed while nobody sees them, and seen again long after.
+	const auto back = std::exchange(headset.hands[1], std::nullopt);
+	CHECK(hands.Step(14000, pad, headset, out, on) && !out[1].connected);
+	pad.described = 8;
+	CHECK(hands.Step(14010, pad, headset, out, on) && !out[1].connected);
+	headset.hands[1] = back;
+	CHECK(hands.Step(14100, pad, headset, out, on) && near_to(out[1].pose, PoseOf(back)) && !out[1].points);
 	pad.plugged = 2;
 	(void)step(on);
 	(void)step(on);
