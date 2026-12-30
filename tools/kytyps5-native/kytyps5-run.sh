@@ -1678,7 +1678,12 @@ end_notice() { # <exit status>
 		echo "log=$log"
 	} >> "$END_NOTICE"
 	echo "== $(date) $([ "$KYTYS_REASON" = 1 ] && echo 'ended by Kyty' || echo 'ended unexpectedly'): $(sed -n 's/^text=//p' "$END_NOTICE")" >> "$LOG"
-	if [ "$LAUNCHER" = 0 ]; then
+	# KYTYPS5_END_SCREEN=0: the reason goes to the log only, for test runs, where nobody is there to put the screen away and each crash would
+	# cost its minute. A test series (KYTYPS5_SERIES_STEAM_DOWN) has it off unless this says 1.
+	local shown=${KYTYPS5_END_SCREEN:-}
+	[ -n "$shown" ] || { [ -n "${KYTYPS5_SERIES_STEAM_DOWN:-}" ] && shown=0 || shown=1; }
+	[ "$shown" = 0 ] && echo "== $(date) end screen not shown (test run)" >> "$LOG"
+	if [ "$LAUNCHER" = 0 ] && [ "$shown" != 0 ]; then
 		touch "$VIDEO_FLAG"
 		front "$VIDEO_APPID"
 		# In the background with a wait, so a stop of this script is not held up by the screen (it closes when we end). It
