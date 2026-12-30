@@ -54,7 +54,7 @@ public:
 	// Guest-memory completions use the priority queue; normal callbacks maintain GPU resources.
 	void                      DeferOperation(Common::UniqueFunction<void>&& operation);
 	void                      DeferPriorityOperation(Common::UniqueFunction<void>&& operation);
-    // Only host-owned presentation-frame completion callbacks, never guest-memory writes.
+    // Only completions of the presenter's own: of a frame, or of the copy of a display buffer, whose label goes to 0 then. No other writes to guest memory.
     void DeferPresentationCompletion(Common::UniqueFunction<void>&& operation);
     [[nodiscard]] bool HasPendingMemoryPriorityOperations();
 	[[nodiscard]] bool        HasPendingPriorityOperations();

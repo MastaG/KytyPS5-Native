@@ -199,7 +199,7 @@ static bool RewindStreamOn() {
 	static const Common::Live::Int on("KYTY_NATIVE_GPU_REWIND_STREAM", 1);
 	return on.Get() != 0;
 }
-// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 1) a flip's copy (and, without frame
+// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 0) a flip's copy (and, without frame
 // generation, its swapchain image) is queued by the pipeline's worker right after the buffer that ends in the flip's
 // release (FlipsAhead); 0: at the flip's interrupt, as before superkeka's 5163fbeb. The worker waits for the GPU
 // thread to queue them (up to 8 ms each): with KYTY_LOG_STREAMING_TIMING=1 (live) the wait is timed and live.log has
