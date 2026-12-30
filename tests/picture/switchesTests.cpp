@@ -58,6 +58,8 @@ const Switch kSwitches[] = {
     {"KYTY_FRAMEGEN_TRIM_CAL_PLANES", "1", "0", [](const Switches& s) { return s.framegen.trim_planes; }, false},
     {"KYTY_NATIVE_UPSCALER_STALL", "1", "0", [](const Switches& s) { return s.diagnostics.stall; }, false},
     {"KYTY_UPSCALER_KEEP_TAA_LOG", "1", "0", [](const Switches& s) { return s.diagnostics.log_keep_taa; }, false},
+    {"KYTY_QSSR", "1", "0", [](const Switches& s) { return s.qssr.on; }, false},
+    {"KYTY_QSSR_STORE", "0", "1", [](const Switches& s) { return s.qssr.store; }, true},
     // Any value is on.
     {"KYTY_UPSCALER_PROCMEM", "0", nullptr, [](const Switches& s) { return s.title.slow_reads; }, false},
     {"KYTY_NATIVE_UPSCALER_STAGING_FILL", "0", nullptr, [](const Switches& s) { return s.diagnostics.fill_staging; }, false},
@@ -150,6 +152,13 @@ PICTURE_TEST(SwitchesByAFormerName) {
 	CHECK(!exact({{"KYTY_PPSA38500_TEMPORAL", "0"}}) && exact({{"KYTY_PPSA38500_TEMPORAL", "1"}}));
 	CHECK(exact({{"KYTY_PPSA38500_TEMPORAL", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", "1"}}) && !exact({{"KYTY_PPSA38500_TEMPORAL", "1"}, {"KYTY_UPSCALER_EXACT_INPUTS", "0"}}));
 	CHECK(!exact({{"KYTY_PPSA38500_TEMPORAL", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", ""}}));
+}
+
+PICTURE_TEST(SwitchesOfQssr) {
+	const auto folder = [](const std::map<std::string, std::string>& environment) { return Read(environment).qssr.folder; };
+	CHECK(folder({{"XDG_DATA_HOME", "/d"}, {"HOME", "/h"}}) == "/d/KytyPS5-Native/qssr");
+	CHECK(folder({{"XDG_DATA_HOME", "d"}, {"HOME", "/h"}}) == "/h/.local/share/KytyPS5-Native/qssr" && folder({{"HOME", "/h"}}) == folder({{"XDG_DATA_HOME", ""}, {"HOME", "/h"}}));
+	CHECK(folder({}).empty() && folder({{"HOME", ""}}).empty());
 }
 
 PICTURE_TEST(SwitchesWithNumbers) {

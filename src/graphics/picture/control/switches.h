@@ -85,6 +85,12 @@ struct FrameGenSwitches {
 	uint32_t mako_lines      = 0;     // KYTY_MAKO_FG_GUIDE_LINES=360..2160: the most lines of MAKO FG's guides; 0: as FSR 3's
 };
 
+struct QssrSwitches {
+	bool        on    = false; // KYTY_QSSR=1
+	bool        store = true;  // KYTY_QSSR_STORE=0: Kyty takes no copy of the library out of a game and uses none
+	std::string folder;        // of the copy: KytyPS5-Native/qssr in XDG_DATA_HOME, else in ~/.local/share. Empty: there is no such place
+};
+
 struct Diagnostics {
 	double                                       ab_seconds = 0;     // KYTY_NATIVE_UPSCALER_AB: upscaled and not, in turns this long
 	bool                                         stall      = false; // KYTY_NATIVE_UPSCALER_STALL=1: measure how long a frame waits at its gate
@@ -115,6 +121,7 @@ struct Switches {
 	TaaSwitches                taa;
 	PssrSwitches               pssr;
 	FrameGenSwitches           framegen;
+	QssrSwitches               qssr;
 	Titles::DrsSwitches        drs; // KYTY_NATIVE_UPSCALER_DRS_WATCH, _DRS_DUMP, _DRS=<least>,<most>, _RENDER=<w>x<h>
 	Diagnostics                diagnostics;
 };
@@ -128,5 +135,7 @@ Switches ReadSwitches(GetVariable get);
 Switches ReadSwitches();
 // HelperSwitches::vulkan alone, of this process: the backend this start asked for.
 bool HlxVulkanAsked();
+// Switches::qssr alone, of this process: for the start of a game, and for a command without one.
+QssrSwitches QssrOfThisProcess();
 
 } // namespace Picture::Control

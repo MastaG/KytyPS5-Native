@@ -48,6 +48,12 @@ constexpr struct {
     {"upscale/", "common/childLauncher.h"},                         // starts the helper
     {"upscale/fsr31/", "graphics/host_gpu/vulkanCommon.h"},         // (from here on a vendor's SDK over Vulkan)
     {"upscale/fsr31/", "FidelityFX/"},
+    {"upscale/qssr/", "common/"},                                   // the library's file in a game's folder or archive, and its code in this process
+    {"upscale/qssr/", "kernel/memory.h"},
+    {"upscale/qssr/", "libs/agcWords.h"},
+    {"upscale/qssr/", "libs/errno.h"},
+    {"upscale/qssr/", "libs/mfsr2Parameters.h"},
+    {"upscale/qssr/", "loader/"},
     {"framegen/fsr3/", "graphics/host_gpu/"},
     {"framegen/fsr3/", "FidelityFX/"},
     {"framegen/hud/", "graphics/host_gpu/"},
@@ -58,6 +64,8 @@ constexpr struct {
     {"titles/", "loader/renderResolution.h"},                       // the render levels are the loader's
     {"titles/", "loader/renderModeTable.h"},
     {"control/", "loader/renderResolution.h"},
+    {"run/qssr/", "common/shippedFile.h"},                          // the table of the known builds
+    {"run/qssr/", "kytyGitVersion.h"},                              // which build asked the library for its sizes
 };
 
 constexpr int kFileLines = 800, kFunctionLines = 120;

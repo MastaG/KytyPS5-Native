@@ -426,6 +426,10 @@ uint32_t* KYTY_SYSV_ABI AgcAcbSetFlip(CommandBuffer* buf, uint32_t video_out_han
 // The "System" workload stream (stream 0), which libs/agc.cpp's driver Initialize sets up in both copies.
 void workload_streams_init();
 
+// (ours) AgcInit for a module that Kyty runs beside the title: a slot for its version, and the title's version stays the current one. An error when
+// the title has taken both slots for others.
+int AgcInitBesideTitle(uint32_t ver);
+
 } // namespace Gen5
 
 } // namespace AgcWords
