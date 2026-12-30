@@ -72,7 +72,9 @@ Settings ParseFsr3Settings(Variable variable) {
 	s.edge     = OnUnlessZero(variable("KYTY_FRAMEGEN_EDGE"));
 	s.occluder = OnUnlessZero(variable("KYTY_FRAMEGEN_PG"));
 	s.steady   = OnUnlessZero(variable("KYTY_FRAMEGEN_STEADY"));
-	s.dump     = ParseDump(variable);
+	const char* own_queue = variable("KYTY_FRAMEGEN_FSR3_OWN_QUEUE");
+	s.own_queue           = own_queue != nullptr && own_queue[0] == '1';
+	s.dump                = ParseDump(variable);
 	return s;
 }
 
