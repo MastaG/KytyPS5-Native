@@ -88,6 +88,7 @@ private:
 	double                           m_try_at = 0;               // while it is too slow: when the next picture is made to see whether it still is
 	int                              m_tries  = 0;               // ... and how many frames it may take for that
 	Picture::FrameGen::HeldTry       m_held_try;                 // the same with the game held
+	uint64_t                         m_flips     = 0;
 	int                              m_not_taken = 0;            // so many tries in a row the generator did not take the frame
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
 	bool                             m_follows = false; // the display follows the flips: PendingIn is asked, not Tick

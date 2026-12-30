@@ -763,13 +763,43 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 		(void)beside(8000, 0.012);
 		CHECK(beside(200, 0.012).shown > 150);
 	}
+	// At the limit: fast enough each time that it is tried, and too slow as soon as its pictures are shown. The game is not held and let go all the time for that.
+	int        since = 0, last = 0, held = 0, changes = 0; // since: frames without a picture
+	const auto limit = [&](int frames) {
+		held = 0, changes = g.holds;
+		PlayVrr(side, [&](int) {
+			since     = g.shown_generated != std::exchange(last, g.shown_generated) ? 0 : since + 1;
+			g.program = since > 3 ? 0.012 : 0.040;
+			held += g.hold > 0 ? 1 : 0;
+			return 1 / 45.0;
+		}, frames, 60);
+		changes = g.holds - changes;
+		std::printf("  at the limit: of %d frames held %d, %d changes\n", frames, held, changes);
+	};
+	(void)beside(1200, 0.012);
+	limit(2700);
+	CHECK(held <= 120 && changes <= 14);
+	limit(2700); // the next minute
+	CHECK(held <= 40 && changes <= 4);
+	(void)beside(8000, 0.012); // and in time again, for good
+	(void)beside(100, 0.045);
+	(void)beside(150, 0.012);
+	CHECK(beside(100, 0.012).shown > 80); // (the waits are short again)
 	// A loading screen while it is too slow: frames that the generator does not take are not the program's fault, and nothing says so.
-	(void)beside(600, 0.045);
-	g.refuse = 100;
-	(void)beside(200, 0.045);
+	(void)beside(100, 0.012);
+	(void)beside(60, 0.045);
+	int row = 0; // the game's frames that it is held for after the screen has begun, in the middle of a try
+	PlayVrr(side, [&](int) {
+		g.program = 0.200; // (no answer to the try before that)
+		if (g.hold > 0) g.refuse = 100;
+		row += g.hold > 0 ? 1 : 0;
+		return 1 / 45.0;
+	}, 400, 60);
+	CHECK(g.refuse == 100 && row <= 12);
+	std::printf("  a loading screen in a try: held for %d frames\n", row);
 	g.broke.clear();
 	(void)beside(200, 0.045);
-	CHECK(g.broke.empty());
+	CHECK(g.broke.empty() && g.hold == 0);
 	g.refuse = 0;
 	g.Allow({});
 	side.Flip(side.NewFrame());

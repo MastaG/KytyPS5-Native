@@ -614,6 +614,17 @@ PICTURE_TEST(StageTwoInTheWay) {
 		w.Look(3);
 		CHECK(w.Is(State::Failed, Why::Frames) && w.told == "off: this game's depth and motion can't be used" && w.HasNothing() && w.starts == 1);
 	}
+	{
+		World w; // a program that ends while something else is told
+		w.Choose(kRuntime);
+		w.Look(2);
+		w.works = false;
+		for (int i = 0; i < 9; i++) w.stage.Unusable(Unfit::TooSlow), w.Look();
+		w.stage.Lost(w.made);
+		CHECK(w.Is(State::Failed) && w.told == "off: it stopped by itself");
+		w.Look(20);
+		CHECK(w.Is(State::Failed) && w.told == "off: it stopped by itself" && w.HasNothing());
+	}
 	World w; // the generator's own end is told as that, whatever else is in the way
 	w.works = false;
 	w.Choose(kRuntime);

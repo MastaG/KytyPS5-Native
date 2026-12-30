@@ -180,7 +180,9 @@ void Stage::Lost(const Grant& grant) {
 		std::lock_guard lock(mutex_);
 		if (grant_.load() != Pack(grant)) return; // (that one is over already, by another choice or a pause)
 		seen.asked = asked_;
-		trouble_   = made_.load() ? "it stopped by itself" : kNoStart;
+		NoTrouble(); // (a look before Tell would put its words there, or, for a picture since the last one, take these away)
+		worked_.store(false);
+		trouble_ = made_.load() ? "it stopped by itself" : kNoStart;
 	}
 	(void)Tell(seen, Event::Broke, Why::None, nullptr, 0);
 }
