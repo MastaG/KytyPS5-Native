@@ -25,6 +25,7 @@
 #include "loader/symbolDatabase.h"
 #include "loader/systemContent.h"
 
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -90,8 +91,10 @@ namespace Libs::Link {
 bool On() {
 	return false;
 }
-bool StopWithin(int ms, bool goes_on) {
-	std::printf("[the app is told within %d ms: the title %s]\n", ms, goes_on ? "goes on" : "ends");
+bool StopWithin(int ms, Ends how) {
+	constexpr std::array HOW = {"is over", "goes on", "was left", "was ended from outside", "failed"};
+	std::printf("[the app is told within %d ms: the title %s]\n", ms, HOW[static_cast<size_t>(how)]);
+	std::fflush(stdout);
 	return true;
 }
 } // namespace Libs::Link
@@ -107,7 +110,16 @@ void Initialize() {}
 namespace Libs::Graphics {
 void Initialize() {}
 void EmergencyShutdown() { NativeGpu::ShadowStopGpu("exit"); }
-void WindowRun() { std::puts("[the window closes]"); }
+void WindowRun() {
+	for (const char* const name: {"TEST_EXIT", "TEST_EXIT_LATER"}) { // the title calls exit, before its first picture or after it
+		if (const char* status = std::getenv(name); status != nullptr) {
+			Vr::g_title_draws = std::strcmp(name, "TEST_EXIT_LATER") == 0;
+			std::exit(std::atoi(status));
+		}
+	}
+	std::puts("[the window closes]");
+}
+bool UserLeft() { return std::getenv("TEST_LEFT") != nullptr; }
 int  GameExitStatus() { return std::getenv("TEST_RESTART") != nullptr ? 75 : 0; }
 } // namespace Libs::Graphics
 namespace Loader {
@@ -118,6 +130,7 @@ RuntimeLinker::RuntimeLinker()  = default;
 RuntimeLinker::~RuntimeLinker() = default;
 Program* RuntimeLinker::LoadProgram(const std::filesystem::path&) { return nullptr; }
 void     RuntimeLinker::Execute(const std::filesystem::path&) {}
+void     RuntimeLinker::Clear() {}
 } // namespace Loader
 namespace Libs {
 void InitAll(Loader::SymbolDatabase*) {}
@@ -256,11 +269,23 @@ int main(int argc, char** argv) {
 		}
 		return true;
 	};
-	for (const auto& [steps, words]: {std::pair<const char*, std::vector<const char*>> {"e", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title ends]", "[the GPU stops]"}},
-	                                  {"r", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]"}},
-	                                  {"-e", {"[vr=", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]", "[vr=", "[the window closes]", "[the app is told within 1500 ms: the title ends]", "[the GPU stops]"}}}) {
-		steps[0] == 'r' ? setenv("TEST_RESTART", "1", 1) : unsetenv("TEST_RESTART"); // Restart game
+	struct Way {
+		const char*              steps;
+		const char*              variable; // Exit game, Restart game, or the title's own end
+		const char*              value;
+		std::vector<const char*> words;
+	};
+	for (const auto& [steps, variable, value, words]: {Way {"e", "TEST_LEFT", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was left]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_NONE", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was ended from outside]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT", "0", {"[vr=", "[the app is told within 1500 ms: the title is over]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT_LATER", "0", {"[vr=", "[the app is told within 1500 ms: the title was left]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT_LATER", "3", {"[vr=", "[the app is told within 1500 ms: the title failed]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT", "3", {"[vr=", "[the app is told within 1500 ms: the title failed]", "[the GPU stops]"}},
+	                                                   Way {"r", "TEST_RESTART", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]"}},
+	                                                   Way {"-e", "TEST_LEFT", "1", {"[vr=", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]", "[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was left]", "[the GPU stops]"}}}) {
+		setenv(variable, value, 1);
 		(void)Started("", steps);
+		unsetenv(variable);
 		if (!in_order(words)) {
 			std::printf("VrStartTests.cpp:%d: failed: \"%s\"\n", __LINE__, g_all.c_str());
 			std::fflush(stdout);

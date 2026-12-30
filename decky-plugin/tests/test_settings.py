@@ -2185,8 +2185,10 @@ class GpuPriority(unittest.TestCase):
                 return (0, "") if self.works else useless
             self.runs.append(cmd[2:])
             if cmd[2] == "remove":
-                os.remove(self.there)
+                os.remove(cmd[3])
             elif self.refuses:
+                if cmd[4:]:
+                    os.remove(cmd[4])
                 return self.refuses
             else:
                 if not os.path.exists(self.there):
@@ -2219,7 +2221,9 @@ class GpuPriority(unittest.TestCase):
         return list(self.runs)
 
     note = lambda self, tid="": main._flags(tid)["not_working"][main.GPU_PRIORITY]
-    INSTALL, REMOVE = ("install", str(os.getgid())), ("remove",)
+    INSTALL = ("install", str(os.getgid()))
+    ours = property(lambda self: self.INSTALL + (self.there,))  # (the script is told which one is the plugin's)
+    REMOVE = property(lambda self: ("remove", self.there))
 
     def test_off_nothing_is_installed(self):
         self.assertEqual(self.starts(), [])
@@ -2255,6 +2259,31 @@ class GpuPriority(unittest.TestCase):
         self.assertEqual(self.starts(), [])
         self.assertTrue(os.path.exists(self.there))
 
+    def test_somebody_elses_in_another_place(self):
+        """One in /usr/local/bin beside the plugin's own in /var/lib/kyty-lodhw: each is known for what it is."""
+        other = os.path.join(self.root, "none", "kyty-gpu-right")  # (looked at first)
+        self.put(other, "by install-helper.sh --gpu-priority")
+        self.set("1")
+        self.assertEqual(self.runs, [self.INSTALL])
+        self.assertEqual(self.starts(), [self.ours])
+        self.runs.clear()
+        self.set(None)
+        self.assertEqual(self.runs, [self.REMOVE])
+        self.assertEqual((os.path.exists(other), os.path.exists(self.there)), (True, False))
+
+    def test_refused_later(self):
+        """One that this plugin brought goes when there may be none, and one that somebody else set up stays."""
+        self.set("1")
+        self.refuses = 3, "kyty-gpu-right: others are in the group player too: Kyty runs at normal GPU priority"
+        self.assertEqual(self.starts(), [self.ours])
+        self.assertFalse(os.path.exists(self.there))
+        self.assertIsNone(main._load().get("gpu_right"))
+        self.put(self.there, "by install-helper.sh --gpu-priority")
+        self.assertEqual(self.starts(), [self.INSTALL])
+        self.assertTrue(os.path.exists(self.there))
+        self.set(None)
+        self.assertTrue(os.path.exists(self.there))
+
     def test_a_title_default(self):
         """It installs nothing unasked, and keeps what the player asked for when the row goes back to the default."""
         folder = os.path.join(self.root, "defaults")
@@ -2276,7 +2305,7 @@ class GpuPriority(unittest.TestCase):
                 self.assertEqual(self.set("1", tid), {"ok": True})
                 self.assertEqual(self.runs, [self.INSTALL])
                 self.assertEqual(self.note(tid), "")
-                self.assertEqual(self.starts(), [self.INSTALL])  # (an update of the system or the plugin is put right)
+                self.assertEqual(self.starts(), [self.ours])  # (an update of the system or the plugin is put right)
                 self.runs.clear()
                 self.set(None, tid)
                 self.assertEqual(self.runs, [self.REMOVE])

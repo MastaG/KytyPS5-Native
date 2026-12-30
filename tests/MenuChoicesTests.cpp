@@ -1,7 +1,12 @@
 // What Kyty's menu writes for the next start (SaveMenuChoiceNow), across starts and changes during play: a choice that only another one of the player's is in
 // the way of stays in the file as it is (I109). The real gameMenu.cpp and the real rules of the rows; the game's run is a stand-in that keeps what it is told,
 // and a start is the environment that the run script makes of the file. What the test does not reach is left without a definition (nativeGpu.cmake).
+#include <SDL3/SDL.h>
+static Uint64 g_ticks = 0; // the menu's clock, in ns
+#define SDL_GetTicksNS() g_ticks
 #include "graphics/presentation/gameMenu.cpp"
+
+#include "MenuPicture.h"
 
 #include <fstream>
 #include <initializer_list>
@@ -35,6 +40,11 @@ static struct Run {
 	Loader::RenderDrsBounds::Info  bounds;
 	int                            sent_output = -1; // to an engine that takes it itself
 	std::string                    program;          // MAKO FG's own, on this PC
+	bool                           no_dlss   = false; // HLX DLSS is not built here
+	int                            restart   = 0;     // RestartExitCode
+	int                            restarted = 0;
+	bool                           afar      = false; // a device of KytyLink's sees the title
+	int                            flip = -1;        // VideoOutFlipRateOverride
 } g_run;
 
 namespace Picture::Run {
@@ -51,7 +61,7 @@ void         ApplySettings(const Control::Change& asked) {
     g_run.settings.upscaler = asked.upscaler.value_or(g_run.settings.upscaler);
     g_run.settings.output_h = asked.output_h.value_or(g_run.settings.output_h);
 }
-bool                          UpscalerLibraryMissing(UpscalerKind) { return false; }
+bool                          UpscalerLibraryMissing(UpscalerKind u) { return g_run.no_dlss && u == UpscalerKind::HlxDlss; }
 UpscalerKind                  UpscalerStoodInFor() { return UpscalerKind::Game; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {3840, 2160}; }
 int                           PassLines() { return 0; }
@@ -70,11 +80,17 @@ bool                          UpscalerFitsItsImages() { return true; }
 std::string                   Status() { return ""; }
 } // namespace Picture::Run
 
+namespace Libs::Link {
+std::vector<LinkedDevice> LinkedDevices() { return {{.id = "a", .name = "Phone", .connected = g_run.afar}}; }
+} // namespace Libs::Link
+
 namespace Libs::Graphics {
 bool               PresentationHdr() noexcept { return false; }
-int                RestartExitCode() { return 0; }
+int                RestartExitCode() { return g_run.restart; }
+void               MarkUserRestart() { g_run.restarted++; }
 static std::string g_message;
-void               NotifySystemMessage(std::string_view title, std::string_view text) { g_message = std::string(title) + "|" + std::string(text); }
+static int         g_messages = 0;
+void               NotifySystemMessage(std::string_view title, std::string_view text) { g_message = std::string(title) + "|" + std::string(text), g_messages++; }
 static int                    g_overlay_percent = 100;
 static OverlayRules::Position g_overlay_at      = OverlayRules::Position::TopLeft;
 int                           PerformanceOverlayScale() noexcept { return g_overlay_percent; }
@@ -88,6 +104,9 @@ bool        Installed() { return true; }
 std::string HostPath() { return g_run.program; }
 Status      Get(What) { return {}; }
 } // namespace MakoModel
+namespace DeckyBundle {
+bool Available() { return false; }
+} // namespace DeckyBundle
 namespace PostFx {
 Range              RangeOf(Value) { return {0, 100, 0, 1}; }
 const char*        EnvName(Value) { return "KYTY_POSTFX_NONE"; }
@@ -96,7 +115,8 @@ std::string        SaveLines() { return ""; }
 } // namespace PostFx
 } // namespace Libs::Graphics
 namespace Libs::VideoOut {
-int      VideoOutFlipRateOverride() { return -1; }
+int      VideoOutFlipRateOverride() { return g_run.flip; }
+void     VideoOutSetFlipRateOverride(int rate) { g_run.flip = rate; }
 uint32_t VideoOutVblankHz() { return 60; }
 int      VideoOutTitleFlipRate() { return -1; }
 namespace Vrr {
@@ -158,7 +178,7 @@ static bool HasKey(const char* key) { return ("\n" + ReadFile()).find("\n" + std
 
 // A start with these variables, as the run script gives them for the file that is there. The menu has not been opened.
 static void Start(std::initializer_list<std::pair<const char*, const char*>> env) {
-	for (const char* name: {"KYTY_UPSCALER", "KYTY_UPSCALE_OUTPUT", "KYTY_IMAGE_SOURCE", "KYTY_FRAMEGEN", "KYTY_MAKO_FG_VARIANT", "KYTY_ENV_FILE_KEYS"}) unsetenv(name);
+	for (const char* name: {"KYTY_UPSCALER", "KYTY_UPSCALE_OUTPUT", "KYTY_IMAGE_SOURCE", "KYTY_FRAMEGEN", "KYTY_MAKO_FG_VARIANT", "KYTY_ENV_FILE_KEYS", "KYTY_HLX_BACKEND", "KYTY_MENU_DLSS_SETUP", "KYTY_MENU_HLX_VULKAN", "KYTY_FALLBACKS"}) unsetenv(name);
 	setenv("KYTY_MENU_OUTPUT_HLX", "1800,1440,1080", 1);
 	const auto value = [&env](const char* name) {
 		const auto it = std::find_if(env.begin(), env.end(), [name](const auto& e) { return std::strcmp(e.first, name) == 0; });
@@ -169,6 +189,9 @@ static void Start(std::initializer_list<std::pair<const char*, const char*>> env
 	g_staged         = {};
 	g_keep           = {};
 	g_user_set = g_fb_over = 0;
+	g_setup_asked = g_setup_told[0] = g_setup_told[1] = false;
+	g_setup_counts = g_restart_seen = 0;
+	StartFallbacks() = IP::ParseFallbacks(value("KYTY_FALLBACKS").c_str());
 	g_message.clear();
 	g_run.settings          = {};
 	g_run.settings.upscaler = IP::UpscalerOfKey(value("KYTY_UPSCALER"));
@@ -414,6 +437,78 @@ static void SizeOfTheEngine() {
 }
 
 // Without a profile Kyty's upscalers run on the PSSR route alone, and MAKO FG's own program only without them: the run script starts without it.
+// Every key has one line, however often the file is written.
+static void OneLineAKey() {
+	Write("KYTY_UPSCALER=fsr3\nKYTY_FRAMEGEN=mako\nKYTY_MAKO_FG_HUD_MASK=0\nKYTY_HELIXSR_FG_SIZE=full\n");
+	Start({{"KYTY_UPSCALER", "fsr3"}, {"KYTY_FRAMEGEN", "mako"}});
+	for (int i = 0; i < 3; i++) SaveMenuChoice();
+	std::ifstream file(g_file);
+	int           sizes = 0, masks = 0;
+	for (std::string line; std::getline(file, line);) {
+		sizes += line == "KYTY_HELIXSR_FG_SIZE=full" ? 1 : 0;
+		masks += line == "KYTY_MAKO_FG_HUD_MASK=0" ? 1 : 0;
+	}
+	CHECK(sizes == 1 && masks == 1);
+}
+
+// What stopped for good is set back to Off, and that is saved (G66). What was in the way of the frames so far is no fault of the choice: it stays, in the file too.
+static void WhatStopped() {
+	const std::string name = IP::FrameGenName(FrameGenMode::Fsr3);
+	for (const bool keeps: {true, false}) {
+		Write("KYTY_FRAMEGEN=fsr3\n");
+		Start({{"KYTY_FRAMEGEN", "fsr3"}});
+		const auto said = FallbackSetBack({"framegen", name, "Off", "why", "kyty", false, keeps});
+		CHECK(said.size() == 1 && said[0] == (keeps ? "Frame generation stays set to " + name + "." : std::string("Frame generation is now set to Off.")));
+		CHECK(g_run.framegen == (keeps ? FrameGenMode::Fsr3 : FrameGenMode::Off));
+		Open();
+		Close();
+		CHECK(Has("KYTY_FRAMEGEN=fsr3") == keeps && Has("KYTY_FRAMEGEN=off") == !keeps);
+	}
+}
+
+// Frame generation's pauses that come and go: one short message for each cause in a run, and again when the player chooses the mode anew.
+static void WhatPauses() {
+	Write("KYTY_FRAMEGEN=fsr3\n");
+	Start({{"KYTY_FRAMEGEN", "fsr3"}});
+	const std::string name = IP::FrameGenName(FrameGenMode::Fsr3);
+	const auto        play = [](double seconds) { // the menu's tick, twenty a second
+		for (int i = 0; i < static_cast<int>(seconds * 20); i++) g_ticks += 50000000, FallbackNoticeTick();
+	};
+	const auto comes_and_goes = [&](int times, std::initializer_list<Picture::FrameGen::Unfit> causes) {
+		for (int i = 0; i < times; i++) {
+			for (const auto what: causes) {
+				IP::ReportFallback("framegen_pause", name, "paused", Words(what), true);
+				play(3);
+				IP::ClearFallback("framegen_pause");
+				play(1);
+			}
+		}
+	};
+	using Picture::FrameGen::Unfit;
+	play(1);
+	g_messages = 0;
+	IP::ReportFallback("framegen_pause", name, "paused", Words(Unfit::TooSlow), true);
+	play(1.5);
+	IP::ClearFallback("framegen_pause"); // (not for so short a time)
+	play(1);
+	CHECK(g_messages == 0);
+	comes_and_goes(20, {Unfit::TooSlow});
+	CHECK(g_messages == 1 && g_message == "Frame generation paused|It can't keep up");
+	comes_and_goes(20, {Unfit::TooSlow, Unfit::Guides});
+	CHECK(g_messages == 2 && g_message == "Frame generation paused|This game's depth and motion can't be used");
+	CHECK(GetState().page == Page::Closed); // and no dialog
+	Open();
+	Choose(RowKey::FrameGen, "off");
+	Apply();
+	Choose(RowKey::FrameGen, "fsr3");
+	Apply();
+	Close();
+	play(1);
+	g_messages = 0;
+	comes_and_goes(20, {Unfit::TooSlow, Unfit::Guides});
+	CHECK(g_messages == 2);
+}
+
 static void WithoutAProfile() {
 	g_run.profile = false;
 	g_run.program = "/mako-fg-host";
@@ -437,20 +532,320 @@ static void WithoutAProfile() {
 	g_run.profile = true;
 	g_run.program.clear();
 }
+
+// ---- HLX DLSS's one-time set-up, asked for from the running game (dlssSetup.h) ----
+static constexpr const char* kOffer = "about 5 minutes|about 25 minutes|auto";
+static V2Page Asked() { return V2Build(GetState()); }
+static bool   Says(const V2Page& p, const std::string& line) { return std::find(p.header.begin(), p.header.end(), line) != p.header.end(); }
+static void   OpenMenu() {
+	V2MenuOpened();
+	Open();
+}
+static void Circle() { (void)V2Navigate(0, 0, false, true); }
+static void Cross() { (void)V2Navigate(0, 0, true, false); }
+
+static void NotSetUp() {
+	g_run.no_dlss = true;
+	g_run.restart = 75;
+	const auto start = [](const char* offer = kOffer) {
+		Write("KYTY_UPSCALER=hlx_fsr4\n");
+		Start({{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_MENU_DLSS_SETUP", offer}, {"KYTY_MENU_HLX_VULKAN", "1"}});
+		g_run.restarted = 0;
+		OpenMenu();
+	};
+	// The question, and Later: the choice is for the next start, what runs goes on, and nothing asks again by itself.
+	start();
+	Choose(RowKey::Upscaler, "hlx_dlss_e");
+	CHECK(GetState().page == Page::DlssAsk);
+	auto p = Asked();
+	CHECK(p.title == "Set up HLX DLSS?" && Says(p, "The game restarts. About 5 minutes, once. Needs internet.") && Says(p, "Progress the game has not saved is lost."));
+	CHECK(p.prompts.size() == 2 && std::string(p.prompts[0].label) == "Restart and set up" && std::string(p.prompts[1].label) == "Later");
+	const std::string tv = "Meanwhile only the TV shows how far it is.";
+	CHECK(!Says(p, tv));
+	g_run.afar = true;
+	CHECK(Says(Asked(), tv));
+	g_run.afar = false;
+	Circle();
+	CHECK(GetState().page == Page::Settings && g_run.settings.upscaler == UpscalerKind::Hlx && StagedNow().Count() == 0 && NextStartChanges() == 1);
+	auto r = Row(RowKey::Upscaler);
+	CHECK(!r.greyed && r.next && r.value == "HLX DLSS (Model E)" && r.detail == "Set up at the next game start" && r.desc.find("Cross: set it up now.") != std::string::npos);
+	CloseMenu();
+	CHECK(GetState().page == Page::Closed && g_run.restarted == 0);
+	CHECK(Has("KYTY_UPSCALER=hlx_dlss_e") && Has("KYTY_UPSCALER_BEFORE=hlx_fsr4") && Has("KYTY_DLSS_SETUP_ASKED=1") && g_message.empty());
+	OpenMenu();
+	Choose(RowKey::Upscaler, "game");
+	CHECK(GetState().page == Page::Settings && StagedNow().up);
+	Choose(RowKey::Upscaler, "hlx_dlss_e"); // (a step over it)
+	CHECK(GetState().page == Page::Settings);
+	Row(RowKey::Upscaler).activate(); // Cross on the row
+	CHECK(GetState().page == Page::DlssAsk);
+	Cross();
+	CHECK(GetState().page == Page::Closed && g_run.restarted == 1 && Has("KYTY_UPSCALER=hlx_dlss_e") && Has("KYTY_UPSCALER_BEFORE=hlx_fsr4") && Has("KYTY_DLSS_SETUP_ASKED=1"));
+
+	// Another choice takes the order back.
+	start();
+	Choose(RowKey::Upscaler, "hlx_dlss_e");
+	Circle();
+	Choose(RowKey::Upscaler, "fsr3");
+	Apply();
+	Close();
+	CHECK(Has("KYTY_UPSCALER=fsr3") && !HasKey("KYTY_DLSS_SETUP_ASKED") && !HasKey("KYTY_UPSCALER_BEFORE"));
+
+	// Other changes for the next start still ask, and say what comes first; so does Restart game. What is staged is not taken along.
+	start();
+	Choose(RowKey::Upscaler, "hlx_dlss_e");
+	Circle();
+	V2StepImage(RowKey::Source, 1);
+	CHECK(V2AskRestart({}) && Says(Asked(), "HLX DLSS is set up first. About 5 minutes, once. Needs internet.") && Says(Asked(), "2 changes take effect when the game restarts."));
+	SetState({Page::ConfirmRestart, ConfirmCancel});
+	CHECK(Says(Asked(), "HLX DLSS is set up first. About 5 minutes, once. Needs internet."));
+	Open();
+	Choose(RowKey::FrameGen, "fsr3");
+	Row(RowKey::Upscaler).activate();
+	CHECK(Says(Asked(), "Changes that are not applied yet are dropped."));
+	Cross();
+	CHECK(g_run.restarted == 1 && g_run.framegen == FrameGenMode::Off && StagedNow().Count() == 0);
+
+	// PS on the question: Later, and the menu closes.
+	start();
+	Choose(RowKey::Upscaler, "hlx_dlss_e");
+	CloseMenu();
+	CHECK(GetState().page == Page::Closed && g_run.restarted == 0 && Has("KYTY_DLSS_SETUP_ASKED=1"));
+
+	// Vulkan is chosen too: its time.
+	start();
+	StepUpscaling(UpItemHlxBackend, 1);
+	Circle();
+	Choose(RowKey::Upscaler, "hlx_dlss_e");
+	CHECK(Says(Asked(), "The game restarts. About 25 minutes, once. Needs internet."));
+
+	// Stopped or failed before this start: the one of before runs, HLX DLSS stays chosen for the next one, and the row says why it waits. No dialog sets it back, and
+	// leaving the menu asks for no restart. Whatever is saved now, the choice and what runs meanwhile are in the file.
+	const auto waits = [](const char* why) {
+		Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_UPSCALER_BEFORE=fsr3\n");
+		const std::string told = std::string("upscaler|HLX DLSS (Model E)|FSR 3.1.6 (Kyty)|") + why + ". Kyty tries again at the next game start|waits";
+		Start({{"KYTY_UPSCALER", "fsr3"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_FALLBACKS", told.c_str()}});
+		g_run.restarted = 0;
+		OpenMenu();
+	};
+	for (const char* why: {"its set-up was stopped", "its set-up failed: no connection to a download"}) {
+		waits(why);
+		const auto told = FallbacksNow(); // (no dialog: FallbackNoticeTick)
+		CHECK(told.size() == 1 && !IP::FallbackLasting(told[0]) && !IP::PauseIsNews(told[0]));
+		r = Row(RowKey::Upscaler);
+		CHECK(GetState().page == Page::Settings && NextStartChanges() == 1 && r.value == "HLX DLSS (Model E)" && r.next && !r.greyed); // (what a restart would change)
+		CHECK(r.detail == (std::string(why).find("stopped") != std::string::npos ? "Its set-up was stopped" : "Its set-up failed") && IP::FallbackText(told[0]).find(why) != std::string::npos);
+		CHECK(r.desc.find("Cross: set it up now.") != std::string::npos && r.desc.find("FSR 3.1.6 (Kyty)") != std::string::npos);
+		// (what Kyty says of the one that runs is not the reason)
+		IP::ReportFallback("upscaler", "FSR 3.1.6 (Kyty)", "Game's own", "the game shows no scene yet", true);
+		CHECK(Row(RowKey::Upscaler).detail == r.detail);
+		IP::ClearFallback("upscaler");
+		SaveMenuChoice();
+		CloseMenu();
+		CHECK(GetState().page == Page::Closed && Has("KYTY_UPSCALER=hlx_dlss_e") && Has("KYTY_UPSCALER_BEFORE=fsr3") && !HasKey("KYTY_DLSS_SETUP_ASKED"));
+	}
+	OpenMenu(); // Cross on the row: at once, whatever became of the last try
+	Row(RowKey::Upscaler).activate();
+	Cross();
+	CHECK(g_run.restarted == 1 && Has("KYTY_UPSCALER=hlx_dlss_e") && Has("KYTY_UPSCALER_BEFORE=fsr3") && Has("KYTY_DLSS_SETUP_ASKED=1"));
+	waits("its set-up was stopped"); // another choice ends it
+	Choose(RowKey::Upscaler, "hlx_fsr4");
+	Apply();
+	Close();
+	CHECK(Has("KYTY_UPSCALER=hlx_fsr4") && !HasKey("KYTY_UPSCALER_BEFORE") && g_run.settings.upscaler == UpscalerKind::Hlx);
+	waits("its set-up failed: the drive is full"); // nor does what is in its way now take it out of the file
+	setenv("KYTY_MENU_DLSS_SETUP", "missing:dlss_space", 1);
+	SaveMenuChoice();
+	CHECK(Row(RowKey::Upscaler).greyed);
+	Close();
+	CHECK(Has("KYTY_UPSCALER=hlx_dlss_e") && Has("KYTY_UPSCALER_BEFORE=fsr3") && g_message.empty());
+
+	// The game cannot restart itself: Later alone.
+	start();
+	g_run.restart = 0;
+	Choose(RowKey::Upscaler, "hlx_dlss_e");
+	p = Asked();
+	CHECK(p.prompts.size() == 1 && std::string(p.prompts[0].label) == "Later" && Says(p, "Kyty can't restart the game here. It is set up at the next game start. About 5 minutes, once. Needs internet."));
+	Cross();
+	CHECK(GetState().page == Page::DlssAsk && g_run.restarted == 0);
+	Circle();
+	CHECK(!Row(RowKey::Upscaler).activate);
+	Close();
+	CHECK(Has("KYTY_UPSCALER=hlx_dlss_e") && Has("KYTY_DLSS_SETUP_ASKED=1"));
+	g_run.restart = 75;
+
+	// No start can build it: grey, with the reason, and no question.
+	for (const char* why: {"", "missing:dlss_setup", "missing:dlss_space"}) {
+		start(why);
+		Choose(RowKey::Upscaler, "hlx_dlss_e");
+		CHECK(GetState().page == Page::Settings && Row(RowKey::Upscaler).greyed && Row(RowKey::Upscaler).desc.find(IP::ReasonText(*why != '\0' ? why : "missing:hlx_dlss")) != std::string::npos);
+		Close();
+		CHECK(!HasKey("KYTY_DLSS_SETUP_ASKED"));
+	}
+	g_run.no_dlss = false;
+	g_run.restart = 0;
+}
+
+static void SetUpAlready() {
+	g_run.restart = 75;
+	const auto start = [](const char* built) {
+		Write("KYTY_UPSCALER=hlx_fsr4\n");
+		Start({{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_MENU_DLSS_SETUP", std::strcmp(built, "built") == 0 ? "" : kOffer}, {"KYTY_MENU_HLX_VULKAN", built}});
+		g_run.restarted = 0;
+		OpenMenu();
+	};
+	start("built");
+	Choose(RowKey::Upscaler, "hlx_dlss_e");
+	CHECK(GetState().page == Page::Settings && StagedNow().up && !Row(RowKey::Upscaler).next && Row(RowKey::Upscaler).detail.empty());
+	Apply();
+	CHECK(g_run.settings.upscaler == UpscalerKind::HlxDlss);
+	// Vulkan, built: the restart question that every such choice has.
+	StepUpscaling(UpItemHlxBackend, 1);
+	CHECK(GetState().page == Page::Settings && Row(RowKey::HlxBackend).detail.empty());
+	CloseMenu();
+	CHECK(GetState().page == Page::AskRestart && Asked().header.size() == 2);
+	Circle();
+	CHECK(Has("KYTY_HLX_BACKEND=vulkan") && !HasKey("KYTY_DLSS_SETUP_ASKED"));
+	// Not built: its own question, with its own time.
+	start("1");
+	StepUpscaling(UpItemHlxBackend, 1);
+	CHECK(GetState().page == Page::DlssAsk && Asked().title == "Set up HLX DLSS for Vulkan?" && Says(Asked(), "The game restarts. About 25 minutes, once. Needs internet."));
+	Circle();
+	CHECK(Row(RowKey::HlxBackend).detail == "Set up at the next game start");
+	CloseMenu();
+	CHECK(GetState().page == Page::Closed && Has("KYTY_HLX_BACKEND=vulkan") && Has("KYTY_DLSS_SETUP_ASKED=1") && Has("KYTY_UPSCALER=hlx_fsr4") && !HasKey("KYTY_UPSCALER_BEFORE"));
+	OpenMenu();
+	StepUpscaling(UpItemHlxBackend, 1); // (back to D3D12)
+	Close();
+	CHECK(Has("KYTY_HLX_BACKEND=d3d12") && !HasKey("KYTY_DLSS_SETUP_ASKED"));
+	// Its set-up failed before this start: D3D12 runs, Vulkan stays chosen.
+	Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_HLX_BACKEND=vulkan\n");
+	Start({{"KYTY_UPSCALER", "hlx_dlss_e"}, {"KYTY_HLX_BACKEND", "d3d12"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_MENU_HLX_VULKAN", "1"},
+	       {"KYTY_FALLBACKS", "hlx_backend|Vulkan|D3D12|its set-up failed: HelixSR stopped with an error. Kyty tries again in a day|waits"}});
+	OpenMenu();
+	CHECK(NextStartChanges() == 0 && Row(RowKey::HlxBackend).value == "Vulkan" && Row(RowKey::HlxBackend).detail == "Its set-up failed");
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_HLX_BACKEND=vulkan") && Has("KYTY_UPSCALER=hlx_dlss_e") && !HasKey("KYTY_UPSCALER_BEFORE"));
+	g_run.restart = 0;
+}
+
+// What the player sees of it, as BMP files.
+static void Pictures(const std::string& folder) {
+	ImGui::CreateContext();
+	auto& io       = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+	for (const char* path: {"/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"}) {
+		if (std::filesystem::exists(path) && g_menu_font == nullptr) SetGameMenuFont(io.Fonts->AddFontFromFileTTF(path));
+	}
+	const auto save = [&](const char* name) {
+		for (const auto& [w, h]: {std::pair {1920, 1080}, {1280, 800}}) {
+			io.DisplaySize = {static_cast<float>(w), static_cast<float>(h)};
+			for (int i = 0; i < 2; i++) { // (a window is there with the second frame)
+				ImGui::NewFrame();
+				TvOnly::NewFrame();
+				DrawGameMenu(vk::Extent2D {static_cast<uint32_t>(w), static_cast<uint32_t>(h)});
+				ImGui::Render();
+				if (i == 0) MenuPicture textures(1, 1, 0);
+			}
+			CHECK(MenuPicture(w, h, IM_COL32(70, 96, 120, 255)).Save(folder + "/" + name + "-" + std::to_string(w) + "x" + std::to_string(h) + ".bmp"));
+		}
+	};
+	g_run.no_dlss = true;
+	g_run.restart = 75;
+	Write("KYTY_UPSCALER=hlx_fsr4\n");
+	Start({{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_MENU_HLX_VULKAN", "1"}});
+	OpenMenu();
+	Choose(RowKey::Upscaler, "hlx_dlss_e");
+	save("menu-question");
+	Circle();
+	save("menu-row");
+	StepUpscaling(UpItemHlxBackend, 1);
+	save("menu-question-vulkan");
+	SetState({});
+	for (const auto& [name, why]: {std::pair {"menu-row-stopped", "its set-up was stopped"}, {"menu-row-failed", "its set-up failed: no connection to a download"}}) {
+		Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_UPSCALER_BEFORE=hlx_fsr4\n");
+		const std::string told = std::string("upscaler|HLX DLSS (Model E)|HLX FSR 4.1.2 Lite|") + why + ". Kyty tries again at the next game start|waits";
+		Start({{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_MENU_HLX_VULKAN", "1"}, {"KYTY_FALLBACKS", told.c_str()}});
+		OpenMenu();
+		save(name);
+		SetState({});
+	}
+}
+
+// The Frame rate cap of a title that has neither a profile nor a PSSR route (I136): its line is written once the player changed the row, and before that the file
+// stays as it is, whatever rate runs (a title default, or an env file that is pinned over the line).
+static void CapWithoutAnUpscaler() {
+	g_run.profile = false;
+	CHECK(!NativeUpscaler::TitleSupported() && Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(g_run.title.c_str()), g_run.version.c_str()) == nullptr);
+	const auto saved = [] {
+		Open();
+		SaveMenuChoice();
+		Close();
+	};
+	Start({});
+	g_run.flip = 1;
+	Write("KYTY_SHARPEN=3\n");
+	saved();
+	CHECK(!HasKey("KYTY_FLIP_RATE"));
+	Write("KYTY_FLIP_RATE=2\nKYTY_AUDIO_X=1\n");
+	saved();
+	CHECK(Has("KYTY_FLIP_RATE=2") && Has("KYTY_AUDIO_X=1"));
+	const auto lines = [] {
+		const std::string text = "\n" + ReadFile();
+		int               n    = 0;
+		for (size_t at = 0; (at = text.find("\nKYTY_FLIP_RATE=", at)) != std::string::npos; at++) n++;
+		return n;
+	};
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	SaveMenuChoice();
+	Close();
+	CHECK(g_run.flip == 2 && Has("KYTY_FLIP_RATE=2") && lines() == 1);
+	Open();
+	V2StepImage(RowKey::FpsCap, 1); // the game's own
+	SaveMenuChoice();
+	Close();
+	CHECK(g_run.flip == -1 && Has("KYTY_FLIP_RATE=title") && lines() == 1);
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	SaveMenuChoice();
+	Close();
+	CHECK(g_run.flip == 0 && Has("KYTY_FLIP_RATE=0") && Has("KYTY_AUDIO_X=1") && lines() == 1);
+	// A file without the line gets one; and the row's own way back.
+	Write("");
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	SaveMenuChoice();
+	Close();
+	CHECK(g_run.flip == 1 && Has("KYTY_FLIP_RATE=1"));
+	Open();
+	Row(RowKey::FpsCap).reset();
+	Close();
+	CHECK(g_run.flip == -1 && Has("KYTY_FLIP_RATE=title") && !HasKey("KYTY_UPSCALER") && !HasKey("KYTY_FRAMEGEN"));
+}
 } // namespace Libs::Graphics
 
 // (one title a process: RunningTitle keeps the first)
-int main(int argc, char**) {
+int main(int argc, char** argv) {
 	Config::Initialize();
 	const auto root = std::filesystem::temp_directory_path() / ("kyty-menuchoices-" + std::to_string(::getpid()));
 	std::filesystem::create_directories(root / "menu");
-	const bool other = argc > 1;
+	const bool pictures = argc > 2 && std::strcmp(argv[1], "pictures") == 0; // menu_choices_tests pictures <folder>
+	const bool other    = argc > 1 && !pictures;
+	const bool plain    = other && std::string_view(argv[1]) == "without-an-upscaler";
 	if (other) g_run.title = "PPSA07631", g_run.version = "01.005.002";
+	if (plain) g_run.title = "PPSA99999", g_run.version = "01.000.000";
 	g_file = root / "menu" / g_run.title;
 	setenv("KYTY_MENU_SETTINGS", g_file.c_str(), 1);
 	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_TITLE_PROFILES, 1);
 	setenv("KYTY_OVERLAY_NEW", "1", 1);
-	if (other) {
+	if (pictures) {
+		Libs::Graphics::Pictures(argv[2]);
+	} else if (plain) {
+		Libs::Graphics::CapWithoutAnUpscaler();
+	} else if (other) {
 		Libs::Graphics::WithoutAProfile();
 	} else {
 		Libs::Graphics::AnotherUpscalerAndBack();
@@ -461,8 +856,15 @@ int main(int argc, char**) {
 		Libs::Graphics::ImageSource();
 		Libs::Graphics::MakoProgram();
 		Libs::Graphics::SizeOfTheEngine();
-		const int without = std::system(("exec '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' without-a-profile").c_str());
-		CHECK(without == 0);
+		Libs::Graphics::OneLineAKey();
+		Libs::Graphics::WhatStopped();
+		Libs::Graphics::WhatPauses();
+		Libs::Graphics::NotSetUp();
+		Libs::Graphics::SetUpAlready();
+		for (const char* which: {"without-a-profile", "without-an-upscaler"}) {
+			const int without = std::system(("exec '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' " + which).c_str());
+			CHECK(without == 0);
+		}
 	}
 	std::filesystem::remove_all(root);
 	std::puts("menu choices tests passed");

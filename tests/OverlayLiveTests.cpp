@@ -241,6 +241,12 @@ int main() {
 		CHECK(PerformanceOverlayMode() == 3);
 		unsetenv("KYTY_MENU_SETTINGS");
 		std::filesystem::remove_all(folder);
+		g_line.clear();
+		for (int i = 0; i < 100 && !Has("GPU"); i++) { // (the first figures after a start)
+			Sleep(50);
+			(void)draw();
+		}
+		CHECK(Has("GPU"));
 	}
 
 	// Shift+F2 and back; off, and nothing is measured any more; on again, from the beginning.

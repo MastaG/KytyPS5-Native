@@ -36,9 +36,13 @@ ok "without the starter" "$(as "$G" "/usr/local/bin/right use")" "others none, c
 setcap -r $T
 ok "the right is withheld" "$(setpriv --bounding-set=-sys_nice sh /p/kyty-gpu-right.sh install player | sed 's/.*: //')" "Kyty runs at normal GPU priority"
 useradd -M -g player one; useradd -M -g player two
-ok "not for a group of several" "$(sh /p/kyty-gpu-right.sh install player)$(ls $T 2>/dev/null)" "kyty-gpu-right: others are in the group player too: Kyty runs at normal GPU priority"
+sh /p/kyty-gpu-right.sh install player >/dev/null 2>&1; W="kyty-gpu-right: others are in the group player too"
+ok "a group of several: somebody else's is left" "$(sh /p/kyty-gpu-right.sh install player; echo $?)$(ls $T)" "$W: not set up again, but the one that is there works and is left: $T
+0$T"
+ok "a group of several: the caller's own goes" "$(sh /p/kyty-gpu-right.sh install player $T; echo $?)$(ls $T 2>/dev/null)" "$W: Kyty runs at normal GPU priority
+3"
 userdel two; sh /p/kyty-gpu-right.sh install player >/dev/null; ok "for one alone" "$(stat -c %a $T)" 750
-sh /p/kyty-gpu-right.sh remove; ok "removed" "$(ls $T 2>/dev/null)" ""
+ok "removed" "$(sh /p/kyty-gpu-right.sh remove)$(ls $T 2>/dev/null)" "kyty-gpu-right removed: $T"
 # Both install-helper.sh, with nothing of systemd's: the starter on request alone, and one that is there left as it is without it.
 printf '#!/bin/sh\nexit 0\n' > /usr/local/bin/systemctl; chmod 755 /usr/local/bin/systemctl; getent group render >/dev/null || groupadd render
 for h in packaging/appimage tools/bc250-lodhw; do

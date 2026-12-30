@@ -12,6 +12,7 @@
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 
 namespace Picture::Run {
 
@@ -31,7 +32,7 @@ void            FgLetGo();
 void            FgWorked();
 void            FgWorks();
 void            FgBroke(const char* why);
-void            FgUnusable(const char* why);
+void            FgUnusable(FrameGen::Unfit what);
 bool            FgHudMoves(); // HUD elements go with the scene in generated pictures (framegen/hud/step.h); before each real frame
 void            FgLost(const FrameGen::Grant& grant); // ... and its generator has ended for good
 void            FgFramesAre(Size size);

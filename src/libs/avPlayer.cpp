@@ -1,6 +1,7 @@
 #include "common/common.h"
 #include "common/file.h"
 #include "common/logging/log.h"
+#include "common/timer.h"
 #include "kernel/fileSystem.h"
 #include "kernel/pthread.h"
 #include "libs/audio.h"
@@ -868,8 +869,8 @@ public:
 			}
 			start_time_ms = ms;
 			segment_start_ms = ms;
-			clock_start   = std::chrono::steady_clock::now();
-			paused_extra  = {};
+			clock_start   = ClockUs();
+			paused_extra  = 0;
 			paused        = paused_after_start;
 			pause_time    = clock_start;
 			seek_video_frame_pending =
@@ -921,14 +922,14 @@ public:
 			return AVPLAYER_ERROR_OPERATION_FAILED;
 		}
 		paused     = true;
-		pause_time = std::chrono::steady_clock::now();
+		pause_time = ClockUs();
 		return 0;
 	}
 	void Resume() {
 		std::scoped_lock lifecycle_lock(lifecycle_mutex);
 		std::lock_guard  lock(mutex);
 		if (paused) {
-			paused_extra += std::chrono::steady_clock::now() - pause_time;
+			paused_extra += Since(pause_time, ClockUs());
 		}
 		paused                   = false;
 		seek_video_frame_pending = false;
@@ -964,15 +965,28 @@ public:
 		}
 		return StartImpl(ms, was_paused, true);
 	}
-	uint64_t CurrentTimeNoLock() const {
+	// The clock a film runs on, microseconds: at the title's own pace, as on a console, where there is only one. The sound the title takes sets the film's
+	// time anew with every piece (Audio), but a film whose sound comes another way, or that has none, goes by this alone, and that sound is paced by the
+	// title's clock (0.19 % off the host's on a BC-250: 111 ms a minute). KYTY_AVPLAYER_CLOCK=host: the host's, as before. Made from the host's clock and
+	// not read off the title's, which goes on while the machine sleeps: the film would have run on for that long, and its sound not.
+	static uint64_t ClockUs() {
+		static const bool host = [] {
+			const char* v = std::getenv("KYTY_AVPLAYER_CLOCK");
+			const bool  r = v != nullptr && std::string_view(v) == "host";
+			if (r) {
+				::printf("AvPlayer: films run at the pace of the host's clock (KYTY_AVPLAYER_CLOCK=host)\n");
+			}
+			return r;
+		}();
+		const uint64_t us = Common::SteadyNs() / 1000;
+		return host ? us : static_cast<uint64_t>(static_cast<double>(us) * LibKernel::KernelTitleClockRate());
+	}
+	static uint64_t Since(uint64_t start, uint64_t now) { return now > start ? now - start : 0; }
+	uint64_t        CurrentTimeNoLock() const {
 		if (state != State::Playing) {
 			return 0;
 		}
-		using namespace std::chrono;
-		auto now = paused ? pause_time : steady_clock::now();
-		return start_time_ms +
-		       static_cast<uint64_t>(
-		           duration_cast<milliseconds>(now - clock_start - paused_extra).count());
+		return start_time_ms + Since(clock_start + paused_extra, paused ? pause_time : ClockUs()) / 1000;
 	}
 	int Info(uint32_t id, AvPlayerStreamInfo* out) const {
 		if (out == nullptr) {
@@ -1080,8 +1094,8 @@ public:
 		std::memcpy(out->details.audio.language_code,
 		            current_audio->info.details.audio.language_code, 4);
 		start_time_ms = current_audio->info.time_stamp + current_audio->timestamp_offset;
-		clock_start   = std::chrono::steady_clock::now();
-		paused_extra  = {};
+		clock_start   = ClockUs();
+		paused_extra  = 0;
 		RecordLoopBoundary(*current_audio);
 		return true;
 	}
@@ -1965,9 +1979,9 @@ private:
 	uint64_t                                 start_time_ms = 0;
 	uint64_t                                 last_output_loop_offset = 0;
 	uint32_t                                 pending_loop_warnings   = 0;
-	std::chrono::steady_clock::time_point    clock_start {};
-	std::chrono::steady_clock::time_point    pause_time {};
-	std::chrono::steady_clock::duration      paused_extra {};
+	uint64_t                                 clock_start  = 0; // ClockUs
+	uint64_t                                 pause_time   = 0;
+	uint64_t                                 paused_extra = 0;
 };
 
 struct AvPlayerInternal {

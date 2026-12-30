@@ -207,6 +207,9 @@ int KYTY_SYSV_ABI      KernelConvertLocaltimeToUtc(int64_t local_time, int32_t i
 int KYTY_SYSV_ABI      KernelConvertUtcToLocaltime(int64_t utc_time, int64_t* local_time,
                                                    KernelTimesec* record, uint32_t* daylight_amount);
 uint64_t KYTY_SYSV_ABI KernelGetTscFrequency();
+// Seconds of the title's clock (KernelGetProcessTime, RDTSC at the rate it is told) in one second of the host's: 0.998134 on a BC-250. A constant of the
+// run. What the title makes at its own pace and a device takes at the host's (sound) is converted by it.
+double                 KernelTitleClockRate();
 // Guest TSC = host TSC * multiplier >> 32.
 uint64_t               KernelGuestTscMultiplier();
 uint64_t KYTY_SYSV_ABI KernelReadTsc();

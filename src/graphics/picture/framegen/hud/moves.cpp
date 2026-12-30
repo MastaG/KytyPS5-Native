@@ -42,6 +42,7 @@ bool Moves::MakeBuffer(Buffer* out, vk::DeviceSize bytes, vk::BufferUsageFlags u
 	info.size        = bytes;
 	info.usage       = usage;
 	info.sharingMode = vk::SharingMode::eExclusive;
+	m_graphics.ShareWithPresentQueue(info); // (a real frame's cells are read with the next one, which can go over the other queue)
 	VmaAllocationCreateInfo where {};
 	where.usage = read_back ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST : VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 	if (read_back) {

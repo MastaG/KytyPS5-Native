@@ -63,6 +63,7 @@ const char* LongName(Kind upscaler) {
 const char* ShortName(FG::Maker maker) {
 	switch (maker) {
 		case FG::Maker::Fsr3: return "FSR 3.1";
+		case FG::Maker::Helix: return "HelixSR";
 		case FG::Maker::Mako: return "MAKO";
 		case FG::Maker::None: break;
 	}
@@ -77,7 +78,7 @@ std::string ShortReason(const std::string& why) {
 	static constexpr Known kKnown[] = {
 	    {PC::kWaitsForMemory, "memory"},
 	    {"there was not enough memory for it", "no memory"},
-	    {"Kyty sets it up at the next game start (about 5 minutes, needs internet)", "next start"},
+	    {"it is not set up on this PC yet", "not set up"},
 	    {"an upscaler got stuck twice. Restart the game to use one again", "restart the game"},
 	    {"frame generation got stuck twice. Restart the game to use it again", "restart the game"},
 	    {"it stopped by itself", "stopped"},
@@ -89,6 +90,7 @@ std::string ShortReason(const std::string& why) {
 	    {"the chosen Frame generation does not work with PSSR", "not with this FG"},
 	    {"it is restarting", "restarting"},
 	    {"it can't keep up with the game right now", "too slow now"},
+	    {"it can't keep up", "too slow now"},
 	    {"Kyty's upscalers can't read this game's picture", "can't read game"},
 	    {"Kyty's upscalers work only without HDR in this game", "only without HDR"},
 	    {PC::kFirstScene, "no 3D scene yet"},
@@ -176,7 +178,7 @@ Feature FrameGenFeature(const FrameGenFacts& facts) {
 		return f;
 	}
 	const bool runs = facts.now.state == FG::State::Running;
-	if (!runs || facts.now.why == FG::Why::Frames) { // (with Frames it may run, and makes nothing from the frames there are)
+	if (!runs || facts.now.why == FG::Why::Frames || facts.now.why == FG::Why::TooSlow) { // (with these it may run, and shows nothing for the frames there are)
 		const bool waits = facts.now.why != FG::Why::None;
 		f.state          = waits || facts.now.state == FG::State::Paused || facts.now.state == FG::State::Refused ? State::Paused : State::Starts;
 		f.reason         = FG::OfMemory(facts.now.why) ? "memory" : waits && facts.pause != nullptr ? ShortReason(facts.pause->why) : "";

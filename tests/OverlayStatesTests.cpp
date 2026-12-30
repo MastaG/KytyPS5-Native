@@ -79,9 +79,9 @@ void AllReasons() {
 	for (const char* code: {"memory", "contract", "settings", "layout", "busy"}) {
 		ask([code](F& f) { f.pssr = true, f.packets = {.upscaled = true, .plain_seconds = 6, .plain_reason = code, .unwritten_ms = 0, .taken = 1}; });
 	}
-	for (int i = 0; i <= static_cast<int>(FG::Why::Frames); i++) Known(PC::FrameGenWaitsFor({FG::State::Paused, static_cast<FG::Why>(i)}));
+	for (int i = 0; i <= static_cast<int>(FG::Why::TooSlow); i++) Known(PC::FrameGenWaitsFor({FG::State::Paused, static_cast<FG::Why>(i)}));
 	for (int i = 0; i <= static_cast<int>(Picture::NoGuides::NoNumber); i++) Known(PC::WhyNoGuides(static_cast<Picture::NoGuides>(i)));
-	for (const char* why: {FG::kFormatNotTaken, FG::kGuidesNotUsable, PC::kNoProfile, PC::kProfileUnusable, PC::kProfileOfOther}) Known(why);
+	for (const char* why: {FG::Words(FG::Unfit::Format), FG::Words(FG::Unfit::Guides), FG::Words(FG::Unfit::TooSlow), PC::kNoProfile, PC::kProfileUnusable, PC::kProfileOfOther}) Known(why);
 	Expect("a size", ShortReason("this scene is 1920x1080, a size it can't take"), "size 1920x1080");
 	Expect("a sentence nobody knows is left out", ShortReason("the moon is full"), "");
 }
@@ -183,6 +183,11 @@ int main() {
 	Expect("it starts", FrameGeneration({.chosen = Mode::Mako, .now = Machine {FG::State::Starting}}), "FG starts");
 	const PC::Fallback scene {.row = "framegen_pause", .asked = "x", .running = "paused", .why = "this scene's depth and motion can't be used", .source = "kyty", .waits = true};
 	Expect("it could run, and has nothing", FrameGeneration({.chosen = Mode::Mako, .now = Machine {FG::State::Running, Why::Frames}, .pause = &scene}), "FG paused: can't use scene");
+	const PC::Fallback slow {.row = "framegen_pause", .asked = "x", .running = "paused", .why = FG::Words(FG::Unfit::TooSlow), .source = "kyty", .waits = true};
+	Expect("its pictures come too late", FrameGeneration({.chosen = Mode::Helix, .now = Machine {FG::State::Running, Why::TooSlow}, .pause = &slow}), "FG paused: too slow now");
+	Expect("HelixSR runs", FrameGeneration({.chosen = Mode::Helix, .now = Machine {FG::State::Running}}), "FG 2x");
+	Expect("HelixSR's dynamic runs", FrameGeneration({.chosen = Mode::HelixDynamic, .now = Machine {FG::State::Running}}), "FG dynamic");
+	Expect("its name", ShortName(FG::Maker::Helix), "HelixSR");
 	for (size_t i = 1; i < static_cast<size_t>(Kind::Count); i++) {
 		if (ShortName(static_cast<Kind>(i))[0] == '\0') Expect("an upscaler without a short name", PC::UpscalerName(static_cast<Kind>(i)), "");
 	}

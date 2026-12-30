@@ -56,6 +56,8 @@ constexpr struct {
     {"upscale/qssr/", "loader/"},
     {"framegen/fsr3/", "graphics/host_gpu/"},
     {"framegen/fsr3/", "FidelityFX/"},
+    {"framegen/helix/", "graphics/host_gpu/"},
+    {"framegen/helix/", "common/childLauncher.h"},                  // starts the program that has HelixSR's library
     {"framegen/hud/", "graphics/host_gpu/"},
     {"framegen/mako/", "graphics/host_gpu/"},
     {"framegen/mako/", "FidelityFX/"},

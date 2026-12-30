@@ -255,6 +255,7 @@ struct TrophyNotification {
 	int32_t                grade;
 	std::vector<std::byte> icon_png;
 	std::string            subtitle; // a system message's own; empty: "trophy earned"
+	bool                   outside_menu = false; // NotifyOutsideMenu
 };
 std::mutex                     g_trophy_notification_mutex;
 std::deque<TrophyNotification> g_trophy_notifications;
@@ -928,6 +929,12 @@ void NotifyTrophyUnlocked(std::string_view name, int32_t grade,
 void NotifySystemMessage(std::string_view title, std::string_view text) {
 	std::scoped_lock lock(g_trophy_notification_mutex);
 	g_trophy_notifications.push_back({std::string(title), 0, {}, std::string(text)});
+	g_trophy_notification_active.store(true, std::memory_order_release);
+}
+
+void NotifyOutsideMenu(std::string_view title, std::string_view text) {
+	std::scoped_lock lock(g_trophy_notification_mutex);
+	g_trophy_notifications.push_back({std::string(title), 0, {}, std::string(text), true});
 	g_trophy_notification_active.store(true, std::memory_order_release);
 }
 
@@ -1810,6 +1817,13 @@ struct SystemOverlay::Impl {
 			ImGui::UnregisterUserTexture(texture.get());
 			return true;
 		});
+		if (GameMenuOpen()) {
+			std::scoped_lock lock(g_trophy_notification_mutex);
+			std::erase_if(g_trophy_notifications, [](const auto& waiting) { return waiting.outside_menu; });
+			if (trophy_notification && trophy_notification->outside_menu) { // (it has no picture)
+				trophy_notification.reset();
+			}
+		}
 		const float TOAST_LIFETIME = static_cast<float>(Config::GetTrophyDurationSeconds());
 		if (trophy_notification &&
 		    std::chrono::duration<float>(now - trophy_notification_born).count() >=
