@@ -2620,10 +2620,11 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 	app.Connect();
 	std::atomic_bool   talks {eyes}, looks {gaze};
 	std::atomic<float> look_x {0.0f}, look_y {0.0f}; // tangents: to the right, up
+	std::atomic<float> turned {0.0f};                // the head, to the left
 	std::thread      talker([&] {
         KytyLink::HeadsetState state {.worn = true, .head = KytyLink::Pose {}, .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.1f, 1.1f, 0.032f}};
         while (talks) {
-            const float turn    = 0.1f * std::sin(static_cast<float>(NowUs() % 10000000) * 6.2831853e-7f); // to each side in ten seconds
+            const float turn    = turned + 0.1f * std::sin(static_cast<float>(NowUs() % 10000000) * 6.2831853e-7f); // to each side in ten seconds
             state.head          = KytyLink::Pose {};
             state.head->orientation[1] = std::sin(turn / 2);
             state.head->orientation[3] = std::cos(turn / 2);
@@ -2639,7 +2640,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
         }
     });
 	// What is written into FOLDER/press while it runs, a line each: a button of a DualSense, or after "h:" of the headset's controllers, held for some ms; or "save"; or "gaze X Y",
-	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen.
+	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen; or "turn DEGREES", where the head looks, to the left.
 	auto&                 pads = app.session.Pads();
 	std::atomic_bool      save {false};
 	KytyLink::PadDescription sense {.pad = 0, .maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5, .can = KytyLink::PAD_TOUCHPAD | KytyLink::PAD_GYRO | KytyLink::PAD_HAPTICS};
@@ -2688,6 +2689,12 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                 looks  = static_cast<bool>(where >> x >> y);
                 look_x = x;
                 look_y = y;
+                continue;
+            }
+            if (word == "turn") {
+                float degrees = 0.0f;
+                std::istringstream(line.substr(word.size())) >> degrees;
+                turned = degrees * 0.017453293f;
                 continue;
             }
             const size_t which = word.starts_with("h:") ? 1 : 0;

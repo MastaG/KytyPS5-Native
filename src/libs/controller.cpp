@@ -2839,6 +2839,9 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
 	}
 
 	pad_fill_data(data, state, connected, connected_count);
+	if (handle == PAD_HANDLE) {
+		PadVrWatchOptions(OptionsOf::Pad, connected && (data->buttons & PAD_BUTTON_OPTIONS) != 0);
+	}
 	TellFarPads(handle);
 
 	return OK;
@@ -2877,6 +2880,9 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
 
 	for (int i = 0; i < ret_num; i++) {
 		pad_fill_data(&data[i], states[i], connected, connected_count);
+	}
+	if (handle == PAD_HANDLE) {
+		PadVrWatchOptions(OptionsOf::Pad, connected && (data[ret_num - 1].buttons & PAD_BUTTON_OPTIONS) != 0); // (the newest)
 	}
 	TellFarPads(handle);
 

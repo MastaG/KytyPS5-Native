@@ -11,6 +11,8 @@
 #include "graphics/native_gpu/frameLedgerWriters.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
+#include "graphics/native_gpu/libraryMeasure.h"
+#include "libs/qssrMeasure.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 
 #include "graphics/native_gpu/nativeAcbNullGate.h"
@@ -141,6 +143,7 @@ std::atomic<uint64_t> g_rewind_stops {0}, g_rewind_stop_us {0}, g_rewind_stop_ma
 std::atomic<const uint32_t*> g_rewind_waited {nullptr};
 std::atomic<uint64_t>        g_rewind_hle_wakes {0};
 std::atomic<uint64_t> g_rewind_deep_stops {0}; // RewindStop::deep splits
+static std::atomic<bool> g_presents_apart {false};
 // Lock-free hint from presentation (ShadowYieldGfxRing) and slice counters for FLIP_STATS.
 std::atomic<uint64_t> g_gfx_yield_seq {0};
 // The title's flips (ShadowFlipStats): what the title's GPU work of a frame is counted by (GpuTurns).
@@ -196,7 +199,7 @@ static bool RewindStreamOn() {
 	static const Common::Live::Int on("KYTY_NATIVE_GPU_REWIND_STREAM", 1);
 	return on.Get() != 0;
 }
-// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 1) a flip's copy (and, without frame
+// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 0) a flip's copy (and, without frame
 // generation, its swapchain image) is queued by the pipeline's worker right after the buffer that ends in the flip's
 // release (FlipsAhead); 0: at the flip's interrupt, as before superkeka's 5163fbeb. The worker waits for the GPU
 // thread to queue them (up to 8 ms each): with KYTY_LOG_STREAMING_TIMING=1 (live) the wait is timed and live.log has
@@ -3616,12 +3619,6 @@ public:
 			return true;
 		}
 
-		// Every GEM buffer the GPU may touch must be resident in the submission: the kernel only
-		// validates and fences buffers that are listed, so a userptr one left out could have its pages
-		// migrated under a live GPU access. CreatedHandles() is the resident blocks, the dummy and the
-		// readable external slices (CPU stacks are never bound, so they are not here).
-		std::vector<uint32_t> handles = m_gem->CreatedHandles();
-
 		// KYTY_NATIVE_GPU_STATS=1: bracket the IB with pipeline-statistics samples written into the
 		// submitter's scratch area, to see how far each frame gets (vertices, primitives, pixel
 		// shader invocations) when the output stays empty.
@@ -3705,13 +3702,7 @@ public:
 		std::span<const uint32_t> ib = wrapped;
 		SetStage(Stage::Gpu, frame);
 		const double            t_ioctl = NowSecShadow();
-		NativeSubmitter::Result r = m_submitter->Submit(ib, handles, m_timeout_sec);
-		// ENOENT: a buffer in the list was closed meanwhile (another guest thread unmapped an external
-		// range between CreatedHandles and the ioctl). Take a fresh list and try again.
-		for (int retry = 0; !r.submitted && r.err == -ENOENT && retry < 3; retry++) {
-			handles = m_gem->CreatedHandles();
-			r       = m_submitter->Submit(ib, handles, m_timeout_sec);
-		}
+		NativeSubmitter::Result r = m_submitter->Submit(ib, m_timeout_sec);
 		if (m_trace_gpu) {
 			NoteWork(t_ioctl, NowSecShadow(), 1);
 		}
@@ -3726,7 +3717,7 @@ public:
 			             "native shadow: %s %llu submit failed: %s (after %d retries, %zu BOs)\n", kind,
 			             static_cast<unsigned long long>(frame),
 			             r.timed_out ? "a slot's earlier submission did not finish (timeout or reset)" : std::strerror(-r.err), r.retries,
-			             handles.size());
+			             r.listed);
 			if (r.timed_out || r.err == -ECANCELED || r.err == -ENODEV) {
 				// As a ring timeout seen by WaitSlot: what the rings hold goes to the hang dump first.
 				DumpHangLocked();
@@ -4316,7 +4307,7 @@ public:
 		while ((ib.size() & 7u) != 0) {
 			ib.push_back(0xffff1000u);
 		}
-		const bool ok = m_submitter->RunDisplayCopy(ib, m_gem->CreatedHandles(), 1.0);
+		const bool ok = m_submitter->RunDisplayCopy(ib, 1.0);
 		if (ok && !slot.said.exchange(true, std::memory_order_relaxed)) {
 			std::fprintf(stderr, "native shadow: video-out buffer 0x%llx is copied by a job of its own at each flip (the title flips from the CPU)\n",
 			             static_cast<unsigned long long>(s.address));
@@ -4470,7 +4461,7 @@ public:
 			ib.push_back(0xffff1000u);
 		}
 		const double t0 = NowSecShadow();
-		if (!m_submitter->RunDisplayCopy(ib, m_gem->CreatedHandles(), 1.0, true)) {
+		if (!m_submitter->RunDisplayCopy(ib, 1.0, true)) {
 			return "the GPU did not take or finish the copy";
 		}
 		const double ms = (NowSecShadow() - t0) * 1000.0;
@@ -8701,7 +8692,7 @@ private:
 			// KYTY_NATIVE_GPU_VA_DEFER: the kernel orders this CS after every page-table update issued so far, not the
 			// chunks the chain takes on later.
 			m_stream_head_va = VaDeferredNow();
-            // Capture before the CS ioctl (and before handles): a concurrent mapping or new BO after the sample
+            // Capture before the CS ioctl (and before its list): a concurrent mapping or new BO after the sample
             // causes a conservative chain break instead of being missed.
             m_stream_head_generation   = m_gem->VaChanges();
 			const uint64_t handles_gen = m_gem->ListedHandlesGen();
@@ -8930,7 +8921,6 @@ private:
 		// Recorded before the ioctl: the tracker may see the job's points before it returns.
 		const bool audit_job = AuditOn() && audit.pieces != 0 &&
 		                       Audit().JobBegin(slot, audit, chains, NowSecShadow(), batch.size(), m_frames);
-		std::vector<uint32_t>   handles = m_gem->CreatedHandles();
 		// KYTY_NATIVE_GPU_SPAN_DUMP: when the gfx buffers translated so far went to the kernel.
 		if (m_trace_gpu && target.ip_type == AMDGPU_HW_IP_GFX && slot == 0) {
 			const double t = NowSecShadow();
@@ -8944,7 +8934,7 @@ private:
 			m_inject_done = true;
 			r.err         = -ENOMEM; // KYTY_NATIVE_GPU_INJECT_HANG=refuse
 		} else {
-			r = m_submitter->Submit(batch, handles, m_timeout_sec, target);
+			r = m_submitter->Submit(batch, m_timeout_sec, target);
 		}
 		if (!m_hang_dump.empty() && r.submitted && slot < kTrackerSlots) {
 			// Older submissions on the gfx ring are large and a hang there is caught early; a hung compute
@@ -8954,10 +8944,6 @@ private:
 			while (kept.size() > (GfxSlot(slot) ? 8u : 4096u)) {
 				kept.pop_front();
 			}
-		}
-		for (int retry = 0; !r.submitted && r.err == -ENOENT && retry < 3; retry++) {
-			handles = m_gem->CreatedHandles();
-			r       = m_submitter->Submit(batch, handles, m_timeout_sec, target);
 		}
 		if (m_trace_gpu) {
 			NoteWork(t_ioctl, NowSecShadow(), 1);
@@ -8973,7 +8959,7 @@ private:
 			}
 			std::fprintf(stderr, "native shadow: batch submit failed: %s (%zu BOs, ip %u ring %u)\n",
 			             r.timed_out ? "a slot's earlier submission did not finish (timeout or reset)" : std::strerror(-r.err),
-			             handles.size(), target.ip_type, target.ring);
+			             r.listed, target.ip_type, target.ring);
 			// A slot whose earlier job amdgpu reset, or a context amdgpu cancelled, is a GPU failure, not a refused
 			// submission: the title stops as on a hang (OnGpuFailure). Other errors end it too (OnRefusedLocked).
 			if (r.timed_out || r.err == -ECANCELED || r.err == -ENODEV) {
@@ -9329,6 +9315,9 @@ private:
 	// COPY_DATA SRC_SEL 9 (GPU clock, gpu_counter_freq = 100 MHz on BC-250) -> memory, 64 bit.
 	static constexpr uint32_t kItCopyData       = 0x40;
 	static constexpr uint32_t kTimestampOffset  = 512;
+	// KYTY_QSSR_MEASURE: pairs of GPU clocks, between the timestamps and the fences (1024).
+	static constexpr uint32_t kLibraryStampOffset = 528;
+	static_assert(kLibraryStampOffset + LibraryRanges::kStampBytes <= 1024, "the library's clocks end before the fences");
 	// KYTY_NATIVE_GPU_FLIP_TRACE: the GPU clock pair rings past the 4 KiB of scratch slots (gfx buffers, gfx waits, ACBs,
 	// ACB waits, what follows the gfx waits).
 	static constexpr uint64_t kGpuTimesOffset = 4096;
@@ -9984,6 +9973,9 @@ private:
 			m_translator.SetFenceAddress(m_submitter->ScratchVa() + 1024);
 			m_acb_translator.SetFenceAddress(m_submitter->ScratchVa() + 1032);
 			std::fprintf(stderr, "native shadow: guest waits become GPU barriers\n");
+		}
+		if (QssrMeasure::On()) {
+			QssrMeasure::Start(m_submitter->ScratchVa() + kLibraryStampOffset, reinterpret_cast<volatile uint64_t*>(m_submitter->ScratchCpu() + kLibraryStampOffset));
 		}
 		// Video-out buffers presented from plain copies (ShadowAddDisplayCopy).
 		StartDisplayCopiesLocked();
@@ -12621,12 +12613,12 @@ private:
 	// chunk; the compute buffers go meanwhile; then the scan goes on. The parts after the first carry on in the same IB:
 	// no preamble. A part that cannot be laid out or translated once earlier ones run: the translator takes the buffer from
 	// there on (PartRest; KYTY_NATIVE_GPU_PARTS_REST=0: off), else the rest of it is dropped and counted (parts_dropped).
-	// KYTY_FRAMEGEN_GPU_TURNS=<parts> (live; 16; 0: the frame is not cut): with frame generation the title's frame goes to the graphics ring in about so
+	// KYTY_FRAMEGEN_GPU_TURNS=<parts> (live; 0: the frame is not cut; unset: 16, and not cut while no picture waits for it, ShadowPresentsApart): with frame generation the title's frame goes to the graphics ring in about so
 	// many jobs, so that a generated picture waits for a part of it and not for all of it (gpuTurns.h). It is cut where the passthrough scan can
 	// hand over a part (SafeForms::Options::turn); the next part heads a chain of its own, which loads the registers from the CP's shadow.
 	static uint32_t TurnsWanted() {
-		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", 16);
-		return NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off ? static_cast<uint32_t>(std::clamp(parts.Get(), 0, 64)) : 0u;
+		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", -1);
+		return TurnsFor(parts.Get(), NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off, g_presents_apart.load(std::memory_order_relaxed));
 	}
 	// KYTY_FRAMEGEN_GPU_TURNS_HELD (live; 1: with every generator, 0: never; else only with MAKO FG's own program): also what waits behind a piece held on the
 	// CPU, what is behind a gate, and the buffers that the translator takes in chunks. With an upscaler of HLX's the title's frame is held until the upscaled
@@ -14833,6 +14825,10 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 	// VGT_HS_OFFCHIP_PARAM: OFFCHIP_BUFFERING [8:0], OFFCHIP_GRANULARITY [10:9].
 	const auto param = static_cast<uint32_t>((offchip_buffering & 0x1ffu) | ((offchip_granularity & 0x3u) << 9u));
 	SetTessellationRings(tf_ring_base, tf_ring_bytes, param);
+}
+
+void ShadowPresentsApart(bool apart) {
+	g_presents_apart.store(apart, std::memory_order_relaxed);
 }
 
 void ShadowYieldGfxRing() {

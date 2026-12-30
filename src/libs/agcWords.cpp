@@ -1956,6 +1956,10 @@ static int agc_init(uint32_t ver, bool from_title) {
 	return OK;
 }
 
+int AgcInitBesideTitle(uint32_t ver) {
+	return agc_init(ver, false);
+}
+
 bool AgcIsDefaultTableRegister(uint32_t space, uint32_t offset) {
 	const AgcStateSlot* slot = agc_current_slot();
 	if (slot == nullptr) {

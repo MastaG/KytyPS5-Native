@@ -144,7 +144,6 @@ export const FLAG_TABS: FlagTab[] = [
             ["0", "Off"],
           ]),
           f("KYTY_NATIVE_GPU_RELEASE_ACKED", "Release acknowledged buffers", "Off", "Retired buffers are released without a new flush"),
-          f("KYTY_NATIVE_GPU_HANDLES_CACHE", "Cache the handle list", "Off", "Reuses the last resident-handle list while nothing changed"),
         ],
       },
       {
