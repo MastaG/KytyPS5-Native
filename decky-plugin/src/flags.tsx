@@ -43,8 +43,9 @@ function startsWith(name: string, flags: Flags, game: boolean): string | undefin
   return game ? flags.game?.[name] ?? flags.title_defaults?.[name] ?? all : all;
 }
 
-// Whether the switch this one goes with is on.
-const withOn = (flag: Flag, flags: Flags, game: boolean) => !flag.with || startsWith(flag.with, flags, game) === "1";
+// Whether the switch this one goes with is on; without a value it is as Kyty has it, which its row says.
+const onByItself = (name: string) => FLAG_TABS.some((t) => t.sections.some((s) => s.flags.some((x) => x.name === name && x.def === "On")));
+const withOn = (flag: Flag, flags: Flags, game: boolean) => !flag.with || (startsWith(flag.with, flags, game) ?? (onByItself(flag.with) ? "1" : "0")) === "1";
 
 // HLX FSR 4's skip list (HelixSR's HLX_FSR_skip.txt, one for every game): shown in the Upscaler tab while there is one,
 // with a wrapper that knows it. Clearing moves the file aside; the plugin refuses it while a game runs.

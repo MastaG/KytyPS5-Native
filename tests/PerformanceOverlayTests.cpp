@@ -132,6 +132,7 @@ void Start(bool framegen = false) {
 
 int main() {
 	setvbuf(stdout, nullptr, _IOLBF, 0);
+	setenv("KYTY_OVERLAY_NEW", "0", 1); // the former overlay; the new one has overlay_live_tests
 	// An even game reads its rate, wherever the overlay's second falls. (Its last digit never moves, so the first text stays.)
 	for (const double fps: {60.0, 59.94, 30.0, 47.3, 120.0}) {
 		Start();

@@ -266,7 +266,9 @@ export const FLAG_TABS: FlagTab[] = [
             ["0", "Off"],
           ]),
           {
-            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "Off", "With five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. New, not tried in every game"),
+            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "On", "With five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. Off: the former one. Which level is shown, if any, is the row below", [
+              ["0", "Off"],
+            ]),
             needs: "overlay_new",
           },
           {

@@ -159,7 +159,7 @@ STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 # Builds where fallbacks are ticked without an overlay unless KYTY_FALLBACK_TICK=0 (gameMenu.cpp GameMenuIdleTick).
 FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=0: "
 # Builds with the second performance overlay (presentation/overlayLive.h).
-OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=1)"
+OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=0: the former)"
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
 # only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="

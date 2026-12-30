@@ -9,14 +9,14 @@
 
 struct ImFont;
 
-// The performance overlay by overlayRules.h, overlayLayout.h and overlayPaint.h, fed while a title runs. KYTY_OVERLAY_NEW=1 (off; read once) puts it in the place of
-// the one in performanceOverlay.cpp, which stays the door to both.
+// The performance overlay by overlayRules.h, overlayLayout.h and overlayPaint.h, fed while a title runs. It stands in the place of the former one in
+// performanceOverlay.cpp, which stays the door to both; KYTY_OVERLAY_NEW=0 (read once) brings that one back.
 namespace Libs::Graphics::OverlayLive {
 
 [[nodiscard]] inline bool Chosen() noexcept { // (in the header: test programs link the door alone)
 	static const bool chosen = [] {
 		const char* e = std::getenv("KYTY_OVERLAY_NEW");
-		return e != nullptr && e[0] == '1';
+		return e == nullptr || e[0] != '0';
 	}();
 	return chosen;
 }

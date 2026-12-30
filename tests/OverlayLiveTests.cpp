@@ -98,7 +98,7 @@ std::optional<OverlayLive::PictureNow> GameOverlayPicture() {
 } // namespace Libs::Graphics
 
 int main() {
-	setenv("KYTY_OVERLAY_NEW", "1", 1);
+	unsetenv("KYTY_OVERLAY_NEW"); // the new overlay is the one that comes without a word
 	setenv("KYTY_OVERLAY_LEVEL", "bar", 1);
 	setenv("KYTY_OVERLAY_SCALE", "100", 1);
 	IMGUI_CHECKVERSION();

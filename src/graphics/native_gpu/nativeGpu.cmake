@@ -595,7 +595,7 @@ if(LINUX)
 		add_dependencies(kyty_tests vr_start_tests)
 	endif()
 
-	# The frame rate that the performance overlay shows: the real performanceOverlay.cpp, linked in the same way.
+	# The frame rate that the former performance overlay shows (KYTY_OVERLAY_NEW=0): the real performanceOverlay.cpp, linked in the same way.
 	add_executable(performance_overlay_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PerformanceOverlayTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp")
 	target_include_directories(performance_overlay_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui") # (its headers: the test catches the text itself)
@@ -607,7 +607,7 @@ if(LINUX)
 		add_dependencies(kyty_tests performance_overlay_tests)
 	endif()
 
-	# The one of KYTY_OVERLAY_NEW=1, fed from threads as in Kyty.
+	# The new one (overlayLive.h), fed from threads as in Kyty.
 	add_executable(overlay_live_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayLiveTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayLayout.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayPaint.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayStates.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"

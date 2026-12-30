@@ -952,7 +952,7 @@ int main(int argc, char** argv) {
 	g_file = root / "menu" / g_run.title;
 	setenv("KYTY_MENU_SETTINGS", g_file.c_str(), 1);
 	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_TITLE_PROFILES, 1);
-	setenv("KYTY_OVERLAY_NEW", "1", 1);
+	unsetenv("KYTY_OVERLAY_NEW"); // the new overlay is the one that comes without a word
 	if (pictures) {
 		Libs::Graphics::Pictures(argv[2]);
 	} else if (plain) {

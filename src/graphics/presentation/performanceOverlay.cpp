@@ -180,7 +180,7 @@ uint64_t                    g_host_generation = 0;
 std::condition_variable_any g_sampler_wait;
 std::jthread                g_sampler;
 
-// The same for the overlay of KYTY_OVERLAY_NEW=1: its OverlayRules::Level, never Off. Without a choice the panel, as `g_view` has it.
+// The same for the new overlay (overlayLive.h): its OverlayRules::Level, never Off. Without a choice the panel, as `g_view` has it.
 std::atomic<int> g_level {static_cast<int>(OverlayRules::Level::Panel)};
 std::atomic<int> g_scale {100};
 std::atomic<OverlayRules::Position> g_position {OverlayRules::Position::TopLeft};

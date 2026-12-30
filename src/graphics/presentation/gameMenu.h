@@ -50,7 +50,7 @@ struct RunningTitleInfo {
 [[nodiscard]] const RunningTitleInfo& RunningTitle() noexcept;
 // What the game renders at, what upscales it and to what, as it runs now (PictureLine): the performance overlay's line. Kept by GameMenuTick; empty until known. Any thread.
 [[nodiscard]] std::string GamePictureLine();
-// The same in parts, for the overlay of KYTY_OVERLAY_NEW=1. Nothing until known. Any thread.
+// The same in parts, for the new overlay (overlayLive.h). Nothing until known. Any thread.
 [[nodiscard]] std::optional<OverlayLive::PictureNow> GameOverlayPicture();
 // The local time as HH:MM.
 [[nodiscard]] std::string ClockNow();

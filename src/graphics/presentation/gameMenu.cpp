@@ -5874,7 +5874,7 @@ OverlayLive::PictureNow PictureOf(const V2Image& now) {
 	return p;
 }
 
-// For the overlay of KYTY_OVERLAY_NEW=1 while it is shown: once a second, and at once when something stops or starts.
+// For the new overlay (overlayLive.h) while it is shown: once a second, and at once when something stops or starts.
 void OverlayPictureTick(std::chrono::steady_clock::time_point now) {
 	if (!OverlayLive::Chosen() || !PerformanceOverlayEnabled()) return;
 	static std::chrono::steady_clock::time_point last {};
