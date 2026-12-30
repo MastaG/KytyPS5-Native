@@ -6,6 +6,7 @@
 #include "common/threads.h"
 #include "graphics/host_gpu/vulkanCommon.h" // IWYU pragma: export
 
+#include <array>
 #include <map>
 #include <mutex>
 #include <span>
@@ -36,6 +37,31 @@ struct GraphicContext {
 	Common::Mutex                      queue_mutex;
 	uint32_t                           queue_family = static_cast<uint32_t>(-1);
 	vk::Queue                          queue        = nullptr;
+	bool                               pass_times_enabled                    = false; // time stamps on the presenter's own queue, reset by the CPU (PassTimes)
+	// KYTY_PRESENT_QUEUE (0: off): a compute queue of the presenter's own (null: there is none, and all goes to `queue`). The title's native frame holds the one
+	// graphics ring for as long as it takes; what lies on a compute ring runs beside it.
+	Common::Mutex                      present_queue_mutex;
+	uint32_t                           present_queue_family = static_cast<uint32_t>(-1);
+	vk::Queue                          present_queue        = nullptr;
+	std::array<uint32_t, 2>            both_queue_families {}; // set with present_queue
+	// Another one of that family, for the copies of the title's display buffers (KYTY_PRESENT_QUEUE_FLIPS=0: none). Not the presenter's: such a copy waits in its queue
+	// until the title's frame is done, and what the presenter puts out meanwhile must not wait behind it. A copy that is queued ahead of its flip is ordered by the fence of
+	// the title's job (KYTY_FLIP_AHEAD_FENCE), any other by the flip's interrupt: nothing else holds it back, the kernel does not for every display buffer.
+	Common::Mutex                      flip_queue_mutex;
+	vk::Queue                          flip_queue = nullptr;
+	// All queues at once: for a shutdown.
+	void WaitIdle() {
+		Common::LockGuard graphics(queue_mutex), presents(present_queue_mutex), flips(flip_queue_mutex); // (nobody else holds two of them)
+		(void)device.waitIdle();
+	}
+	// An image or a buffer that both queues use, by turns.
+	template <class CreateInfo>
+	void ShareWithPresentQueue(CreateInfo& create) const {
+		if (present_queue == nullptr) return;
+		create.sharingMode           = vk::SharingMode::eConcurrent;
+		create.queueFamilyIndexCount = static_cast<uint32_t>(both_queue_families.size());
+		create.pQueueFamilyIndices   = both_queue_families.data();
+	}
 
 	[[nodiscard]] const vk::PhysicalDeviceProperties& GetPhysicalDeviceProperties() const {
 		return physical_device_properties;

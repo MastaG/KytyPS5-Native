@@ -299,6 +299,7 @@ add_gpu_blit_shader(gpu_blit_fs_triangle gpu_blit_fs_triangle.vert)
 add_gpu_blit_shader(gpu_video_out_overlay gpu_video_out_overlay.frag)
 add_gpu_blit_shader(gpu_imgui_hdr gpu_video_out_overlay.frag -DIMGUI_HDR=1)
 add_gpu_blit_shader(gpu_link_picture gpu_video_out_overlay.frag -DLINK_PICTURE=1) # the same for KytyLink's app (presentation/link/picturePass.h)
+add_gpu_blit_shader(gpu_video_out_present gpu_video_out_overlay.frag -S comp -DPRESENT_PASS=1) # the same as a compute pass (presentation/window/presentPass.h)
 add_gpu_blit_shader(gpu_postfx gpu_postfx.frag) # post-processing of the final frame (presentation/postFx.h)
 # At SPIR-V 1.6 glslang declares a task shader's workgroup size with LocalSizeId, which needs maintenance4.
 list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})
@@ -953,6 +954,18 @@ target_compile_definitions(console_answer_tests PRIVATE KYTY_CONSOLE_ANSWERS="${
 add_kyty_full_emulator_test(library_answers_tests "${KYTY_TESTS_DIR}/LibraryAnswersTests.cpp")
 target_link_libraries(library_answers_tests kyty_test_gtest)
 
+# The QSSR library as a module, and the loader it uses (loader/privateModule.h), with modules made up in the test. Runs once more by itself with KYTY_AGC_WORDS=1.
+if(LINUX)
+	add_kyty_full_emulator_test(picture_qssr_module_tests "${KYTY_TESTS_DIR}/PictureQssrModuleTests.cpp")
+	target_sources(picture_qssr_module_tests PRIVATE
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/check.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/importTable.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/library.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/module.cpp")
+	target_link_libraries(picture_qssr_module_tests kyty_test_gtest ZArchive::zarchive)
+	target_compile_definitions(picture_qssr_module_tests PRIVATE KYTY_QSSR_KNOWN_BUILDS="${CMAKE_CURRENT_SOURCE_DIR}/beta/qssr/known-builds.json")
+endif()
+
 add_executable(psml_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/PsmlTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/libPsml.cpp"
@@ -1079,6 +1092,9 @@ if(BUILD_TESTING)
 		add_test(NAME console_answers COMMAND $<TARGET_FILE:console_answer_tests>)
 	endif()
 	add_test(NAME library_answers COMMAND $<TARGET_FILE:library_answers_tests>)
+	if(TARGET picture_qssr_module_tests)
+		add_test(NAME picture_qssr_module COMMAND $<TARGET_FILE:picture_qssr_module_tests>)
+	endif()
 	add_test(NAME vr_tracker2 COMMAND $<TARGET_FILE:vr_tracker2_tests>)
 	add_test(NAME virtual_memory_allocation
 		COMMAND $<TARGET_FILE:virtual_memory_allocation_tests>)
@@ -1180,6 +1196,9 @@ if(BUILD_TESTING)
 	if(TARGET game_patch_tests)
 		add_dependencies(kyty_tests game_patch_tests)
 	endif()
+	if(TARGET picture_qssr_module_tests)
+		add_dependencies(kyty_tests picture_qssr_module_tests)
+	endif()
 	add_test(NAME link_off COMMAND $<TARGET_FILE:link_off_tests>)
 	add_dependencies(kyty_tests link_off_tests)
 	if(TARGET link_tests)
@@ -1222,6 +1241,13 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/*.h"
 	)
 	target_sources(kyty_emulator PRIVATE ${kyty_fsr3_generator_src} ${kyty_fsr31_upscaler_src})
+	# The QSSR library out of a game of the player's: Kyty's copy, its checks and its loading. No part of the library is here.
+	file(GLOB kyty_qssr_src CONFIGURE_DEPENDS
+		"${KYTY_SOURCE_DIR}/graphics/picture/run/qssr/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/*.h")
+	target_sources(kyty_emulator PRIVATE ${kyty_qssr_src})
+	target_link_libraries(kyty_emulator ZArchive::zarchive) # sha_256.h
 	# The in-process FSR 3.1 upscaler on synthetic frames: GPU time per dispatch, no game (tests/NativeFsr3Bench.cpp).
 	# Runs on the BC-250 only; not part of kyty_tests.
 	find_package(Threads REQUIRED)

@@ -39,6 +39,7 @@ OVERLAY = {
     'beta/gaming-mode-original/ps5-labwc': 'system/session/ps5-labwc',
     'beta/gaming-mode-original/ps5-minimal-compositor': 'system/session/ps5-minimal-compositor',
     'beta/gaming-mode-original/rc.xml': 'system/session/rc.xml',
+    'beta/qssr/known-builds.json': 'qssr/known-builds.json',
     **{'beta/astro-templates/' + f.name: 'upscalers/astro-templates/' + f.name
        for f in sorted((Path(__file__).resolve().parents[1] / 'astro-templates').glob('*.json'))},
     **{'beta/title-profiles/' + f.name: 'upscalers/title-profiles/' + f.name

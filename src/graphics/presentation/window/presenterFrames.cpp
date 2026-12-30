@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/windowInternal.h"
@@ -27,8 +28,25 @@ static bool FramePoolGrowEnabled() {
 FramePool::FramePool(WindowContext& window, CommandScheduler& scheduler)
     : m_window(window), m_scheduler(scheduler) {}
 
+// On the CPU, until the render context's scheduler has filled the frame (what is still being recorded is not waited for).
+static void WaitUntilMade(CommandScheduler& reader, const Presenter::Frame& frame) {
+	auto& maker = reader.Context().GetCommandScheduler();
+	if ((reader.OwnQueue() || maker.OwnQueue()) && frame.made_tick < maker.CurrentTick()) maker.GetMasterSemaphore().Wait(frame.made_tick);
+}
+
+Presenter::Frame::Filling::~Filling() {
+	m_frame.made_tick = m_maker.CurrentTick();
+}
+
+void Presenter::Frame::WhenMade(CommandScheduler& reader) const {
+	// Both on the graphics queue: its order is enough. Waiting for the maker's tick would take the way over another queue, and the title's next frame would get in between.
+	if (made_on_graphics && reader.RecordingFamily() == reader.Graphics().queue_family) return;
+	reader.After(reader.Context().GetCommandScheduler(), made_tick);
+}
+
 FramePool::~FramePool() {
 	m_scheduler.Wait(m_scheduler.CurrentTick() - 1);
+	for (const auto& frame: m_frames) WaitUntilMade(m_scheduler, *frame); // (one that was never shown)
 	for (auto& frame: m_frames) {
 		m_window.graphic_ctx.device.destroyImageView(frame->view, nullptr);
 		if (frame->image.image != nullptr) {
@@ -142,6 +160,11 @@ Presenter::Frame* FramePool::Acquire(vk::Extent2D extent, vk::Format format) {
 	m_mutex.Unlock();
 
 	m_scheduler.Wait(frame->present_tick);
+	// One that was thrown away unshown and gets another image now: its copy can still wait for the title's frame on a queue of its own.
+	if (const auto& image = frame->image; image.image != nullptr && (image.extent.width != extent.width || image.extent.height != extent.height || image.format != format ||
+	                                                                 (FrameGen::Enabled() && !(image.usage & vk::ImageUsageFlagBits::eStorage)))) {
+		WaitUntilMade(m_scheduler, *frame);
+	}
 	return frame;
 }
 
@@ -225,6 +248,7 @@ void Presenter::Frame::Configure(GraphicContext& graphics, vk::Extent2D extent, 
 	}
 	create.sharingMode = vk::SharingMode::eExclusive;
 	create.samples     = vk::SampleCountFlagBits::e1;
+	graphics.ShareWithPresentQueue(create); // (filled on the graphics queue)
 	if (!graphics.CreateImage(create, dst)) {
 		EXIT("failed to allocate prepared presentation image, extent=%ux%u format=%d\n",
 		     extent.width, extent.height, static_cast<int>(format));

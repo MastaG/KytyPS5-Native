@@ -22,6 +22,7 @@
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
+#include "libs/qssrMeasure.h"
 #include "loader/elf.h"
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
@@ -947,8 +948,8 @@ bool TestModuleRelocationUsesWritableHostMapping() {
 	if (base == 0) {
 		return false;
 	}
-	Libs::LibKernel::Memory::SetProgramMemoryProtection(base, page_size,
-	                                                    Common::VirtualMemory::Mode::Read);
+	EXIT_IF(!Libs::LibKernel::Memory::SetProgramMemoryProtection(base, page_size,
+	                                                             Common::VirtualMemory::Mode::Read));
 
 	Libs::LibKernel::Memory::VirtualQueryInfo before {};
 	Libs::LibKernel::Memory::VirtualQueryInfo after {};
@@ -1512,6 +1513,7 @@ static RelocationInfo GetRelocationInfo(Elf64_Rela* r, Program* program) {
 					ret.name = names + sym.st_name;
 					program->rt->Resolve(ret.name, ret.type, program, &sr, &ret.bind_self);
 					symbol_vaddr = sr.vaddr;
+					if (Libs::QssrMeasure::On() && !ret.bind_self) symbol_vaddr = Libs::QssrMeasure::Bind(sr.name, symbol_vaddr);
 				} break;
 				default: EXIT("unknown bind: %d\n", (int)bind);
 			}
@@ -2728,8 +2730,8 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			}
 
 			if (!skip_protect) {
-				Libs::LibKernel::Memory::SetProgramMemoryProtection(segment_addr,
-				                                                    segment_memory_size, mode);
+				EXIT_IF(!Libs::LibKernel::Memory::SetProgramMemoryProtection(segment_addr,
+				                                                             segment_memory_size, mode));
 
 				if (Common::VirtualMemory::IsExecute(mode)) {
 					Common::VirtualMemory::FlushInstructionCache(segment_addr, segment_memory_size);

@@ -1,0 +1,186 @@
+"""kyty-gpu-right: its installer (tools/bc250-gpu-right/kyty-gpu-right.sh) with made-up root tools, which keep owner, mode and capability in a folder, and the plugin,
+which runs it at its start. Nothing of this machine's is changed.
+
+    python3 -m unittest discover -s decky-plugin/tests"""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+SCRIPT = os.path.join(REPO, "tools", "bc250-gpu-right", "kyty-gpu-right.sh")
+TOOLS = ("sh", "install", "cat", "cmp", "cut", "dirname", "grep", "mkdir", "mktemp", "mv", "readlink", "rm", "chmod", "sed", "sort", "tr", "wc")
+# The facts of a file are kept by its inode, which a move keeps.
+FAKE = {
+    "chown": 'echo "$1" > "$STATE/$(REAL_STAT -c %i "$2").own"',
+    "stat": 'i=$(REAL_STAT -c %i "$3"); o=$(cat "$STATE/$i.own" 2>/dev/null || echo 1000:1000); echo "$o:$(REAL_STAT -c %a "$3")"',
+    "setcap": '[ ! -e "$STATE/nocaps" ] || exit 1; echo "$1" > "$STATE/$(REAL_STAT -c %i "$2").cap"',
+    "getcap": 'c=$(cat "$STATE/$(REAL_STAT -c %i "$1").cap" 2>/dev/null) && echo "$1 $c"',
+    "getent": '[ "$1" != passwd ] || { echo "root:x:0:0::/:"; echo "player:x:1000:1000::/:"; cat "$STATE/more" 2>/dev/null; exit 0; }; '
+              '[ "$2" != nobody-has-it ] || exit 2; [ "$2" != 0 ] || { echo "root:x:0:"; exit; }; echo "player:x:1000:$(cat "$STATE/listed" 2>/dev/null)"',
+    "setpriv": 'if [ -e "$STATE/withheld" ]; then echo "CapEff:	0000000000000000"; else echo "CapEff:	0000000000800000"; fi',
+}
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        for name in ("tools", "state", "bin", "plugin"):
+            os.mkdir(os.path.join(self.d, name))
+        for t in TOOLS:
+            os.symlink(shutil.which(t), os.path.join(self.d, "tools", t))
+        for name, body in FAKE.items():
+            self.tool(name, body)
+        shutil.copy(SCRIPT, os.path.join(self.d, "plugin"))
+        self.brought = os.path.join(self.d, "plugin", "kyty-gpu-right")
+        self.there = os.path.join(self.d, "bin", "kyty-gpu-right")
+        with open(self.brought, "w") as f:
+            f.write("the program")
+
+    def tool(self, name, body):
+        path = os.path.join(self.d, "tools", name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body.replace("REAL_STAT", shutil.which("stat")) + "\n")
+        os.chmod(path, 0o755)
+
+    def run_it(self, *args):
+        env = {"PATH": os.path.join(self.d, "tools"), "STATE": os.path.join(self.d, "state"), "KYTY_GPU_RIGHT_BIN": os.path.join(self.d, "bin")}
+        p = subprocess.run([shutil.which("sh"), os.path.join(self.d, "plugin", "kyty-gpu-right.sh"), *args], env=env, capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+    def fact(self, what):
+        try:
+            with open(os.path.join(self.d, "state", f"{os.stat(self.there).st_ino}.{what}")) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    def right(self):
+        with open(self.there) as f:
+            same = f.read() == "the program"
+        return same and self.fact("own") == "0:1000" and self.fact("cap") == "cap_sys_nice=p" and os.stat(self.there).st_mode & 0o777 == 0o750
+
+    def test_installed_and_left_alone(self):
+        self.assertEqual(self.run_it("install", "1000")[0], 0)
+        self.assertTrue(self.right())
+        before = os.stat(self.there).st_ino
+        self.assertEqual(self.run_it("install", "1000"), (0, ""))
+        self.assertEqual(os.stat(self.there).st_ino, before)
+
+    def test_said_after_a_look(self):
+        self.assertIn("kyty-gpu-right installed: ", self.run_it("install", "1000")[1])
+        self.run_it("remove")
+        with open(os.path.join(self.d, "state", "withheld"), "w"):
+            pass
+        code, said = self.run_it("install", "1000")
+        self.assertEqual(code, 0)
+        self.assertIn("normal GPU priority", said)
+
+    def test_not_checked(self):
+        os.remove(os.path.join(self.d, "tools", "setpriv"))
+        code, said = self.run_it("install", "1000")
+        self.assertEqual((code, os.path.exists(self.there)), (0, True))
+        self.assertIn("not checked", said)
+
+    def test_for_the_player_alone(self):
+        for file, text, others in (("more", "guest:x:1001:1000::/:", True), ("listed", "guest", True), ("listed", "player", False), ("more", "guest:x:1001:10001::/:", False)):
+            with self.subTest(file=file, text=text):
+                self.run_it("install", "1000")
+                path = os.path.join(self.d, "state", file)
+                with open(path, "w") as f:
+                    f.write(text + "\n")
+                code, said = self.run_it("install", "1000")
+                os.remove(path)
+                self.assertEqual((code, os.path.exists(self.there)), (0, not others))
+                self.assertEqual("others are in the group" in said, others)
+
+    def test_put_right(self):
+        def no_cap():
+            os.remove(os.path.join(self.d, "state", f"{os.stat(self.there).st_ino}.cap"))
+
+        def other():
+            with open(self.there, "a") as f:
+                f.write("!")
+
+        def open_to_all():
+            os.chmod(self.there, 0o755)
+
+        def a_link():
+            os.remove(self.there)
+            os.symlink(self.brought, self.there)
+        for wrong in (no_cap, other, open_to_all, a_link):
+            with self.subTest(wrong.__name__):
+                self.run_it("install", "1000")
+                wrong()
+                self.assertEqual(self.run_it("install", "1000")[0], 0)
+                self.assertFalse(os.path.islink(self.there))
+                self.assertTrue(self.right())
+
+    def test_without_capabilities(self):
+        self.run_it("install", "1000")
+        os.chmod(self.there, 0o755)  # (so that it is looked at again)
+        with open(os.path.join(self.d, "state", "nocaps"), "w"):
+            pass
+        self.assertEqual(self.run_it("install", "1000")[0], 0)
+        self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
+
+    def test_without_setcap(self):
+        os.remove(os.path.join(self.d, "tools", "setcap"))
+        self.assertEqual(self.run_it("install", "1000")[0], 0)
+        self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
+
+    def test_nothing_beside_it(self):
+        os.remove(self.brought)
+        code, said = self.run_it("install", "1000")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing installed", said)
+        self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
+
+    def test_more_than_the_right_is_wrong(self):
+        self.run_it("install", "1000")
+        with open(os.path.join(self.d, "state", f"{os.stat(self.there).st_ino}.cap"), "w") as f:
+            f.write("cap_chown,cap_sys_nice=p")
+        self.run_it("install", "1000")
+        self.assertTrue(self.right())
+
+    def test_a_folder_in_its_place(self):
+        os.mkdir(self.there)
+        self.assertNotEqual(self.run_it("install", "1000")[0], 0)
+        self.assertEqual(os.listdir(self.there), [])
+
+    def test_not_for_root(self):
+        self.assertEqual(self.run_it("install", "0")[0], 0)
+        self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
+
+    def test_removed(self):
+        self.run_it("install", "1000")
+        self.assertEqual(self.run_it("remove")[0], 0)
+        self.assertFalse(os.path.exists(self.there))
+
+    def test_no_such_group(self):
+        self.assertNotEqual(self.run_it("install", "nobody-has-it")[0], 0)
+        self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
+
+
+class Sources(unittest.TestCase):
+    """As root only what the plugin brought itself is run, and only what lies beside the script is installed."""
+
+    def test_only_the_own_copy(self):
+        with open(os.path.join(REPO, "decky-plugin", "main.py"), encoding="utf-8") as f:
+            main = f.read()
+        self.assertRegex(main, r'GPU_RIGHT = os\.path\.join\(decky\.DECKY_PLUGIN_DIR, "kyty-gpu-right\.sh"\)')
+        self.assertEqual(len(re.findall(r"kyty-gpu-right\.sh", main)), 1)
+        self.assertIn("await asyncio.to_thread(_gpu_right)", main)
+        places = re.search(r"GPU_RIGHT_AT = \(([^)]*)\)", main).group(1).replace('"', "").replace(",", "")
+        with open(os.path.join(REPO, "tools", "kytyps5-native", "kytyps5-run.sh"), encoding="utf-8") as f:
+            self.assertIn(f"for a in {places}; do", f.read())
+        for script in ("tools/bc250-lodhw/install-helper.sh", "packaging/appimage/install-helper.sh"):
+            with open(os.path.join(REPO, script), encoding="utf-8") as f:
+                self.assertNotIn("KYTY_HELPER_FILES/kyty-gpu-right", f.read())
+
+
+if __name__ == "__main__":
+    unittest.main()
