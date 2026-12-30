@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <fstream>
+#include <latch>
 #include <string>
 #include <unistd.h>
 #include <chrono>
@@ -10,6 +11,30 @@
 #include <cstdlib>
 #include <thread>
 #include <vector>
+
+// Build a separate instance with scheduling points, leaving the normal hot paths uninstrumented.
+namespace Libs::LibKernel::EventFlag::Interleaving {
+std::latch empty {1}, queued {2}, publish {1}, published {1};
+thread_local bool clearing = false;
+
+void SawNoWaiters() {
+	empty.count_down();
+	publish.wait();
+}
+void Registered() { queued.count_down(); }
+void BeforeValidation() {
+	if (clearing) {
+		clearing = false; // only the first attempt
+		publish.count_down();
+		published.wait();
+	}
+}
+void Published() { published.count_down(); }
+} // namespace Libs::LibKernel::EventFlag::Interleaving
+
+#define KYTY_EVENT_FLAG_INTERLEAVING
+#include "kernel/eventFlag.cpp"
+#undef KYTY_EVENT_FLAG_INTERLEAVING
 
 namespace {
 
@@ -39,6 +64,39 @@ EventFlag::KernelEventFlag Make(uint64_t bits) {
 
 void Settle() {
 	std::this_thread::sleep_for(std::chrono::milliseconds(30));
+}
+
+// Set sees no waiters, then publishes after Clear has selected nobody from a snapshot of zero.
+void TestClearSettlesConcurrentSet() {
+	namespace Race = EventFlag::Interleaving;
+	EventFlag::KernelEventFlag ef {};
+	Check(Race::KernelCreateEventFlag(&ef, "clear-race", kMultiThread, 0, nullptr) == OK, "create race flag");
+	std::thread setter([&] { Check(Race::KernelSetEventFlag(ef, 7) == OK, "concurrent set"); });
+	Race::empty.wait();
+	std::atomic<int> received {0};
+	auto wait = [&] {
+		uint64_t got = 0;
+		const int ret = Race::KernelWaitEventFlag(ef, 1, kOr | kClearBits, &got, nullptr);
+		if (ret == OK) {
+			Check(got == 7, "waiter sees the set before the clear mask");
+			received++;
+		} else {
+			Check(ret == KERNEL_ERROR_EACCES, "other waiter stays queued until deletion");
+		}
+	};
+	std::thread first(wait), second(wait);
+	Race::queued.wait();
+	Race::clearing = true;
+	Check(Race::KernelClearEventFlag(ef, 2) == OK, "clear all but bit 1");
+	setter.join();
+	uint64_t left = 0;
+	Check(Race::KernelPollEventFlag(ef, 2, kAnd, &left) == OK && left == 2, "only the masked bit remains");
+	Check(Race::KernelClearEventFlag(ef, 0) == OK, "zero mask clears all bits");
+	Check(Race::KernelPollEventFlag(ef, 2, kAnd, &left) == Libs::LibKernel::KERNEL_ERROR_EBUSY && left == 0, "zero mask keeps nothing");
+	Check(Race::KernelDeleteEventFlag(ef) == OK, "delete race flag");
+	first.join();
+	second.join();
+	Check(received == 1, "exactly one clearing waiter receives the concurrent set");
 }
 
 // Eight threads, each waiting for its own bit and clearing it: each is released once, by its own bit, with it set.
@@ -422,6 +480,7 @@ void TestSharedAttribute() {
 
 int main(int argc, char** argv) {
 	alarm(60); // a lost wake ends the test, not the build's patience
+	TestClearSettlesConcurrentSet();
 	TestSharedAttribute();
 	TestOthersBitsDoNotWake();
 	TestEachWaiterItsOwnBit();

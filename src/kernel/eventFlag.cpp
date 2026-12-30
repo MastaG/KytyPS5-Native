@@ -19,9 +19,14 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <vector>
 
+#ifdef KYTY_EVENT_FLAG_INTERLEAVING
+namespace Libs::LibKernel::EventFlag::Interleaving {
+#else
 namespace Libs::LibKernel::EventFlag {
+#endif
 
 LIB_NAME("libkernel", "libkernel");
 
@@ -124,7 +129,8 @@ private:
 	};
 
 	// Both release through `wakes` (waitSlot.h), declared by the caller before it took m_mutex.
-	void ReleaseMet(uint64_t set_bits, WaitWakes* wakes, LateWakes* late = nullptr);
+	void ReleaseMet(uint64_t set_bits, WaitWakes* wakes, LateWakes* late = nullptr,
+	                std::optional<uint64_t> final_mask = std::nullopt);
 	void ReleaseAll(Result result, WaitWakes* wakes);
 	void RemoveWaiter(Waiter* waiter);
 
@@ -177,7 +183,8 @@ bool DecodeEventFlagWaitMode(uint32_t wait_mode, EventFlagWaitMode* mode) {
 
 // Under m_mutex: Set's `set_bits` (none for a holder that only settles a Set made without the lock) and the waiters
 // they release, in order, each one's clear mode applied before the next is looked at, stored in one step.
-void KernelEventFlagObject::ReleaseMet(uint64_t set_bits, WaitWakes* wakes, LateWakes* late) {
+void KernelEventFlagObject::ReleaseMet(uint64_t set_bits, WaitWakes* wakes, LateWakes* late,
+                                       std::optional<uint64_t> final_mask) {
 	uint64_t old = m_word.bits.load();
 	for (;;) {
 		uint64_t value = old | set_bits;
@@ -192,7 +199,17 @@ void KernelEventFlagObject::ReleaseMet(uint64_t set_bits, WaitWakes* wakes, Late
 				value = Cleared(w->clear_mode, w->bits, value);
 			}
 		}
-		if (value == old || m_word.bits.compare_exchange_strong(old, value)) {
+#ifdef KYTY_EVENT_FLAG_INTERLEAVING
+		BeforeValidation();
+#endif
+		// Clear must validate even an unchanged snapshot: a lockless Set may have published
+		// since the scan. A failed CAS restarts selection before any slot is released.
+		if (final_mask) {
+			value &= *final_mask;
+		} else if (value == old) {
+			break;
+		}
+		if (m_word.bits.compare_exchange_strong(old, value)) {
 			break;
 		}
 	}
@@ -350,6 +367,9 @@ KernelEventFlagObject::Result KernelEventFlagObject::Wait(uint32_t life, uint64_
 		}
 
 		m_waiters.push_back(&waiter);
+#ifdef KYTY_EVENT_FLAG_INTERLEAVING
+		Registered();
+#endif
 	}
 
 	if (!WaitForRelease(&waiter.slot, infinitely, micros, start)) {
@@ -383,6 +403,9 @@ KernelEventFlagObject::Result KernelEventFlagObject::Set(uint32_t life, uint64_t
 	// answer is Ok, even if the flag was deleted since: by a thread they released.
 	Result late_answer = Result::Gone;
 	if (m_num_waiters.load() == 0) {
+#ifdef KYTY_EVENT_FLAG_INTERLEAVING
+		SawNoWaiters();
+#endif
 		uint64_t value = m_word.bits.load(std::memory_order_relaxed);
 		for (;;) {
 			const auto step = ChangeInLife(&m_word, &value, value | bits, life);
@@ -393,6 +416,9 @@ KernelEventFlagObject::Result KernelEventFlagObject::Set(uint32_t life, uint64_t
 				break;
 			}
 		}
+#ifdef KYTY_EVENT_FLAG_INTERLEAVING
+		Published();
+#endif
 		if (m_num_waiters.load() == 0) {
 			return Result::Ok;
 		}
@@ -439,8 +465,7 @@ KernelEventFlagObject::Result KernelEventFlagObject::Clear(uint32_t life, uint64
 	if (Life() != life) {
 		return Result::Gone;
 	}
-	ReleaseMet(0, &wakes);
-	m_word.bits.fetch_and(bits);
+	ReleaseMet(0, &wakes, nullptr, bits);
 	return Result::Ok;
 }
 
