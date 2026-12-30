@@ -951,6 +951,9 @@ public:
     Require(name, "marks by the pass", ByComputePass(format), "without a mark to draw a picture is drawn");
     format.marks = true;
     Require(name, "a format that no pass writes", NeedsDraws(format) == WhyDrawn::MarksFormat && CopyNeedsGraphics({.marks = true, .marks_format = true}, nullptr) == WhyCopyDrawn::MarksFormat, "it reads as if the switch were off");
+    // The app's picture: with a drawn one, behind one by the pass, and for the title's frame ahead of its time not at all.
+    Require(name, "the app's place", WhereForApp(true, true, false, true) == ForApp::BehindIt && WhereForApp(false, true, false, true) == ForApp::WithIt && WhereForApp(false, true, false, false) == ForApp::WithIt &&
+            WhereForApp(true, true, false, false) == ForApp::Not && WhereForApp(true, true, true, true) == ForApp::Not && WhereForApp(false, false, false, true) == ForApp::Not, "the display waits for the app's picture, or the app gets none");
     StreamOrder order;
     Require(name, "ahead", order.MayGoAhead(), "nothing waits, and yet none goes ahead");
     order.Waits(7);

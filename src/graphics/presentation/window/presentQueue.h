@@ -82,6 +82,14 @@ struct PictureNeeds {
 }
 [[nodiscard]] inline bool ByComputePass(const PictureNeeds& n) { return NeedsDraws(n) == WhyDrawn::Not; }
 
+// Where the picture for KytyLink's app is recorded when one for the display is. Drawn, in the same commands. By the compute pass, in a submission of its own behind the display's and behind the
+// call that shows it: what is in front of either on that queue is waited for, and the display is not to wait for the app's picture. `ahead`: the title's frame before the GPU has made it; the app
+// gets that one by Presenter::Stream.
+enum class ForApp : uint8_t { Not, WithIt, BehindIt };
+[[nodiscard]] inline ForApp WhereForApp(bool pass, bool picture, bool ahead, bool app_by_pass) {
+	return !picture || ahead ? ForApp::Not : !pass ? ForApp::WithIt : app_by_pass ? ForApp::BehindIt : ForApp::Not;
+}
+
 // The title's frames go to the app in their order, although some are recorded ahead, behind their copy, and others only when they are finished: none goes ahead of one that waits for that.
 class StreamOrder {
 public:

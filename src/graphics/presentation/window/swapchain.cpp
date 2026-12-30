@@ -283,6 +283,9 @@ struct Presenter::Impl {
 	// TitleAhead, FrameGenAhead: before its vblank.
 	enum class DrawnFor : uint8_t { Now, TitleAhead, FrameGenAhead };
 	uint64_t Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what = DrawnFor::Now);
+	// Behind Draw, and behind the call that shows its picture if that follows at once: the same picture for KytyLink's app, where that goes by the compute pass (ForApp::BehindIt).
+	void     StreamBehind(Frame* main);
+	[[nodiscard]] Link::Comes ComesAs(DrawnFor what) const;
 	// KYTY_FKAT: which picture it is, into the frame itself, when it is first drawn to be put up, for the display or KytyLink's app: they are drawn in the order in which they are shown.
 	void     PutMark(CommandBuffer& command, Frame& frame);
 	[[nodiscard]] bool DrawsMarks(vk::Format format) const;
@@ -301,8 +304,9 @@ struct Presenter::Impl {
 	void                  TellAtTheEnd() const;
 	void                  Gone() const; // the end
 	static inline std::atomic<const Impl*> to_tell {nullptr};
-	StreamOrder           stream_order;
 	bool                  app_there  = false; // when the ways were told last: they are told when that changes too, so that the times with and without an app can be told apart
+	std::optional<Link::Comes> app_behind;    // StreamBehind has one to do
+	StreamOrder           stream_order;
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
@@ -2375,6 +2379,7 @@ void Presenter::Impl::Present() {
 		NotePresented(layers[0].frame);
 		if (layers[0].frame != nullptr) {
 			if (layers[0].frame->mark.Is()) Picture::Control::ThePaceLog().Words('V', "%" PRIu64, layers[0].frame->serial);
+			if (!drawn) StreamBehind(layers[0].frame);
 			Link::Shown(layers[0].frame->serial);
 		}
 
@@ -2649,6 +2654,21 @@ void Presenter::Impl::TellWays(const char* when, const std::string& times) const
 	}
 }
 
+Link::Comes Presenter::Impl::ComesAs(DrawnFor what) const {
+	// (what the title's GPU work made has come by Stream; ahead of its time it would be out of order)
+	return what == DrawnFor::FrameGenAhead ? Link::Comes::Later : FrameGen::Enabled() || framegen.HoldsReal() ? Link::Comes::Next : Link::Comes::Once;
+}
+
+void Presenter::Impl::StreamBehind(Frame* main) {
+	const auto comes = std::exchange(app_behind, std::nullopt);
+	if (!comes || main == nullptr) return;
+	auto& command = present_scheduler.BeginCommand();
+	Link::Screen(command, present_scheduler, *main, layers[1], *comes);
+	if (present_scheduler.DropUnused()) return; // (the app has it already, or does not want it)
+	main->WhenMade(present_scheduler);
+	main->present_tick = present_scheduler.Submit();
+}
+
 uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what) {
 	WatchOwnQueue();
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
@@ -2694,14 +2714,14 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
 	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
 	if (main != nullptr) PutMark(command, *main);
-	if (main != nullptr && what != DrawnFor::TitleAhead && (!pass || Link::TakesByPass())) { // (with an app that comes just now the next picture is the first)
-		// (what the title's GPU work made has come by Stream; ahead of its time it would be out of order)
-		const bool generates = FrameGen::Enabled() || framegen.HoldsReal();
-		Link::Screen(command, present_scheduler, *main, layers[1],
-		             what == DrawnFor::FrameGenAhead ? Link::Comes::Later : generates ? Link::Comes::Next : Link::Comes::Once);
+	app_behind.reset();
+	switch (WhereForApp(pass, main != nullptr, what == DrawnFor::TitleAhead, app && Link::TakesByPass())) { // (with an app that comes just now the next picture is the first)
+		case ForApp::Not: break;
+		case ForApp::WithIt: Link::Screen(command, present_scheduler, *main, layers[1], ComesAs(what)); break;
+		case ForApp::BehindIt: app_behind = ComesAs(what); break;
 	}
 	if (pass) {
-		pass_times.Begin(command.Handle(), pass_pictures);
+		pass_times.Begin(command.Handle(), pass_pictures, main->mark.Is());
 		swapchain.RecordPresentPass(command, *main, shown, mark_pass.get());
 		pass_times.End(command.Handle(), pass_pictures);
 	} else {
@@ -2988,6 +3008,7 @@ void Presenter::Impl::DrawRealAhead(Frame& real) {
 			if (layers[1].frame != nullptr) {
 				layers[1].frame->present_tick = tick;
 			}
+			StreamBehind(&real);
 			ahead.push_back({swapchain.Current(), &real, real.serial, layers[1],
 			                 layers[1].frame != nullptr ? layers[1].frame->serial : 0, overlay_wanted, visual.revision});
 		}

@@ -34,6 +34,8 @@ public:
 	CommandBuffer& BeginCommand(bool graphics = false);
 	// For a scheduler that always has a command buffer open (Begin): what follows needs the graphics queue. What was recorded so far goes ahead of it.
 	void NeedGraphics();
+	// After BeginCommand, instead of Submit: nothing was recorded, and nothing is submitted. False: something was.
+	[[nodiscard]] bool DropUnused();
 	[[nodiscard]] bool     OwnQueue() const noexcept { return m_detour_pool != nullptr; } // not the graphics queue
 	[[nodiscard]] uint32_t QueueFamily() const noexcept { return m_family; }
 	// Of the queue that will run what is being recorded: another one on a detour.

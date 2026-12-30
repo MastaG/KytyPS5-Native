@@ -412,13 +412,16 @@ void CommandScheduler::Send(vk::Queue queue, const SubmitInfo& submit, vk::Comma
 void CommandScheduler::NeedGraphics() {
 	if (!OwnQueue() || m_on_detour) return;
 	CheckActive();
-	if (m_command.Used()) {
-		Submit();
-	} else { // (its buffer goes back unsubmitted: the pool gives it out again once this tick is over)
-		m_command.End();
-		m_command.m_buffer = nullptr;
-	}
+	if (!DropUnused()) Submit();
 	BeginCommand(true);
+}
+
+bool CommandScheduler::DropUnused() {
+	EXIT_IF(m_command.IsInvalid());
+	if (m_command.Used()) return false;
+	m_command.End(); // (its buffer goes back unsubmitted: the pool gives it out again once this tick is over)
+	m_command.m_buffer = nullptr;
+	return true;
 }
 
 void CommandScheduler::After(CommandScheduler& other, uint64_t tick) {
