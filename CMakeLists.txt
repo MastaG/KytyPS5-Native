@@ -1320,6 +1320,21 @@ if(LINUX)
 		add_dependencies(kyty_tests hud_moves_tests)
 	endif()
 endif()
+# The compute pass that scales FSR 3's pictures on a queue without blits, held against the blit on the software driver.
+if(LINUX)
+	add_executable(fsr3_scaler_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/Fsr3ScalerTests.cpp"
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/images.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/report.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/scaler.cpp")
+	target_include_directories(fsr3_scaler_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+	target_link_libraries(fsr3_scaler_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+	if(BUILD_TESTING)
+		add_test(NAME fsr3_scaler COMMAND $<TARGET_FILE:fsr3_scaler_tests>)
+		add_dependencies(kyty_tests fsr3_scaler_tests)
+	endif()
+endif()
 # BC-250 fork, release packages: link against the libm of an older distribution (a directory holding its libm.so,
 # e.g. a symlink to SteamOS's libm.so.6) so the binary also runs on that glibc. Only libm's newest symbol versions
 # (sqrtf, sinh, ... at GLIBC_2.43/2.44 on current Arch) are above what the C library itself needs.

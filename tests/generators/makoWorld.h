@@ -78,7 +78,7 @@ struct MakoWorld {
 private:
 	void           Begin(long fail_at);
 	bool           Flip();
-	Mako::FrameRef Frame();
+	Mako::FrameRef Frame(bool generated = false);
 	void           Submit(const Libs::Graphics::SubmitInfo& submit);
 
 	Libs::Graphics::GraphicContext   m_graphics;

@@ -33,9 +33,15 @@ Kept& TheKept() {
 	static Kept kept;
 	return kept;
 }
+// Whether the generator's commands go to the presenter's own queue: asked for, and there is one.
+bool OnOwnQueue(const DriverParts& parts) {
+	return TheKept().settings.own_queue && parts.scheduler.OwnQueue();
+}
 Fsr3::Setup NewSetup(const DriverParts& parts) {
 	const Fsr3::Front front {.guides = kGuides, .running = NativeUpscaler::FgWorks, .off = NativeUpscaler::FgBroke, .unusable = NativeUpscaler::FgUnusable};
-	return {TheKept().settings, front, g_started, &TheKept().frames_told, &parts.errands, [&scheduler = parts.scheduler](uint64_t tick) { return scheduler.IsFree(tick); }};
+	auto settings      = TheKept().settings;
+	settings.own_queue = OnOwnQueue(parts);
+	return {settings, front, g_started, &TheKept().frames_told, &parts.errands, [&scheduler = parts.scheduler](uint64_t tick) { return scheduler.IsFree(tick); }};
 }
 
 Fsr3::Target Real(const Presenter::Frame& f) {
@@ -47,8 +53,11 @@ Fsr3::Target Output(const Presenter::Frame& f) {
 
 class Fsr3Driver final: public Driver {
 public:
-	explicit Fsr3Driver(const DriverParts& parts): parts_(parts), generator_(parts.graphics, NewSetup(parts)) {}
+	explicit Fsr3Driver(const DriverParts& parts): parts_(parts), own_queue_(OnOwnQueue(parts)), generator_(parts.graphics, NewSetup(parts)) {
+		if (TheKept().settings.own_queue) std::fprintf(stderr, "[frame generation] FSR 3 goes to %s\n", own_queue_ ? "Kyty's own queue" : "the graphics queue: Kyty has none of its own");
+	}
 
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return !own_queue_; }
 	void Reset() override { generator_.Reset(); }
 	void Retire() override {
 		generator_.Retire([this](uint64_t tick) { return parts_.scheduler.IsFree(tick); });
@@ -62,6 +71,7 @@ public:
 
 private:
 	const DriverParts parts_;
+	const bool        own_queue_;
 	Fsr3::Generator   generator_;
 	bool              dumping_ = false; // the commands that are being recorded copy a dump
 };
@@ -79,7 +89,7 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 	}
 	generator_.SetHdr(real.IsHdr());
 	generator_.SetHudMoves(NativeUpscaler::FgHudMoves());
-	const vk::CommandBuffer command = parts_.scheduler.BeginCommand(true).Handle();
+	const vk::CommandBuffer command = parts_.scheduler.BeginCommand(NeedsGraphicsQueue()).Handle();
 	// (KYTY_PRESENT_GPU_TIMES) Frame generation's own GPU time: its inputs (Begin) and its interpolation (Record), the
 	// diagnostic dump's copies left out. A frame Begin refuses leaves its record incomplete: counted as skipped.
 	auto&          times  = PresentGpuTimes::Get();
