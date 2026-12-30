@@ -353,6 +353,7 @@ struct Presenter::Impl {
 	                                 .pace       = Picture::Control::ReadPaceSettings(),
 	                                 .room       = TellRoom,
 	                                 .hold       = TellHold,
+	                                 .vblank     = [] { return 1.0 / VideoOut::VideoOutVblankHz(); },
 	                                 .work       = FrameGen::GameWork,
 	                                 .menu       = GameMenuOpen,
 	                                 .finished   = PerformanceOverlayRecordFinished}};
