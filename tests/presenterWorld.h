@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -72,6 +73,9 @@ struct World {
 	std::vector<const Frame*>           recorded; // those that the commands of the next submission use
 	std::map<const Frame*, uint64_t>    used;     // the last submission that uses a frame
 	std::set<const Frame*>              waited;   // those that the next submission waits for (Frame::WhenMade)
+	std::set<uint64_t>                  named;    // the submissions that it names (CommandScheduler::Needs)
+	bool                                names = false; // it waits for those alone
+	static inline int                   behind = 0; // of all cases: frames that something had touched before
 	std::vector<Frame*>                 free;
 	uint64_t                            serial = 0, tick = 0;
 	std::map<uint64_t, double>          done; // when the GPU has finished a submission
@@ -158,12 +162,13 @@ struct World {
 	int                 asked = 0, copied = 0, waits = 0; // pictures asked of it, and put into a frame; how often the present thread stood still for it
 	int                 ends_at = 0; // the picture that it ends at; 0: none
 	bool                recording = false; // a command buffer is open
+	bool                own = false;       // the presenter has a queue of its own, and FSR 3 and MAKO FG are made for it
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
 	void Allow(const Choice& c) { grant = c.maker == Maker::None ? Grant {} : Grant {c, ++grants, &g_errands}; }
 };
 World g;
-alignas(64) char g_scheduler[sizeof(CommandScheduler)], g_command[sizeof(CommandBuffer)], g_pool[sizeof(FramePool)]; // (named, never looked into)
+alignas(64) char g_scheduler[sizeof(CommandScheduler)], g_command[sizeof(CommandBuffer)], g_pool[sizeof(FramePool)]; // (named, never looked into but for CommandScheduler::OwnQueue: Begin)
 FramePool&       Pool() { return reinterpret_cast<FramePool&>(g_pool); }
 
 // A picture goes to the display: that takes the present thread a moment, more when its image is still to be drawn, and it waits for an image while
@@ -268,6 +273,8 @@ std::string HostPath() { return "/host"; }
 std::string HostPackage() { return "/package"; }
 } // namespace Libs::Graphics::MakoModel
 
+void Common::DbgExitIfHandler(char const* what, char const* file, int line) { Fail(file, line, what); }
+
 // ---- The pool: an object goes round and comes back as another frame ----
 Frame* FramePool::Acquire(vk::Extent2D, vk::Format) {
 	if (g.free.empty()) {
@@ -303,9 +310,12 @@ void Frame::EnsureView(GraphicContext&) {}
 void Frame::WhenMade(CommandScheduler&) const { g.waited.insert(this); }
 
 // ---- The scheduler: a submission is done a while after it was made ----
-CommandBuffer&    CommandScheduler::BeginCommand(bool graphics) {
-	CHECK(graphics != g.helix); // (the others blit)
+CommandBuffer&    CommandScheduler::BeginCommand(bool graphics, Behind behind) {
+	CHECK(graphics == (!g.helix && !g.own)); // (what blits, and FSR 3 and MAKO FG where they are not made for the own queue)
+	CHECK((behind == Behind::Named) == graphics); // (whose own images both queues use waits for all: it would have to name them, too)
 	CHECK(!std::exchange(g.recording, true));
+	g.names = behind == Behind::Named;
+	g.named.clear();
 	return reinterpret_cast<CommandBuffer&>(g_command);
 }
 vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
@@ -314,11 +324,17 @@ uint64_t          CommandScheduler::Submit(SubmitInfo) {
 	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency + (++g.submissions % 2 == 0 ? g.swing : 0) : 0.001 + 1e-5 * (g.random() % 600));
 	for (const Frame* f: std::exchange(g.recorded, {})) {
 		CHECK(g.waited.contains(f)); // (its copy can still be under way on another queue)
+		if (g.used.contains(f) && g.used[f] == g.tick) continue; // (once for each)
+		// What touched it last, a pass for the display it may be, is said to be needed: also to read it, for that may change its layout.
+		CHECK(!g.used.contains(f) || f->present_tick >= g.used[f]);
+		CHECK(!g.names || f->present_tick == 0 || g.named.contains(f->present_tick));
+		World::behind += g.names && f->present_tick != 0 ? 1 : 0;
 		g.used[f] = g.tick;
 	}
 	g.waited.clear();
 	return g.tick;
 }
+void CommandScheduler::Needs(uint64_t t) { g.named.insert(t); }
 void CommandScheduler::Wait(uint64_t t) { g.now = std::max(g.now, g.done[t]); }
 bool CommandScheduler::IsFree(uint64_t t) { return !g.done.contains(t) || g.done[t] <= g.now; }
 
@@ -382,6 +398,7 @@ namespace Picture::FrameGen::Mako {
 struct Fake final: Generator {
 	Counted counted;
 	bool    reset = true;
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return !g.own; }
 	[[nodiscard]] bool Failed() const override { return g.ended; }
 	[[nodiscard]] Ended HowEnded() const override { return g.ends; }
 	[[nodiscard]] bool Ready() const override { return g.ready && !g.ended; }
@@ -435,6 +452,7 @@ struct Fake final: Generator { // it checks the order that helix/generator.h ask
 	void     Asks(const Order& order) { ready = std::max({ready, g.done[input], g.now}) + (order.before != 0 ? 2 : 1) * g.program; }
 
 	[[nodiscard]] bool Failed() const override { return g.ended; }
+	[[nodiscard]] Ended HowEnded() const override { return g.ends; }
 	[[nodiscard]] bool Ready() const override {
 		reset |= !g.ready; // (its program starts anew: what it had is gone)
 		return g.ready && !g.ended;
@@ -579,6 +597,8 @@ void             Begin(const char* name, int seed, const Choice& choice) {
 	g_seed   = seed;
 	g        = World {};
 	g.random.seed(static_cast<unsigned>(seed));
+	g.own = seed % 2 != 0;
+	std::memset(g_scheduler, g.own ? 0xff : 0, sizeof(g_scheduler)); // (all that OwnQueue asks is whether a pointer in it is null)
 	g.Allow(choice);
 }
 

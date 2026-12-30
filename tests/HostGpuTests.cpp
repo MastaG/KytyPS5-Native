@@ -24,6 +24,8 @@
 #include "graphics/presentation/window/ownQueueWatch.h"
 #include "graphics/presentation/window/passTimes.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/presentation/window/detours.h"
+#include "graphics/presentation/window/frameGenDriver.h"
 #include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
@@ -65,6 +67,7 @@
 #include <numeric>
 #include <ranges>
 #include <semaphore>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -916,6 +919,119 @@ public:
     std::printf("[host]    %-32s ok\n", name);
   }
 
+  // What a detour waits for on the presenter's own queue: all that was before it, or what it was told that it needs.
+  void CheckDetourWaits() {
+    constexpr const char *name = "DetourWaits";
+    using Behind = CommandScheduler::Behind;
+    using Waits = std::vector<std::pair<VkSemaphore, uint64_t>>;
+    EnsureRuntimeContext();
+    auto &gpu = m_runtime_context;
+    const vk::Queue graphics = gpu.queue, shows(reinterpret_cast<VkQueue>(uintptr_t{0x1000}));
+    gpu.present_queue = shows;
+    gpu.present_queue_family = gpu.queue_family;
+    s_real_queue = m_queue;
+    s_submit = std::exchange(VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit, &RecordSubmit);
+    vk::SemaphoreTypeCreateInfo type{};
+    type.semaphoreType = vk::SemaphoreType::eTimeline;
+    vk::SemaphoreCreateInfo create{};
+    create.pNext = &type;
+    vk::Semaphore gate = nullptr; // until it opens nothing is done
+    RequireVk(name, "gate", m_device.createSemaphore(&create, nullptr, &gate), "vkCreateSemaphore");
+    {
+      RenderContext context(gpu);
+      CommandScheduler presenter(context, gpu, CommandScheduler::Work::Presents);
+      const VkSemaphore shown = presenter.GetMasterSemaphore().Handle();
+      const auto pass = [&](SubmitInfo submit = {}) {
+        presenter.BeginCommand();
+        return presenter.Submit(submit);
+      };
+      uint64_t last = 0, signalled = 0;
+      // Whatever it waits for, the submission that takes its place waits for it and gives the tick: a tick says of all before it that it is done.
+      const auto sent = [&](uint64_t tick) {
+        Require(name, "its place", s_sent.size() == 2 && s_sent[0].queue == graphics && s_sent[0].commands && s_sent[0].signals.size() == 1 && s_sent[1].queue == shows && !s_sent[1].commands &&
+                s_sent[1].waits == Waits{s_sent[0].signals[0]} && s_sent[1].signals == Waits{{shown, tick}}, "a tick is reached before the detour is done");
+        Require(name, "ticks in order", s_sent[0].signals[0].second == tick && std::exchange(signalled, tick) < tick, "the detours' time line goes back");
+        last = tick;
+        return s_sent[0].waits;
+      };
+      const auto detour = [&](std::initializer_list<uint64_t> needs, Behind behind = Behind::Named) {
+        presenter.BeginCommand(true, behind);
+        for (const uint64_t tick : needs) presenter.Needs(tick);
+        s_sent.clear();
+        return sent(presenter.Submit());
+      };
+      const auto after = [&](uint64_t tick) { return Waits{{shown, tick}}; };
+
+      SubmitInfo closed;
+      closed.AddWait(gate, 1);
+      const uint64_t first = pass(closed);
+      Require(name, "switch off", detour({}) == after(first), "a detour goes ahead of a pass, though nobody asked for that");
+      presenter.DetoursWaitForNamed(true);
+      uint64_t shows_it = pass();
+      Require(name, "needs nothing", detour({}).empty(), "a detour waits for a pass that it has nothing to do with");
+      Require(name, "all, behind one that waited for less", detour({}, Behind::All) == after(shows_it), "a detour right behind another does not wait for a pass that that one did not wait for");
+      Require(name, "waited for already", detour({shows_it}).empty() && detour({}, Behind::All).empty(), "the graphics queue waits twice for the same");
+      shows_it = pass();
+      const uint64_t later = pass();
+      Require(name, "needs a pass", detour({shows_it}) == after(shows_it), "a detour does not wait for the pass that has its picture, or for more than that");
+      Require(name, "the next needs a later one", detour({shows_it, later, 0}) == after(later), "a detour right behind another does not wait for the pass it needs");
+      Require(name, "and that holds", detour({later, shows_it}).empty(), "waited for twice");
+      (void)pass();
+      (void)detour({});
+      const uint64_t made = last;
+      Require(name, "needs a detour", detour({made}).empty(), "one detour waits for another by the way over both queues");
+      for (int i = 0; i < 64; i++) (void)detour({});
+      Require(name, "of long ago", detour({made}) == after(made), "what nobody knows any more is not waited for");
+
+      // As a generator does it: a frame that a pass has read is read here, in another layout. It is waited for, and what comes later waits for this.
+      struct Reads final : FrameGen::Driver {
+        using Driver::Driver;
+        void Reset() override {}
+        Between Generate(Frame &) override { return {}; }
+        bool TakeGuides(Picture::FrameGen::GuideFrame *, uint64_t) override { return false; }
+        bool Give(vk::CommandBuffer, Frame &, Frame &, const Picture::FrameGen::GuideFrame &, bool) override { return false; }
+        bool GenerateAt(vk::CommandBuffer, Frame &, Frame &, float) override { return false; }
+        void Sent(uint64_t) override {}
+      } reads(presenter);
+      Presenter::Frame frame, other;
+      frame.present_tick = pass();
+      (void)pass();
+      const uint64_t read_by = frame.present_tick;
+      presenter.BeginCommand(true, Behind::Named);
+      reads.Use(frame);
+      reads.Use(other);
+      reads.Use(frame);
+      s_sent.clear();
+      const uint64_t tick = presenter.Submit();
+      Require(name, "a frame", sent(tick) == after(read_by), "a frame changes its layout under the pass that reads it");
+      reads.Submitted(tick);
+      Require(name, "used by it", frame.present_tick == tick && other.present_tick == tick && reads.Behind() == Behind::All, "it is not said who has the frame now, or a generator goes ahead without a word");
+      other.present_tick = 7;
+      reads.Submitted(tick + 1);
+      Require(name, "once", frame.present_tick == tick && other.present_tick == 7, "a frame of an earlier submission is counted in");
+
+      vk::SemaphoreSignalInfo open{};
+      open.semaphore = gate;
+      open.value = 1;
+      RequireVk(name, "open the gate", m_device.signalSemaphore(&open), "vkSignalSemaphore");
+      presenter.Wait(last);
+      const uint64_t done = pass();
+      presenter.Wait(done);
+      Require(name, "done", detour({done}).empty() && detour({}, Behind::All) == after(done), "what is done is waited for, or all is not all any more");
+      Require(name, "counted", presenter.Detours() > 70 && presenter.DetoursThatWaited() == 7, "the detours that waited are not counted");
+      presenter.Shutdown();
+    }
+    gpu.present_queue = nullptr;
+    gpu.present_queue_family = static_cast<uint32_t>(-1);
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit = s_submit;
+    m_device.destroySemaphore(gate, nullptr);
+
+    DetourNeeds unset(nullptr), zero("0"), on("1"), turns("alternate");
+    Require(name, "switch", unset.At(1) && !unset.Alternates() && !zero.At(1) && !zero.Alternates() && on.At(1) && !on.Alternates() && turns.Alternates(), "the switch is read wrong");
+    Require(name, "in turn", !turns.At(100) && !turns.At(104.9) && turns.At(105.1) && turns.At(109.9) && !turns.At(110.1), "the two do not take turns");
+    std::printf("[host]    %-32s ok\n", name);
+  }
+
   // Which family of queues shows the pictures, and which pictures go by the compute pass.
   static void CheckPresentQueueChoice() {
     constexpr const char *name = "PresentQueueChoice";
@@ -944,6 +1060,39 @@ public:
     Require(name, "what is drawn", drawn(&PictureNeeds::own_queue, false) && drawn(&PictureNeeds::storage, false) && drawn(&PictureNeeds::picture, false) &&
             drawn(&PictureNeeds::second_bus, true) && drawn(&PictureNeeds::post_effects, true) && drawn(&PictureNeeds::marks, true) && drawn(&PictureNeeds::taken, true),
             "a picture that needs draws goes by the compute pass");
+    PictureNeeds format = alone;
+    format.marks_format = true;
+    Require(name, "marks by the pass", ByComputePass(format), "without a mark to draw a picture is drawn");
+    format.marks = true;
+    Require(name, "a format that no pass writes", NeedsDraws(format) == WhyDrawn::MarksFormat && CopyNeedsGraphics({.marks = true, .marks_format = true}, nullptr) == WhyCopyDrawn::MarksFormat, "it reads as if the switch were off");
+    // The app's picture: with a drawn one, behind one by the pass, and for the title's frame ahead of its time not at all.
+    Require(name, "the app's place", WhereForApp(true, true, false, true) == ForApp::BehindIt && WhereForApp(false, true, false, true) == ForApp::WithIt && WhereForApp(false, true, false, false) == ForApp::WithIt &&
+            WhereForApp(true, true, false, false) == ForApp::Not && WhereForApp(true, true, true, true) == ForApp::Not && WhereForApp(false, false, false, true) == ForApp::Not, "the display waits for the app's picture, or the app gets none");
+    StreamOrder order;
+    Require(name, "ahead", order.MayGoAhead(), "nothing waits, and yet none goes ahead");
+    order.Waits(7);
+    Require(name, "none before an older one", !order.MayGoAhead(), "a frame goes to the app before an older one that is not finished");
+    order.Waits(8);
+    order.Went(7);
+    Require(name, "still one", !order.MayGoAhead(), "the second one that waits is forgotten");
+    order.Went(8);
+    Require(name, "ahead again", order.MayGoAhead(), "nothing waits any more, and yet none goes ahead");
+    order.Waits(9), order.Went(10); // (the flip of 9 is gone)
+    Require(name, "one that is gone", order.MayGoAhead(), "a frame that never comes is waited for");
+    SeenOnce<2> once;
+    Require(name, "once for each", once.First(0) && once.First(64) && !once.First(0) && !once.First(64) && !once.First(65), "told twice, or not at all, or more than there is room for");
+    // Why, and how often: each reason has words of its own, is told the first time, and stands in the line with its number.
+    PictureNeeds two = alone;
+    two.marks = two.taken = true;
+    Require(name, "why it is drawn", NeedsDraws(alone) == WhyDrawn::Not && NeedsDraws(two) == WhyDrawn::Marks && NeedsDraws({}) == WhyDrawn::OwnQueue &&
+            CopyNeedsGraphics({}, nullptr) == WhyCopyDrawn::Not && CopyNeedsGraphics({.follows = true}, nullptr) == WhyCopyDrawn::Follows, "another reason than there is");
+    std::set<std::string> words;
+    for (int i = 1; i < static_cast<int>(WhyDrawn::Count); i++) words.insert(Name(static_cast<WhyDrawn>(i)));
+    Require(name, "words for each", words.size() == static_cast<size_t>(WhyDrawn::Count) - 1 && !words.contains(""), "a reason without words, or two with the same");
+    Detours<WhyDrawn> ways;
+    Require(name, "nothing counted", ways.Text().empty() && ways.All() == 0, "a reason that was not there");
+    Require(name, "told once", !ways.Count(WhyDrawn::Not) && ways.Count(WhyDrawn::Menu) && !ways.Count(WhyDrawn::Menu) && ways.Count(WhyDrawn::Marks), "a reason is told twice, or not at all, or no reason is told");
+    Require(name, "counted", ways.None() == 1 && ways.All() == 3 && ways.Text() == " (KYTY_FKAT's marks are drawn 1, a menu or a notice 2)", "the numbers in the line");
 
     // KYTY_PRESENT_QUEUE_HIGH: asked for with the switch on alone, as kytyps5-run.sh reads it (decky-plugin/tests/test_gpu_right.py), and why it is not had.
     Require(name, "priority", !HighPriorityAsked(nullptr) && !HighPriorityAsked("") && !HighPriorityAsked("0") && HighPriorityAsked("1"), "high priority is asked for with the switch off, or not with it on");
@@ -6313,6 +6462,7 @@ int main(int argc, char **argv) {
     } else if (selector == "--scheduler-only") {
       VulkanHarness().CheckSchedulerTimeline();
       VulkanHarness().CheckSchedulerQueues();
+      VulkanHarness().CheckDetourWaits();
     } else if (selector == "--host-image-allocation-only") {
       VulkanHarness().CheckHostImageAllocation();
     } else if (selector == "--video-out-only") {
@@ -6400,6 +6550,7 @@ int main(int argc, char **argv) {
     CheckPm4RewindResume(renderer);
     vulkan.CheckSchedulerTimeline();
     vulkan.CheckSchedulerQueues();
+    vulkan.CheckDetourWaits();
     vulkan.CheckHostImageAllocation();
     vulkan.CheckVideoOutHdr10ToSdr();
     vulkan.CheckGpuMappedRangeLifecycle();

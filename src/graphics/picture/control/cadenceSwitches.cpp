@@ -78,6 +78,7 @@ PaceVariables PaceVariablesFrom(const char* (*env)(const char* name)) {
 	if (const char* v = set("KYTY_FRAMEGEN_HOLD")) p.settings.hold = v[0] != '0'; // (it has no former name)
 	if (const char* v = read("PACE_LOG")) p.log_file = v;
 	if (const char* v = set("KYTY_FKAT")) p.fkat = v[0] == '1';
+	if (const char* v = set("KYTY_FKAT_PASS")) p.fkat_pass = v[0] == '1';
 	return p;
 }
 
@@ -105,6 +106,10 @@ FrameGen::PaceLog& ThePaceLog() {
 
 bool FkatAsked() {
 	return Pace().fkat;
+}
+
+bool FkatByPass() {
+	return Pace().fkat_pass;
 }
 
 std::string FkatFileBeside(const std::string& log) {

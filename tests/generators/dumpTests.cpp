@@ -59,11 +59,12 @@ PICTURE_TEST(Fsr3DumpsKeepTheirFiles) {
 
 // At a working height the picture without HUD is there at the frame's size, at the small one, or both: a dump holds this frame's at the
 // frame's size, or none.
-PICTURE_TEST(Fsr3DumpsWithoutHudAtItsSize) {
+void DumpsWithoutHud(bool own_queue) {
 	const Folder                      folder;
 	Picture::FrameGen::Fsr3::Settings settings;
 	settings.dump           = {.dir = folder.path, .at_seconds = {0.0}, .frames = 3};
 	settings.working_height = 720;
+	settings.own_queue      = own_queue;
 	{
 		Fsr3World w(settings);
 		w.size   = {1920, 1080};
@@ -86,6 +87,9 @@ PICTURE_TEST(Fsr3DumpsWithoutHudAtItsSize) {
 	CHECK(done());
 	std::istringstream in(lines());
 	for (std::string line; std::getline(in, line);) CHECK(line.ends_with(line.starts_with("{\"n\":0,") ? "\"hudless\":1}" : "\"hudless\":0}"));
+}
+PICTURE_TEST(Fsr3DumpsWithoutHudAtItsSize) {
+	for (const bool own_queue: {false, true}) DumpsWithoutHud(own_queue);
 }
 
 PICTURE_TEST(MakoDumpsKeepTheirFiles) {

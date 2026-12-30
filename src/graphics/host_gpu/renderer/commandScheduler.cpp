@@ -376,8 +376,10 @@ CommandBuffer& CommandScheduler::Current() {
 	return m_command;
 }
 
-CommandBuffer& CommandScheduler::BeginCommand(bool graphics) {
+CommandBuffer& CommandScheduler::BeginCommand(bool graphics, Behind behind) {
 	EXIT_IF(!m_command.IsInvalid());
+	m_behind           = behind;
+	m_needs            = 0;
 	m_on_detour        = (graphics || m_all_over_graphics) && m_detour_pool != nullptr;
 	m_recording_family = m_on_detour ? m_graphics.queue_family : m_family;
 	m_command.m_buffer = (m_on_detour ? *m_detour_pool : m_command_pool).Commit();
@@ -412,13 +414,16 @@ void CommandScheduler::Send(vk::Queue queue, const SubmitInfo& submit, vk::Comma
 void CommandScheduler::NeedGraphics() {
 	if (!OwnQueue() || m_on_detour) return;
 	CheckActive();
-	if (m_command.Used()) {
-		Submit();
-	} else { // (its buffer goes back unsubmitted: the pool gives it out again once this tick is over)
-		m_command.End();
-		m_command.m_buffer = nullptr;
-	}
+	if (!DropUnused()) Submit();
 	BeginCommand(true);
+}
+
+bool CommandScheduler::DropUnused() {
+	EXIT_IF(m_command.IsInvalid());
+	if (m_command.Used()) return false;
+	m_command.End(); // (its buffer goes back unsubmitted: the pool gives it out again once this tick is over)
+	m_command.m_buffer = nullptr;
+	return true;
 }
 
 void CommandScheduler::After(CommandScheduler& other, uint64_t tick) {
@@ -427,6 +432,29 @@ void CommandScheduler::After(CommandScheduler& other, uint64_t tick) {
 	EXIT_IF(tick >= other.CurrentTick());                              // (not submitted yet: the queue would stand, for good if the other waits for this one)
 	m_after      = other.m_master.Handle();
 	m_after_tick = tick;
+}
+
+// (False too for one so long ago that nobody knows any more: it is waited for then.)
+bool CommandScheduler::WasDetour(uint64_t tick) const {
+	const uint64_t back = CurrentTick() - 1 - tick;
+	return tick != 0 && tick < CurrentTick() && back < 64 && ((m_detour_ticks >> back) & 1u) != 0;
+}
+
+void CommandScheduler::Needs(uint64_t tick) {
+	EXIT_IF(m_command.IsInvalid() || tick > CurrentTick());
+	if (!m_on_detour || tick == CurrentTick()) return; // (these commands themselves)
+	if (WasDetour(tick)) return;                       // (the graphics queue's order. What that one needed in its turn it waited for)
+	m_needs = std::max(m_needs, tick);
+}
+
+// The tick up to which the detour that is being submitted waits for the own queue; 0: it does not. What an earlier one waited for holds for all behind it on the graphics queue. That the one right
+// before was a detour says nothing by itself: it may have waited for less.
+uint64_t CommandScheduler::DetourWaitsFor() {
+	const bool     named = m_named_only && m_behind == Behind::Named;
+	const uint64_t tick  = named ? m_needs : m_last_own;
+	if (tick <= m_graphics_after || (named && IsFree(tick))) return 0;
+	m_graphics_after = tick;
+	return tick;
 }
 
 uint64_t CommandScheduler::Submit(SubmitInfo submit) {
@@ -438,14 +466,19 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 	EXIT_IF(m_queue == nullptr);
 	uint64_t tick;
 	if (std::exchange(m_on_detour, false)) {
-		// The graphics queue runs it, behind all that this scheduler was given before; and a submission without commands takes its place on the
-		// scheduler's own queue: what comes after it waits for it, and its tick comes in its turn. (One thread submits here at a time.)
+		// The graphics queue runs it, behind what it needs of the own queue (Behind); and a submission without commands takes its place on the scheduler's own queue: what comes after it
+		// waits for it, and its tick comes in its turn. So a tick that is reached says of everything up to it that it is done, on either queue, also where the detour did not wait for what was
+		// before it: a signal comes after all that its queue was given earlier, and that is every pass and, by the submissions like this one, every detour. (One thread submits here at a time.)
 		tick = m_master.NextTick();
 		SubmitInfo detour = submit;
 		detour.num_signal_semaphores = 0;
-		// Right behind another detour the graphics queue's own order is enough, and that one waited for all before it. Waiting for the tick all the same would take
-		// the way over both queues, and the title's frame would get in between: the second of two such submissions for a picture then came a frame late.
-		if (std::exchange(m_last_detour, tick) != tick - 1) detour.AddWait(m_master.Handle(), tick - 1);
+		// Never for another detour, whose tick the own queue signals: that would take the way over both queues, and the title's frame would get in between: the second of two such submissions
+		// for a picture then came a frame late.
+		if (const uint64_t after = DetourWaitsFor(); after != 0) {
+			detour.AddWait(m_master.Handle(), after);
+			m_detours_waited.fetch_add(1, std::memory_order_relaxed);
+		}
+		m_detour_ticks = (m_detour_ticks << 1u) | 1u;
 		detour.AddSignal(m_detour_done, tick);
 		m_detours.fetch_add(1, std::memory_order_relaxed);
 		{
@@ -460,6 +493,8 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 	} else {
 		Common::LockGuard lock(*m_queue_mutex);
 		tick = m_master.NextTick();
+		m_last_own     = tick;
+		m_detour_ticks = m_detour_ticks << 1u;
 		submit.AddSignal(m_master.Handle(), tick);
 		Send(m_queue, submit, buffer, tick);
 	}

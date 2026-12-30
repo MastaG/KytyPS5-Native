@@ -12,7 +12,7 @@ namespace Picture::FrameGen::Fsr3 {
 class FrameDump {
 public:
 	// `started`: when the emulator did; the settings' times count from there.
-	FrameDump(GraphicContext& graphics, const DumpSettings& settings, std::chrono::steady_clock::time_point started);
+	FrameDump(GraphicContext& graphics, const DumpSettings& settings, std::chrono::steady_clock::time_point started, Queues queues);
 
 	struct Pictures {
 		const Target&     real;      // SHADER_READ_ONLY_OPTIMAL, as the guides and the picture without HUD
@@ -31,6 +31,7 @@ private:
 	bool   MakeMemory(uint64_t bytes);
 	void   Copy(vk::CommandBuffer command, const Pictures& pictures) const;
 
+	const Queues queues;
 	GraphicContext&                             g;
 	const std::string                           dir;
 	const std::chrono::steady_clock::time_point started;

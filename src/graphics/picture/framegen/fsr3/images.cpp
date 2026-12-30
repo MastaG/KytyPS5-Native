@@ -30,8 +30,10 @@ VkImageCreateInfo InfoOf(vk::Format format, vk::Extent2D extent, vk::ImageUsageF
 	return static_cast<VkImageCreateInfo>(Describe(format, extent, usage));
 }
 
-bool MakeImage(GraphicContext& g, OwnedImage& i, vk::Format format, vk::Extent2D extent, vk::ImageUsageFlags usage) {
-	if (!g.CreateImage(Describe(format, extent, usage), i.image)) return false;
+bool MakeImage(GraphicContext& g, OwnedImage& i, vk::Format format, vk::Extent2D extent, vk::ImageUsageFlags usage, Queues queues) {
+	auto info = Describe(format, extent, usage);
+	if (queues == Queues::Any) g.ShareWithPresentQueue(info);
+	if (!g.CreateImage(info, i.image)) return false;
 	i.layout = vk::ImageLayout::eUndefined;
 	i.info   = InfoOf(format, extent, usage);
 	return true;
@@ -42,15 +44,16 @@ void FreeImage(GraphicContext& g, OwnedImage& i) {
 	i.layout = vk::ImageLayout::eUndefined;
 }
 
-bool FitImage(GraphicContext& g, OwnedImage& i, vk::Format format, vk::Extent2D extent, bool storage) {
+bool FitImage(GraphicContext& g, OwnedImage& i, vk::Format format, vk::Extent2D extent, Queues queues, bool storage) {
 	if (i && i.Extent() == extent && i.Format() == format) return true;
 	if (i) {
-		WaitIdle(g);
+		WaitIdle(g, queues);
 		FreeImage(g, i);
 	}
 	return MakeImage(g, i, format, extent,
 	                 vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled |
-	                     (storage ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlags {}));
+	                     (storage ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlags {}),
+	                 queues);
 }
 
 vk::ImageView MakeView(GraphicContext& g, const OwnedImage& i) {
@@ -63,9 +66,14 @@ vk::ImageView MakeView(GraphicContext& g, const OwnedImage& i) {
 	return view.result == vk::Result::eSuccess ? view.value : vk::ImageView {};
 }
 
-void WaitIdle(GraphicContext& g) {
-	Common::LockGuard lock(g.queue_mutex);
-	(void)g.queue.waitIdle();
+void WaitIdle(GraphicContext& g, Queues queues) {
+	{
+		Common::LockGuard lock(g.queue_mutex);
+		(void)g.queue.waitIdle();
+	}
+	if (queues == Queues::Graphics || g.present_queue == nullptr) return;
+	Common::LockGuard lock(g.present_queue_mutex);
+	(void)g.present_queue.waitIdle();
 }
 
 void Barrier(vk::CommandBuffer command, vk::Image image, vk::ImageLayout from, vk::ImageLayout to, Use before, Use after) {

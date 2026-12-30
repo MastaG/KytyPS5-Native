@@ -3,12 +3,13 @@
 #pragma once
 #include "graphics/picture/framegen/fsr3/images.h"
 #include "graphics/picture/framegen/fsr3/report.h"
+#include "graphics/picture/framegen/fsr3/scaler.h"
 
 namespace Picture::FrameGen::Fsr3 {
 
 class WorkingSize {
 public:
-	WorkingSize(GraphicContext& graphics, uint32_t height, Health& health): g(graphics), height(height), health(health) {}
+	WorkingSize(GraphicContext& graphics, uint32_t height, Health& health, Queues queues, Scaler& scaler): g(graphics), height(height), health(health), queues(queues), scaler(scaler) {}
 
 	bool Takes(const Target& frame) const; // whether this frame is one to scale
 	bool Made() const { return current || previous || output; }
@@ -29,6 +30,8 @@ private:
 	GraphicContext& g;
 	const uint32_t  height; // 0: never
 	Health&         health;
+	const Queues    queues;
+	Scaler&         scaler;
 	OwnedImage      current, previous, output;
 };
 

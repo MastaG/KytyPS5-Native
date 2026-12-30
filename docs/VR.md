@@ -108,7 +108,7 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 ## What is missing
 
 - Finding and pairing without SSH, starting a game from the headset: the KytyLink service.
-- 10 bits and HDR; the 90 Hz mode of a title; poses for the time a picture is shown.
+- HDR (no headset here has it, and titles hand over ordinary pictures of 10 bits); the 90 Hz mode of a title; poses for the time a picture is shown.
 - The Sense controllers' trigger effects; the microphone.
 - A picture for the TV: it shows the title's squeezed eyes meanwhile.
 - A headset at the machine itself was never tried here, and gets no vibration and no menu.

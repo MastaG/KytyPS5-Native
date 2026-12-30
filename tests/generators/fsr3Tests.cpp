@@ -2,6 +2,7 @@
 #include "generators/fsr3World.h"
 #include "graphics/picture/framegen/fsr3/generatorRules.h"
 #include "graphics/picture/framegen/fsr3/motionCheckRules.h"
+#include "graphics/picture/framegen/fsr3/scaler.h"
 #include "picture/check.h"
 
 #include <algorithm>
@@ -71,19 +72,55 @@ PICTURE_TEST(Fsr3WithoutMemoryForHudFreePictures) {
 
 // Whatever fails at the start: either pictures are generated all the same, or the player is told that they are not. When the generator goes
 // nothing is left. (Up to its last image: FidelityFX does not check the views it makes at each dispatch.)
+constexpr long kScalerCalls = 7; // sampler, set layout, pipeline layout, module, pipeline, and two views
+
+// Any call of the pass that scales can fail: it is told once, nothing is recorded with it, and nothing of it stays.
+int g_scaler_told = 0;
+PICTURE_TEST(Fsr3ScalerFails) {
+	constexpr auto          kFormat = vk::Format::eR8G8B8A8Unorm;
+	constexpr vk::Extent2D  kFrom {1920, 1080}, kTo {960, 540};
+	const vk::CommandBuffer command(reinterpret_cast<VkCommandBuffer>(0x77));
+	for (long at = 0; at <= kScalerCalls; at++) { // (0: none)
+		FakeVulkan::Restart();
+		Libs::Graphics::GraphicContext g;
+		FakeVulkan::Prepare(g);
+		FakeVulkan::HasOwnQueue(g);
+		const auto from = FakeVulkan::PresenterImage(kFrom, kFormat, vk::ImageLayout::eTransferSrcOptimal);
+		const auto to   = FakeVulkan::PresenterImage(kTo, kFormat, vk::ImageLayout::eTransferDstOptimal);
+		const int  before = FakeVulkan::Living();
+		g_scaler_told     = 0;
+		Fsr3::Health health([](Picture::FrameGen::Trouble) { g_scaler_told++; });
+		Fsr3::Scaler scaler(g, Fsr3::Queues::Any, health, [](uint64_t) { return true; });
+		if (at != 0) FakeVulkan::FailAt(at);
+		for (int i = 0; i < 2; i++) scaler.Scale(command, from, kFrom, to, kTo, kFormat);
+		CHECK(g_scaler_told == (at != 0 ? 1 : 0) && health.Failed() == (at != 0));
+		CHECK(FakeVulkan::TakePushes().size() == (at != 0 ? 0u : 2u));
+		scaler.Submitted(1);
+		scaler.Free();
+		CHECK(FakeVulkan::Living() == before && !scaler.Made());
+		CheckRules();
+	}
+}
+
 PICTURE_TEST(Fsr3FailedStart) {
-	const auto fail_each = [](bool dynamic, uint32_t working_height) {
+	const auto fail_each = [](bool dynamic, uint32_t working_height, bool own_queue = false) {
 		Fsr3::Settings settings;
+		settings.own_queue      = own_queue;
 		settings.working_height = working_height;
 		const auto play         = [&](Fsr3World& w) { return dynamic ? w.Dynamic() : w.Fixed(); };
-		long       calls        = 0;
+		long       calls = 0, first = 1;
 		{
 			Fsr3World w(settings);
 			CHECK(!play(w) && play(w));
 			calls = FakeVulkan::LastImage();
+			CHECK(calls > 1000);
+			if (own_queue) { // (up to there it is the same as without; then come the pass that scales and its views)
+				first = calls;
+				calls += kScalerCalls; // (later ones are FidelityFX's too, which does not look whether its views could be made)
+				CHECK(FakeVulkan::Calls() >= calls);
+			}
 		}
-		CHECK(calls > 1000);
-		for (long at = 1; at <= calls; at++) {
+		for (long at = first; at <= calls; at++) {
 			{
 				Fsr3World w(settings, at);
 				(void)play(w);
@@ -102,6 +139,96 @@ PICTURE_TEST(Fsr3FailedStart) {
 	fail_each(false, 0);
 	fail_each(true, 0);
 	fail_each(false, 1080);
+	fail_each(false, 0, true);
+	fail_each(true, 1080, true);
+}
+
+// A frame that could not be scaled is not one to show: the generator is off at that very frame.
+PICTURE_TEST(Fsr3ShowsNoUnscaledFrame) {
+	for (const bool dynamic: {false, true}) {
+		bool all_worked = false;
+		for (int which = 1; !all_worked; which++) {
+			CHECK(which < 20);
+			Fsr3::Settings settings;
+			settings.own_queue      = true;
+			settings.working_height = 1080;
+			Fsr3World  w(settings);
+			const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+			CHECK(!next() && next());
+			FakeVulkan::FailUsageView(which);
+			const bool shown = next();
+			CHECK(shown != w.off);
+			all_worked = shown;
+			CHECK(!all_worked || which > 4); // (two each to shrink a frame and to bring the generated one up)
+		}
+	}
+}
+
+// What the own queue may still use is waited for there before it is freed.
+PICTURE_TEST(Fsr3WaitsForBothQueues) {
+	{
+		Fsr3::Settings settings;
+		settings.own_queue = true;
+		Fsr3World w(settings);
+		CHECK(!w.Fixed() && w.Fixed());
+		const int waits = FakeVulkan::OwnQueueWaits();
+		w.guide_buffer++;
+		CHECK(w.Fixed() && FakeVulkan::OwnQueueWaits() == waits + 1);
+	}
+	for (const auto queues: {Fsr3::Queues::Graphics, Fsr3::Queues::Any}) {
+		FakeVulkan::Restart();
+		Libs::Graphics::GraphicContext g;
+		FakeVulkan::Prepare(g);
+		if (queues == Fsr3::Queues::Any) FakeVulkan::HasOwnQueue(g);
+		Fsr3::OwnedImage image;
+		const auto       fit = [&](uint32_t width) { return Fsr3::FitImage(g, image, vk::Format::eR8G8B8A8Unorm, {width, 720}, queues); };
+		CHECK(fit(1280) && fit(1280) && FakeVulkan::OwnQueueWaits() == 0);
+		CHECK(fit(1920) && FakeVulkan::OwnQueueWaits() == (queues == Fsr3::Queues::Any ? 1 : 0));
+		Fsr3::FreeImage(g, image);
+		CheckRules();
+	}
+}
+
+// On the presenter's own queue: nothing that only the graphics queue can do, and nothing made for one queue alone (CheckRules).
+PICTURE_TEST(Fsr3OnAComputeQueue) {
+	for (const bool dynamic: {false, true}) {
+		for (const auto format: {vk::Format::eA2B10G10R10UnormPack32, vk::Format::eR8G8B8A8Unorm, vk::Format::eB8G8R8A8Unorm}) {
+			for (const int how: {0, 1, 2, 3}) {
+				Fsr3::Settings settings;
+				settings.own_queue            = true;
+				settings.working_height       = how == 1 ? 1080 : 0;
+				settings.check_from_flow_copy = how == 2;
+				settings.flow_from_frame      = how != 2;
+				settings.motion_check_dynamic = true;
+				{
+					Fsr3World w(settings);
+					w.format        = format;
+					w.hud_moves     = how == 3;
+					w.hudless       = how == 3 ? vk::Extent2D {2560, 1440} : w.size;
+					const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+					CHECK(!next());
+					(void)FakeVulkan::TakePushes();
+					CHECK(next());
+					const auto pushes = FakeVulkan::TakePushes(); // (two numbers are pushed for the pass that scales alone)
+					CHECK(std::any_of(pushes.begin(), pushes.end(), [](const auto& p) { return p.constants.size() == 8; }));
+					for (int i = 0; i < 6; i++) CHECK(next()); // (FidelityFX keeps the views of its last frames)
+					w.passed = w.Submitted(); // the GPU falls behind, and comes along again
+					const int views = FakeVulkan::Living("ImageView");
+					for (int i = 0; i < 10; i++) CHECK(next());
+					CHECK(FakeVulkan::Living("ImageView") > views);
+					w.passed = ~0ull;
+					CHECK(next() && FakeVulkan::Living("ImageView") <= views);
+					w.size = {2560, 1440};
+					w.Pause();
+					CHECK(!next() && next() && !w.off);
+				}
+				CHECK(FakeVulkan::OwnQueueWaits() > 0); // before anything is freed
+				CHECK(FakeVulkan::TakeScaled().empty());
+				CheckRules();
+				CHECK(FakeVulkan::Living() == 0);
+			}
+		}
+	}
 }
 
 // Every frame in a picture format it cannot take is told, at both cadences, and what it has stays for the usual ones that come between and after them. Whether

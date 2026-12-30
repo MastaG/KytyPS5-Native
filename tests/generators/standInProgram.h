@@ -25,6 +25,16 @@ struct Behaviour {
 };
 void Prepare(Behaviour behaviour);
 
+// Another program than this one, which the child launcher starts from now on; null: this one again.
+class Launched {
+public:
+	virtual ~Launched()  = default;
+	virtual void Spawn()  = 0;
+	virtual bool Exited() = 0;
+	virtual bool Kill()   = 0; // false: it does not end
+};
+void Next(Launched* program);
+
 void Work();   // its GPU finishes the frame of `slow_at`
 void End();    // it ends by itself, now
 bool Ended();  // waits for its end, at most 5 s

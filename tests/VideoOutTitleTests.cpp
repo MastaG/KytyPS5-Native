@@ -430,7 +430,7 @@ void              Presenter::Discard(Frame& f) {
 	g->discarded += f.number >= 0 ? 1 : 0;
 	delete &f;
 }
-void Presenter::Stream(Frame&) {} // to KytyLink's app
+void Presenter::Stream(Frame&, bool) {} // to KytyLink's app
 void Presenter::Present(Frame& f) { delete &f; }
 void Presenter::Present(std::span<const Layer> layers) {
 	CHECK(layers.size() == 1 || (g->group && layers.size() == 2 && layers[1].frame->number < 0)); // (in the order of their buses: the TV's first)

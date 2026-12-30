@@ -759,7 +759,7 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 		(void)beside(100, program); // (the last pictures)
 		const auto seen = beside(2700, program); // a minute
 		std::printf("  too slow at %.0f ms: in 60 s held %d times, %d frames, at most %d in a row; %d pictures\n", program * 1e3, seen.times, seen.held, seen.longest, seen.shown);
-		CHECK(seen.shown <= 4 && seen.times <= 6 && seen.longest <= 9);
+		CHECK(seen.shown <= 4 && seen.times <= 6 && seen.longest <= 12);
 		(void)beside(8000, 0.012);
 		CHECK(beside(200, 0.012).shown > 150);
 	}
@@ -801,6 +801,35 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 	(void)beside(200, 0.045);
 	CHECK(g.broke == Trouble::None && g.hold == 0);
 	g.refuse = 0;
+	// The program is fast enough only while the GPU has time left, which a held game leaves it once its frames wait in line (the BC-250 with the helper on the graphics queue).
+	for (const int hz: {32, 39, 50}) {
+		int        pictures = 0, longest = 0;
+		row              = 0;
+		const auto full = [&](int frames) {
+			pictures = g.shown_generated;
+			PlayVrr(side, [&](int) {
+				g.program = g.hold > 0 && g.work < 0.0325 ? 0.012 : 0.040;
+				row       = g.hold > 0 ? row + 1 : 0;
+				longest   = std::max(longest, row);
+				return 1.0 / hz;
+			}, frames, 60);
+			pictures = g.shown_generated - pictures;
+		};
+		(void)beside(400, 0.200); // (a spell)
+		full(hz * 20);
+		full(hz * 5);
+		std::printf("  a full GPU, %d frames a second: %d pictures in the last %d frames; held for %d in a row\n", hz, pictures, hz * 5, longest);
+		CHECK(pictures > hz * 3); // (GameHold can look for a second whether the game reaches the display by itself)
+	}
+	// A hiccup among sixty frames, one late picture or three in a row: the others go on.
+	for (const auto& [late, frames]: {std::pair {0.030, 1}, std::pair {0.045, 1}, std::pair {0.090, 1}, std::pair {0.045, 3}, std::pair {0.100, 3}}) {
+		(void)beside(1200, 0.012);
+		const int before = g.shown_generated;
+		int       n      = 0;
+		PlayVrr(side, [&](int) { return g.program = ++n % 60 < frames ? late : 0.012, 1.0 / 45; }, 1200, 60);
+		std::printf("  hiccup, %d of 60 frames, %.0f ms: %d pictures beside 1200 frames\n", frames, late * 1e3, g.shown_generated - before);
+		CHECK(g.shown_generated - before > 1200 - 20 * (frames + 6));
+	}
 	g.Allow({});
 	side.Flip(side.NewFrame());
 	side.Clear();
@@ -934,7 +963,7 @@ void GeneratorThatEnds() {
 				const Ended how = !flips ? Ended::ForGood : at_start ? Ended::Refused : Ended::Late;
 				g.ends          = how;
 				step(flips || at_start);
-				CHECK(g.lost == (choice.maker == Maker::Mako ? how : Ended::ForGood)); // (HelixSR FG's program that gives no answer is off for good and says no more)
+				CHECK(g.lost == how);
 				CHECK(g.losses == 1 && g.generators == 0 && !g.held && g.spare_frames == 0 && g.sets.empty());
 				for (int i = 0; i < 8; i++) step(true);
 				CHECK(g.losses == 1 && g.made == 1);
@@ -1091,5 +1120,6 @@ int main() {
 	FramesOfAnotherSize();
 	VblanksBeforeTheDynamicCadence();
 	CHECK(World::marked_generated > 100000 && World::unmarked < World::marked_generated / 100);
+	CHECK(World::behind > 100000); // (a generator was given frames that something had touched)
 	std::printf("PresenterFrameGenTests: ok\n");
 }

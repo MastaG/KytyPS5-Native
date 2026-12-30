@@ -43,6 +43,8 @@ needs for a generated picture that would miss its refresh.
 At 2x the game is held at half of what the display takes (`gameHold`; `presentation/vrr.h`, `FlipDue`, and `presentation/heldFlips.h` at a fixed rate), so there is a
 place for both pictures: with a limit of 60 a game that could do 40 has 30, and 60 are shown. Real frames go first: a game that reaches the limit by itself keeps
 them all, and none are generated ("idle"). How fast a held game could be is guessed from how long its frames take, and seen by letting it go for a moment. It is not held while no pictures are made (a menu, a film, a pause for memory), nor where that would leave it less than 20 a second: 2x pauses then.
+A HelixSR program that is too slow beside the game as it runs is tried with the game held (`heldTry`). That it is too slow then counts only once the GPU has time left: a held game
+fills it until its finished frames wait in line for their flips.
 
 Where the display's rate is no multiple of the title's vblanks (60 on 90 or 144 Hz) the flips still come at those, but `slotPace` counts the display's own refreshes, if
 Kyty can read when they are (`presentation/displayVblank.h`); if not, there is a picture for each of the title's vblanks at most. gamescope's frame limit counts as the
@@ -211,7 +213,7 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
   submission (FSR 3: for its whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
   FidelityFX's contexts, whose making compiles all their shaders, and what goes with them are an errand (`framegen/madeAside.h`).
 - The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
-  more (`mako/program.cpp`; with `KYTY_MAKO_FG_PATIENCE=1` another one is started after a while, `framegen/stage.cpp`, and PRESENT reads
+  more (`mako/program.cpp`; with `KYTY_MAKO_FG_PATIENCE=1` another one is started after a while, `framegen/stage.cpp`, as is HelixSR's with `KYTY_HLX_FG_PATIENCE=1`, and PRESENT reads
   `/proc/pressure/memory` before a question, 12 us, and after a late answer), nor when the waits, less one refresh of 60 Hz each, came to more than 0.4 s of the last ten (`mako/answerWaits.h`). A frame that the program has promised and never makes holds
   PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
