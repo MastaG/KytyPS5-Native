@@ -2954,10 +2954,12 @@ static void WhileTheAppsPadIsAway() {
 		Check(IsOne(2), "another pad of the app did not get the place by a press");
 	}
 	Check(IsOne(1), "the machine's pad did not get its place back from the app's last pad");
-	{ // The connection is given up before its pads are pulled out here, as it happens when an app vanishes: they go first.
+	{ // The connection is given up before the window's thread hears that its pads were pulled out: they are nobody's at once.
 		Plugged first(3, {}, 1, Choice {1, 44}), second(4, {}, 2, Choice {1, 44});
 		AppPlayer(0);
-		Check(IsOne(3), "the app's pad lost the place before it went");
+		Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && !PlayerOneIsApps(), "the pads of an app that has gone keep the place");
+		SetButton(3, PAD_BUTTON_CROSS, true); // (what SDL had in its queue still)
+		Check(IsOne(1) && PadPlayer(3) == -1, "a pad of an app that has gone took the place");
 	}
 	Check(IsOne(1), "the machine's pad did not get its place back from an app that vanished");
 	{ // It is player 2 from now on, with its hands down.
@@ -2994,6 +2996,36 @@ static void WhileTheAppsPadIsAway() {
 		Check(IsOne(4), "the second app is not player 1 behind the first one");
 	}
 	Check(IsOne(1), "the machine's pad did not get its place back from two apps in a row");
+	for (const bool pad_first: {true, false}) { // The second app is there before the window's thread hears of the first one's pads, with a pad or with its word alone.
+		App app;
+		{
+			auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 51});
+			AppPlayer(0);
+			auto second = pad_first ? std::make_unique<Plugged>(4, FarPad::Facts {}, 1, Choice {1, 52}) : nullptr;
+			AppPlayer(1);
+			first.reset();
+			Check(IsOne(pad_first ? 4 : 1), "the end of the first app's pads changed something for the second one");
+			if (pad_first) {
+				second.reset(); // an empty battery: the app is still there
+				Check(!IsOne(1) && PlayerOneIsApps(), "the second app lost the place with the first one's end");
+			}
+		}
+		AppPlayer(0);
+		Check(IsOne(1) && !PlayerOneIsApps(), "the machine's pad did not get its place back from the second app");
+		{ // And one that is player 2, without a pad.
+			auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 53});
+			if (pad_first) {
+				AppPlayer(0);
+				AppPlayer(2);
+				first.reset();
+			} else {
+				first.reset();
+				AppPlayer(0);
+				AppPlayer(2);
+			}
+			Check(IsOne(1) && !PlayerOneIsApps(), "an app's end was lost with the next one's choice");
+		}
+	}
 }
 
 // The app is in a headset. A title in VR: its controllers have no choice, and are player 1's by turns. Another one: the choice counts for them, too.
