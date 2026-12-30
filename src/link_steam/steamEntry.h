@@ -4,10 +4,10 @@
 #include "graphics/presentation/link/sizes.h"
 #include "link_steam/appPads.h"
 #include "link_steam/capture.h"
-#include "link_steam/menuOverStill.h"
 #include "link_steam/screenCoder.h"
 #include "link_steam/screenSound.h"
 #include "link_steam/seenSign.h"
+#include "link_steam/stillScreen.h"
 #include "link_steam/steamProgram.h"
 #include "session/hostSession.h"
 #include "session/titleAtService.h"
@@ -47,7 +47,8 @@ public:
 		std::string             name;        // this machine's
 		AppPads::Maker          pads;
 		std::filesystem::path   seen;        // seenSign.h
-		std::string             gamescope;   // what "gamescope --version" says (menuOverStill.h)
+		std::string             gamescope;   // what "gamescope --version" says (stillScreen.h)
+		std::function<void()>   redraw;      // for tests (stillScreen.h)
 		bool                    sound = true, hdr = true, colour = true;
 	};
 	explicit SteamEntry(Settings settings);
@@ -89,7 +90,7 @@ private:
 	Capture                         m_capture;
 	ScreenCoder                     m_coder;
 	ScreenSound                     m_sound;
-	MenuOverStill                   m_menu; // a stopgap
+	StillScreen                     m_still;
 	SeenSign                        m_seen;
 	bool                            m_open = false, m_looks = false;
 	uint32_t                        m_connection = 0;

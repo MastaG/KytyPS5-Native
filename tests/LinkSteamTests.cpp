@@ -3,7 +3,7 @@
 #include "LinkSteamWorld.h"
 #include "link_steam/busySign.h"
 #include "link_steam/capture.h"
-#include "link_steam/menuOverStill.h"
+#include "link_steam/stillScreen.h"
 
 using namespace Libs::LinkSteam;
 
@@ -140,16 +140,16 @@ void Busy(const World& world) {
 
 // By what gamescope says of itself. (That it helps is to be seen with a real one only.)
 void TheStopgap() {
-	const auto is = [](const char* version) { return MenuOverStill::IsNeeded(version); };
+	const auto is = [](const char* version) { return StillScreen::NeedsMenu(version); };
 	CHECK(is("[gamescope] [\x1b[0;34mInfo\x1b[0m]  \x1b[0;37mconsole:\x1b[0m gamescope version 3.17.1 (gcc 16.2.1)\n"));
 	CHECK(is("gamescope version 3.16.14-2-gabcdef0 (gcc 15.1.1)") && is("gamescope version 3.9.0"));
 	CHECK(!is("gamescope version 3.17.2 (gcc 16.2.1)") && !is("gamescope version 3.17.10") && !is("gamescope version 4.0.0"));
 	CHECK(!is("") && !is("sh: line 1: exec: gamescope: not found") && !is("gamescope version ") && !is("gamescope version 3.17") && !is("gamescope version of today"));
-	MenuOverStill menu;
-	menu.Begin("gamescope version 3.17.2");
-	CHECK(!menu.IsThere());
-	menu.End();
-	menu.End();
+	StillScreen still;
+	still.Begin("gamescope version 3.17.2");
+	CHECK(!still.IsThere());
+	still.End();
+	still.End();
 }
 
 int Consumer() {

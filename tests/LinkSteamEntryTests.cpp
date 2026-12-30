@@ -69,7 +69,9 @@ int Entry(char** words) {
         }
         return fs::exists(no_pads) ? nullptr : std::make_unique<PadInFile>(pads);
 	};
-	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .secret = Secret(), .name = "Machine", .pads = make, .seen = seen};
+	int gamescope = 0;
+	std::ifstream(std::string(words[1]) + ".gamescope") >> gamescope;
+	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .secret = Secret(), .name = "Machine", .pads = make, .seen = seen, .redraw = [gamescope] { (void)kill(gamescope, SIGUSR2); }};
 	return std::make_unique<SteamEntry>(std::move(settings))->Run(signalfd(-1, &ends, SFD_CLOEXEC)) ? 0 : 1;
 }
 
@@ -200,6 +202,7 @@ public:
 		std::ofstream(choice) << "on\n";
 		KytyLink::Error error;
 		gamescope = world.Gamescope((name + ".screen").c_str(), gamescope_is);
+		std::ofstream(busy.string() + ".gamescope") << gamescope;
 		CHECK(service.Begin({.secret = Secret(), .titles = &machine, .socket = world.folder / "title"}, error));
 		const fs::path         keys = w.folder / (name + ".keys");
 		KytyLink::KnownDevices known;
@@ -436,6 +439,23 @@ void TitleComes(World& world) {
 	scene.HasEndedWell();
 }
 
+// A screen on which nothing moves: this gamescope, as the real one, makes a picture of it for the first one who looks, and never again. Everybody gets one: who is back before the capture has closed,
+// and who comes after that.
+void StandsStill(World& world) {
+	Scene      scene(world, "still", {"still"});
+	const auto sees = [&] {
+		Viewer viewer(scene.port);
+		return viewer.Next(5000) && Within(3000, [&] { return viewer.ShowsTheScreen() || (viewer.Next() && false); });
+	};
+	CHECK(sees());
+	CHECK(Within(1500, [&] { return scene.Rests(); }) && world.IsTaken());
+	CHECK(sees());
+	CHECK(Within(9000, [&] { return !world.IsTaken(); }));
+	CHECK(sees());
+	kill(scene.entry, SIGTERM);
+	scene.HasEndedWell();
+}
+
 // Whoever sits at the machine knows of it, or there is nothing: the sign is there before the first pad (HasEndedWell), and where it cannot be written nobody gets in.
 void Unannounced(World& world) {
 	Scene scene(world, "unannounced");
@@ -632,6 +652,7 @@ int main(int count, char** words) {
 	run("nothing there", NothingThere);
 	run("switched off", SwitchedOff);
 	run("who may", WhoMay);
+	run("stands still", StandsStill);
 	run("unannounced", Unannounced);
 	run("no pads", NoPads);
 	run("other pictures", OtherPictures);

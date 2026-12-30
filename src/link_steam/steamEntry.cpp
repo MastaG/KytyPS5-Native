@@ -27,7 +27,7 @@ constexpr uint64_t ANEW_US     = 30000000; // in that time the capture begins an
 
 } // namespace
 
-SteamEntry::SteamEntry(Settings settings): m_settings(std::move(settings)), m_seen(m_settings.seen) {
+SteamEntry::SteamEntry(Settings settings): m_settings(std::move(settings)), m_still(m_settings.redraw), m_seen(m_settings.seen) {
 	m_offer = {.full_colour = m_settings.colour};
 	if (!m_settings.sound) {
 		m_offer.sound.reset();
@@ -176,6 +176,7 @@ void SteamEntry::Anew() {
 		m_over = Over {KytyLink::RunEnd::Stopped, "No pictures"};
 	} else if (Open()) {
 		m_capture.Want(true);
+		m_still.Owe();
 	}
 }
 
@@ -212,7 +213,7 @@ void SteamEntry::Look(uint64_t now_us) {
 	m_sent_at = now_us;
 	m_looks   = true;
 	m_capture.Want(true);
-	m_menu.Begin(m_settings.gamescope);
+	m_still.Begin(m_settings.gamescope);
 	{
 		auto                  pads = std::make_unique<AppPads>(m_session.Pads(), m_settings.pads);
 		const std::lock_guard lock(m_mutex);
@@ -234,7 +235,7 @@ void SteamEntry::LookAway(uint64_t now_us) {
 		pads.swap(m_pads);
 	}
 	pads.reset(); // first of all: a title that comes would take them for more players
-	m_menu.End();
+	m_still.End();
 	if (m_last) {
 		m_capture.GiveBack(std::exchange(m_last, std::nullopt)->buffer);
 	}
@@ -267,6 +268,7 @@ void SteamEntry::Serve(uint64_t now_us) {
 	if (m_last && std::ranges::find(gone, m_last->buffer) != gone.end()) {
 		m_last.reset();
 		m_owed = false;
+		m_still.Owe();
 	}
 	if (fresh) {
 		if (m_last) {
@@ -275,7 +277,7 @@ void SteamEntry::Serve(uint64_t now_us) {
 		m_last = picture;
 		m_owed = true;
 		(void)m_rate.Step(picture.at_us);
-		m_menu.Picture(picture.at_us);
+		m_still.Picture(picture.at_us);
 		Offer({m_capture.Width(), m_capture.Height(), m_capture.IsHdr()});
 	}
 	if (const auto state = m_capture.Now(); state == Capture::State::Lost) {

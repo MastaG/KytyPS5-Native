@@ -241,7 +241,7 @@ else()
 	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp" "${KYTY_SOURCE_DIR}/link_service/serviceOff.cpp")
 endif()
 
-# Gaming Mode for KytyLink's entry "Steam" (link_steam/). PipeWire's library is loaded when it is needed; its headers have to be here, and xcb (for menuOverStill.h). Without them Kyty is built without the entry
+# Gaming Mode for KytyLink's entry "Steam" (link_steam/). PipeWire's library is loaded when it is needed; its headers have to be here, and xcb (for stillScreen.h). Without them Kyty is built without the entry
 # (steamOff.cpp), and says so when it is switched on.
 find_path(KYTY_PIPEWIRE_HEADERS pipewire/pipewire.h PATH_SUFFIXES pipewire-0.3)
 find_path(KYTY_SPA_HEADERS spa/param/video/format-utils.h PATH_SUFFIXES spa-0.2)
@@ -571,7 +571,7 @@ if(KYTY_LINK_STEAM)
 	find_library(KYTY_PIPEWIRE_LIBRARY pipewire-0.3) # for the made-up gamescope of the tests
 	if(KYTY_PIPEWIRE_LIBRARY)
 		add_executable(link_steam_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkSteamTests.cpp" "${KYTY_SOURCE_DIR}/link_steam/busySign.cpp" "${KYTY_SOURCE_DIR}/link_steam/capture.cpp"
-			"${KYTY_SOURCE_DIR}/link_steam/menuOverStill.cpp" "${KYTY_SOURCE_DIR}/link_steam/pipewireLibrary.cpp")
+			"${KYTY_SOURCE_DIR}/link_steam/pipewireLibrary.cpp" "${KYTY_SOURCE_DIR}/link_steam/stillScreen.cpp")
 		target_link_libraries(link_steam_tests ${KYTY_PIPEWIRE_LIBRARY} ${KYTY_XCB_LIBRARY} ${CMAKE_DL_LIBS} Threads::Threads)
 		target_include_directories(link_steam_tests PRIVATE ${inc_headers})
 		target_include_directories(link_steam_tests SYSTEM PRIVATE "${KYTY_PIPEWIRE_HEADERS}" "${KYTY_SPA_HEADERS}")

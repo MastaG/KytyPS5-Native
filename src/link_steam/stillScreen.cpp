@@ -1,4 +1,4 @@
-#include "link_steam/menuOverStill.h"
+#include "link_steam/stillScreen.h"
 
 #include <algorithm>
 #include <array>
@@ -20,7 +20,7 @@ namespace {
 
 constexpr auto     REDRAWS = std::chrono::microseconds(16667);
 constexpr auto     LOOKS   = std::chrono::milliseconds(50);
-constexpr uint32_t STEAM   = 769;                      // its own pages: they are the window in front, and their changes count
+constexpr uint32_t STEAM   = 769;                      // its own pages
 constexpr uint32_t UNSEEN  = 0x00080000 | 0x00000020; // Windows' WS_EX_LAYERED and WS_EX_TRANSPARENT: by these gamescope knows a decoration (its is_same_app_override_decoration)
 
 uint64_t NowUs() {
@@ -121,16 +121,17 @@ std::unique_ptr<Server> FindFirst() {
 }
 
 struct Front {
-	std::string display; // the server that the game is on
+	std::string display; // the server that it is on
 	uint32_t    app = 0;
 
 	bool operator==(const Front&) const = default;
 };
 
+// Whose window is in front: a game's, or Steam's own page.
 std::optional<Front> InFront(const Server& first) {
 	const auto name   = first.Values(first.Root(), "GAMESCOPE_FOCUS_DISPLAY");
 	const auto window = first.Value(first.Root(), "GAMESCOPE_FOCUSED_WINDOW");
-	if (name.empty() || !window) {
+	if (name.empty() || window.value_or(0) == 0) {
 		return std::nullopt;
 	}
 	std::array<char, 16 * sizeof(uint32_t) + 1> text {};
@@ -141,7 +142,7 @@ std::optional<Front> InFront(const Server& first) {
 		return std::nullopt;
 	}
 	front.app = server.Value(*window, "STEAM_GAME").value_or(*window); // (gamescope's own number for a window without one)
-	return front.app == STEAM ? std::nullopt : std::optional(front);
+	return front;
 }
 
 class Decoration {
@@ -195,7 +196,7 @@ private:
 
 } // namespace
 
-bool MenuOverStill::IsNeeded(std::string_view gamescope) {
+bool StillScreen::NeedsMenu(std::string_view gamescope) {
 	constexpr std::string_view BEFORE = "gamescope version ";
 	const auto                 at     = gamescope.find(BEFORE);
 	if (at == std::string_view::npos) {
@@ -213,36 +214,56 @@ bool MenuOverStill::IsNeeded(std::string_view gamescope) {
 	return number < std::array {3, 17, 2};
 }
 
-void MenuOverStill::Begin(const std::string& gamescope) {
+void StillScreen::Begin(const std::string& gamescope) {
 	End();
-	if (IsNeeded(gamescope)) {
-		m_over   = false;
-		m_thread = std::thread([this] { Main(); });
-	}
+	Owe();
+	m_over   = false;
+	m_thread = std::thread([this, menu = NeedsMenu(gamescope)] { Main(menu); });
 }
 
-void MenuOverStill::End() {
+void StillScreen::End() {
 	m_over = true;
 	if (m_thread.joinable()) {
 		m_thread.join();
 	}
 }
 
-void MenuOverStill::Main() {
-	(void)pthread_setname_np(pthread_self(), "KytyLinkMenu");
-	const auto                  first = FindFirst();
-	if (first == nullptr) {
-		std::fprintf(stderr, "KytyLink: Steam: no X server of gamescope's was found, its menu does not appear over a game that stands still\n");
+void StillScreen::Owe() {
+	m_owed_at = NowUs();
+}
+
+void StillScreen::Picture(uint64_t at_us) {
+	m_picture_at = at_us;
+	m_owed_at    = 0;
+}
+
+void StillScreen::Main(bool menu) {
+	(void)pthread_setname_np(pthread_self(), "KytyLinkStill");
+	const auto is_owed = [this] {
+		const uint64_t since = m_owed_at;
+		return since != 0 && NowUs() > since + OWED_US;
+	};
+	while (m_redraw && !m_over) {
+		if (is_owed()) {
+			m_redraw();
+		}
+		std::this_thread::sleep_for(REDRAWS);
+	}
+	const auto first = m_over ? nullptr : FindFirst();
+	if (first == nullptr && !m_over) {
+		std::fprintf(stderr, "KytyLink: Steam: no X server of gamescope's was found: a screen that stands still may not appear, nor its menu\n");
 	}
 	std::unique_ptr<Decoration> window;
 	Front                       of;
 	auto                        looked = std::chrono::steady_clock::time_point {};
 	while (!m_over && first != nullptr && first->Is()) {
-		const auto now = std::chrono::steady_clock::now();
-		if (now >= looked + LOOKS && (window != nullptr || NowUs() > m_picture_at + STILL_US)) {
-			looked           = now;
-			const bool steam = first->Value(first->Root(), "GAMESCOPE_FOCUSED_APP") == STEAM; // its pages stand still most of the time, and this is one question
-			const auto front = !steam && first->ShowsOverlay() ? InFront(*first) : std::nullopt;
+		const auto now  = std::chrono::steady_clock::now();
+		const bool owed = is_owed();
+		if (now >= looked + LOOKS && (window != nullptr || owed || (menu && NowUs() > m_picture_at + STILL_US))) {
+			looked = now;
+			// (Steam's own pages are in front with their menu, whose changes count there; and they stand still most of the time, so this is one question.)
+			const auto over  = [&] { return menu && first->Value(first->Root(), "GAMESCOPE_FOCUSED_APP") != STEAM && first->ShowsOverlay(); };
+			const auto front = owed || over() ? InFront(*first) : std::nullopt;
 			if (window != nullptr && (!front || *front != of || !window->Is())) {
 				window.reset();
 			}
