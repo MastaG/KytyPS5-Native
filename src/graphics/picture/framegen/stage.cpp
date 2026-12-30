@@ -159,14 +159,17 @@ void Stage::NotThisFormat() {
 	}
 	(void)Tell(seen, Event::TakeBack, Why::Format, nullptr, 0);
 }
+void Stage::Blame(const char* why, std::optional<Unfit> unfit) {
+	trouble_ = why;
+	unfit_   = unfit;
+}
 void Stage::InTheWay(const char* why, std::optional<Unfit> unfit) {
 	std::lock_guard lock(mutex_);
 	// (Two things by turns are in the frames' way: the first is told until it has been over for a while, and does not begin anew each time.)
 	if (unfit && unfit_ && !trouble_.empty() && trouble_ != why) return;
 	told_ = true;
 	if (!MayRun(machine_.state) || trouble_ == why) return; // (some say it at every frame)
-	trouble_       = why;
-	unfit_         = unfit;
+	Blame(why, unfit);
 	trouble_looks_ = quiet_looks_ = 0;
 	worked_.store(false);
 }
@@ -176,7 +179,7 @@ void Stage::Lost(const Grant& grant) {
 		std::lock_guard lock(mutex_);
 		if (grant_.load() != Pack(grant)) return; // (that one is over already, by another choice or a pause)
 		seen.asked = asked_;
-		trouble_   = made_.load() ? "it stopped by itself" : kNoStart;
+		Blame(made_.load() ? "it stopped by itself" : kNoStart, std::nullopt);
 	}
 	(void)Tell(seen, Event::Broke, Why::None, nullptr, 0);
 }
@@ -362,7 +365,7 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 	if (plan.guides && !(hooks_.before_guides() && images_.Make(*plan.guides))) {
 		{
 			std::lock_guard lock(mutex_);
-			if (asked_ == seen.asked) trouble_ = kNoStart;
+			if (asked_ == seen.asked) Blame(kNoStart, std::nullopt);
 		}
 		(void)Tell(seen, Event::Broke, Why::None, nullptr, 0);
 		return;

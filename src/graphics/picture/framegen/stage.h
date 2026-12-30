@@ -140,6 +140,7 @@ private:
 	void               Watch(const Facts& facts, const Seen& seen);
 	void               InTheWay(const char* why, std::optional<Unfit> unfit);
 	void               NotThisFormat();
+	void               Blame(const char* why, std::optional<Unfit> unfit); // both at once: a look between this and Tell reads them. With mutex_
 	[[nodiscard]] std::optional<Event> WhatCameOfIt(); // under the lock: at a look
 	void               Measure(const Facts& facts);
 	void               MakeToMeasure(Size output);
