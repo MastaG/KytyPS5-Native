@@ -73,6 +73,10 @@ Picture::FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env) {
 	return s;
 }
 
+bool OwnQueueFrom(Environment env) {
+	return !Is(env, "KYTY_MAKO_FG_OWN_QUEUE", "0");
+}
+
 Picture::FrameGen::Mako::HudSettings HudSettingsFrom(Environment env) {
 	Picture::FrameGen::Mako::HudSettings s;
 	s.on = OnUnlessNot1(env, "KYTY_MAKO_FG_HUD_MASK");
@@ -135,7 +139,8 @@ Picture::FrameGen::Mako::RuntimeSettings ReadRuntimeSettings() {
 	using Picture::FrameGen::Mako::RuntimeSettings;
 	// (never freed: threads that run on while the process ends still ask)
 	static const auto& kSwitches = *new RuntimeSettings {.model_dir = {}, .hud = HudSettingsFrom(Process), .dump = DumpSettingsFrom(Process),
-	                                                          .latency_log = Is(Process, "KYTY_MAKO_FG_LATENCY", "1")};
+	                                                          .latency_log = Is(Process, "KYTY_MAKO_FG_LATENCY", "1"),
+	                                                          .own_queue = OwnQueueFrom(Process)};
 	RuntimeSettings    s         = kSwitches;
 	s.model_dir                  = ModelFolder(Process, Readable);
 	s.optical_flow               = MakoVariant::Current() == MakoVariant::Kind::Flow;

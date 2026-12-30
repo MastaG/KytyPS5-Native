@@ -23,7 +23,7 @@ namespace Picture::FrameGen::Mako {
 
 class Dump {
 public:
-	Dump(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, DumpSettings settings, bool hud);
+	Dump(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, DumpSettings settings, bool hud, bool both_queues);
 
 	// What the next real frame is to a held-out sample: nothing, N+1 (kept out of the history) or N+2.
 	enum class Sample : uint8_t { None, Kept, After };
@@ -60,6 +60,7 @@ private:
 	Libs::Graphics::CommandScheduler& m_scheduler;
 	const DumpSettings                m_settings;
 	const bool                        m_hud; // for the .txt
+	const bool                        m_both_queues; // (GpuBuffer's)
 	const double                      m_start;
 	bool                              m_on;
 	size_t                            m_next = 0;             // of m_settings.at

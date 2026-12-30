@@ -31,6 +31,12 @@ void      MoveTo(vk::Image image, vk::ImageLayout layout); // the presenter's ow
 struct Push { // a dispatch, with the constants pushed for it
 	std::vector<uint8_t> constants;
 	uint32_t             x = 0, y = 0;
+	struct Image {
+		uint32_t w, h;
+		bool     linear; // read through a sampler with a linear filter
+		bool     operator==(const Image&) const = default;
+	};
+	std::vector<Image> images {}; // of the descriptor sets bound for it (not of pushed descriptors), in the order of their bindings
 };
 std::vector<Push> TakePushes(); // since the last call
 std::vector<bool> TakeScaled(); // each vkCmdBlitImage since the last call: whether it read an image of the presenter's

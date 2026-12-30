@@ -19,9 +19,8 @@ FrameGen::Grant FrameGenPresenter::TakeGrant() {
 // The dynamic cadence has a picture for every vblank of the title's. Where the display takes fewer (gamescope's frame limit), they would wait in line, and the
 // game's frames with them: none is made, and the player reads why.
 bool FrameGenPresenter::DynamicRoom() {
-	const double shortest = m_fixed.Shortest();
-	const double was      = m_too_long;
-	if (m_too_long != shortest) m_too_long = m_dynamic.Period() > 0 && shortest > 1.1 * m_dynamic.Period() ? shortest : 0; // (another limit: it is looked at anew)
+	const double shortest = m_fixed.Shortest(), vblank = m_common.host.vblank(); // (the title's own rate, not a measured one: a single early vblank would do)
+	const double was      = std::exchange(m_too_long, vblank > 0 && shortest > 1.1 * vblank ? shortest : 0);
 	if (was != 0 && was != m_too_long) m_common.host.room(FrameGenHost::Room::There);
 	if (m_too_long != 0 && was != m_too_long) m_common.host.room(FrameGenHost::Room::None); // (another frame limit too: the reason names it)
 	return m_too_long == 0;

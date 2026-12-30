@@ -48,6 +48,9 @@ struct RuntimeSettings {
 	bool         hud_moves = false; // HUD elements go with the scene, for the memory it takes (Generator::SetHudMoves turns it on)
 	DumpSettings dump;
 	bool         latency_log = false; // print how long each part takes on the GPU (passTimes.h)
+	// Its commands go to the presenter's own queue, a compute queue, and to the graphics queue where the presenter does: all it makes belongs to both, and a pass scales
+	// what a blit scales else. (On by default, KYTY_MAKO_FG_OWN_QUEUE; who makes the generator knows whether there is such a queue.)
+	bool         own_queue = false;
 };
 
 } // namespace Picture::FrameGen::Mako
