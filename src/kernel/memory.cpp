@@ -97,6 +97,7 @@ static uint64_t                 g_gpu_table_memory     = INCLUDED_TABLE_MEMORY;
 static Graphics::RenderContext* g_gpu_resources        = nullptr;
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 static void (*g_test_gpu_range)(bool, uint64_t, size_t) = nullptr;
+static void (*g_test_gpu_bind)(uint64_t, size_t)        = nullptr;
 static uint64_t g_test_automatic_block_size             = 0;
 static bool (*g_test_automatic_block_resident)(uint64_t) = nullptr;
 #endif
@@ -118,16 +119,18 @@ static void NativeGpuUnbindGpuRange(uint64_t vaddr, uint64_t size);
 static void NativeGpuRebindGpuRange(uint64_t vaddr, uint64_t size);
 #endif
 
-static void MapGpuRange(uint64_t vaddr, uint64_t size) {
+// `bind`: the GPU's own page tables get the range now (NativeGpuBindGpuRange).
+static void MapGpuRange(uint64_t vaddr, uint64_t size, bool bind = true) {
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 	if (g_test_gpu_range != nullptr) g_test_gpu_range(true, vaddr, size);
+	if (bind && g_test_gpu_bind != nullptr) g_test_gpu_bind(vaddr, size);
 #endif
 	if (g_gpu_resources == nullptr || !IsGpuAddressRange(vaddr, size)) {
 		return;
 	}
 	GetGpuResources().MapMemory(vaddr, size);
 #if KYTY_GEM_BACKING_SUPPORTED
-	NativeGpuBindGpuRange(vaddr, size);
+	if (bind) NativeGpuBindGpuRange(vaddr, size);
 #endif
 }
 
@@ -4186,6 +4189,10 @@ void TestSetGpuRangeCallback(void (*callback)(bool, uint64_t, size_t)) {
 	g_test_gpu_range = callback;
 }
 
+void TestSetGpuBindCallback(void (*callback)(uint64_t, size_t)) {
+	g_test_gpu_bind = callback;
+}
+
 void TestBeforeNextBackingMap(callback_func_t callback) {
 	g_test_before_backing_map = callback;
 }
@@ -4752,7 +4759,10 @@ static uint64_t AllocateGuestRuntimeMemory(uint64_t search_addr, uint64_t size,
 			return 0;
 		}
 	}
-	MapGpuRange(vaddr, mapped_size);
+	// A module's image is empty here. Bound now, its pages would be the kernel's shared zero page, read-only to the GPU, and the loader's first write to
+	// each would replace it: the kernel then waits until the GPU is done with every job, and holds the lock that new jobs need. While a title draws, that
+	// never ends. Its segments are bound when SetProgramMemoryProtection says what they are, and by then they are filled.
+	MapGpuRange(vaddr, mapped_size, type != VirtualRangeType::Code);
 	return vaddr;
 }
 
