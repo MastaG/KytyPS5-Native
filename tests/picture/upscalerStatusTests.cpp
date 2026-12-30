@@ -113,6 +113,13 @@ PICTURE_TEST(StatusOfTheRun) {
 			CHECK(!FallbackLasting(told) && !BetweenScenes(told));
 			CHECK(FallbackText(told) == "HLX FSR 4.1.2 Lite is waiting: too little memory. It starts by itself.");
 		}
+		// The same for a server that was late: what is known of that is told, and the choice stays.
+		for (const bool at_start: {false, true}) {
+			const auto a = with([at_start](auto& f) { (at_start ? f.start_failed : f.frame_failed) = f.waits_for_room = true; });
+			CHECK(Is(a, instead, kNoAnswer, Lasts::Waits));
+			const auto row = UpscalerRow(UpscalerState(a), std::nullopt, a);
+			CHECK(!FallbackLasting({"upscaler", row->asked, row->running, row->why, "kyty", row->waits}));
+		}
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = f.waits_for_room = f.files_missing = true; }), instead, "files are missing"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = f.waits_for_room = f.gpu_stuck = true; }), instead, "Restart the game"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = true; }), instead, "not enough memory"));

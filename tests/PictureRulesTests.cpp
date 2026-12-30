@@ -45,7 +45,9 @@ constexpr struct {
 } kOutside[] = {
     {"gpu/", "graphics/shader/shaderBindings.h"},                   // the T#
     {"gpu/", "graphics/native_gpu/upscaler/upscalerShaders.h"},     // Kyty's GPU programs
+    {"memory/", "common/standstill.h"},                             // the kernel's count of how long all waited for memory
     {"upscale/", "common/childLauncher.h"},                         // starts the helper
+    {"upscale/", "common/standstill.h"},                            // whether the machine stood still while its answer was waited for
     {"upscale/fsr31/", "graphics/host_gpu/vulkanCommon.h"},         // (from here on a vendor's SDK over Vulkan)
     {"upscale/fsr31/", "FidelityFX/"},
     {"upscale/qssr/", "common/"},                                   // the library's file in a game's folder or archive, and its code in this process

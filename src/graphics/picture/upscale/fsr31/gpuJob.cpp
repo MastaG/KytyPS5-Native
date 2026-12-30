@@ -77,8 +77,11 @@ bool GpuJob::Submit() {
 	return runs_;
 }
 
-bool GpuJob::Wait(uint64_t id) {
-	const VkResult r = device_.Vk().vkWaitForFences(device_.Get(), 1, &fence_, VK_TRUE, kWaitNs);
+bool GpuJob::Wait(uint64_t id, const std::function<bool()>& wanted) {
+	VkResult r;
+	do {
+		r = device_.Vk().vkWaitForFences(device_.Get(), 1, &fence_, VK_TRUE, kWaitNs);
+	} while (r == VK_TIMEOUT && wanted());
 	runs_            = !Over(r);
 	if (device_.Short().Did(r)) return true;
 	LogJson("{\"event\":\"fsr3_error\",\"what\":\"fence\",\"result\":%d,\"invocation\":%llu}", static_cast<int>(r), static_cast<unsigned long long>(id));

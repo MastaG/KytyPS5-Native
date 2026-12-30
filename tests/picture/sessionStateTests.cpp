@@ -159,6 +159,29 @@ PICTURE_TEST(SessionNoRoomIsTheChoices) {
 	}
 }
 
+// A server that was late: that passes, as lack of memory does, also where nobody looks for memory. Said of the present choice or not at all, and forgotten with it.
+PICTURE_TEST(SessionLateIsTheChoices) {
+	for (const Machine& from: kStates) {
+		Machine told = from;
+		CHECK(Step(told, Event::Late, 5) == (CountsForTheChoice(from) ? Act::None : Act::Ignore));
+		CHECK(told.late == CountsForTheChoice(from) && !told.no_room);
+		CHECK((told.phase == Phase::Waiting) == (from.phase == Phase::Failed));
+		(void)Step(told, Event::NewAttempt), (void)Step(told, Event::StopAsked);
+		CHECK(!told.late);
+		Machine former = from;
+		CHECK(Step(former, Event::Late, 4) == Act::Ignore && former == from);
+	}
+	const auto ends = [](Event why, bool waits) {
+		Machine m = kRunning;
+		m.waits   = waits;
+		for (const Event e: {Event::FrameFailed, why, Event::Drained, Event::StopDone}) CHECK(Step(m, e, 5) != Act::Unexpected);
+		return m;
+	};
+	Machine waits = ends(Event::Late, true);
+	CHECK(waits.phase == Phase::Waiting && !waits.no_room && Step(waits, Event::RoomAgain, 5) == Act::None && waits == kOff);
+	CHECK(ends(Event::Late, false).phase == Phase::Waiting && ends(Event::NoRoom, false).phase == Phase::Failed);
+}
+
 // Too little memory for a run that is there: it ends as one that has failed for that. Any other state has nothing to give back, or does so already.
 PICTURE_TEST(SessionGivesWay) {
 	for (const Machine& from: kStates) {
