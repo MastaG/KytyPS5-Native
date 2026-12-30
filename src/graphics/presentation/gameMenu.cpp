@@ -170,6 +170,7 @@ struct PadPresses {
 	// SDL's time, in ns; 0: not known, never.
 	uint64_t came = 0, pressed = 0, told = 0;
 	uint64_t deaf_until = 0; // its question has closed by itself (JoinClose): what is pressed was meant for that
+	uint64_t unanswered = 0; // its last question was closed otherwise than on it, at that time
 };
 std::map<int, PadPresses> g_presses;
 
@@ -2097,12 +2098,22 @@ void JoinClose() {
 	SetState(g_join_back);
 }
 
+// Its question was not answered on that pad: somebody else has taken it away, or nobody has come. It does not get another at once (JoinAsk).
+void JoinUnanswered(int pad, uint64_t now) {
+	if (const auto it = g_presses.find(pad); it != g_presses.end()) {
+		it->second.unanswered = now;
+	}
+}
+
 // Nobody has answered. Somebody may be about to: what the pad presses in the next moment, and until all of it is let go, does nothing to the menu's page that is there again.
 void JoinTimeout() {
 	constexpr uint64_t kLateNs = 400000000ull; // as kUnaskedGuardNs
-	if (const auto it = g_presses.find(GetState().pad); it != g_presses.end()) {
-		it->second.deaf_until = SDL_GetTicksNS() + kLateNs;
+	const uint64_t     now     = SDL_GetTicksNS();
+	const int          pad     = GetState().pad;
+	if (const auto it = g_presses.find(pad); it != g_presses.end()) {
+		it->second.deaf_until = now + kLateNs;
 	}
+	JoinUnanswered(pad, now);
 	JoinClose();
 }
 
@@ -2168,7 +2179,16 @@ void JoinAsk(int pad, uint64_t now) {
 		}
 		return;
 	}
-	g_presses[pad].told = now; // (the question says it too, and its two buttons are still to be let go)
+	auto& mine = g_presses[pad];
+	if (mine.unanswered != 0 && now - mine.unanswered < kTellAgain) { // it holds back everybody's input for up to kJoinSeconds, and may be asked by one who has no part in the game
+		if (mine.told < mine.unanswered) {
+			mine.told = now;
+			NotifyOutsideMenu("Who plays?", "Kyty asks again in a minute");
+		}
+		return;
+	}
+	mine.told       = now; // (the question says it too, and its two buttons are still to be let go)
+	mine.unanswered = 0;
 	g_join_back = GetState();
 	JoinTimerStop();
 	if (g_repeat_event == 0) {
@@ -5064,12 +5084,16 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				return true;
 			}
 			if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+				JoinUnanswered(st.pad, event.common.timestamp);
 				JoinClose();
 			}
 			return true;
 		}
-		if (event.type == SDL_EVENT_KEY_DOWN && event.key.key != SDLK_ESCAPE && event.key.key != SDLK_F10) {
-			return true;
+		if (event.type == SDL_EVENT_KEY_DOWN) {
+			if (event.key.repeat || (event.key.key != SDLK_ESCAPE && event.key.key != SDLK_F10)) {
+				return true;
+			}
+			JoinUnanswered(st.pad, event.common.timestamp);
 		}
 	}
 	// menu V2: the touch pad and the motion sensors are the menu's too while it is open (the game had them at rest

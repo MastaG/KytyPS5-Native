@@ -644,6 +644,58 @@ static void TheWatchersPad() {
 	CHECK(Button(THERE, CIRCLE, true, 620040) && !GameMenuOpen());
 	(void)Button(THERE, CIRCLE, false, 620050);
 	Unplug(HERE);
+	// His own, taken away by somebody else or closed by itself, does not come again at once: it holds back everybody's input. One line says so. He may cancel it himself and ask again.
+	Controller::g_watches = THERE;
+	Controller::g_player  = was;
+	CHECK(SDL_Init(SDL_INIT_EVENTS));
+	const auto ask = [](uint64_t at) {
+		CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, true, at));
+		(void)Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, false, at + 40);
+		return GetState().page == Page::PadJoin;
+	};
+	const auto key = [](SDL_Keycode code, uint64_t at_ms) {
+		for (const bool down: {true, false}) {
+			SDL_Event e {};
+			e.type             = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+			e.common.timestamp = at_ms * 1000000;
+			e.key.key          = code;
+			e.key.scancode     = SDL_GetScancodeFromKey(code, nullptr);
+			e.key.down         = down;
+			CHECK(ProcessGameMenuInput(e));
+		}
+	};
+	uint64_t at = 700000;
+	for (const int way: {0, 1, 2, 3, 4}) {
+		if (way == 4) { // by the clock's time
+			g_presses.erase(THERE);
+			at = SDL_GetTicks();
+		}
+		(void)std::exchange(g_message, {});
+		CHECK(ask(at));
+		uint64_t over = at + 5000;
+		switch (way) {
+			case 0: Press(HERE, CIRCLE, over); break;
+			case 1: Press(HERE, SDL_GAMEPAD_BUTTON_GUIDE, over); break;
+			case 2: key(SDLK_ESCAPE, over); break;
+			case 3: key(SDLK_F10, over); break;
+			default:
+				JoinTimeout();
+				over = SDL_GetTicks();
+				break;
+		}
+		CHECK(!GameMenuOpen() && g_message.empty());
+		for (const uint64_t after: {1000, 30000, 59000}) {
+			CHECK(!ask(over + after) && !GameMenuOpen());
+			CHECK(std::exchange(g_message, {}) == (after == 1000 ? "Who plays?|Kyty asks again in a minute" : ""));
+		}
+		CHECK(ask(over + 61000));
+		Press(THERE, CIRCLE, over + 62000);
+		CHECK(ask(over + 63000));
+		Press(THERE, CIRCLE, over + 64000);
+		at += 200000;
+	}
+	SDL_Quit();
+	Controller::g_watches = 0;
 	Unplug(THERE);
 	Controller::g_player = was;
 }

@@ -63,6 +63,7 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 Each controller of the app is one of Kyty's, as if it was plugged in here: with its own kind, name, buttons, touchpad, gyro and battery, a row in the
 menu's Controllers, and the settings and the mapping of its kind. Others than the first join with Share and Options together (View and Menu on a Steam Controller or an Xbox pad, Minus and Plus on a Switch pad), or their PS button:
 Kyty asks who plays with it, there as on the TV. Pressing anything else on one that has no player shows a line that says so.
+While the question is there nobody else's input gets to the game. So it closes after 20 seconds, anybody can take it away (Circle or the PS button, Escape or F10), and that controller can ask again only a minute later.
 
 **Which player** the one at the app is, he says there, and his first controller has that place as soon as it comes, without a press:
 
