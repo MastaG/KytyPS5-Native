@@ -4,6 +4,7 @@
 #include "graphics/presentation/link/sizes.h"
 #include "link_steam/appPads.h"
 #include "link_steam/capture.h"
+#include "link_steam/menuOverStill.h"
 #include "link_steam/screenCoder.h"
 #include "link_steam/screenSound.h"
 #include "link_steam/steamProgram.h"
@@ -38,6 +39,7 @@ public:
 		KytyLink::SessionSecret secret = {}; // for tests
 		std::string             name;        // this machine's
 		AppPads::Maker          pads;
+		std::string             gamescope;   // what "gamescope --version" says (menuOverStill.h)
 		bool                    sound = true, hdr = true, colour = true;
 	};
 	explicit SteamEntry(Settings settings);
@@ -78,6 +80,7 @@ private:
 	Capture                         m_capture;
 	ScreenCoder                     m_coder;
 	ScreenSound                     m_sound;
+	MenuOverStill                   m_menu; // a stopgap
 	bool                            m_open = false, m_looks = false;
 	uint32_t                        m_connection = 0;
 	uint64_t                        m_away_at = 0, m_checked_at = 0;

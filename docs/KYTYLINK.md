@@ -116,7 +116,10 @@ It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), wh
 - **Steam has to run**, in Gaming Mode. While a title of Kyty runs Steam is mostly unloaded, and the entry says "Another game runs".
 
 **gamescope can crash when a program that takes its picture goes in the wrong moment** (up to 3.17.4, its [issue 2641](https://github.com/ValveSoftware/gamescope/issues/2641)), and the game goes with it. So nothing is taken while nobody looks, and whatever ends the looking,
-the capture first pauses, waits until gamescope has its pictures back, and only then goes. If the entry's program is killed there is no help. With gamescope before 3.17.2 Steam's menu does not appear over a game that stands still.
+the capture first pauses, waits until gamescope has its pictures back, and only then goes. If the entry's program is killed there is no help. 
+
+**A stopgap** for gamescope before 3.17.2, which makes no new picture for PipeWire when Steam's menu alone changes, so that the menu did not appear over a game that stands still: while the menu is open there the entry puts a window of two pixels, that nobody can see, beside the
+game's and redraws it 60 times a second (`src/link_steam/menuOverStill.h`). With 3.17.2 and later it does nothing.
 
 **When the machine is busy** with something that nothing may run beside, a measurement for instance, a sign keeps the entry away: somebody holds a lock on the file `kytylink.busy` in `$XDG_RUNTIME_DIR`. `flock $XDG_RUNTIME_DIR/kytylink.busy COMMAND` gives it for as long as the command
 runs (not with `-n`). An entry that runs ends with "System is busy", and none begins.
@@ -266,5 +269,5 @@ The library is taken from `3rdparty/kytylink`, which is not a submodule yet: `gi
 and Kyty is built without KytyLink, as with `-DKYTY_KYTYLINK=OFF`. It is otherwise the same. Then the plugin's switch is greyed ("Not in this Kyty"), and with `KYTY_KYTYLINK=1` the menu
 says "Not running", "Not in this build", and the log as well.
 `link_off_tests` are for such a build.
-For the entry "Steam" PipeWire's headers have to be installed (`libpipewire`, 0.3); CMake says when they are not found. `link_steam_tests` and `link_steam_entry_tests` have a made-up gamescope and a PipeWire of their own, and are skipped without PipeWire's programs.
+For the entry "Steam" PipeWire's headers and xcb have to be installed (`libpipewire`, 0.3, and `libxcb`); CMake says when they are not found. `link_steam_tests` and `link_steam_entry_tests` have a made-up gamescope and a PipeWire of their own, and are skipped without PipeWire's programs.
 `link_tests` need no GPU, and pair a device without one; `link_service_tests` have a program in the place of the emulator, of Steam and of systemd, and the real run script; `menu_headset_tests <folder>` draws the menu's pages and the code there; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.

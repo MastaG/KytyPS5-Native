@@ -161,6 +161,7 @@ void SteamEntry::Look(uint64_t now_us) {
 	m_sent_at = now_us;
 	m_looks   = true;
 	m_capture.Want(true);
+	m_menu.Begin(m_settings.gamescope);
 	{
 		auto                  pads = std::make_unique<AppPads>(m_session.Pads(), m_settings.pads);
 		const std::lock_guard lock(m_mutex);
@@ -182,6 +183,7 @@ void SteamEntry::LookAway(uint64_t now_us) {
 		pads.swap(m_pads);
 	}
 	pads.reset(); // first of all: a title that comes would take them for more players
+	m_menu.End();
 	if (m_last) {
 		m_capture.GiveBack(std::exchange(m_last, std::nullopt)->buffer);
 	}
@@ -221,6 +223,7 @@ void SteamEntry::Serve(uint64_t now_us) {
 		m_last = picture;
 		m_owed = true;
 		(void)m_rate.Step(picture.at_us);
+		m_menu.Picture(picture.at_us);
 		Offer();
 	}
 	if (const auto state = m_capture.Now(); state != Capture::State::There) {
