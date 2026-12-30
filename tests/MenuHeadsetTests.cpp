@@ -1079,7 +1079,7 @@ static void ControllerRows() {
 	CHECK(row("Angle").label.empty()); // (it is there only where it does something: Pointing)
 }
 
-// A start of its own with KYTY_VR_HAND_POSE=1, which is read once: the row Angle.
+// A start of its own without KYTY_VR_HAND_POSE=0, which is read once: the row Angle.
 static void Pointing() {
 	using namespace Controller::PadProfiles;
 	using R = std::vector<PadRow>;
@@ -1266,6 +1266,7 @@ int main(int argc, char** argv) {
 		Libs::Graphics::Pointing();
 		_exit(0);
 	}
+	setenv("KYTY_VR_HAND_POSE", "0", 1);
 	Libs::Graphics::Menu();
 	Libs::Graphics::VrHeadsetRow();
 	Libs::Graphics::ConsoleTab();
@@ -1283,7 +1284,7 @@ int main(int argc, char** argv) {
 	Libs::Graphics::ForTheTvOnly();
 	Libs::Graphics::Pictures(argc > 1 ? argv[1] : nullptr);
 	std::fflush(stdout);
-	CHECK(std::system(("KYTY_VR_HAND_POSE=1 '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' pointing").c_str()) == 0);
+	CHECK(std::system(("KYTY_VR_HAND_POSE= '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' pointing").c_str()) == 0);
 	std::puts("menu headset tests passed");
 	std::fflush(stdout);
 	_exit(0);

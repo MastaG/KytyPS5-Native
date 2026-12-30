@@ -26,7 +26,7 @@
 //   grip=1                           a headset's controllers, for a title that has them as Sense controllers: how the grip
 //                                    gives L1 and R1. 0: pulled half of the way (absent), 1: pressed on beyond the
 //                                    pull, where it has a second stage, 2: not at all, where there is a bumper
-//   hand_angle=5                     a headset's controllers, with KYTY_VR_HAND_POSE=1: they point so many degrees
+//   hand_angle=5                     a headset's controllers (not with KYTY_VR_HAND_POSE=0): they point so many degrees
 //                                    higher, -30 to 30 (absent: 0)
 //   grip_speaker=1                   the pad speaker port plays on the grips (Steam Controller (2026)); 0: on the
 //                                    main output; absent: KYTY_STEAM_GRIP_SPEAKER decides (off unless 1)

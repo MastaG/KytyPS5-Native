@@ -2825,7 +2825,7 @@ void ThePads(Gpu& gpu) {
 	CHECK(with([] {
 		const auto left = Vr::ReadController(0), right = Vr::ReadController(1);
 		return left.felt == Vr::VR_PART_STICK && left.stages && left.second == 1.0f && std::abs(left.squeeze - 0.3f) < 0.001f && left.points && left.has == Vr::VR_BUTTON_BUMPER &&
-		       right.has == (Vr::VR_BUTTON_A | Vr::VR_BUTTON_X) && !right.stages && !right.points && left.pose.orientation[3] == 1.0f; // (the rule for the pose is off)
+		       right.has == (Vr::VR_BUTTON_A | Vr::VR_BUTTON_X) && !right.stages && !right.points && std::abs(left.pose.orientation[0] + 0.6f) < 0.001f && std::abs(left.pose.orientation[3] - 0.8f) < 0.001f; // (turned to where it points)
 	}));
 	const auto senses = [] { return Controller::HeadsetControllers(); };
 	CHECK(with([&] { return senses().fingers[0].touch == (Controller::PAD_BUTTON_L3 | Controller::PAD_BUTTON_L1) && !senses().hand[0].shoulder; })); // (pulled, and not far enough for L1)
@@ -3526,7 +3526,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 		app.session.HasHeadset(gaze);
 	}
 	app.Connect();
-	std::atomic_bool   talks {eyes}, looks {gaze};
+	std::atomic_bool   talks {eyes}, looks {gaze}, worn {true};
 	std::atomic<float> look_x {0.0f}, look_y {0.0f}; // tangents: to the right, up
 	std::mutex         hold;
 	WatchHands         held; // under hold
@@ -3543,6 +3543,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                 const float x = look_x, y = look_y, length = std::sqrt(x * x + y * y + 1.0f);
                 state.gaze = std::array {x / length, y / length, -1.0f / length};
             }
+            state.worn = worn;
             state.number++;
             {
                 const std::scoped_lock lock {hold};
@@ -3560,6 +3561,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 	// or "picture NAME": FOLDER/NAME.ppm, and FOLDER/NAME.ppm.facts with what it was drawn for. "h:l2" and "h:r2" are the triggers.
 	// Of the headset's controllers alone, until the next such line: "aim DEGREES", how far below the grip they point, and "aim" when they do not tell; "felt LEFT RIGHT", the parts with
 	// a finger on them (HandPart, 0x...); "grip LEFT RIGHT SECOND_LEFT SECOND_RIGHT", 0 to 1; "near L2 R2 L1 R1", 0 to 255.
+	// or "worn 0" and "worn 1": the headset is taken off and put on again.
 	auto&                 pads = app.session.Pads();
 	std::atomic_bool      save {false};
 	std::string           name; // of the next picture, under hold
@@ -3632,6 +3634,10 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                     next.since = 0;
                     held       = next;
                 }
+                continue;
+            }
+            if (word == "worn") {
+                worn = line != "worn 0";
                 continue;
             }
             if (word == "turn") {

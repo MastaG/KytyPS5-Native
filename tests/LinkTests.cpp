@@ -86,7 +86,7 @@ void Switches() {
 	};
 	CHECK(!with({}).on && !with({{"KYTY_KYTYLINK", "0"}}).on && !with({{"KYTY_KYTYLINK", ""}}).on && !with({{"KYTY_KYTYLINK", "yes"}}).on);
 	auto s = with({{"KYTY_KYTYLINK", "1"}, {"HOME", "/home/x"}});
-	CHECK(!s.fine && with({{"KYTY_KYTYLINK_BITS", "10"}}).fine && !with({{"KYTY_KYTYLINK_BITS", "1"}}).fine && !with({{"KYTY_KYTYLINK_BITS", ""}}).fine);
+	CHECK(s.fine && with({{"KYTY_KYTYLINK_BITS", "10"}}).fine && !with({{"KYTY_KYTYLINK_BITS", "8"}}).fine && with({{"KYTY_KYTYLINK_BITS", ""}}).fine);
 	CHECK(s.on && s.sound && s.menu && s.eyes && s.pads && s.hdr && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
 	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_HDR", "0"}, {"KYTY_KYTYLINK_RATE", "0"}, {"KYTY_KYTYLINK_COLOUR", "0"}, {"KYTY_KYTYLINK_BITS", "8"}, {"KYTY_KYTYLINK_PASS", "1"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
 	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && !s.hdr && !s.rate && !s.colour && !s.fine && s.by_pass && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
@@ -491,7 +491,7 @@ void HandsOfANewerApp() {
 	aim.position[2]        = -0.1f;
 	headset.hands          = {std::nullopt, pose(grip)};
 	headset.aims           = {std::nullopt, pose(aim)};
-	const Vr::HandPoseRule off = Vr::HandPoseRuleOf(nullptr), on = Vr::HandPoseRuleOf("1");
+	const Vr::HandPoseRule off = Vr::HandPoseRuleOf("0"), on = Vr::HandPoseRuleOf(nullptr);
 	auto                   step = [&, now = uint64_t {8000}](const Vr::HandPoseRule& rule, float up = 0.0f) mutable {
 		CHECK(hands.Step(now += 10, pad, headset, out, rule, up));
 		return out[1].pose;
@@ -570,8 +570,9 @@ void HandsOfANewerApp() {
 	CHECK(near_to(hands.Step(9000, pad, headset, out, on, 5.0f) ? out[1].pose : Vr::VrPose {}, plain) && !out[1].points);
 	// The switch's words.
 	using What = Vr::HandPoseRule::What;
-	for (const char* const no: {"", "0", "2", "on", "1,2,3", "1,2,3,4,5,6", "0,0,0,0,0,0x", "nan,0,0,0,0,0"}) {
-		CHECK(Vr::HandPoseRuleOf(no).what == What::Grip);
+	CHECK(Vr::HandPoseRuleOf("0").what == What::Grip);
+	for (const char* const other: {"", "1", "2", "on", "1,2,3", "1,2,3,4,5,6", "0,0,0,0,0,0x", "nan,0,0,0,0,0"}) { // what says nothing changes nothing
+		CHECK(Vr::HandPoseRuleOf(other).what == What::Aim);
 	}
 	const auto turned = Vr::HandPoseRuleOf("90,0,0,0,0.25,0");
 	CHECK(turned.what == What::Turned);

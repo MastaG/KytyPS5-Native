@@ -294,7 +294,7 @@ void Begin() {
 	}
 	g_wake.notify_all();
 	static std::jthread looker([] {
-		std::fprintf(stderr, "performance overlay: the new one (KYTY_OVERLAY_NEW=1)\n"); // (the Decky plugin looks for this text)
+		std::fprintf(stderr, "performance overlay: the new one (KYTY_OVERLAY_NEW=0: the former)\n"); // (the Decky plugin looks for this text)
 		return Look;
 	}());
 }

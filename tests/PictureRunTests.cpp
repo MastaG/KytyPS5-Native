@@ -1147,9 +1147,9 @@ PICTURE_TEST(RunServerDiesForLackOfMemory) {
 	Leaves(run);
 }
 
-// The server is late with memory to spare. KYTY_HLX_PATIENCE off: that is a failure of its own, and lasts.
+// The server is late with memory to spare. KYTY_HLX_PATIENCE=0: that is a failure of its own, and lasts.
 PICTURE_TEST(RunEndsWithALateServer) {
-	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_HLX_PATIENCE", "0"}}, "PPSA01341");
 	auto& session = run.upscaler.Session();
 	Proves(run);
 	Starts(run);
@@ -1161,7 +1161,7 @@ PICTURE_TEST(RunEndsWithALateServer) {
 	CHECK(RowOfUpscaler(run) == "Game: It stopped by itself");
 }
 
-// With it: the server lives, so once is no failure, and it goes on after a trial. The third time within a minute each it is stopped, and comes back by itself after a time,
+// Without that: the server lives, so once is no failure, and it goes on after a trial. The third time within a minute each it is stopped, and comes back by itself after a time,
 // whether or not anybody looks for memory, and whatever memory is waited for meanwhile (a stall of 1 % is seen in games that run well).
 PICTURE_TEST(RunStopsForALateServer) {
 	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},

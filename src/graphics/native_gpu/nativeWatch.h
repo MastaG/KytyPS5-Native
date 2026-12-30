@@ -63,11 +63,11 @@ struct WatchConfig {
 	double  margin_ms = 1000.0; // the stop must be done this long before amdgpu's timer fires
 	double  poll_ms   = 20.0;   // from one look to the next
 	// The CP parked that long, or its job this old while it is parked (0: no such limit): the watchdog ends the chain and the
-	// title goes on (KYTY_NATIVE_GPU_WATCH_STREAM_END). false: T1s ends the title.
+	// title goes on. false (KYTY_NATIVE_GPU_WATCH_STREAM_END=0): T1s ends the title.
 	bool   stream_end = false;
 	double chain_ms   = 0.0;
 	double grace_ms   = 250.0; // for the CP to leave a chain just ended
-	// Time in which the watchdog itself did not run is not counted as a stall (KYTY_NATIVE_GPU_WATCH_STANDSTILL): the title,
+	// Time in which the watchdog itself did not run is not counted as a stall (it is with KYTY_NATIVE_GPU_WATCH_STANDSTILL=0): the title,
 	// whose threads may owe the GPU what it waits for, did not run then either. Only that is asked, not the kernel's count of
 	// waiting for memory: a GPU that hangs stops most of the title's threads, and then one that swaps is enough to raise it.
 	bool   standstill = false;

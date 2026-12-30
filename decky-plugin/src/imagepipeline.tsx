@@ -136,7 +136,7 @@ export function ImagePipelineSection(props: {
     setInfo(await getImagePlan(titleId)); // (another row's default can depend on this one)
     props.written(row.menu_key);
   };
-  // What a row uses without a line: the backend's defaults, but PSSR where a Kyty upscaler runs on nothing else (the plan greys Standard).
+  // What a row uses without a line: the backend's defaults, but PSSR where a Kyty upscaler runs on nothing else (the plan greys PS5).
   const defaultOf = (row: CatRow) =>
     row.key === "source" && planRow(row.key)?.options.find((o) => o.value === "standard")?.ok === false ? "pssr" : info.defaults[row.menu_key] ?? "";
   // (with PSSR as the source the game has no upscaler of its own to name)

@@ -2503,6 +2503,11 @@ class Controllers(unittest.TestCase):
             self.assertTrue(asyncio.run(p.set_controller(kind, "grip", value))["ok"])
         for value in ("3", "-1", "", "firm"):
             self.assertFalse(asyncio.run(p.set_controller(kind, "grip", value))["ok"], value)
+        for value in ("-30", "-5", "0", "7", "30"):
+            self.assertTrue(asyncio.run(p.set_controller(kind, "hand_angle", value))["ok"], value)
+        for value in ("-31", "31", "+5", "-0", "05", "", "5.5", "up"):
+            self.assertFalse(asyncio.run(p.set_controller(kind, "hand_angle", value))["ok"], value)
+        self.assertTrue(asyncio.run(p.set_controller(kind, "hand_angle", None))["ok"])
         # What the Home menu wrote stays, and the kind is listed because its file is there.
         with open(os.path.join(main.PAD_DIR, kind), "a") as f:
             f.write("hand_angle=-5\n")
@@ -2535,7 +2540,7 @@ class Controllers(unittest.TestCase):
         keys = [k.strip().strip('"') for k in values("kStrengthKeys")]
         bounds = zip(map(int, values("kStrengthMin")), map(int, values("kStrengthMax")))
         kyty = dict(zip(keys, bounds))
-        self.assertEqual(kyty.pop("hand_angle"), (0, 60))  # (the Home menu's alone)
+        self.assertEqual(kyty.pop(main.PAD_ANGLE), (0, 60))  # (-30 to 30 in the file)
         self.assertEqual(kyty, main.PAD_PERCENT)
 
     def test_game_mappings(self):

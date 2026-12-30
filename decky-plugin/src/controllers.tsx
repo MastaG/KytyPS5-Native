@@ -89,6 +89,14 @@ const GRIP: Setting = {
     ["2", "Off"],
   ],
 };
+const degrees = (...v: number[]): [string, string][] => v.map((x) => [`${x}`, `${x > 0 ? "+" : ""}${x} degrees`]);
+const ANGLE: Setting = {
+  key: "hand_angle",
+  label: "Angle",
+  desc: "Where the hands point in VR games: more is higher",
+  unset: "Default (0)",
+  opts: degrees(-30, -25, -20, -15, -10, -5, 5, 10, 15, 20, 25, 30),
+};
 const isHeadset = (kind: string) => kind === "headset" || kind.startsWith("headset-");
 // The rows of the Home menu's controller page, by kind, with its names.
 export const SETTINGS: Record<string, Setting[]> = {
@@ -145,7 +153,7 @@ const partsOf = (kind: string, values: Record<string, string>): Setting[] => [
 // shaping: the Kyty in use has the settings of partsOf; hands: those of a headset's controllers. values: every line of the kind that is shown.
 export const settingsOf = (kind: string, shaping: boolean, hands: boolean, values: Record<string, string>) => [
   ...(SETTINGS[kind] ?? [VIBRATION("Vibration strength")]),
-  ...(hands && isHeadset(kind) ? [GRIP] : []),
+  ...(hands && isHeadset(kind) ? [GRIP, ANGLE] : []),
   ...(shaping ? partsOf(kind, values) : []),
 ];
 // A value that is not an option (set by hand): as the file has it, or for a shown scale the percent shown.

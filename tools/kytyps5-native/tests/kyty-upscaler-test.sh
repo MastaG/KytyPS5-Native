@@ -136,10 +136,10 @@ setup fsr3 0 KYTY_IMAGE_SOURCE=pssr KYTY_UPSCALE_OUTPUT=1080
 sed -i 's/"upscale_composite": {[^}]*}/"none": {}/' "$T/bin/title-profiles/$ID-01.000.000.json"
 run
 check "two fallbacks" '[ "$(envv KYTY_FALLBACKS | tr ";" "\n" | cut -d"|" -f1 | tr "\n" " ")" = "source output " ]'
-check "PSSR to Standard" 'envv KYTY_FALLBACKS | grep -q "source|PSSR (as on PS5 Pro)|Standard|It isn.t available for this version of the game|off|standard|other_version;"'
+check "PS5 Pro to PS5" 'envv KYTY_FALLBACKS | grep -q "source|PS5 Pro|PS5|It isn.t available for this version of the game|off|standard|other_version;"'
 check "the title and version in the log" 'grep -q "for this version of the game (no PSSR route for $ID 01.000.000)" "$T/share/KytyPS5-Native/logs/$ID.log"'
 check "1080 to 4K" 'envv KYTY_FALLBACKS | grep -q "output|1080p|4K|It is not available for this game|off|2160|not_this_game$" && [ -z "$(envv KYTY_UPSCALE_OUTPUT)" ]'
-check "notices named as the rows" 'grep -q "Image source: Standard$" "$T/emu-env" && grep -q "^Upscale to: 4K$" "$T/emu-env"'
+check "notices named as the rows" 'grep -q "Upscaling mode: PS5$" "$T/emu-env" && grep -q "^Upscale to: 4K$" "$T/emu-env"'
 rm -rf "$T"
 
 echo "== output 1080 on a game that takes it: with FSR 3.1, and kept beside the game's own upscaler"

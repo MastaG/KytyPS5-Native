@@ -159,7 +159,7 @@ STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 # Builds where fallbacks are ticked without an overlay unless KYTY_FALLBACK_TICK=0 (gameMenu.cpp GameMenuIdleTick).
 FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=0: "
 # Builds with the second performance overlay (presentation/overlayLive.h).
-OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=1)"
+OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=0: the former)"
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
 # only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="
@@ -226,6 +226,8 @@ PAD_PERCENT = {"vibration": (0, 100), "trigger_effects": (0, 100), "speaker_volu
                "light_brightness": (10, 100), "stick_dead_zone": (0, 30), "trigger_start": (0, 50),
                "trigger_end": (50, 100), "grip": (0, 2)}  # key: least, most
 PAD_SWITCHES = ("grip_speaker", "receiver_mono")
+PAD_ANGLE = "hand_angle"  # degrees, -30 to 30: the one that can be below 0
+PAD_KEYS = (*PAD_PERCENT, *PAD_SWITCHES, PAD_ANGLE)
 # Mappings (padProfiles.cpp kSources / kTargets): "map.<source>=<target>" for every game, "<title id>.map.<source>="
 # for one game, over the every-game line and over the shipped title-defaults' "controllers" block.
 TITLE_ID = re.compile(r"[A-Z]{4}[0-9]{5}")
@@ -252,8 +254,7 @@ PAD_GAME_STRENGTHS = b"per-game strengths and switches for"
 # Kyty that knows the light brightness and the dead zones has their keys; an older one would ignore the lines.
 PAD_SHAPING = b"stick_dead_zone"
 PAD_SHAPING_KEYS = ("light_brightness", "stick_dead_zone", "trigger_start", "trigger_end")
-# Kyty that knows how the grip of a headset's controllers gives L1 and R1 has its other setting's key, too. That one, hand_angle, does nothing until Kyty is
-# started with a switch, and is set in the Home menu only.
+# Kyty that knows how the grip of a headset's controllers gives L1 and R1 has the key of their angle, too.
 PAD_HANDS = b"hand_angle"
 
 
@@ -262,12 +263,14 @@ def _pad_value_refused(key, value):
     if key in PAD_PERCENT:
         least, most = PAD_PERCENT[key]
         ok = value is None or (isinstance(value, str) and value.isdecimal() and least <= int(value) <= most)
+    elif key == PAD_ANGLE:
+        ok = value is None or (isinstance(value, str) and re.fullmatch(r"0|-?[1-9][0-9]?", value) is not None and abs(int(value)) <= 30)
     else:
         ok = key in PAD_SWITCHES and value in (None, "0", "1")
     if not ok:
         return "not a value for that setting"
     if (key in PAD_SHAPING_KEYS and not _binary_has(_emulator(), PAD_SHAPING)) or \
-            (key == "grip" and not _binary_has(_emulator(), PAD_HANDS)):
+            (key in ("grip", PAD_ANGLE) and not _binary_has(_emulator(), PAD_HANDS)):
         return "the Kyty in use does not have this setting"
     return ""
 
@@ -283,7 +286,7 @@ def _pad_game_values(path, tid):
     for line in text.splitlines():
         line = line.rstrip("\r ")
         key, eq, value = line.partition("=")
-        if eq and key.startswith(tid + ".") and key[len(tid) + 1:] in (*PAD_PERCENT, *PAD_SWITCHES):
+        if eq and key.startswith(tid + ".") and key[len(tid) + 1:] in PAD_KEYS:
             out[key[len(tid) + 1:]] = value
     return out
 
@@ -735,7 +738,7 @@ IMAGE_KYTY_DEFAULTS = {
 def _image_defaults(menu, env, defaults, plan):
     """What a start without a line in the menu file uses for each image row, taken in the launch wrapper's order (as its
     export(): the first value of a name stays): the env file's unpinned lines, the title defaults, env-default, Kyty's own.
-    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the PSSR image source: so it
+    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the Upscaling mode PS5 Pro: so it
     depends on what those two rows start with (menu file, else their default)."""
     out = {}
 
@@ -5145,7 +5148,7 @@ class Plugin:
                                    if not l.startswith("#") and re.match(r"(?:[A-Z0-9]{9}\.)?map\.", l))
                 except OSError:
                     pass
-                out.append({"kind": kind, "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys},
+                out.append({"kind": kind, "values": {k: keys[k] for k in PAD_KEYS if k in keys},
                             "mappings": maps})
             return out
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
@@ -5168,7 +5171,7 @@ class Plugin:
                 keys = _keys_read(path)
                 out.append({"kind": kind, "game": game, "every": every,
                             "shipped": {str(k): str(v) for k, v in shipped.items() if k in PAD_SOURCES},
-                            "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys},
+                            "values": {k: keys[k] for k in PAD_KEYS if k in keys},
                             "game_values": _pad_game_values(path, title_id)})
             return out
         # Strengths per game are offered only when the Kyty in use reads them; an older one would ignore the lines.

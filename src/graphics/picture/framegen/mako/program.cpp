@@ -6,7 +6,7 @@
 //      the real frame follows at the next one (as FSR 3's 2x, presentation/window/frameGenFixed.cpp).
 // The program is started, given a context for the frames' size and ended by the stage's thread (programLink.h); meanwhile the game's frames are
 // shown alone. So they are when an answer to 2. takes longer than PRESENT waits for one. If it refuses or ends, frame generation stays off; also if it
-// holds the game's frames up or hangs, but for KYTY_MAKO_FG_PATIENCE=1: then the stage starts another after a while, and one
+// holds the game's frames up or hangs, and the stage starts another after a while (not with KYTY_MAKO_FG_PATIENCE=0), and one
 // that refused the size of the game's frames is tried again when they have another (HowEnded). Only when it has ended or hangs is the timeline signalled from here, so that no presenter submission waits for ever.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
