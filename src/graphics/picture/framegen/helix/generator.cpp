@@ -92,6 +92,7 @@ private:
 		Reset();
 		return false;
 	}
+	[[nodiscard]] bool Takes(const FrameRef& real);
 	void Input(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides, bool no_hud);
 	enum class Goes : uint8_t { FromProgram, ToProgram };
 	void Hand(vk::CommandBuffer command, Goes goes, std::initializer_list<Wire::Image> images) const;
@@ -118,6 +119,7 @@ private:
 	uint64_t    m_said = 0, m_done = 0; // the timeline's last values: what the program waits for before a picture, and what it is through with it at
 	bool        m_coming = false;       // a picture was asked for, and is neither copied nor dropped
 	float       m_at     = 0;           // ... it is so far between the two frames
+	vk::Format  m_told_format = vk::Format::eUndefined;
 	uint64_t    m_last_tick = 0, m_frames = 0;
 };
 
@@ -185,9 +187,20 @@ bool Helix::LookAtHud(vk::CommandBuffer command, vk::Buffer buffer, const FrameR
 	return m_hud.Follows();
 }
 
+// The shared images have 8 bits a colour, or 10 for PQ (Wire::Open::ten_bit); a frame of linear light in SDR is encoded on its way into them. A film or a loading screen can come in another
+// format: the program stays, for the frames after it.
+bool Helix::Takes(const FrameRef& real) {
+	if (real.format == kTenBit || !real.hdr) return true;
+	if (std::exchange(m_told_format, real.format) != real.format) {
+		std::fprintf(stderr, "[HelixSR FG] HDR frames in Vulkan format %d are shown alone (it takes A2B10G10R10)\n", static_cast<int>(real.format));
+	}
+	m_unusable(kFormatNotTaken);
+	return false;
+}
+
 // `guides` are given back, whatever comes of it.
 bool Helix::Give(vk::CommandBuffer command, const FrameRef& real, const GuideFrame& guides, SubmitInfo* submit) {
-	if (!Ready()) return Refuse(guides);
+	if (!Ready() || !Takes(real)) return Refuse(guides);
 	std::string      why;
 	const vk::Buffer buffer = m_guides.Refresh(m_last_tick, &why);
 	if (!buffer) {
