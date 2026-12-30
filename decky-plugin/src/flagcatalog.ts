@@ -262,6 +262,22 @@ export const FLAG_TABS: FlagTab[] = [
             ["0", "Off"],
           ]),
           {
+            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "Off", "Top left, with five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. New, not tried in every game"),
+            needs: "overlay_new",
+          },
+          {
+            ...f("KYTY_OVERLAY_LEVEL", "Performance overlay at start", "Off", "For the new performance overlay. The Home menu has the same choice and keeps it here for every game; F2 shows and hides it", [
+              ["off", "Off"],
+              ["fps", "FPS"],
+              ["line", "Line"],
+              ["bar", "Bar"],
+              ["panel", "Panel"],
+              ["full", "Full"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
             ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "On", "On by default: when an image option stops running as set (for example the upscaler stops by itself), the notice comes up within a quarter of a second, also while no menu or overlay is drawn. Own thread: the same, checked from a thread of its own so that nothing of it runs while a frame is shown (being measured). Off: it waits until a menu or overlay is next shown", [
               ["2", "Own thread"],
               ["0", "Off"],

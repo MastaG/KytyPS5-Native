@@ -158,6 +158,8 @@ PRESENT_DCC_IMPORT_MARK = b"the presenter's driver does not offer the DCC import
 STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 # Builds where fallbacks are ticked without an overlay unless KYTY_FALLBACK_TICK=0 (gameMenu.cpp GameMenuIdleTick).
 FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=0: "
+# Builds with the second performance overlay (presentation/overlayLive.h).
+OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=1)"
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
 # only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="
@@ -3203,7 +3205,7 @@ def _flags(tid):
                      "present_dcc_import": _binary_has(_emulator(), PRESENT_DCC_IMPORT_MARK),
                      "present_import_gtt": _binary_has(_emulator(), PRESENT_IMPORT_GTT_MARK),
                      "stop_skip_kfd": _binary_has(_emulator(), STOP_SKIP_KFD_MARK),
-                     "fallback_tick": _binary_has(_emulator(), FALLBACK_TICK_MARK),
+                     "fallback_tick": _binary_has(_emulator(), FALLBACK_TICK_MARK), "overlay_new": _binary_has(_emulator(), OVERLAY_NEW_MARK),
                      "hlx_skip_guard": _wrapper_has(HLX_SKIP_WRAPPER_MARK),
                      "hlx_skip_retry": _wrapper_has(HLX_SKIP_RETRY_MARK),
                      "oom_adj": _wrapper_has(OOM_ADJ_WRAPPER_MARK),
