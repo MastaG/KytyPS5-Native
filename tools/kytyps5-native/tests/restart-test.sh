@@ -49,6 +49,7 @@ echo "KYTY_UPSCALE_PRESET=balanced$((n + 1))" > "$C/menu/TEST00001"
 [ -f "$T/notice" ] && [ "${status:-0}" = 72 ] && printf 'title=t\nstate=ended\ntext=%s\nnote=n\n' "$(cat "$T/notice")" > "$KYTY_END_NOTICE"
 [ -f "$T/leaves" ] && touch "$KYTY_EXIT_MARKER" && sleep 0.5
 [ -f "$T/sleep" ] && sleep "$(cat "$T/sleep")"
+date +%s%N > "$T/ended"
 exit "${status:-0}"
 EMU
 	printf '#!/bin/sh\necho "systemctl $*" >> %s/stubs\ncase "$*" in *show*) echo 0 ;; esac\nexit 0\n' "$T" > "$T/stub/systemctl"
@@ -71,6 +72,14 @@ finish() { # wait for the script; its status in $RC
 }
 runs() { grep -c '^run ' "$T/calls"; }
 field() { sed -n "s/^run $1 .*$2=\([^ ]*\).*/\1/p" "$T/calls"; } # field <run> <name>
+
+echo "== the game's end is seen at once"
+setup 0
+echo 2.2 > "$T/sleep"
+start; finish; late=$(( ($(date +%s%N) - $(cat "$T/ended")) / 1000000 ))
+check "the script is over $late ms after the game" '[ $RC = 0 ] && [ $late -lt 1000 ]'
+check "and the lock is free" 'flock -n "$S/.running" true'
+rm -rf "$T"
 
 echo "== restart, then Exit game"
 setup 75 0
@@ -158,22 +167,28 @@ for status in 70 143 139; do
 	[ "$status" = 139 ] && check "KytyLink: a crash after the menu is a quit, and is told" 'grep -qx "why=quit" "$S/data/.ended-TEST00001" && grep -qx "text=It crashed (SIGSEGV)" "$S/data/.ended-TEST00001"'
 	rm -rf "$T"
 done
-echo "== told to end when the game has just ended and the script does not know it yet (it looks every two seconds)"
+echo "== told to end when the game has just ended and the script does not know it yet"
+# It sees the end at once: so it is held from the start of the game until the game has ended and the word has come.
+told_too_late() {
+	for _ in $(seq 100); do grep -q "^run 1 " "$T/calls" && break; sleep 0.05; done
+	kill -STOP "$PID"
+	for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
+	kill -TERM "$PID"
+	kill -CONT "$PID"
+	finish
+}
 for status in 139 0; do
 	setup "$status" 0
 	touch "$T/leaves"
 	start
-	for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
-	kill -TERM "$PID"
-	finish
+	told_too_late
 	check "status $status after the player left from the menu: a quit" '[ "$RC" = 143 ] && grep -qx why=quit "$S/data/.ended-TEST00001"'
 	rm -rf "$T"
 done
 setup 0
+echo 1 > "$T/sleep"
 start
-for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
-kill -TERM "$PID"
-finish
+told_too_late
 check "status 0 without the menu: nobody knows, as without the stop" '[ "$RC" = 143 ] && grep -qx why=unknown "$S/data/.ended-TEST00001"'
 rm -rf "$T"
 echo "== the player leaves from the menu, the game crashes, and the exit video is long"
