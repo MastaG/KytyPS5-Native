@@ -533,7 +533,7 @@ void WithoutSteam() {
 	CHECK(Start(run, title, PlayOn::InHeadset) == RunAnswer::Accepted && Within(COMES, [&] { return m.Runs() && m.ScriptIs("runs"); }));
 	auto said = m.Said();
 	// Exactly these words. ($ is doubled for systemd, which makes one of it.)
-	CHECK(said.find("systemd-run [--user] [--collect] [--quiet] [--unit=kytyps5-MADE00001] [-p] [MemorySwapMax=0] [-p] [OOMPolicy=continue] [-E] [KYTYPS5_DETACHED=1] [-E] [KYTYPS5_SERIES_STEAM_DOWN=1] [--] [" +
+	CHECK(said.find("systemd-run [--user] [--collect] [--quiet] [--unit=kytyps5-MADE00001] [-p] [MemorySwapMax=0] [-p] [OOMPolicy=continue] [-E] [KYTYPS5_DETACHED=1] [-E] [KYTYPS5_SERIES_STEAM_DOWN=1] [-E] [KYTYPS5_END_SCREEN=1] [--] [" +
 	                (m.bin / "kytyps5-run.sh").string() + "] [" + (m.at / "games/it's a \"game\" of $$HOME & more").string() + "] [--console-language=4] [--addcont-dir=/a b$$PATH]\n") != std::string::npos);
 	CHECK(said.find("emulator [--game] [" + m.game.string() + "]") != std::string::npos && said.find("[--vr]") != std::string::npos);
 	CHECK(said.find("play_on=headset vr=automatic detached=1 series=1 goes_on=\n") != std::string::npos && said.find("[steam-launcher.service]") != std::string::npos);
@@ -679,7 +679,7 @@ void EndedBeforeItComes() {
 	// The player starts it at the TV after that, and it crashes: that is shown, though the script before had no time to take the service's word away.
 	fs::remove(m.stub / "mv");
 	Put(m.runtime / "kytyps5-stopped", "MADE00001\n");
-	CHECK(RunProgram({"systemd-run", "-E", "KYTYPS5_DETACHED=1", "-E", "KYTYPS5_SERIES_STEAM_DOWN=1", "--", (m.bin / "kytyps5-run.sh").string(), m.game.string()}, COMES) == 0);
+	CHECK(RunProgram({"systemd-run", "-E", "KYTYPS5_DETACHED=1", "-E", "KYTYPS5_SERIES_STEAM_DOWN=1", "-E", "KYTYPS5_END_SCREEN=1", "--", (m.bin / "kytyps5-run.sh").string(), m.game.string()}, COMES) == 0);
 	CHECK(Within(COMES, [&] { return Count(m.Said(), "\nemulator") == 1 && m.Runs(); }));
 	Put(m.at / "ends", "139");
 	CHECK(Within(COMES, [&] { return m.Said().find("screen [It crashed (SIGSEGV)]") != std::string::npos; }));

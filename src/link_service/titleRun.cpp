@@ -253,7 +253,7 @@ RunAnswer TitleRun::Start(const ListedTitle& title, KytyLink::PlayOn on, const K
 			m_unit           = "kytyps5-" + id;
 			(void)RunProgram({"systemctl", "--user", "reset-failed", m_unit}, COMMAND_MS);
 			words.insert(words.end(), {"--unit=" + m_unit, "-p", swap != nullptr && std::string_view(swap) == "1" ? "MemorySwapMax=infinity" : "MemorySwapMax=0", "-p", "OOMPolicy=continue", "-E",
-			                           "KYTYPS5_DETACHED=1", "-E", "KYTYPS5_SERIES_STEAM_DOWN=1"});
+			                           "KYTYPS5_DETACHED=1", "-E", "KYTYPS5_SERIES_STEAM_DOWN=1", "-E", "KYTYPS5_END_SCREEN=1"}); // (no test run: a crash is shown)
 		}
 		words.insert(words.end(), {"--", Plain(m_places.script), Plain(title.path)});
 		for (const auto& option: title.options) {
