@@ -1406,6 +1406,9 @@ bool g_flip_rate_title = [] {
 	const char* v = std::getenv("KYTY_FLIP_RATE");
 	return v != nullptr && std::string(v) == "title";
 }();
+// The player changed the Frame rate cap during this start. Until then the line of a title without an upscaler profile stays in the menu file as it is, or
+// stays out of it: the rate that runs may be the title's default or its env file's.
+std::atomic<bool> g_flip_rate_set {false};
 
 // The Controller prompts row (Controllers tab; loader/padGlyphs.h): once it changed the choice, the menu file gets a
 // KYTY_PAD_GLYPHS line (the run script passes it at the next start; a value the title's env file pins wins over it).
@@ -1424,12 +1427,13 @@ void SaveMenuChoiceNow() {
 	using namespace NativeUpscaler;
 	// The render (KYTY_UPSCALE_PRESET, KYTY_RENDER_RESOLUTION) and output (KYTY_UPSCALE_OUTPUT) lines come from the
 	// rows' choice. Other
-	// lines are kept as they are; so are the upscaler, frame generation and flip rate lines of a title without an
-	// upscaler profile, whose page has no rows for them.
+	// lines are kept as they are; so are the upscaler and frame generation lines of a title without an upscaler
+	// profile, whose page has no rows for them, and its flip rate line while nobody changed that row.
 	// (a title with a PSSR route and no upscaler profile, PPSA07631: its Upscaler row is saved too; the route takes it)
 	const auto&            running   = RunningTitle();
 	const bool             supported = TitleSupported() ||
 	                       Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(running.id.c_str()), running.version.c_str()) != nullptr;
+	const bool             flip_line = supported || g_flip_rate_set.load(); // written here, not kept (the row is there for every title: I136)
 	NextStart              next      = NextStartChoice();
 	// Menu V2: a next-start choice that cannot be used here (a missing package, nothing for this title) is not written: the line
 	// keeps its default (Picture::Control::Resolve, the rows' reasons). One that only another choice of the player's is in the
@@ -1488,7 +1492,8 @@ void SaveMenuChoiceNow() {
 			had_upscaler = had_upscaler || key == "KYTY_UPSCALER";
 			had_framegen = had_framegen || key == "KYTY_FRAMEGEN";
 			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT" || key == "KYTY_HLX_BACKEND" || key == "KYTY_RENDER_RESOLUTION") continue;
-			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" || key == "KYTY_HLX_DESPECKLE")) continue;
+			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_HLX_DESPECKLE")) continue;
+			if (flip_line && key == "KYTY_FLIP_RATE") continue;
 			if (!supported && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
 			if (key == "KYTY_DLSS_SETUP_ASKED" || key == "KYTY_UPSCALER_BEFORE") continue; // (below)
@@ -1532,6 +1537,8 @@ void SaveMenuChoiceNow() {
 			if (const int d = NativeUpscaler::Despeckle(); d != 1) { // (the composite route's clean-up; without the line: 1)
 				std::fprintf(f, "KYTY_HLX_DESPECKLE=%d\n", d);
 			}
+		}
+		if (flip_line) {
 			if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
 				std::fprintf(f, "KYTY_FLIP_RATE=%s\n", IP::OptionValue(IP::RowKey::FpsCap, IP::CapOption(flip)));
 			} else if (g_flip_rate_title) {
@@ -1698,6 +1705,7 @@ void V2StepImage(IP::RowKey k, int step) {
 		case IP::RowKey::FpsCap: {
 			const int to      = IP::StepCap(im.now.fps_cap, step, im.disp);
 			g_flip_rate_title = to < 0;
+			g_flip_rate_set   = true;
 			VideoOut::VideoOutSetFlipRateOverride(to);
 			break;
 		}
@@ -2904,6 +2912,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		V2Row r = cat_row(RowKey::FpsCap, IP::CapOption(im.now.fps_cap));
 		r.reset = [] {
 			g_flip_rate_title = true;
+			g_flip_rate_set   = true;
 			VideoOut::VideoOutSetFlipRateOverride(-1);
 			SaveMenuChoice();
 		};
