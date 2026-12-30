@@ -422,6 +422,16 @@ static int SeatPlayer(int seat) {
 	return keyboard || taken || left ? -1 : player;
 }
 
+// Whoever is at the app only watches from now on: no pad of his gets its place back later, and those of the pads that are away are free. Caller holds g_router_mutex.
+static void ForgetSeats() {
+	for (const auto& [seat, player]: g_seat_players) {
+		if (player > 0 && std::none_of(g_pad_players.begin(), g_pad_players.end(), [player = player](const auto& p) { return p.second == player; })) {
+			g_joined[static_cast<size_t>(player)].store(false, std::memory_order_relaxed);
+		}
+	}
+	g_seat_players.clear();
+}
+
 // Every structure keyed by a pad drops it when it disconnects: SDL gives a reconnected pad a new id.
 static void PadForget(int id) {
 	g_seats.erase(id);
@@ -1769,6 +1779,9 @@ static bool SeatFarPad(int id, int seat, const FarPad::Choice& choice) {
 		g_seat_players.erase(seat); // the choice is newer than the place it had
 		g_taken_back = false;
 		g_watches    = choice.player == FarPad::WATCHES;
+		if (g_watches) {
+			ForgetSeats();
+		}
 	}
 	// (who watches has asked for no place, but may have joined before his connection was lost)
 	const int player = choice.player == FarPad::WATCHES ? 0 : choice.player - 1;
@@ -1841,6 +1854,7 @@ void Connect(int id) {
 
 // He only looks on from now on: whoever gave way to him goes on, and his pads have no player. Caller holds g_router_mutex, and refreshes the players.
 static void AppWatches() {
+	ForgetSeats();
 	for (auto& [id, player]: g_pad_players) {
 		if (PadIsChosen(id) && player >= 0) {
 			g_joined[static_cast<size_t>(player)].store(false, std::memory_order_relaxed); // (player 1's is not asked for)

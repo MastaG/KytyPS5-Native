@@ -3187,6 +3187,43 @@ static void WhoeverOnlyWatches() {
 			Check(IsOne(1) && PadPlayer(3) == -1, "who chose to watch has the place that he had before");
 		}
 	}
+	for (const bool off: {false, true}) { // His second pad was player 2. It is not again when he is back and only watches, nor when it is switched on after he has chosen that.
+		::Controller controller;
+		Press(1);
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {1, 73}), second(4, {}, 2, Choice {1, 73});
+			Check(PadJoin(4, 1) && IsOne(3) && Joined(true), "the app's second pad is not player 2");
+		}
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {off ? 1 : WATCHES, off ? 73u : 74u});
+			if (off) {
+				Check(IsOne(3) && Joined(true), "player 2's place does not wait for his pad");
+				first.pad->choice = {WATCHES, 74};
+				PadChosen();
+			}
+			Check(IsOne(1) && Joined(false), "the place of a pad that is away stays taken, though its player only watches");
+			Plugged second(4, {}, 2, Choice {WATCHES, 74});
+			everything(4);
+			Check(IsOne(1) && PadPlayer(4) == -1 && PadWatches(4) && Joined(false), "a watcher's second pad is player 2 again");
+		}
+	}
+	{ // Player 2's place has somebody else by now: he keeps it.
+		::Controller controller;
+		Press(1);
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {1, 75}), second(4, {}, 2, Choice {1, 75});
+			Check(PadJoin(4, 1), "the app's second pad is not player 2");
+		}
+		Connect(2);
+		Check(PadJoin(2, 1), "a pad of the machine could not become player 2");
+		App     app;
+		Plugged first(3, {}, 1, Choice {WATCHES, 76}), second(4, {}, 2, Choice {WATCHES, 76});
+		Check(IsOne(1) && PadPlayer(2) == 1 && Joined(true) && PadPlayer(4) == -1, "who watches took player 2 from somebody at the machine");
+		Disconnect(2);
+	}
 	{ // His controllers in the headset, on a screen there: the same.
 		::Controller controller;
 		Press(1);
