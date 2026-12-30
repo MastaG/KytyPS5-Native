@@ -3,6 +3,11 @@
 #include "graphics/presentation/overlayLive.cpp"
 #include "graphics/presentation/performanceOverlay.cpp"
 
+#include <unistd.h>
+#include <string>
+#include <iterator>
+#include <fstream>
+#include <filesystem>
 #include <cmath>
 
 using namespace Libs;
@@ -184,6 +189,49 @@ int main() {
 	CHECK(PerformanceOverlayRevision() > before); // (nobody presents: it asks)
 	(void)draw();
 	CHECK(!Has("\xe2\x96\xb2") && Has("Link 24 ms"));
+
+	// What F2 and Shift+F2 choose is there at the next start, in every game; the level that F2 brings back as well.
+	{
+		const auto folder = std::filesystem::temp_directory_path() / ("overlay-live-" + std::to_string(getpid()));
+		std::filesystem::create_directories(folder / "menu");
+		setenv("KYTY_MENU_SETTINGS", (folder / "menu" / "PPSA00000").c_str(), 1);
+		std::ofstream(folder / "env-default") << "KYTY_MENU_PAUSE=0\n";
+		const auto kept = [&folder] {
+			std::ifstream in(folder / "env-default");
+			return std::string {std::istreambuf_iterator<char>(in), {}};
+		};
+		const auto start = [](const char* level, const char* f2) {
+			SetPerformanceOverlayMode(4);
+			SetPerformanceOverlayMode(0);
+			level != nullptr ? setenv("KYTY_OVERLAY_LEVEL", level, 1) : unsetenv("KYTY_OVERLAY_LEVEL");
+			f2 != nullptr ? setenv("KYTY_OVERLAY_F2", f2, 1) : unsetenv("KYTY_OVERLAY_F2");
+			StartPerformanceOverlay();
+		};
+		const std::string own = "KYTY_MENU_PAUSE=0\n";
+		TogglePerformanceOverlay();
+		CHECK(PerformanceOverlayMode() == 0 && kept() == own + "KYTY_OVERLAY_F2=bar\n");
+		start(nullptr, "bar");
+		CHECK(PerformanceOverlayMode() == 0);
+		TogglePerformanceOverlay();
+		CHECK(PerformanceOverlayMode() == 3 && kept() == own + "KYTY_OVERLAY_LEVEL=bar\n");
+		TogglePerformanceOverlayDetails();
+		CHECK(kept() == own + "KYTY_OVERLAY_LEVEL=full\n");
+		start("full", nullptr);
+		CHECK(PerformanceOverlayMode() == 5);
+		start(nullptr, nullptr); // never chosen: F2 has the panel, which needs no line when off
+		TogglePerformanceOverlay();
+		CHECK(PerformanceOverlayMode() == 4 && kept() == own + "KYTY_OVERLAY_LEVEL=panel\n");
+		TogglePerformanceOverlay();
+		CHECK(kept() == own);
+		setenv("KYTY_EVERY_GAME_OVERRIDDEN", "KYTY_OVERLAY_LEVEL", 1); // this game has its own
+		TogglePerformanceOverlay();
+		CHECK(PerformanceOverlayMode() == 4 && kept() == own);
+		unsetenv("KYTY_EVERY_GAME_OVERRIDDEN");
+		start("bar", nullptr);
+		CHECK(PerformanceOverlayMode() == 3);
+		unsetenv("KYTY_MENU_SETTINGS");
+		std::filesystem::remove_all(folder);
+	}
 
 	// Shift+F2 and back; off, and nothing is measured any more; on again, from the beginning.
 	TogglePerformanceOverlayDetails();

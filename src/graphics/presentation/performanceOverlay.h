@@ -31,6 +31,9 @@ void              SetPerformanceOverlayMode(int mode) noexcept;
 // How large the one of KYTY_OVERLAY_NEW=1 is drawn, in percent: one of OverlayRules::SCALES.
 [[nodiscard]] int PerformanceOverlayScale() noexcept;
 void              SetPerformanceOverlayScale(int percent) noexcept;
+// The overlay of KYTY_OVERLAY_NEW=1: its level, or that it is off, is kept for every game and the next start (menuEveryGame.h), unless
+// this game has a level of its own. The F2 keys do it themselves.
+void                                 KeepPerformanceOverlay();
 [[nodiscard]] OverlayRules::Position PerformanceOverlayPosition() noexcept; // ... and where
 void                                 SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept;
 // Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE, KYTY_OVERLAY_POSITION), with KYTY_OVERLAY_NEW=1.

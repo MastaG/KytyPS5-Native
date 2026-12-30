@@ -1344,20 +1344,10 @@ bool OwnMonitoring(const char* key = "KYTY_OVERLAY_LEVEL") { // this game's env 
 	return OverlayLive::Chosen() && MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), key);
 }
 
-// The level is kept for every game (menuEveryGame.h): KYTY_OVERLAY_LEVEL, no line for Off.
-void KeepMonitoring() {
-	if (!OverlayLive::Chosen() || OwnMonitoring()) return;
-	const int mode = PerformanceOverlayMode();
-	if (!MenuEveryGame::SetValue(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), "KYTY_OVERLAY_LEVEL",
-	                             mode > 0 ? OverlayRules::LevelKey(static_cast<OverlayRules::Level>(mode)) : "")) {
-		std::fprintf(stderr, "game menu: the performance overlay's level is not kept: no file for every game\n");
-	}
-}
-
 void StepMonitoring(int step) {
 	const int modes = PerformanceOverlayModes();
 	SetPerformanceOverlayMode((PerformanceOverlayMode() + step + modes) % modes);
-	KeepMonitoring();
+	KeepPerformanceOverlay();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -3155,7 +3145,7 @@ void V2OverlayRows(V2Page& p) {
 	              : OverlayLive::Chosen() ? "Line: what runs. Bar: the machine too. Panel: with a graph. Full: everything."
 	                                    : "Bar: one line with CPU, GPU, memory and the time. Compact: also a frame-time graph. Full: everything.";
 	r.step      = [](int d) { StepMonitoring(d); };
-	r.reset     = [] { SetPerformanceOverlayMode(0); KeepMonitoring(); g_revision.fetch_add(1, std::memory_order_acq_rel); };
+	r.reset     = [] { SetPerformanceOverlayMode(0); KeepPerformanceOverlay(); g_revision.fetch_add(1, std::memory_order_acq_rel); };
 	p.rows.push_back(std::move(r));
 }
 

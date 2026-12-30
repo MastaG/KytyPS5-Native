@@ -270,7 +270,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "overlay_new",
           },
           {
-            ...f("KYTY_OVERLAY_LEVEL", "Performance overlay at start", "Off", "For the new performance overlay. The Home menu has the same choice and keeps it here for every game; F2 shows and hides it", [
+            ...f("KYTY_OVERLAY_LEVEL", "Performance overlay", "Off", "For the new performance overlay. What the Home menu, F2 and Shift+F2 choose is kept here, for every game and the next start", [
               ["off", "Off"],
               ["fps", "FPS"],
               ["line", "Line"],

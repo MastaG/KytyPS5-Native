@@ -10,6 +10,7 @@
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/linkFigures.h"
 #include "graphics/presentation/linkStatus.h"
+#include "graphics/presentation/menuEveryGame.h"
 #include "graphics/presentation/overlayLive.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenSetting.h"
@@ -1160,8 +1161,27 @@ bool PerformanceOverlayEnabled() noexcept {
 	return Common::DebugCounters::Enabled();
 }
 
+void KeepPerformanceOverlay() {
+	if (!OverlayLive::Chosen() || MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), "KYTY_OVERLAY_LEVEL")) {
+		return;
+	}
+	// While it is off, a second line has the level that F2 brings back: none for the panel, which it is without one.
+	const auto file  = MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS"));
+	const int  level = g_level.load(std::memory_order_acquire);
+	const bool shown = PerformanceOverlayMode() > 0;
+	const auto key   = OverlayRules::LevelKey(static_cast<OverlayRules::Level>(level));
+	if (!MenuEveryGame::SetValue(file, "KYTY_OVERLAY_LEVEL", shown ? key : "") ||
+	    !MenuEveryGame::SetValue(file, "KYTY_OVERLAY_F2", shown || level == static_cast<int>(OverlayRules::Level::Panel) ? "" : key)) {
+		static std::atomic<bool> told {false};
+		if (!told.exchange(true)) {
+			std::fprintf(stderr, "performance overlay: its level is not kept: no file for every game\n");
+		}
+	}
+}
+
 void TogglePerformanceOverlay() noexcept {
 	SetOverlayEnabled(!Common::DebugCounters::Enabled());
+	KeepPerformanceOverlay();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -1179,6 +1199,7 @@ void TogglePerformanceOverlayDetails() noexcept {
 				SetPerformanceOverlayMode(0);
 			}
 		}
+		KeepPerformanceOverlay();
 		return;
 	}
 	if (Common::DebugCounters::Enabled()) {
@@ -1213,8 +1234,8 @@ void StartPerformanceOverlay() noexcept {
 	g_scale.store(OverlayRules::ScaleOfKey(std::getenv("KYTY_OVERLAY_SCALE")), std::memory_order_release);
 	g_position.store(OverlayRules::PositionOfKey(std::getenv("KYTY_OVERLAY_POSITION")), std::memory_order_release);
 	const int level = OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_LEVEL"));
-	if (level > 0) {
-		g_level.store(level, std::memory_order_release);
+	if (const int shown = level > 0 ? level : OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_F2")); shown > 0) {
+		g_level.store(shown, std::memory_order_release);
 	}
 	if (level > 0 || Common::DebugCounters::Enabled()) { // (--perf-overlay)
 		SetOverlayEnabled(true);

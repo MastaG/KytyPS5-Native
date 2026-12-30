@@ -78,6 +78,7 @@ void               NotifySystemMessage(std::string_view title, std::string_view 
 static int                    g_overlay_percent = 100;
 static OverlayRules::Position g_overlay_at      = OverlayRules::Position::TopLeft;
 int                           PerformanceOverlayScale() noexcept { return g_overlay_percent; }
+void                          KeepPerformanceOverlay() {}
 void                          SetPerformanceOverlayScale(int percent) noexcept { g_overlay_percent = percent; }
 OverlayRules::Position        PerformanceOverlayPosition() noexcept { return g_overlay_at; }
 void                          SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept { g_overlay_at = position; }
