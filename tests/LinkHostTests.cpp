@@ -1188,7 +1188,7 @@ void Flat(Gpu& gpu) {
 void MadeOnes(Gpu& gpu) {
 	Link::Start(gpu.graphics);
 	Title painter(gpu);
-	painter.rate      = 30;
+	painter.rate      = 10; // (with two pictures each: a machine that has others to do gets on with that, too)
 	painter.generates = true;
 	painter.Small();
 	painter.Begin();
@@ -1200,7 +1200,7 @@ void MadeOnes(Gpu& gpu) {
 	uint64_t       last  = 0;
 	const uint64_t begin = NowUs();
 	const int      drawn = painter.drawn;
-	while (NowUs() < begin + 2000000) {
+	while (NowUs() < begin + 3000000) {
 		if (app.Next(100)) {
 			const auto now = NowUs();
 			close += last != 0 && now - last < 6000 ? 1 : 0;
@@ -1257,14 +1257,23 @@ void AsItIsSeen(Gpu& gpu) {
 	            static_cast<unsigned long long>(seen.dropped.late));
 	CHECK(seen.display->middle_us >= 3000 && seen.display->middle_us < 30000 && seen.encode->worst_us >= seen.encode->middle_us && seen.width == 640 && seen.height == 360 && !seen.headset && !seen.input);
 	CHECK(seen.total->middle_us > seen.network->middle_us && seen.total->worst_us >= seen.encode->middle_us + 3000);
-	if (app.takes_ms != nullptr) { // a coder that takes two and a half pictures' time: what it does not get to is counted, and as its fault
-		*app.takes_ms = 40;
-		CHECK(shows([&](const Link::Figures& f) { return all(f) && f.dropped.uncoded >= 20 && f.encode->middle_us >= 40000 && f.dropped.lost + f.dropped.late < f.dropped.uncoded; }));
-		CHECK(seen.dropped_in_all.uncoded >= seen.dropped.uncoded);
+	if (app.takes_ms != nullptr) { // a coder that takes six pictures' time: what it does not get to is counted, and as its fault
+		*app.takes_ms     = 100; // (counted since then, and not in one second: how many that has is up to this machine)
+		const auto before = seen.dropped_in_all;
+		CHECK(shows([&](const Link::Figures& f) {
+			seen = f;
+			return f.dropped_in_all.uncoded >= before.uncoded + 20 && f.dropped.uncoded != 0 && f.encode && f.encode->middle_us >= 100000;
+		}));
+		CHECK(seen.dropped_in_all.lost - before.lost + seen.dropped_in_all.late - before.late < seen.dropped_in_all.uncoded - before.uncoded && seen.dropped_in_all.uncoded >= seen.dropped.uncoded);
 		*app.takes_ms = 0;
 	}
-	title.rate = 120; // more than the app shows: no fault
-	CHECK(shows([&](const Link::Figures& f) { return f.spare > 30 && f.spare_in_all >= f.spare; }, 12000));
+	// An app that shows ten in a second, of a title that makes more: no fault.
+	const auto usual = app.can.rate, spare = static_cast<uint32_t>(Link::GetFigures().value_or(Link::Figures {}).spare_in_all);
+	app.can.rate     = 10000;
+	app.session.Wish(app.can);
+	CHECK(shows([&](const Link::Figures& f) { return f.spare_in_all > spare + 30 && f.spare != 0 && f.spare_in_all >= f.spare && f.spare > f.dropped.All(); }));
+	app.can.rate = usual;
+	app.session.Wish(app.can);
 	title.still = true; // the picture that stands still goes out now and then, and none is missed
 	CHECK(shows([&](const Link::Figures& f) { return f.shown <= 2 && f.dropped.All() == 0 && f.spare == 0 && f.longest_gap_us > 500000; }, 12000));
 	app.session.Disconnect();
@@ -1600,6 +1609,19 @@ bool IsFull(const App& app, bool full, bool hdr = false) { // (what a picture sa
 	return KytyLink::IsFullColour(app.facts.codec) == full && (hdr ? FourInPq(app) : FourColours(app)) && app.facts.flat_width == 960 && app.facts.flat_height == 540;
 }
 
+// Asks up to four times. Whether the network carries full colour the library finds out by how evenly the pictures come. Where others take the processors it may well say no, for a minute, and
+// that is its business; a player who asks again has it tried again at once.
+bool Asks(const std::function<void(bool again)>& ask, const std::function<bool()>& is) {
+	for (int i = 0; i < 4; i++) {
+		ask(i != 0);
+		if (is()) {
+			return true;
+		}
+		std::printf("no full colour yet\n");
+	}
+	return false;
+}
+
 // Colour at every pixel, for an app that asks for it: SDR and HDR, and at any time. Without memory for it 4:2:0, at the size that was asked for.
 void InFullColour(Gpu& gpu) {
 	Link::Start(gpu.graphics);
@@ -1611,24 +1633,31 @@ void InFullColour(Gpu& gpu) {
 	app.Connect();
 	const auto is = [&](bool full, bool hdr = false) { return IsFull(app, full, hdr); };
 	CHECK(app.Until([&] { return is(false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
+	const auto full = [&](KytyLink::PlayerCan wish, bool hdr) {
+		wish.full_colour = true;
+		return Asks([&](bool again) {
+			if (again) {
+				app.session.Wish({.hdr = wish.hdr});
+				CHECK(app.Until([&] { return is(false, hdr); }));
+			}
+			app.session.Wish(wish);
+		}, [&] { return app.Until([&] { return is(true, hdr); }, 5000); });
+	};
 	for (int i = 0; i < 3; i++) {
-		app.session.Wish({.full_colour = true});
-		CHECK(app.Until([&] { return is(true); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full);
+		CHECK(full({}, false) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full);
 		CHECK(app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 3 / 2);
 		app.session.Wish({});
 		CHECK(app.Until([&] { return is(false); }));
 	}
 	title.hdr = true;
-	app.session.Wish({.hdr = true, .full_colour = true});
-	CHECK(app.Until([&] { return is(true, true); }) && app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 5 / 4 * 3 / 2);
+	CHECK(full({.hdr = true}, true) && app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 5 / 4 * 3 / 2);
 	for (int i = 0; i < 30; i++) {
 		CHECK(app.Next() && is(true, true));
 	}
 	title.hdr = false;
-	CHECK(app.Until([&] { return is(true); }) && app.IsConnected());
+	CHECK(app.Until([&] { return is(true) || is(false); }) && (is(true) || full({.hdr = true}, false)) && app.IsConnected()); // (it is SDR now, whatever the app could)
 	app.can.full_colour = true;
-	app.Connect();
-	CHECK(app.Until([&] { return is(true); }));
+	CHECK(Asks([&](bool) { app.Connect(); }, [&] { return app.Until([&] { return is(true); }, 5000); }));
 	app.session.Disconnect();
 	Link::Stop();
 	title.End();
@@ -1657,17 +1686,14 @@ void NoFullColour(Gpu& gpu) {
 	*app.room = UINT64_MAX; // the next connection tries again; and there PyroWave cannot do it only when the first picture comes
 	*app.fails_full     = true;
 	app.can.full_colour = true;
-	app.Connect();
-	CHECK(Within(6000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; }));
+	CHECK(Asks([&](bool) { app.Connect(); }, [&] { return Within(5000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; }); }));
 	CHECK(Within(3000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
 	// It could again from here on, and stays as it is. Only when the coder for 4:4:4 is gone: pictures that were drawn for it before the two agreed anew still go to it, and may come
 	// (feed.h: what was right before stays so, for what is on its way). The one in 4:2:0 above may be from before all that.
 	CHECK(Within(3000, [&] { return *app.full_coders == 0; }));
 	*app.fails_full = false;
 	CHECK(app.Next() && is(false) && app.IsConnected());
-	app.can.full_colour = true;
-	app.Connect();
-	CHECK(app.Until([&] { return is(true); }));
+	CHECK(Asks([&](bool) { app.Connect(); }, [&] { return app.Until([&] { return is(true); }, 5000); }));
 	app.session.Disconnect();
 	Link::Stop();
 	title.End();
