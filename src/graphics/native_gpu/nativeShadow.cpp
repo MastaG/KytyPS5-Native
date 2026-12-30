@@ -6568,10 +6568,10 @@ public:
 #endif
 	}
 
-	// KYTY_NATIVE_GPU_RING_WAITS=1: a compute queue may stand at a wait for a label of the title's for as long as the title
-	// likes. Off: it counts as stuck then, once no ring has moved for 24 s, as before (Track).
+	// A compute queue may stand at a wait for a label of the title's for as long as the title
+	// likes. KYTY_NATIVE_GPU_RING_WAITS=0: it counts as stuck then, once no ring has moved for 24 s, as before (Track).
 	static bool RingWaitsOn() {
-		static const bool on = EnvIs("KYTY_NATIVE_GPU_RING_WAITS", "1");
+		static const bool on = !EnvIs("KYTY_NATIVE_GPU_RING_WAITS", "0");
 		return on;
 	}
 	// What keeps work that the tracker waits for from being submitted, for a log line. Waits for no lock.
@@ -7888,8 +7888,8 @@ private:
 	//   KYTY_NATIVE_GPU_WATCH_POLL_MS     20
 	//   KYTY_NATIVE_GPU_WATCH_GFX_MS      T1, clamp(0.3 x amdgpu's gfx lockup_timeout, 500, 1500)
 	//   KYTY_NATIVE_GPU_WATCH_STREAM_MS   T1s, 3000
-	//   KYTY_NATIVE_GPU_WATCH_STREAM_END  0 (default) | 1: at T1s the title is stopped | the chain ends and the title goes on
-	//   KYTY_NATIVE_GPU_WATCH_STANDSTILL  0 (default) | 1: time in which this thread did not run is not counted as a stall (with amdgpu.gpu_recovery
+	//   KYTY_NATIVE_GPU_WATCH_STREAM_END  1 (default) | 0: at T1s the chain ends and the title goes on | the title is stopped
+	//   KYTY_NATIVE_GPU_WATCH_STANDSTILL  1 (default) | 0: time in which this thread did not run is not counted as a stall | it is (1 with amdgpu.gpu_recovery
 	//                                     other than 0: only for as long as a stop is still done before amdgpu's timer)
 	//   KYTY_NATIVE_GPU_WATCH_MARGIN_MS   1000: the stop has to be done this long before amdgpu's timer
 	//   KYTY_NATIVE_GPU_WATCH_L1_MS       300: L1's time before L2
@@ -7946,9 +7946,9 @@ private:
 		if (m_inject == InjectKind::WaitNoWatch && m_watch_mode != WatchMode::Off) {
 			m_watch_mode = WatchMode::Reset; // amdgpu's reset is the test, and what follows it
 		}
-		m_watch_cfg.stream_end = m_watch_mode == WatchMode::On && EnvIs("KYTY_NATIVE_GPU_WATCH_STREAM_END", "1");
+		m_watch_cfg.stream_end = m_watch_mode == WatchMode::On && !EnvIs("KYTY_NATIVE_GPU_WATCH_STREAM_END", "0");
 		m_watch_cfg.chain_ms   = m_stream_max_s * 1e3;
-		m_watch_cfg.standstill = EnvIs("KYTY_NATIVE_GPU_WATCH_STANDSTILL", "1");
+		m_watch_cfg.standstill = !EnvIs("KYTY_NATIVE_GPU_WATCH_STANDSTILL", "0");
 		m_watch_cfg.recovery   = AmdgpuParam("gpu_recovery") != 0; // (-1: by the kind of GPU, or it cannot be read)
 		std::fprintf(stderr,
 		             "native watch: amdgpu gfx timeout %lld ms; on a GPU failure %s; watchdog %s (stall %.0f ms, stream park %.0f ms, margin "
