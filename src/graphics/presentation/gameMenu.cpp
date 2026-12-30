@@ -1938,7 +1938,7 @@ void ApplyStaged(MenuState after) {
 		    SetFrameGen(to);
 		    g_user_set.fetch_or(kUserFrameGen);
 		    g_fb_over.fetch_or(FallbackBit(IP::RowKey::FrameGen));
-		    again.push_back(std::string("framegen|") + FrameGenName(to) + "|");
+		    for (const char* row: {"framegen|", "framegen_pause|", "framegen_room|"}) again.push_back(std::string(row) + FrameGenName(to) + "|");
 	    },
 	    .variant = [&k](MakoVariant::Kind to) { // the presenter frees the running generator and makes the new one at its next frame (makoVariant.h)
 		    k.before.variant = MakoVariant::Current();
