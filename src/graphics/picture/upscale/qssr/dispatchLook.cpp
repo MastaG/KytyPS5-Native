@@ -151,12 +151,31 @@ private:
 		for (const auto& r: module_.Data()) call.library.push_back({r.from, r.to - r.from});
 		std::vector<Gpu::CallWrite> writes;
 		const Gpu::CallAnswer       answer = walk_({reinterpret_cast<const uint32_t*>(commands.data()), kDispatchDwords}, call, &writes);
-		if (answer.kind != Gpu::CallAnswer::Kind::Taken) return Failed(name, "the translator would not take its commands: " + answer.Text());
+		if (answer.kind != Gpu::CallAnswer::Kind::Taken) {
+			(void)Failed(name, "the translator would not take its commands: " + answer.Text());
+			OtherRefusals(name, commands, call, answer);
+			return false;
+		}
 		for (const Gpu::CallWrite& w: writes) {
 			Write(w);
 			if (Gpu::Memory::Holds(call.writes, w.va, w.bytes)) written_.insert(w.va);
 		}
 		return true;
+	}
+
+	// What else it would refuse: once more without the packet it refused, and so on. (A wait can be among them only because what it waits for was taken out.)
+	void OtherRefusals(const char* name, const Bytes& commands, const Gpu::Call& call, Gpu::CallAnswer answer) {
+		constexpr uint32_t    kMost = 16;
+		std::vector<uint32_t> words(kDispatchDwords);
+		std::memcpy(words.data(), commands.data(), kDispatchDwords * sizeof(uint32_t));
+		for (uint32_t i = 0; i < kMost && answer.at_packet && answer.dword < words.size(); i++) {
+			uint32_t& header = words[answer.dword];
+			if ((header >> 30u) != 3u) return;
+			header = (header & 0xffff0000u) | 0x1000u; // a NOP of the same length
+			answer = walk_(words, call, nullptr);
+			if (answer.kind != Gpu::CallAnswer::Kind::Refused) return;
+			std::fprintf(out_, "%s%s: without that one: %s\n", where_.c_str(), name, answer.Text().c_str());
+		}
 	}
 
 	bool SamePlaceSameCommands() {

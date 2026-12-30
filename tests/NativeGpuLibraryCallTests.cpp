@@ -75,6 +75,7 @@ Words    Marker() { return {Pkt(0x79, 3) | 4u, 0x342, 0xC1000000u, 0x74786574u, 
 Words    BeginTag() { return {Pkt(0x79, 3) | 4u, 0x342, 0xC5000000u, 1}; }
 Words    Write(uint64_t at, const Words& v) { return Cat({{Pkt(0x37, 3u + static_cast<uint32_t>(v.size())), (2u << 8u) | (1u << 20u), Lo(at), Hi(at)}, v}); }
 Words    Fill(uint64_t at, uint32_t bytes) { return {Pkt(0x50, 6), (1u << 31u) | (2u << 29u) | (3u << 20u), 0, 0, Lo(at), Hi(at), bytes}; }
+Words    Ahead(Words copy) { copy[1] |= 1u; return copy; } // the same by the prefetcher
 Words    Event(uint32_t e) { return {Pkt(0x46, 1), e}; }
 Words    Acquire() { return {Pkt(0x58, 7), 0, 0xffffffffu, 0xffffffu, 0, 0, 10, 0x280u}; }
 
@@ -128,6 +129,10 @@ void TestAllowed() {
 	    {"events and a cache command", Cat({ready, Event(0x407), Event(0x410), Event(0x2c), Event(0x2e), Acquire()})},
 	    {"a fill", Cat({ready, Fill(Va(g_context), 4096)})},
 	    {"a copy of nothing, a wait for the copies before it", Cat({ready, Fill(0, 0)})},
+	    {"a fill by the prefetcher", Cat({ready, Ahead(Fill(Va(g_context), 4096))})},
+	    {"a copy of nothing by the prefetcher", Cat({ready, Ahead(Fill(0, 0))})},
+	    {"a fill by the prefetcher beside a label", Cat({ready, Release(Label(), 1), Ahead(Fill(Label() + 8, 4)), Wait(Label(), 1)})},
+	    {"a label written over what the prefetcher filled", Cat({ready, Ahead(Fill(Label(), 8)), Release(Label(), 1), Wait(Label(), 1)})},
 	    {"all of it", Whole()},
 	};
 	for (const auto& g: good) {
@@ -198,7 +203,7 @@ void TestRefused() {
 	    {"a write by another engine", with(Write(Label(), {1}), 1, (2u << 8u) | (1u << 30u)), "a write in a form"},
 	    {"a fill elsewhere", Fill(outside - 64, 128), "it writes outside of its memory"},
 	    {"a fill of a register", with(Fill(Va(g_context), 4), 6, 4u | (1u << 27u)), "a copy from or to registers"},
-	    {"a fill by the prefetcher", with(Fill(Va(g_context), 4), 1, (1u << 31u) | (2u << 29u) | (3u << 20u) | 1u), "a copy that the prefetcher does"},
+	    {"a fill by the prefetcher elsewhere", Ahead(Fill(outside, 4)), "it writes outside of its memory"},
 	    {"a fill of the GDS", with(Fill(Va(g_context), 4), 1, (1u << 31u) | (2u << 29u) | (1u << 20u)), "a copy to a kind of place"},
 	    {"a copy from the GDS", with(Fill(Va(g_context), 4), 1, (1u << 31u) | (1u << 29u) | (3u << 20u)), "a copy from a kind of place"},
 	    {"a copy of nothing without the wait", with(Fill(0, 0), 1, (2u << 29u) | (3u << 20u)), "a copy of nothing"},
@@ -223,6 +228,18 @@ void TestRefused() {
 		const Words all = Cat({ready, w});
 		const auto  r   = CheckCall(all, *MakeCall(all));
 		Check(std::string(r.answer.reason) == "it waits for something that no command before it writes", "a wait for what does not come: " + r.answer.Text());
+	}
+	// The prefetcher runs ahead: over a label that a command before it writes, also one in the middle of a longer write.
+	for (const Words& mark: {Release(Label(), 1), Write(Label() - 8, {0, 0, 1, 0})}) {
+		const Words all = Cat({ready, mark, Wait(Label(), 1), Ahead(Fill(Label(), 8))});
+		const auto  r   = CheckCall(all, *MakeCall(all));
+		Check(std::string(r.answer.reason) == "a copy by the prefetcher over what a command before it writes", "the prefetcher over a label: " + r.answer.Text());
+		Check(r.answer.Text().ends_with(", control 0xc0300001, command 0x00000008)"), "a copy's form: " + r.answer.Text());
+	}
+	{ // and a copy in order over the middle of a longer write: nobody knows what is there
+		const Words all = Cat({ready, Write(Label() - 8, {0, 0, 0, 0, 1, 0}), Fill(Label() + 8, 8), Wait(Label() + 8, 1)});
+		const auto  r   = CheckCall(all, *MakeCall(all));
+		Check(std::string(r.answer.reason) == "it waits for something that no command before it writes", "a copy over a longer write: " + r.answer.Text());
 	}
 	const Words w = Cat({ready, Release(outside, 1)});
 	Check(CheckCall(w, *MakeCall(w)).answer.Text() == "refused: it writes outside of its memory (packet 2, kind 0x49, at dword 10)", "how it reads");

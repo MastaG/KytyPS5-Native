@@ -28,11 +28,13 @@ struct CallAnswer {
 	const char* reason    = "";    // Refused: why (a literal)
 	bool        at_packet = false; // Refused: for this packet, else for the call as a whole
 	uint32_t    packet = 0, dword = 0, op = 0; // its number and its place in the buffer, both from 0, and its kind
+	uint32_t    control = 0, command = 0;      // a DMA_DATA's: from what to what, by whom, how many bytes
 
-	[[nodiscard]] std::string Text() const { // for the log. No word of the buffer is in it
+	[[nodiscard]] std::string Text() const { // for the log. Of the buffer's words only a copy's form is in it, no address and no data
 		if (kind != Kind::Refused) return kind == Kind::Taken ? "taken" : "not asked";
-		char where[80] = "";
-		if (at_packet) std::snprintf(where, sizeof(where), " (packet %u, kind 0x%02x, at dword %u)", packet, op, dword);
+		char where[128] = "", form[48] = "";
+		if (op == 0x50u) std::snprintf(form, sizeof(form), ", control 0x%08x, command 0x%08x", control, command);
+		if (at_packet) std::snprintf(where, sizeof(where), " (packet %u, kind 0x%02x, at dword %u%s)", packet, op, dword, form);
 		return std::string("refused: ") + reason + where;
 	}
 };

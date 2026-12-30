@@ -40,6 +40,7 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 
 	const auto refuse = [&](const char* why) {
 		r.answer = {.kind = CallAnswer::Kind::Refused, .reason = why, .at_packet = true, .packet = packet, .dword = dw, .op = op};
+		if (op == 0x50u && size == 7u && size <= words.size() - dw) r.answer.control = words[dw + 1], r.answer.command = words[dw + 6];
 		return r;
 	};
 	const auto note = [&](uint64_t va, uint64_t bytes, const void* from, uint64_t each) {
@@ -151,7 +152,6 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 				const uint64_t bytes = b[5] & 0x3ffffffu;
 				if (from != 0 && from != 2u && from != 3u) return refuse("a copy from a kind of place that is not known");
 				if (to != 0 && to != 3u) return refuse("a copy to a kind of place that is not known");
-				if ((b[0] & 1u) != 0) return refuse("a copy that the prefetcher does");
 				if ((b[5] & (0xfu << 26u)) != 0) return refuse("a copy from or to registers");
 				if (bytes == 0) { // no memory is touched: with CP_SYNC it is a wait for the copies before it (Mesa, radv_cp_dma_wait_for_idle)
 					if ((b[0] >> 31u) == 0) return refuse("a copy of nothing that waits for nothing");
@@ -162,8 +162,11 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 				if (from != 2u && !copies_own && !Memory::Holds(call.library, va(1), bytes)) return refuse("it copies from memory that is not its own");
 				if (from == 2u) note(va(3), bytes, b + 1, 4); // (one word again and again)
 				else note(va(3), bytes, copies_own ? nullptr : reinterpret_cast<const void*>(va(1)), bytes); // (its own memory the GPU may have written before)
-				// (a label it goes over: what is there then nobody knows here)
-				std::erase_if(written, [&](const LabelWrite& w) { return w.addr < va(3) + bytes && va(3) < w.addr + 8u; });
+				// A label it goes over: what is there then nobody knows here. The prefetcher (ENGINE, bit 0) runs ahead of the commands before it: its copy can land between
+				// a label's end mark and the wait for it, and that wait would not end.
+				const auto over = [&](const LabelWrite& w) { return w.addr < va(3) + bytes && va(3) < w.addr + (w.span_dw != 0 ? 4ull * w.span_dw : 8ull); };
+				if ((b[0] & 1u) != 0 && std::ranges::any_of(written, over)) return refuse("a copy by the prefetcher over what a command before it writes");
+				std::erase_if(written, over);
 				break;
 			}
 			default: return refuse("a kind of command that is not allowed");
