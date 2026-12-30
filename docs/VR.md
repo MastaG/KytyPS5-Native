@@ -3,7 +3,8 @@
 A title made for the PS VR2 is played in a headset. Tried by one player in one headset, a Steam Frame: PPSA01317 for
 whole races, through another PC with the headset app before KytyLink; and PPSA01556 with KytyLink's app in the headset itself,
 once, for 157 s. Both apps show the pictures through OpenXR (SteamVR). A third title, PPSA12507, ran in VR with a made-up headset only.
-PPSA01556 crashes at some of its starts in VR, in its own code; start it again then. Not tried: a Quest, and a PS VR2 on a PC.
+PPSA01556 crashes at some of its starts in VR, in its own code. For its version 01.210.000 a patch is on from the start that is meant to prevent it
+("VR start fix" on the menu's Patches page); it was not run on the BC-250 yet. If it crashes, start it again. Not tried: a Quest, and a PS VR2 on a PC.
 
 ## What works
 
@@ -97,6 +98,7 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 | `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the controllers of the BC-250 |
 | `KYTY_VR_RESET_HOLD=0` | Options held for a second does not ask the title to reset the view |
 | `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
+| `KYTY_VR_START_FIX=0` | PPSA01556 01.210.000: without its patch "VR start fix", whatever the Patches page says |
 | `KYTY_VR_VIRTUAL=1` | test: `--vr` without any headset counts as one that is worn; player 1's pad is its controllers |
 | `KYTY_VR_TEST_GAZE=<x>,<y>` or `sweep` | test: stands in for an eye tracker |
 | `KYTY_VR_TRACE=1` | test: the pictures' layers and times in the log |
