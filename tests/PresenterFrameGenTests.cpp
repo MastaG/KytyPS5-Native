@@ -63,7 +63,7 @@ void AnyDisplay(int seed, double latency = -1) {
 				flip();
 				if (!side.framegen.Vblank() && !flips_now) (void)side.framegen.ShowPending();
 			}
-			while (g.now < next_vblank && refreshes > 1) { // pictures between two ticks
+			while (g.now < next_vblank) { // pictures between two ticks (WaitForFixedVblank)
 				g.now += std::max(std::min(side.framegen.SlotIn(), next_vblank - g.now), 0.0001);
 				(void)side.framegen.ShowPending();
 			}
@@ -72,7 +72,8 @@ void AnyDisplay(int seed, double latency = -1) {
 	CHECK(g.frames.size() <= 10); // (four that wait or are queued at the dynamic cadence, two flips, the one on screen, what is being made)
 	CHECK(g.back == 0); // no picture shows an older moment of the game than the one before
 	CHECK(!g.shown.empty() && std::is_sorted(g.shown.begin(), g.shown.end()));
-	if (rare == 0 && g.refuse == 0 && g.grant.choice.maker != Maker::None && interval > 1.5 * refresh) CHECK(g.shown_generated > 0);
+	const bool in_time = g.grant.choice.maker != Maker::Helix || latency < 0.02; // (its picture is asked for only when the frame's copy is done: it can be too late for its turn every time)
+	if (rare == 0 && g.refuse == 0 && g.grant.choice.maker != Maker::None && interval > 1.5 * refresh && in_time) CHECK(g.shown_generated > 0);
 	// The end: off, and one more frame.
 	g.Allow({});
 	for (Frame* f: flips) Pool().Release(f);
@@ -614,7 +615,55 @@ void EveryPair() {
 		side.Flip(side.NewFrame()); // (it checks that no guides are out)
 		side.Clear();
 	}
-	CHECK(starts[0] > 10 && starts[1] == 1 && made[1] >= made[0]);
+	CHECK(starts[0] > 10 && starts[1] == 1);
+	CHECK(made[1] >= made[0] - 1); // (the first pair of a history has none)
+}
+
+// ---- A generator whose pictures come later: they are put in while the display's clock runs, and the present thread does not stand still for them ----
+void PicturesThatCome() {
+	struct Case {
+		bool   dynamic, vrr;
+		double program;
+		bool   in_time; // it is through before its picture's turn, and before the next frame
+	};
+	for (const Case& c: {Case {true, false, 0.006, true}, Case {true, true, 0.006, true}, Case {false, false, 0.006, true}, Case {true, false, 0.013, true}, Case {true, false, 0.03, false},
+	                     Case {false, false, 0.03, false}, Case {true, true, 1.0, false}}) {
+		Begin("PicturesThatCome", static_cast<int>(c.program * 1000) + (c.dynamic ? 1000 : 0) + (c.vrr ? 2000 : 0), {Maker::Helix, c.dynamic});
+		g.latency = 0.001;
+		g.program = 0.001; // (it starts: until its time is known a picture is shown when it is there)
+		Side side;
+		const auto play = [&](int frames) {
+			if (c.vrr) {
+				PlayVrr(side, [](int) { return 1 / 30.0; }, frames, 60);
+			} else {
+				PlayFixed(side, 1 / 30.0, frames, 60);
+			}
+		};
+		play(60);
+		g.program = c.program;
+		play(60);
+		const int waits = g.waits, copied = g.copied;
+		play(120);
+		if (c.program < 1) CHECK(g.copied > copied + 60);
+		if (c.in_time) CHECK(g.waits == waits);
+		g.Allow({}); // (one can still be on its way)
+		side.Flip(side.NewFrame());
+		side.Clear();
+	}
+	// It ends while one is on its way.
+	for (const bool dynamic: {false, true}) {
+		Begin("PicturesThatCome", dynamic ? 2 : 1, {Maker::Helix, dynamic});
+		g.program = 0.02;
+		Side side;
+		for (int i = 0; i < 40; i++) {
+			g.now += 1.0 / 60;
+			if (i % 2 == 0) side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+			if (i == 30) g.ended = true;
+		}
+		CHECK(g.losses == 1 && g.generators == 0 && g.sets.empty() && g.asked > 5);
+		side.Clear();
+	}
 }
 
 // ---- A pair that is not taken keeps no guides ----
@@ -670,7 +719,7 @@ void GrantThatEnds() {
 }
 // ---- A generator that ends by itself, between two flips or at its start: the stage hears of it once, everything goes, and none is made again ----
 void GeneratorThatEnds() {
-	for (const Choice& choice: {Choice {Maker::Mako}, Choice {Maker::Mako, true}}) {
+	for (const Choice& choice: {Choice {Maker::Mako}, Choice {Maker::Mako, true}, Choice {Maker::Helix}, Choice {Maker::Helix, true}}) {
 		for (const bool flips: {true, false}) {
 			for (const bool at_start: {true, false}) {
 				Begin("GeneratorThatEnds", 0, choice);
@@ -829,6 +878,7 @@ int main() {
 	GeneratorThatMakesNothing();
 	NothingAcrossAGap();
 	EveryPair();
+	PicturesThatCome();
 	PairThatIsNotTaken();
 	GrantThatEnds();
 	GeneratorThatEnds();

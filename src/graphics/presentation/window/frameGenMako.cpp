@@ -1,16 +1,13 @@
 // MAKO FG by Eugenio Segala (picture/framegen/mako: its own program, or Kyty's runtime for its model) as the presenter drives it.
-#include "common/childLauncher.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
-#include "graphics/picture/control/fallbackStore.h"
-#include "graphics/picture/framegen/helix/generator.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenDriver.h"
 #include "graphics/presentation/window/frameGenGuides.h"
+#include "graphics/presentation/window/frameGenRefs.h"
 
 #include <algorithm>
 #include <utility>
@@ -29,32 +26,20 @@ std::unique_ptr<Mako::Generator> NewGenerator(const DriverParts& parts) {
 	return Mako::MakeProgram(parts.graphics, parts.scheduler, parts.errands, std::move(settings));
 }
 
-Mako::FrameRef Real(const Presenter::Frame& f) {
-	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, f.fg_boundary, nullptr, f.mark.area};
-}
-Mako::FrameRef Output(const Presenter::Frame& f) {
-	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, 0, f.image.image};
-}
-
-class MakoDriver: public Driver {
+class MakoDriver final: public Driver {
 public:
-	MakoDriver(const DriverParts& parts, std::unique_ptr<Mako::Generator> generator): parts_(parts), generator_(std::move(generator)) {}
+	explicit MakoDriver(const DriverParts& parts): parts_(parts), generator_(NewGenerator(parts)) {}
 
 	[[nodiscard]] bool Failed() const override { return generator_->Failed(); } // (it logs the cause itself)
 	[[nodiscard]] bool Ready() const override { return generator_->Ready(); }
 	[[nodiscard]] bool CanDynamic() const override { return generator_->CanDynamic(); }
-	[[nodiscard]] bool NeedsGraphicsQueue() const override { return generator_->NeedsGraphicsQueue(); }
 	void               Reset() override { generator_->Reset(); }
 	Between            Generate(Frame& real) override;
 
 	bool TakeGuides(Picture::FrameGen::GuideFrame* out, uint64_t boundary) override { return generator_->TakeGuides(out, boundary); }
 	bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) override;
 	bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) override;
-	[[nodiscard]] bool InTwo() const override { return generator_->InTwo(); }
-	[[nodiscard]] bool WantsEveryPair() const override { return generator_->WantsEveryPair(); }
-	void               AddTo(SubmitInfo* submit) override { generator_->AddTo(submit); }
-	void               AwaitPicture(uint64_t tick) override { generator_->AwaitPicture(tick); }
-	void               Submitted(uint64_t tick) override { generator_->Submitted(tick); }
+	void Submitted(uint64_t tick) override { generator_->Submitted(tick); }
 
 private:
 	const DriverParts                      parts_;
@@ -127,38 +112,14 @@ bool MakoDriver::Give(vk::CommandBuffer command, Frame& a, Frame& b, const Pictu
 bool MakoDriver::GenerateAt(vk::CommandBuffer command, Frame& /*b: it reads its own copies of the pair*/, Frame& generated, float phase) {
 	generated.EnsureView(parts_.graphics);
 	if (!CanBeOutput(generated)) return false;
-	return generator_->RecordOutputAt(command, Output(generated), phase);
+	generator_->RecordOutputAt(command, Output(generated), phase);
+	return true;
 }
-
-// HelixSR's frame generation has MAKO FG's two submissions: only what makes the picture is another. What became of the size asked for is said as long as it runs.
-void TellHelixSize(bool full, uint32_t made, uint32_t frame) {
-	if (!full || made >= frame) return;
-	const char* const runs = made == 0 ? "a size that is not known" : "Half size";
-	Picture::Control::ReportFallback("helix_size", "Full size", runs, made == 0 ? "size unknown" : "not supported");
-}
-Picture::FrameGen::Helix::Settings HelixSettings() {
-	auto settings    = Picture::Control::ReadHelixSettings(Common::ChildLauncher::Environment());
-	settings.made_at = TellHelixSize;
-	Picture::Control::ClearFallback("helix_size");
-	if (Picture::Control::HelixFullSize() && !settings.full) Picture::Control::ReportFallback("helix_size", "Full size", "Half size", "files missing");
-	return settings;
-}
-struct SizeNotice { // it ends after the generator, which can still report until then
-	~SizeNotice() { Picture::Control::ClearFallback("helix_size"); }
-};
-class HelixDriver final: SizeNotice, public MakoDriver {
-public:
-	explicit HelixDriver(const DriverParts& parts)
-	    : MakoDriver(parts, Picture::FrameGen::Helix::MakeGenerator(parts.graphics, parts.scheduler, parts.errands, kGuides, NativeUpscaler::FgWorks, HelixSettings())) {}
-};
 
 } // namespace
 
 std::unique_ptr<Driver> MakeMakoDriver(const DriverParts& parts) {
-	return std::make_unique<MakoDriver>(parts, NewGenerator(parts));
-}
-std::unique_ptr<Driver> MakeHelixDriver(const DriverParts& parts) {
-	return std::make_unique<HelixDriver>(parts);
+	return std::make_unique<MakoDriver>(parts);
 }
 
 } // namespace Libs::Graphics::FrameGen

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <initializer_list>
 #include <string>
 #include <utility>
@@ -39,10 +40,10 @@ void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const GuidePlane& pla
 
 constexpr vk::Format kTenBit = vk::Format::eA2B10G10R10UnormPack32;
 
-class Helix final: public Mako::Generator {
+class Helix final: public Generator {
 public:
-	Helix(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& guides, void (*works)(), Settings settings)
-	    : m_scheduler(scheduler), m_guides(graphics, scheduler, guides), m_hud(graphics, errands, [&scheduler](uint64_t tick) { return scheduler.IsFree(tick); }), m_works(works),
+	Helix(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& guides, void (*works)(), TellUnusable unusable, Settings settings)
+	    : m_scheduler(scheduler), m_guides(graphics, scheduler, guides), m_hud(graphics, errands, [&scheduler](uint64_t tick) { return scheduler.IsFree(tick); }), m_works(works), m_unusable(unusable),
 	      m_link(std::make_shared<Link>(graphics, scheduler, errands, std::move(settings))) {
 		m_link->Start();
 	}
@@ -54,19 +55,14 @@ public:
 		m_link->End(m_last_tick);
 	}
 
-	[[nodiscard]] bool NeedsGraphicsQueue() const override { return false; } // (copies and compute passes)
 	[[nodiscard]] bool Failed() const override { return m_link->Failed(); }
 	[[nodiscard]] bool Ready() const override { return m_link->Ready(); }
 	void               Reset() override {
 		m_fresh = true;
-		m_hud.Skip();
+		if (!m_coming) m_hud.Skip(); // (the picture on its way still gets the HUD of its pair: Through)
 	}
-	[[nodiscard]] bool RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) override;
-	[[nodiscard]] bool Schedule() override;
-	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
 	void               Submitted(uint64_t tick) override {
 		m_last_tick = std::max(m_last_tick, tick);
-		if (std::exchange(m_awaits, false)) m_pictures[m_picture++ % m_pictures.size()] = {tick, m_done};
 		m_guides.Submitted(tick);
 		m_hud.Submitted(tick);
 	}
@@ -75,14 +71,20 @@ public:
 		if (m_hud.Wanted() && !m_guides.TitleHasHudless()) m_hud.Cannot("nothing to do: this title's profile names no picture without HUD");
 	}
 
-	[[nodiscard]] bool CanDynamic() const override { return true; }
-	[[nodiscard]] bool TakeGuides(GuideFrame* out, uint64_t boundary) override { return Ready() && m_guides.Take(boundary, out); }
-	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const GuideFrame* guides) override;
-	[[nodiscard]] bool RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) override;
-	[[nodiscard]] bool InTwo() const override { return true; } // (the program works between the two)
-	[[nodiscard]] bool WantsEveryPair() const override { return true; } // (a history begins with a frame alone: no picture for the whole next pair)
-	void               AddTo(SubmitInfo* submit) override { *submit = std::exchange(m_submit, {}); }
-	void               AwaitPicture(uint64_t tick) override;
+	[[nodiscard]] bool TakeGuides(GuideFrame* out, uint64_t boundary) override {
+		if (!Ready()) return false;
+		m_guides.GiveBackDone();
+		return m_guides.Take(boundary, out);
+	}
+	[[nodiscard]] bool Give(vk::CommandBuffer command, const FrameRef& real, const GuideFrame& guides, SubmitInfo* submit) override;
+	[[nodiscard]] bool Ask(float t) override;
+	[[nodiscard]] bool There(bool wait) override;
+	void               Copy(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
+	void               Drop() override {
+		m_said = m_done;
+		Through();
+	}
+	void EndPair() override;
 
 private:
 	bool Refuse(const GuideFrame& guides) {
@@ -90,12 +92,14 @@ private:
 		Reset();
 		return false;
 	}
-	void Copy(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides, bool no_hud);
+	void Input(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides, bool no_hud);
 	enum class Goes : uint8_t { FromProgram, ToProgram };
 	void Hand(vk::CommandBuffer command, Goes goes, std::initializer_list<Wire::Image> images) const;
-	bool Input(vk::CommandBuffer command, const FrameRef& real, const GuideFrame& guides, SubmitInfo* submit);
-	void Ask(const Order& order);
-	void Output(vk::CommandBuffer command, const FrameRef& output, float t, SubmitInfo* submit);
+	void Tell(const Order& order);
+	void Through() { // with the picture that was on its way
+		m_coming = false;
+		if (m_fresh) m_hud.Skip();
+	}
 	bool LookAtHud(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides);
 	[[nodiscard]] Hud::Image Shared(Wire::Image image) const { return {static_cast<vk::Image>(m_link->Image(image).image), vk::ImageLayout::eGeneral}; }
 
@@ -103,22 +107,17 @@ private:
 	Mako::Guides                m_guides;
 	Hud::Step                   m_hud; // elements of the HUD that go with the scene
 	void                        (*const m_works)();
+	const TellUnusable          m_unusable;
 	const std::shared_ptr<Link> m_link; // shared with its errands, the last of which ends it
 
 	Wire::Frame m_frame {};
 	bool        m_fresh     = true; // the next frame begins a history
 	bool        m_linear    = false;
 	Pair        m_pair; // what the program was asked for since the last frame
-	bool        m_dynamic   = false;
 	bool        m_no_hud    = false; // the last frame came with a picture without HUD
-	uint64_t    m_said = 0, m_done = 0; // the timeline's last values: of a submission here, and of the program, through with what it was asked for
-	bool        m_awaits = false; // the next submission waits for m_done
-	struct Awaited {
-		uint64_t tick = 0, done = 0; // the submission that waits, and the value it waits for
-	};
-	std::array<Awaited, 8> m_pictures {}; // the last ones: more than can wait for the display
-	size_t                 m_picture = 0;
-	SubmitInfo  m_submit;               // the dynamic cadence: for the next submission
+	uint64_t    m_said = 0, m_done = 0; // the timeline's last values: what the program waits for before a picture, and what it is through with it at
+	bool        m_coming = false;       // a picture was asked for, and is neither copied nor dropped
+	float       m_at     = 0;           // ... it is so far between the two frames
 	uint64_t    m_last_tick = 0, m_frames = 0;
 };
 
@@ -142,7 +141,7 @@ void Helix::Hand(vk::CommandBuffer command, Goes goes, std::initializer_list<Wir
 	command.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, 0, nullptr, 0, nullptr, count, hand.data());
 }
 
-void Helix::Copy(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides, bool no_hud) {
+void Helix::Input(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides, bool no_hud) {
 	// (The native GPU wrote the buffer through its own mappings, and had finished before this flip.)
 	Between(command, vk::PipelineStageFlagBits::eAllCommands, vk::AccessFlagBits::eMemoryWrite, vk::PipelineStageFlagBits::eTransfer,
 	        vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite);
@@ -186,20 +185,9 @@ bool Helix::LookAtHud(vk::CommandBuffer command, vk::Buffer buffer, const FrameR
 	return m_hud.Follows();
 }
 
-bool Helix::RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) {
-	if (!Ready()) return false;
-	m_guides.GiveBackDone();
-	GuideFrame guides {};
-	if (real.guides == kNoGuides || !m_guides.Take(real.guides, &guides)) {
-		Reset();
-		return false;
-	}
-	m_dynamic = false;
-	return Input(command, real, guides, submit);
-}
-
 // `guides` are given back, whatever comes of it.
-bool Helix::Input(vk::CommandBuffer command, const FrameRef& real, const GuideFrame& guides, SubmitInfo* submit) {
+bool Helix::Give(vk::CommandBuffer command, const FrameRef& real, const GuideFrame& guides, SubmitInfo* submit) {
+	if (!Ready()) return Refuse(guides);
 	std::string      why;
 	const vk::Buffer buffer = m_guides.Refresh(m_last_tick, &why);
 	if (!buffer) {
@@ -214,7 +202,10 @@ bool Helix::Input(vk::CommandBuffer command, const FrameRef& real, const GuideFr
 	const bool no_hud = guides.hudless_ok && vk::Extent2D {guides.hudless.width, guides.hudless.height} == real.extent && guides.hudless.pitch >= guides.hudless.width;
 	m_linear          = real.linear && !real.hdr;
 	if (std::exchange(m_no_hud, no_hud) != no_hud) Reset(); // (nothing is made between a scene with the HUD in it and one without)
-	Copy(command, buffer, real, guides, no_hud);
+	EndPair();
+	if (m_done != 0) (void)m_link->Await(m_done); // the program is through with the images: as a rule long ago
+	if (m_said > m_done) submit->AddWait(m_link->Timeline(), m_said); // the last submission that touched them, which can be on another queue; its signal is on its way
+	Input(command, buffer, real, guides, no_hud);
 	bool own_hud = false;
 	if (no_hud) {
 		own_hud = LookAtHud(command, buffer, real, guides);
@@ -232,15 +223,14 @@ bool Helix::Input(vk::CommandBuffer command, const FrameRef& real, const GuideFr
 	m_frame.fov_y      = guides.fov_y;
 	m_frame.frame_ms   = guides.frame_ms;
 
-	if (m_done != 0) submit->AddWait(m_link->Timeline(), m_done); // the program is through with the images
 	m_said = std::max(m_said, m_done) + 1;
 	submit->AddSignal(m_link->Timeline(), m_said);
 	m_pair.Begin();
 	return true;
 }
 
-// After the submission that signals m_said, or before it: the program is told once the GPU is there.
-void Helix::Ask(const Order& order) {
+// After the submission that signals m_said.
+void Helix::Tell(const Order& order) {
 	m_frame.before = order.before;
 	m_frame.count  = order.moment.count;
 	m_frame.index  = order.moment.index;
@@ -248,65 +238,46 @@ void Helix::Ask(const Order& order) {
 	m_done = m_said + 1;
 }
 
-bool Helix::Schedule() {
-	if (m_dynamic) return !Failed();
-	Ask(m_pair.Rest()); // (halfway; always: the next frame waits for what follows it)
-	if (m_frame.reset != 0 || Failed()) return false;
+bool Helix::Ask(float t) {
+	if (m_frame.reset != 0 || m_fresh || Failed()) return false; // (m_fresh: started over since the pair, whose HUD has been let go)
+	const Order order = m_pair.For(t);
+	if (order == Order {}) return false;
+	Tell(order);
+	m_coming = true;
+	m_at     = order.moment.At();
 	m_works();
 	return true;
 }
 
-void Helix::Output(vk::CommandBuffer command, const FrameRef& output, float t, SubmitInfo* submit) {
+bool Helix::There(bool wait) {
+	if (wait) (void)m_link->Await(m_done);
+	return wait || m_link->Reached(m_done);
+}
+
+void Helix::Copy(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) {
 	m_link->Copies().Out(static_cast<VkCommandBuffer>(command), m_scheduler.RecordingFamily(), m_link->Image(Wire::kOutput), static_cast<VkImageView>(output.view), output.extent, m_linear);
 	if (m_frame.own_hud != 0 && m_hud.Takes(Shared(Wire::kReal), Shared(Wire::kNoHud), output.image)) {
 		Hand(command, Goes::FromProgram, {Wire::kReal, Wire::kNoHud});
 		Between(command, vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite, vk::PipelineStageFlagBits::eComputeShader,
 		        vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
-		m_hud.Put(command, t);
+		m_hud.Put(command, m_at);
 		Hand(command, Goes::ToProgram, {Wire::kReal, Wire::kNoHud});
 	}
-	submit->AddWait(m_link->Timeline(), m_done, vk::PipelineStageFlagBits::eComputeShader);
-	m_awaits = true;
-}
-
-// (A picture's own submission is the last of these up to its present_tick, also where that is by now the one that drew it for the display.)
-void Helix::AwaitPicture(uint64_t tick) {
-	uint64_t done = 0;
-	for (const auto& picture: m_pictures) {
-		if (picture.tick <= tick) done = std::max(done, picture.done);
-	}
-	if (done != 0) (void)m_link->Await(done);
-}
-
-void Helix::RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) {
-	Output(command, output, kHalfway.At(), submit);
-}
-
-bool Helix::RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const GuideFrame* guides) {
-	m_dynamic = true;
-	if (guides == nullptr) return true; // the first of a history, without depth and motion: the history begins with the one after it, which has them
-	if (!Ready()) return Refuse(*guides);
-	m_guides.GiveBackDone();
-	if (const Order rest = m_fresh ? Order {} : m_pair.Rest(); rest != Order {}) Ask(rest); // (into the image of the pictures that are shown: the last one was copied)
-	return Input(command, real, *guides, &m_submit);
-}
-
-bool Helix::RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) {
-	if (m_frame.reset != 0 || m_fresh || Failed()) return false; // (m_fresh: started over since the pair, whose HUD has been let go)
-	const Order order = m_pair.For(t);
-	if (order == Order {}) return false;
-	Ask(order);
-	Output(command, output, order.moment.At(), &m_submit);
 	m_said = m_done + 1;
-	m_submit.AddSignal(m_link->Timeline(), m_said); // before that the program makes no other picture in the place of this one
-	m_works();
-	return true;
+	submit->AddSignal(m_link->Timeline(), m_said); // before that the program makes no other picture in the place of this one
+	Through();
+}
+
+void Helix::EndPair() {
+	if (m_fresh || Failed()) return;
+	if (const Order rest = m_pair.Rest(); rest != Order {}) Tell(rest);
 }
 
 } // namespace
 
-std::unique_ptr<Mako::Generator> MakeGenerator(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& guides, void (*works)(), Settings settings) {
-	return std::make_unique<Helix>(graphics, scheduler, errands, guides, works, std::move(settings));
+std::unique_ptr<Generator> MakeGenerator(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& guides, void (*works)(), TellUnusable unusable,
+                                         Settings settings) {
+	return std::make_unique<Helix>(graphics, scheduler, errands, guides, works, unusable, std::move(settings));
 }
 
 } // namespace Picture::FrameGen::Helix

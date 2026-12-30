@@ -72,25 +72,29 @@ bool DynamicFrameGen::Vblank() {
 	Frame* generated = nullptr;
 	bool   made      = false;
 	if (held && due.generate) {
-		if (command && m_common.generators.Get()->InTwo()) {
+		auto& driver = *m_common.generators.Get();
+		if (driver.PicturesCome() && command) {
 			Submit(*a.frame, *b->frame, nullptr);
 			command = nullptr;
+		} else if (!driver.PicturesCome() && !command) {
+			command = Begin();
 		}
-		if (!command) command = Begin();
 		generated = &FrameGen::NewGenerated(m_common.host.graphics, m_common.host.frames, *b->frame);
-		made      = Generate(command, *b->frame, *generated, due.phase);
+		made      = driver.PicturesCome() ? driver.Ask(*generated, due.phase) : Generate(command, *b->frame, *generated, due.phase);
 		generated->mark = FkatMark::Between(a.frame->mark, b->frame->mark, due.phase);
 	}
 	if (command) Submit(*a.frame, *b->frame, generated);
 	if (generated != nullptr && !made) {
 		counts.not_shown++;
-		m_common.host.frames.Release(generated);
+		m_common.Release(generated);
 		generated = nullptr;
 	}
+	if (held && due.second && !due.generate) m_common.generators.Get()->EndPair();
 	return ShowDue(due, generated);
 }
 
 vk::CommandBuffer DynamicFrameGen::Begin() {
+	(void)m_common.Bring(true); // (the last pair's picture is through with what the next pair is written into)
 	return m_common.host.scheduler.BeginCommand(m_common.generators.Get()->NeedsGraphicsQueue()).Handle();
 }
 
@@ -107,6 +111,7 @@ void DynamicFrameGen::GivePassed(size_t passed) {
 		if (!MustBeGiven(pair)) continue;
 		(void)Give(Begin(), a, b, pair == Pairing::Follows);
 		Submit(*a.frame, *b.frame, nullptr);
+		m_common.generators.Get()->EndPair();
 	}
 }
 
@@ -116,7 +121,7 @@ bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& du
 	// further one can be made: the first of the two is then the nearer. (It can still wait in front of that picture, and must not be in the list twice.)
 	const double content = generated != nullptr ? due.generated_time : due.real_time;
 	if (frame == (m_later.empty() ? m_common.host.main.frame : m_later.back().frame) || content < m_content || Waits(frame)) {
-		if (generated != nullptr) m_common.host.frames.Release(generated); // (once the GPU is done with it)
+		if (generated != nullptr) m_common.Release(generated);
 		LogShown(2);
 		return ShowLater();
 	}
@@ -124,7 +129,7 @@ bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& du
 	LogShown(generated != nullptr ? 1 : 0);
 	m_real_alone = generated != nullptr ? 0 : m_real_alone + 1;
 	if (generated != nullptr && m_asked == 0) { // (one at a time: with a picture a vblank, one that takes longer than that would never be seen done)
-		m_tick  = generated->present_tick;
+		m_made  = FrameGenCommon::Of(*generated);
 		m_asked = m_vblank;
 	}
 	const double after = Delay();
@@ -135,7 +140,7 @@ bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& du
 		GiveBack(oldest);
 	}
 	m_later.push_back({frame, generated != nullptr, m_vblank + after});
-	if (after > 0 && m_common.host.pace.draw_ahead) m_common.host.draw_ahead(*frame);
+	if (after > 0 && m_common.host.pace.draw_ahead) m_later.back().to_draw = !m_common.DrawAhead(*frame);
 	return ShowLater();
 }
 
@@ -145,10 +150,16 @@ double DynamicFrameGen::Delay() const {
 }
 
 bool DynamicFrameGen::ShowLater() {
-	if (m_later.empty() || Picture::MonoSec() < m_later.front().due - 0.0002) return false;
+	const auto due = [now = Picture::MonoSec()](const Later& l) { return now >= l.due - 0.0002; };
+	if (m_later.empty() || !due(m_later.front())) return false;
+	if (m_common.StillComing(*m_later.front().frame)) { // (In asks again, until the turn of the one behind it)
+		if (m_later.size() < 2 || !due(m_later[1])) return false;
+		Frame* const late = m_later.front().frame;
+		m_later.pop_front();
+		GiveBack(late);
+	}
 	const Later next = m_later.front();
 	m_later.pop_front();
-	if (next.generated) m_common.AwaitPicture(*next.frame);
 	Show(*next.frame);
 	m_common.counts.At(Picture::MonoSec());
 	if (!m_follows) m_common.counts.Held(m_slots.Now(), next.generated);
@@ -157,15 +168,20 @@ bool DynamicFrameGen::ShowLater() {
 }
 
 double DynamicFrameGen::In(bool follows) {
-	m_follows        = follows;
+	m_follows         = follows;
+	const bool coming = m_common.Bring();
+	for (Later& l: m_later) {
+		if (l.to_draw) l.to_draw = !m_common.DrawAhead(*l.frame);
+	}
 	const double now = Picture::MonoSec();
-	if (m_asked != 0 && m_common.host.scheduler.IsFree(m_tick)) {
+	if (m_asked != 0 && m_common.IsDone(m_made)) {
 		m_latency.Done(now - m_asked);
 		if (!follows) m_slots.Done(now - m_asked);
 		m_asked = 0;
 	}
-	const double in = m_later.empty() ? std::numeric_limits<double>::infinity() : m_later.front().due - now;
-	return m_asked == 0 || in <= 0 ? in : std::min(in, 0.0005); // (asked again then: the picture is still on the GPU)
+	const size_t next = !m_later.empty() && m_later.front().frame->coming != 0 ? 1 : 0; // (as FrameGenSlots::In)
+	const double in   = next >= m_later.size() ? std::numeric_limits<double>::infinity() : m_later[next].due - now;
+	return (m_asked == 0 && !coming) || in <= 0 ? in : std::min(in, 0.0005); // (asked again then: the picture is still being made)
 }
 
 void DynamicFrameGen::LogShown(int kind) {
@@ -219,7 +235,7 @@ void DynamicFrameGen::Show(Frame& frame) {
 void DynamicFrameGen::GiveBack(Frame* frame) {
 	const auto is_it = [frame](const Waiting& w) { return w.frame == frame; };
 	if (frame == nullptr || frame == m_common.host.main.frame || std::any_of(m_queue.begin(), m_queue.end(), is_it)) return;
-	if (!Waits(frame)) m_common.host.frames.Release(frame);
+	if (!Waits(frame)) m_common.Release(frame);
 }
 
 bool DynamicFrameGen::Waits(const Frame* frame) const {

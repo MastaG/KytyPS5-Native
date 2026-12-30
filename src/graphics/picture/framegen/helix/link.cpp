@@ -267,6 +267,11 @@ bool Link::StepEnd(uint64_t last_tick) {
 
 // ---- The worker
 
+bool Link::Reached(uint64_t value) const {
+	uint64_t now = 0;
+	return m_vk.vkGetSemaphoreCounterValue(m_device, m_timeline, &now) != VK_SUCCESS || now >= value;
+}
+
 VkResult Link::Await(uint64_t value) {
 	VkSemaphoreWaitInfo wait {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
 	wait.semaphoreCount = 1;

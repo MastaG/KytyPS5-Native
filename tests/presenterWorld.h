@@ -11,6 +11,7 @@
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/fsr3/generator.h"
 #include "graphics/picture/framegen/helix/generator.h"
+#include "graphics/picture/framegen/helix/moments.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/run/present.h"
 #include "graphics/presentation/earlyFrame.h"
@@ -148,8 +149,10 @@ struct World {
 	int                 back      = 0;     // how often that went back
 	bool                no_output = false; // FSR 3 makes none
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
-	bool                signals = false; // the generator ends its pictures with a signal from a thread (HelixSR's): each is waited for before it is put up
-	uint64_t            awaited = 0, last_up = 0; // the submission that was waited for; the number of the last picture that was put up
+	bool                helix     = false; // HelixSR's generator is there: a program of its own makes the pictures
+	double              program   = 0.006; // seconds it needs for one
+	int                 asked = 0, copied = 0, waits = 0; // pictures asked of it, and put into a frame; how often the present thread stood still for it
+	bool                recording = false; // a command buffer is open
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
 	void Allow(const Choice& c) { grant = c.maker == Maker::None ? Grant {} : Grant {c, ++grants, &g_errands}; }
@@ -178,11 +181,10 @@ void HandOver(const Frame& f) {
 }
 void Show() { // the layers reach the display
 	g.pictures++;
-	if (const Frame& up = *g.layers[0].frame; std::exchange(g.last_up, up.serial) != up.serial && g.signals && g.generated.contains(up.serial)) CHECK(g.awaited == up.present_tick);
 	if (g.screen.On()) HandOver(*g.layers[0].frame);
 	for (auto& layer: g.layers) {
 		if (layer.frame == nullptr) continue;
-		CHECK(layer.frame->busy);
+		CHECK(layer.frame->busy && layer.frame->coming == 0); // (what is not made yet is not drawn)
 		layer.frame->present_tick = ++g.tick;
 		g.done[g.tick]            = g.now + 0.001;
 	}
@@ -275,7 +277,7 @@ Frame* FramePool::Acquire(vk::Extent2D, vk::Format) {
 	return f;
 }
 void FramePool::Release(Frame* f) {
-	CHECK(f->busy);
+	CHECK(f->busy && f->coming == 0); // (nobody will write into it)
 	CHECK(!g.used.contains(f) || f->present_tick >= g.used[f]); // (the pool hands it out again once that submission is done)
 	f->busy = false;
 	g.free.insert(g.free.begin() + static_cast<std::ptrdiff_t>(g.random() % (g.free.size() + 1)), f);
@@ -296,11 +298,13 @@ void Frame::WhenMade(CommandScheduler&) const { g.waited.insert(this); }
 
 // ---- The scheduler: a submission is done a while after it was made ----
 CommandBuffer&    CommandScheduler::BeginCommand(bool graphics) {
-	CHECK(graphics); // (these generators blit)
+	CHECK(graphics != g.helix); // (the others blit)
+	CHECK(!std::exchange(g.recording, true));
 	return reinterpret_cast<CommandBuffer&>(g_command);
 }
 vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
 uint64_t          CommandScheduler::Submit(SubmitInfo) {
+	CHECK(std::exchange(g.recording, false));
 	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency + (++g.submissions % 2 == 0 ? g.swing : 0) : 0.001 + 1e-5 * (g.random() % 600));
 	for (const Frame* f: std::exchange(g.recorded, {})) {
 		CHECK(g.waited.contains(f)); // (its copy can still be under way on another queue)
@@ -370,9 +374,6 @@ void Generator::DumpWrite() {}
 } // namespace Picture::FrameGen::Fsr3
 namespace Picture::FrameGen::Mako {
 struct Fake final: Generator {
-	explicit Fake(bool as_helix = false): helix(as_helix) { g.signals = helix; }
-	~Fake() override { g.signals = false; }
-	const bool helix; // it stands for HelixSR's, which wants every pair and has its input submitted before its pictures
 	Counted counted;
 	bool    reset = true;
 	[[nodiscard]] bool Failed() const override { return g.ended; }
@@ -390,11 +391,6 @@ struct Fake final: Generator {
 	void               Submitted(uint64_t) override {}
 	void               SetHudMoves(bool) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
-	[[nodiscard]] bool WantsEveryPair() const override { return helix; }
-	[[nodiscard]] bool InTwo() const override { return helix; }
-	void               AwaitPicture(uint64_t tick) override {
-		if (helix) g.now = std::max(g.now, g.done[g.awaited = tick]);
-	}
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override {
 		CHECK(Ready());
 		return GuidesOf(out, boundary);
@@ -410,16 +406,84 @@ struct Fake final: Generator {
 		}
 		return guides != nullptr || !g.no_first;
 	}
-	bool RecordOutputAt(vk::CommandBuffer, const FrameRef&, float phase) override {
-		g.Made(static_cast<double>(phase));
-		return true;
-	}
+	void RecordOutputAt(vk::CommandBuffer, const FrameRef&, float phase) override { g.Made(static_cast<double>(phase)); }
 };
 std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, ProgramSettings) { return std::make_unique<Fake>(); }
 std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, TellUnusable, RuntimeSettings) { return std::make_unique<Fake>(); }
 } // namespace Picture::FrameGen::Mako
 namespace Picture::FrameGen::Helix {
-std::unique_ptr<Mako::Generator> MakeGenerator(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, void (*)(), Settings) { return std::make_unique<Mako::Fake>(true); }
+struct Fake final: Generator { // it checks the order that helix/generator.h asks for
+	Fake() { g.helix = true; }
+	~Fake() override {
+		CHECK(!coming); // (its frame would never be made)
+		g.helix = false;
+	}
+	Counted  counted;
+	mutable bool reset = true;           // the next frame begins a history
+	bool     first = true;               // the last one did
+	bool     coming = false;               // a picture was asked for
+	Pair     pair;                         // the library's own rule for what may still be asked for
+	uint64_t input = 0;                    // the submission with the last frame
+	double   ready = 0;                    // when the program is through with what it was asked for
+	void     Asks(const Order& order) { ready = std::max({ready, g.done[input], g.now}) + (order.before != 0 ? 2 : 1) * g.program; }
+
+	[[nodiscard]] bool Failed() const override { return g.ended; }
+	[[nodiscard]] bool Ready() const override {
+		reset |= !g.ready; // (its program starts anew: what it had is gone)
+		return g.ready && !g.ended;
+	}
+	void               Reset() override { reset = true; }
+	void               SetHudMoves(bool) override {}
+	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override { return Ready() && GuidesOf(out, boundary); }
+	bool               Give(vk::CommandBuffer, const FrameRef& real, const GuideFrame& guides, SubmitInfo*) override {
+		CHECK(!coming && g.recording);
+		Read(guides.set);
+		if (!Ready() || g.Chance(g.refuse)) {
+			reset = true;
+			return false;
+		}
+		EndPair(); // (if it was not)
+		if (ready > g.now) {
+			g.now = ready;
+			g.waits++;
+		}
+		first       = std::exchange(reset, false);
+		pair.Begin();
+		g.resets   += first ? 1 : 0;
+		g.pair_from = std::exchange(g.pair_to, static_cast<double>(real.guides));
+		return true;
+	}
+	bool Ask(float t) override {
+		CHECK(!coming && !g.recording);
+		const Order order = first || reset || Failed() ? Order {} : pair.For(t);
+		if (order == Order {}) return false;
+		g.Made(static_cast<double>(t));
+		g.asked++;
+		Asks(order);
+		return coming = true;
+	}
+	bool There(bool wait) override {
+		CHECK(coming);
+		if (wait && ready > g.now) {
+			g.now = ready;
+			g.waits++;
+		}
+		return ready <= g.now;
+	}
+	void Copy(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override {
+		CHECK(coming && ready <= g.now && g.recording);
+		coming = false;
+		g.copied++;
+	}
+	void Drop() override { CHECK(std::exchange(coming, false)); }
+	void EndPair() override {
+		CHECK(!coming);
+		if (reset) return;
+		if (const Order rest = pair.Rest(); rest != Order {}) Asks(rest);
+	}
+	void Submitted(uint64_t tick) override { input = tick; }
+};
+std::unique_ptr<Generator> MakeGenerator(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, void (*)(), TellUnusable, Settings) { return std::make_unique<Fake>(); }
 } // namespace Picture::FrameGen::Helix
 namespace Picture::Control {
 bool                      HelixFullSize() { return false; }
@@ -446,7 +510,7 @@ struct Side {
 	                             .present    = [] { Show(); },
 	                             .draw_ahead =
 	                                 [](Frame& real) {
-		                                 CHECK(real.busy);
+		                                 CHECK(real.busy && real.coming == 0 && !g.recording);
 		                                 if (real.IsHdr() == g.hdr) g.ahead = real.serial; // (as DrawRealAhead)
 	                                 },
 	                             .pace = pace,

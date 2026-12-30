@@ -213,7 +213,7 @@ bool MakoWorld::Dynamic(float phase) {
 	m_generator->SetHudMoves(hud_moves);
 	const bool guided = m_generator->TakeGuides(&f, g_books.frame);
 	const bool ready  = m_generator->RecordInputDynamic(command, Frame(), guided ? &f : nullptr) && m_generator->Schedule();
-	if (ready) (void)m_generator->RecordOutputAt(command, Frame(), phase);
+	if (ready) m_generator->RecordOutputAt(command, Frame(), phase);
 	m_generator->Submitted(++g_books.tick);
 	return ready;
 }

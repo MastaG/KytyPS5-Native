@@ -37,20 +37,22 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	}
 	m_slots.Clear(nullptr); // (VRR has come on: what still waits for a refresh is older than these two)
 	if (m_follows && m_common.host.pace.On() && (m_pace.Crowded(now) || m_pace.LateFlip())) {
-		m_common.host.frames.Release(generated); // (once the GPU is done with it)
+		m_common.Release(generated);
 		m_pace.Alone(now);
 		m_generated_at = 0;
 		m_real         = &real;
 		m_cadence.Generated();
 		return true;
 	}
-	m_generated_tick = generated->present_tick;
-	ShowGenerated(*generated, real);
-	m_generated_at = MonoSec();
-	m_common.log.Line('G', m_generated_at);
-	const auto& host = m_common.host;
-	m_pace.Generated(host.pace.On());
-	if (m_pace.Paced() && host.pace.draw_ahead) host.draw_ahead(real); // (only with VRR: at a fixed refresh rate it waits in a slot, or has no time of its own)
+	m_generated_at = 0;
+	m_real         = &real;
+	m_cadence.Generated();
+	m_pace.Generated(m_common.host.pace.On());
+	if (m_follows && m_pace.Paced() && m_common.StillComing(*generated)) {
+		m_coming = generated; // (PendingIn puts it up as soon as it is there)
+	} else {
+		ShowGenerated(*generated);
+	}
 	return true;
 }
 
@@ -124,12 +126,17 @@ FixedFrameGen::Frame* FixedFrameGen::Generate(Frame& real) {
 	return made.picture;
 }
 
-void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
-	m_common.AwaitPicture(generated);
+void FixedFrameGen::ShowGenerated(Frame& generated) {
+	m_generated = FrameGenCommon::Of(generated); // (before the present, whose own tick it has then)
 	m_common.PutUp(generated);
 	m_common.CountShown(true);
-	m_real = &real;
-	m_cadence.Generated();
+	m_generated_at = MonoSec();
+	m_common.log.Line('G', m_generated_at);
+	if (m_pace.Paced() && m_common.host.pace.draw_ahead) m_common.host.draw_ahead(*m_real); // (only with VRR: at a fixed refresh rate it waits in a slot, or has no time of its own)
+}
+
+void FixedFrameGen::DropComing() {
+	if (Frame* const late = std::exchange(m_coming, nullptr); late != nullptr) m_common.Release(late);
 }
 
 bool FixedFrameGen::Tick(const VideoOut::FixedVblank& at) {
@@ -142,6 +149,7 @@ bool FixedFrameGen::Tick(const VideoOut::FixedVblank& at) {
 
 bool FixedFrameGen::ShowPending() {
 	using Next = Picture::FrameGen::DoubleCadence::Next;
+	DropComing(); // (the next flip is here: its turn is over)
 	switch (m_cadence.Take(m_common.host.main.frame != nullptr)) {
 		case Next::Nothing: return false;
 		case Next::Again: m_common.host.present(); break;
@@ -194,9 +202,13 @@ double FixedFrameGen::PendingIn(double min_frame) {
 	}
 	if (!m_slots.Empty()) return 0; // (the display followed none of them when they were made)
 	if (!m_cadence.HoldsReal() || !m_pace.Paced()) return std::numeric_limits<double>::infinity();
+	if (m_coming != nullptr) {
+		if (m_common.StillComing(*m_coming)) return 0.0005;
+		ShowGenerated(*std::exchange(m_coming, nullptr));
+	}
 	const double now = MonoSec();
 	if (!m_pace.IsDone()) {
-		if (!m_common.host.scheduler.IsFree(m_generated_tick)) return 0.0005; // (asked again then: the generated picture is still on the GPU)
+		if (!m_common.IsDone(m_generated)) return 0.0005; // (asked again then: the generated picture is still on the GPU)
 		m_generated_at = now;
 		m_pace.Done(now, m_common.host.pace.mode == Picture::FrameGen::PaceMode::Midway);
 		m_common.log.Line('D', now);
@@ -206,7 +218,8 @@ double FixedFrameGen::PendingIn(double min_frame) {
 }
 
 void FixedFrameGen::GiveUp(const Frame* kept) {
-	if (m_cadence.HoldsReal() && m_real != kept) m_common.host.frames.Release(m_real);
+	DropComing();
+	if (m_cadence.HoldsReal() && m_real != kept) m_common.Release(m_real);
 	m_slots.Clear(kept);
 	m_common.counts.Break();
 	m_cadence.RealGone();

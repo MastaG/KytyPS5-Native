@@ -50,7 +50,8 @@ private:
 	// At a fixed refresh rate and not paced a flip waits while its predecessor's real frame is shown: the game keeps to half the rate, also when a
 	// picture could not be made.
 	[[nodiscard]] bool GameWaits() const { return !m_follows && !m_common.host.pace.On(); }
-	void ShowGenerated(Frame& generated, Frame& real);
+	void ShowGenerated(Frame& generated);
+	void DropComing();
 	bool               Unpaired(); // no picture before this frame; false
 	void               NoPicture();
 	[[nodiscard]] bool Holds() const { return m_common.host.pace.On() && m_common.host.pace.hold && m_shortest > 0; }
@@ -73,7 +74,8 @@ private:
 	double                           m_shortest       = 0;
 	FkatMark                        m_given;                    // the last of the game's frames that the generator got (KYTY_FKAT)
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
-	uint64_t                         m_generated_tick = 0;       // the submission of the picture it waits behind
+	FrameGenCommon::Made             m_generated;                // the picture it waits behind
+	Frame*                           m_coming = nullptr;         // ... while that is still being made (FrameGenCommon::StillComing)
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
 	bool                             m_follows = false; // the display follows the flips: PendingIn is asked, not Tick
 	bool                             m_tell_shortest = false; // the shortest wait has changed

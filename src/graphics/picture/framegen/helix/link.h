@@ -56,6 +56,7 @@ public:
 	[[nodiscard]] const Mako::SharedImage& Image(Wire::Image image) const { return m_images[image]; }
 	const Mako::CopyPass&            Copies() const { return m_copy; }
 	VkResult                         Await(uint64_t value); // on the CPU, until the timeline has it: also after a failure it gets there, but for a lost device
+	[[nodiscard]] bool               Reached(uint64_t value) const; // the timeline has it, or never will: the device is lost
 	void                             Ask(uint64_t input, const Wire::Frame& frame); // the submission that signals `input` has been made
 
 private:

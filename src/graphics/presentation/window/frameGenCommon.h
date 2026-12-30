@@ -40,8 +40,19 @@ struct FrameGenCommon {
 	Picture::FrameGen::ShownCounts counts;
 	Picture::FrameGen::PaceLog&    log;
 
-	void PutUp(Presenter::Frame& frame); // on the main layer, whose frame goes back to the pool, and to the display
-	void AwaitPicture(const Presenter::Frame& generated); // before it is put up: FrameGen::Driver::AwaitPicture
+	void PutUp(Presenter::Frame& frame); // on the main layer, whose frame goes back to the pool, and to the display. One that is StillComing is waited for
+	void Release(Presenter::Frame* frame); // to the pool, once the GPU is done with it, also a generated one that is not there yet
+
+	// Pictures that come later (FrameGen::Driver::PicturesCome).
+	bool Bring(bool wait = false); // true: one is still being made
+	bool StillComing(const Presenter::Frame& frame) { return frame.coming != 0 && Bring(); } // it cannot be put up yet
+	bool DrawAhead(Presenter::Frame& frame); // host.draw_ahead; false: not yet, it has still to come
+	// A generated picture, to be asked for after its frame has gone.
+	struct Made {
+		uint64_t tick = 0, coming = 0;
+	};
+	[[nodiscard]] static Made Of(const Presenter::Frame& generated) { return {generated.present_tick, generated.coming}; }
+	[[nodiscard]] bool        IsDone(const Made& made);
 	void CountShown(bool generated); // and the line of every 5 seconds
 };
 

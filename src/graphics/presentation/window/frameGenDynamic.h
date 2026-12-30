@@ -58,6 +58,7 @@ private:
 		Frame* frame     = nullptr;
 		bool   generated = false;
 		double due       = 0;
+		bool   to_draw   = false; // ahead of its time, once it has come
 	};
 	void Show(Frame& frame);
 	void GiveBack(Frame* frame); // to the pool, unless it is on screen, in the queue or in the list
@@ -75,7 +76,7 @@ private:
 	FrameGenSlots&                    m_slots;
 	std::deque<Later>                 m_later;     // the next one first
 	Picture::FrameGen::GpuLatency     m_latency;   // of the generated pictures
-	uint64_t                          m_tick = 0;  // the submission of the last one
+	FrameGenCommon::Made              m_made;      // the last one
 	double                            m_asked = 0; // its vblank; 0: it is done
 	int                               m_real_alone = 0; // real frames in a row
 	bool                              m_follows = false;

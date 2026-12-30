@@ -57,16 +57,27 @@ public:
 	virtual bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) = 0;
 	// The picture at `phase` between them into `generated`, which is in the layout for it. False: not one to show.
 	virtual bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) = 0;
-	// Whether the command buffer that Give recorded into is submitted before GenerateAt records into another, and what the submission of either waits for and signals.
-	[[nodiscard]] virtual bool InTwo() const { return false; }
 	// Pairs that no vblank shows the time between are given to it all the same.
 	[[nodiscard]] virtual bool WantsEveryPair() const { return false; }
-	virtual void               AddTo(SubmitInfo* /*submit*/) {}
-	// Before a generated picture is handed to the display (`tick`: its present_tick): a present may not wait on the GPU for what depends on a signal that nobody has
-	// submitted yet. For one whose pictures end with a signal that this process gives from a thread: it returns when that has been given.
-	virtual void AwaitPicture(uint64_t /*tick*/) {}
+	// What the submission with the last pair signals.
+	virtual void AddTo(SubmitInfo* /*submit*/) {}
 	// The submission of such a command buffer, whatever was recorded.
 	virtual void Submitted(uint64_t tick) = 0;
+
+	// ---- A generator in a program of its own whose end only the CPU knows ----
+	// Nothing of such a picture is submitted before the program has made it: a present behind that would wait inside the driver, with the queue's lock. The picture has a number
+	// in its frame until it is there (Frame::coming), and is put in by Bring. There is at most one.
+	[[nodiscard]] virtual bool PicturesCome() const { return false; }
+	// At the dynamic cadence, in place of GenerateAt: after the pair's submission, and with no command buffer open.
+	virtual bool Ask(Frame& /*generated*/, float /*phase*/) { return false; }
+	// Puts the picture in if it is there; `wait`: waits for it. With no command buffer open. True: it is still being made.
+	virtual bool Bring(bool /*wait*/) { return false; }
+	// `generated` goes back to the pool: nothing is put into it.
+	virtual void Forget(Frame& /*generated*/) {}
+	// The GPU is through with that picture, or it was forgotten and the program is.
+	[[nodiscard]] virtual bool IsMade(uint64_t /*number*/) { return true; }
+	// The vblanks between the pair's two frames are over.
+	virtual void EndPair() {}
 };
 
 struct DriverParts {

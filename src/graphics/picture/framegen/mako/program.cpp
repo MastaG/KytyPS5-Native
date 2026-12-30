@@ -60,7 +60,7 @@ public:
 	[[nodiscard]] bool CanDynamic() const override { return false; }
 	[[nodiscard]] bool TakeGuides(GuideFrame* /*out*/, uint64_t /*boundary*/) override { return false; }
 	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer /*command*/, const FrameRef& /*real*/, const GuideFrame* /*guides*/) override { return false; }
-	[[nodiscard]] bool RecordOutputAt(vk::CommandBuffer /*command*/, const FrameRef& /*output*/, float /*t*/) override { return false; }
+	void RecordOutputAt(vk::CommandBuffer /*command*/, const FrameRef& /*output*/, float /*t*/) override {}
 
 private:
 	bool Ask(); // for a frame. True: the program has taken it
