@@ -1,5 +1,5 @@
 #version 450
-// Kyty frame generation with FSR 3 (scaler.cpp): a whole picture scaled into another one, the same as a linear vkCmdBlitImage, which a compute queue cannot run.
+// Kyty frame generation (fsr3/scaler.cpp, mako/passes.cpp): a whole picture scaled into another one, the same as a linear vkCmdBlitImage, which a compute queue cannot run.
 // Rebuild the header: glslangValidator -V --target-env vulkan1.2 --vn kFgScaleSpv -o fgScale.spv.h fgScale.comp
 layout(local_size_x = 8, local_size_y = 8) in;
 

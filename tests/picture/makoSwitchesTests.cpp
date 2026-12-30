@@ -30,6 +30,7 @@ PICTURE_TEST(MakoRuntimeSettings) { // the switches are read once; the variant i
 	setenv("KYTY_MAKO_FG_DUMP_FRAMES", "5", 1);
 	CHECK(Switches::ReadRuntimeSettings().dump.frames == 7);
 	unsetenv("KYTY_MAKO_FG_DUMP_FRAMES");
+	CHECK(!Switches::ReadRuntimeSettings().own_queue); // (off unless it is asked for)
 	const auto now = MV::Current();
 	MV::SetCurrent(MV::Kind::Game);
 	CHECK(!Switches::ReadRuntimeSettings().optical_flow && Switches::LocalSelected());

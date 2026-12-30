@@ -21,6 +21,7 @@
 //     _DUMP_TRIGGER=<file>              a dump is due when that file exists (it is deleted), in place of the seconds; looked for once a
 //                                       real frame. For lining dumps up with scripted input
 //   KYTY_MAKO_FG_HOLDOUT=1              each dump is a held-out frame
+//   KYTY_MAKO_FG_OWN_QUEUE=1            its commands go to the presenter's own queue (KYTY_PRESENT_QUEUE) and not behind the title's frame. Off by default
 #pragma once
 #include "graphics/picture/framegen/mako/settings.h"
 
