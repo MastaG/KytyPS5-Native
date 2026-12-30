@@ -16,6 +16,7 @@ inline constexpr uint16_t PORT = 47800; // TCP, for an app to knock at; the data
 struct Settings {
 	bool        on    = false; // KYTY_KYTYLINK=1
 	bool        sound = true;  // KYTY_KYTYLINK_SOUND=0: it stays here
+	bool        surround = false; // KYTY_KYTYLINK_SURROUND=1: an app whose device has 5.1 or 7.1 gets the title's sound in that, and the title is told those loudspeakers
 	bool        menu  = true;  // KYTY_KYTYLINK_MENU=0: Kyty's menu, messages and dialogs are on the TV only
 	bool        eyes  = true;  // KYTY_KYTYLINK_EYES=0: a headset, too, is shown what the TV shows
 	bool        pads  = true;  // KYTY_KYTYLINK_PADS=0: the app's controllers, a headset's too, do nothing here
@@ -44,6 +45,7 @@ template <typename Env>
 	Settings s;
 	s.on    = word("KYTY_KYTYLINK") == "1";
 	s.sound = word("KYTY_KYTYLINK_SOUND") != "0";
+	s.surround = word("KYTY_KYTYLINK_SURROUND") == "1";
 	s.menu  = word("KYTY_KYTYLINK_MENU") != "0";
 	s.eyes  = word("KYTY_KYTYLINK_EYES") != "0";
 	s.pads  = word("KYTY_KYTYLINK_PADS") != "0";

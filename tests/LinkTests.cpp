@@ -87,10 +87,10 @@ void Switches() {
 	CHECK(!with({}).on && !with({{"KYTY_KYTYLINK", "0"}}).on && !with({{"KYTY_KYTYLINK", ""}}).on && !with({{"KYTY_KYTYLINK", "yes"}}).on);
 	auto s = with({{"KYTY_KYTYLINK", "1"}, {"HOME", "/home/x"}});
 	CHECK(s.fine && with({{"KYTY_KYTYLINK_BITS", "10"}}).fine && !with({{"KYTY_KYTYLINK_BITS", "8"}}).fine && with({{"KYTY_KYTYLINK_BITS", ""}}).fine);
-	CHECK(s.on && s.sound && s.menu && s.eyes && s.pads && s.hdr && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
+	CHECK(s.on && s.sound && !s.surround && s.menu && s.eyes && s.pads && s.hdr && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
 	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_HDR", "0"}, {"KYTY_KYTYLINK_RATE", "0"}, {"KYTY_KYTYLINK_COLOUR", "0"}, {"KYTY_KYTYLINK_BITS", "8"}, {"KYTY_KYTYLINK_PASS", "1"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
 	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && !s.hdr && !s.rate && !s.colour && !s.fine && s.by_pass && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
-	CHECK(s.secret.empty() && s.tells_at.empty());
+	CHECK(s.secret.empty() && s.tells_at.empty() && !s.surround && !with({{"KYTY_KYTYLINK_SURROUND", "0"}}).surround && with({{"KYTY_KYTYLINK_SURROUND", "1"}}).surround);
 	s = with({{"KYTY_KYTYLINK_SECRET", "/a/b"}, {"KYTY_KYTYLINK_TELLS_AT", "127.0.0.1:5"}});
 	CHECK(s.secret == "/a/b" && s.tells_at == "127.0.0.1:5" && s.service && !s.goes_on);
 	s = with({{"KYTY_KYTYLINK_SERVICE", "0"}, {"KYTY_KYTYLINK_GOES_ON", "1"}});
@@ -594,7 +594,8 @@ void WhatIsHeard() {
 		return period;
 	};
 	{
-		Sound sound([&] { return heard; }, [&] { return beside; }, [&](std::span<const uint8_t> samples) {
+		Sound sound([&] { return heard; }, [&] { return beside; }, [&](std::span<const uint8_t> samples, int channels) {
+			CHECK(channels == 2);
 			const auto* first = reinterpret_cast<const int16_t*>(samples.data());
 			sent.insert(sent.end(), first, first + samples.size() / 2);
 		});
@@ -621,6 +622,19 @@ void WhatIsHeard() {
 	}
 	sent.clear();
 	CHECK(play(48000, 512)[0] == 0.5f && play(48000, 512)[0] == 0.5f && sent.empty()); // nobody is there
+}
+
+void WhomItIsFor() {
+	using Libs::Link::SoundIsFor, Libs::Link::WhomTheSoundIsFor;
+	for (const bool watches: {false, true}) { // without the switch: only ever headphones, as before
+		for (const int takes: {0, 2, 6, 8}) {
+			CHECK((WhomTheSoundIsFor(false, takes, true, watches, true) == SoundIsFor {.headphones = !watches}) && WhomTheSoundIsFor(false, takes, true, watches, false) == SoundIsFor {});
+		}
+	}
+	CHECK((WhomTheSoundIsFor(true, 8, true, false, false) == SoundIsFor {8, 8, false}) && (WhomTheSoundIsFor(true, 6, true, false, false) == SoundIsFor {6, 6, false}));
+	CHECK((WhomTheSoundIsFor(true, 8, true, false, true) == SoundIsFor {8, 8, false}) && (WhomTheSoundIsFor(true, 2, true, false, true) == SoundIsFor {0, 0, true})); // a headset
+	CHECK((WhomTheSoundIsFor(true, 8, true, true, false) == SoundIsFor {8, 0, false}));                                                                       // somebody who watches
+	CHECK(WhomTheSoundIsFor(true, 8, false, false, true) == SoundIsFor {} && WhomTheSoundIsFor(true, 2, true, false, false) == SoundIsFor {});       // taken off; two loudspeakers
 }
 
 // Both ends of the library's on the loopback.
@@ -1756,7 +1770,7 @@ constexpr SideBySide::Case<void (*)()> CASES[] = {
 	CASE(PairedByACode), CASE(ThePluginAsks), CASE(WhoMayStart), CASE(TooManyWrong), CASE(KeepsCount), CASE(PadKinds), CASE(Pieces), CASE(Mixed),
 	CASE(WhoIsPaired), CASE(AllowedOrBlocked), CASE(TurnedAway), CASE(WhoseFiles), CASE(Switches), CASE(HowLarge), CASE(HowOften), CASE(InTurn),
 	CASE(AskedAgain), CASE(Where), CASE(Secret), CASE(WhoIsToBlame), CASE(Controllers), CASE(HandsOfANewerApp),
-	CASE(WhatIsHeard), CASE(Menu)};
+	CASE(WhatIsHeard), CASE(WhomItIsFor), CASE(Menu)};
 #undef CASE
 
 } // namespace

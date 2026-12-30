@@ -44,6 +44,9 @@
 #include "graphics/presentation/window/markPass.h"
 #include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
+#include "libs/audio.h"
+#include "libs/audioSurround.h"
+#include "libs/audio_internal.h"
 #include "libs/controller.h"
 #include "libs/dialog.h"
 #include "libs/headsetPad.h"
@@ -3984,13 +3987,92 @@ void ByTurns(Gpu& gpu) {
 	}
 }
 
+// A title's port with 8 channels, and an app whose device has loudspeakers for them, for 5.1 only, or for two (KYTY_KYTYLINK_SURROUND: main turns it on for InSurround). SDL's driver that plays nothing.
+void TheSound(Gpu& gpu, bool surround) {
+	namespace Surround = Audio::Surround;
+	CHECK(Link::Asked().surround == surround);
+	SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+	Audio::Initialize();
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	constexpr uint32_t FRAMES = 256;
+	const int          port   = Audio::AudioInternal::AudioOutOpen(0, FRAMES, 48000, Audio::AudioInternal::Format::Float8ChStd);
+	CHECK(port > 0 && Audio::TitleOutputChannels() == 2);
+	std::atomic<bool> over = false;
+	std::thread       plays([&] { // each channel has a level of its own
+		std::vector<float> block(size_t {FRAMES} * 8);
+		for (size_t i = 0; i < block.size(); i++) {
+			block[i] = 0.05f * static_cast<float>(i % 8 + 1);
+		}
+		const Audio::AudioInternal::OutputParam param {.handle = port, .data = block.data()};
+		while (!over) {
+			(void)Audio::AudioInternal::AudioOutOutputs(&param, 1);
+		}
+	});
+	App app;
+	app.can.sound_channels = 8;
+	app.Connect();
+	std::vector<int> levels; // of the last piece, in hundredths
+	const auto       comes = [&](std::vector<int> want) {
+		const bool is = Within(COMES, [&] {
+			for (KytyLink::SoundToPlay piece; app.session.Player().TakeSound(NowUs(), piece);) {
+				levels.assign(piece.format.channels, 0);
+				for (size_t c = 0; c < levels.size(); c++) {
+					int16_t value = 0;
+					std::memcpy(&value, piece.bytes.data() + c * 2, 2);
+					levels[c] = static_cast<int>(std::lround(value / 327.67));
+				}
+			}
+			return levels == want;
+		});
+		if (!is) {
+			std::printf("the last piece has %zu channels:", levels.size());
+			for (const int level: levels) {
+				std::printf(" %d", level);
+			}
+			std::printf("\n");
+		}
+		return is;
+	};
+	const auto told = [](int app_has, int title_is_told) { return Within(COMES, [&] { return Surround::App() == app_has && Surround::Told() == title_is_told; }); };
+	// 0.05 + 0.7071 * (0.15 + 0.25 + 0.35) and 0.1 + 0.7071 * (0.15 + 0.3 + 0.4)
+	const std::vector<int> stereo {58, 70}, six {5, 10, 15, 20, 42, 49}, eight {5, 10, 15, 20, 25, 30, 35, 40};
+	CHECK(comes(surround ? eight : stereo) && told(surround ? 8 : 0, surround ? 8 : 0) && Audio::TitleOutputChannels() == (surround ? 8 : 2) && Audio::DetectedOutputChannels() == 2);
+	app.can.sound_channels = 6; // other loudspeakers
+	app.session.Wish(app.can);
+	CHECK(comes(surround ? six : stereo) && told(surround ? 6 : 0, surround ? 6 : 0));
+	app.can.player = 0; // he only watches: the title is told of this machine's
+	app.session.Wish(app.can);
+	CHECK(told(surround ? 6 : 0, 0) && comes(surround ? six : stereo));
+	app.can.player         = 1;
+	app.can.sound_channels = 2; // headphones
+	app.session.Wish(app.can);
+	CHECK(comes(stereo) && told(0, 0));
+	app.can.sound_channels = 8;
+	app.session.Wish(app.can);
+	CHECK(comes(surround ? eight : stereo));
+	app.session.Disconnect();
+	CHECK(told(0, 0) && Within(COMES, [&] { return title.drawn > 60; }));
+	app.Connect();
+	CHECK(comes(surround ? eight : stereo));
+	Link::Stop(); // with the app still there
+	CHECK(Surround::App() == 0 && Surround::Told() == 0);
+	over = true;
+	plays.join();
+	Audio::AudioInternal::AudioOutClose(port);
+	title.End();
+}
+void InSurround(Gpu& gpu) { TheSound(gpu, true); }
+void InStereo(Gpu& gpu) { TheSound(gpu, false); }
+
 constexpr auto FlatByPass = ByPass<Flat>, InHdrByPass = ByPass<InHdr>, InFullColourByPass = ByPass<InFullColour>;
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
 	CASE(NeverWorks), CASE(InFullColour), CASE(InFullColourByPass), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
 	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
-	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays)};
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays), CASE(InSurround), CASE(InStereo)};
 #undef CASE
 // NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
 // for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.
@@ -4054,6 +4136,7 @@ int main(int argc, char** argv) {
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
 	setenv("KYTY_FKAT", "1", 1);
 	setenv("KYTY_KYTYLINK_PASS", std::string_view(mine->name).ends_with("ByPass") ? "1" : "0", 1);
+	setenv("KYTY_KYTYLINK_SURROUND", mine->run == InSurround ? "1" : "0", 1);
 	setenv("KYTY_FRAMEGEN_PACE_LOG", ((lines != nullptr ? std::filesystem::path(lines) / mine->name : config / "fkat").string() + ".txt").c_str(), 1);
 	std::filesystem::create_directories(Link::Asked().folder);
 	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);
