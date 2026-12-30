@@ -165,6 +165,9 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	CHECK(w * h * 8 <= static_cast<float>(width) * static_cast<float>(height), of);
 	CHECK(level != Level::Line || g_wide || a.width <= 672, of);
 	CHECK(level != Level::Bar || a.width <= (c.figures.link && c.figures.link->headset ? 1440 : 1640), of);
+	if (c.figures.picture && c.figures.picture->upscaler.empty() && (level == Level::Panel || level == Level::Full)) { // the title's upscaler
+		CHECK(std::ranges::any_of(a.rows, [](const Row& row) { return row.label == "Upscaler" && row.values.size() == 1 && row.values[0].text == "Game"; }), of);
+	}
 	// The panel's own right edge is free: nothing runs over it.
 	const auto ground = [&](float x, float y) { return drawn.At(x, y); };
 	for (float y = (a.y > 0 ? a.y + 8 : 1) * scale; y < corner.y - 8 * scale; y++) {
