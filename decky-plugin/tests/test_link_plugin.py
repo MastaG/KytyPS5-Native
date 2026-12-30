@@ -8,6 +8,8 @@ import os
 import pwd
 import shutil
 import socket
+import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -414,7 +416,57 @@ class Plugin(Case):
         self.assertEqual(self.files(), [])
 
 
+# watcher.ts imports nothing: node runs what the plugin's own TypeScript makes of it (as test_frame_limit.py does).
+TYPESCRIPT = os.path.join(REPO, "decky-plugin", "node_modules", "typescript", "lib", "typescript.js")
+WATCHER = """
+import { readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+const [typescript, source, made] = process.argv.slice(2);
+const ts = createRequire(import.meta.url)(typescript);
+writeFileSync(made, ts.transpileModule(readFileSync(source, "utf8"), { compilerOptions: { module: "ESNext", target: "ES2020" } }).outputText);
+const { Watcher } = await import(made);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let said = [], marks = [];
+const w = new Watcher((name, what) => said.push(name + " " + what), 300);
+const stop = w.watch((name) => marks.push(name));
+const all = {};
+const take = (name) => { all[name] = [said, marks]; said = []; marks = []; };
+w.seen(null); w.seen("One"); w.seen("One");
+take("comes");
+for (let i = 0; i < 5; i++) { w.seen(null); await wait(20); w.seen("One"); await wait(20); } // its network comes and goes
+take("flutters");
+w.seen(null); await wait(600);
+take("goes");
+w.seen("One"); w.seen("Two");
+take("another");
+w.seen(null); w.end(); await wait(600);
+take("ends");
+stop(); w.seen("One");
+all.after = marks;
+w.end();
+console.log(JSON.stringify(all));
+"""
+
+
 class FrontEnd(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node") and os.path.isfile(TYPESCRIPT), "needs node and the plugin's node_modules")
+    def test_who_sees_steam_is_said_once_and_shown_all_the_time(self):
+        folder = tempfile.mkdtemp(dir=TMP)
+        path = os.path.join(folder, "run.mjs")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(WATCHER)
+        run = subprocess.run(["node", path, TYPESCRIPT, os.path.join(REPO, "decky-plugin", "src", "watcher.ts"), os.path.join(folder, "watcher.mjs")],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), {
+            "comes": [["One Connected"], [None, "One"]],
+            "flutters": [[], [None, "One"] * 5],
+            "goes": [["One Disconnected"], [None]],
+            "another": [["One Connected", "One Disconnected", "Two Connected"], ["One", "Two"]],
+            "ends": [[], [None]],
+            "after": [],
+        })
+
     def read(self, name):
         with open(os.path.join(REPO, "decky-plugin", "src", name), encoding="utf-8") as f:
             return f.read()
@@ -425,6 +477,10 @@ class FrontEnd(unittest.TestCase):
         self.assertIn("stopLink();", index[index.index("onDismount"):])
         self.assertIn('label="Can start games"', link)
         self.assertIn('"New devices: Blocked"', link)
+        # Who sees Steam: a mark in the side panel and on the plugin's icon, beside the messages.
+        self.assertIn("<WatcherRow />", index)
+        self.assertIn("icon: <LinkIcon />,", index)
+        self.assertIn("watcher.seen(now.seen_by);", link)
 
 
 if __name__ == "__main__":
