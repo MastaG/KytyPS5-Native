@@ -108,7 +108,8 @@ public:
 
 	bool Run() {
 		if (!Begin()) return false;
-		return SamePlaceSameCommands() && Numbers() && End();
+		const bool good = SamePlaceSameCommands() && Numbers() && End();
+		return good && !refused_; // (after a refusal the rest is looked at too: a no says all there is to say at once)
 	}
 
 private:
@@ -149,12 +150,14 @@ private:
 	bool RunWrites(const char* name, const Bytes& commands) {
 		Gpu::Call call {.va = commands_->At(), .dwords = kDispatchDwords, .writes = {{memory_->At(), memory_->Bytes()}}, .library = {}, .instead = {}, .answer = {}};
 		for (const auto& r: module_.Data()) call.library.push_back({r.from, r.to - r.from});
-		std::vector<Gpu::CallWrite> writes;
-		const Gpu::CallAnswer       answer = walk_({reinterpret_cast<const uint32_t*>(commands.data()), kDispatchDwords}, call, &writes);
+		std::vector<uint32_t>       words(kDispatchDwords);
+		std::vector<Gpu::CallWrite> writes; // (they can point into the words)
+		std::memcpy(words.data(), commands.data(), kDispatchDwords * sizeof(uint32_t));
+		Gpu::CallAnswer answer = walk_(words, call, &writes);
 		if (answer.kind != Gpu::CallAnswer::Kind::Taken) {
+			refused_ = true;
 			(void)Failed(name, "the translator would not take its commands: " + answer.Text());
-			OtherRefusals(name, commands, call, answer);
-			return false;
+			if (!WithoutTheRefused(name, words, call, answer, writes)) return false;
 		}
 		for (const Gpu::CallWrite& w: writes) {
 			Write(w);
@@ -163,19 +166,23 @@ private:
 		return true;
 	}
 
-	// What else it would refuse: once more without the packet it refused, and so on. (A wait can be among them only because what it waits for was taken out.)
-	void OtherRefusals(const char* name, const Bytes& commands, const Gpu::Call& call, Gpu::CallAnswer answer) {
-		constexpr uint32_t    kMost = 16;
-		std::vector<uint32_t> words(kDispatchDwords);
-		std::memcpy(words.data(), commands.data(), kDispatchDwords * sizeof(uint32_t));
+	// What else it would refuse: once more without the packet it refused, and so on, until the rest is taken. (A wait can be among them only because what it waits for
+	// was taken out.) False: it is not taken after all of these either.
+	bool WithoutTheRefused(const char* name, std::vector<uint32_t>& words, const Gpu::Call& call, Gpu::CallAnswer& answer, std::vector<Gpu::CallWrite>& writes) {
+		constexpr uint32_t kMost = 16;
 		for (uint32_t i = 0; i < kMost && answer.at_packet && answer.dword < words.size(); i++) {
 			uint32_t& header = words[answer.dword];
-			if ((header >> 30u) != 3u) return;
+			if ((header >> 30u) != 3u) return false;
 			header = (header & 0xffff0000u) | 0x1000u; // a NOP of the same length
-			answer = walk_(words, call, nullptr);
-			if (answer.kind != Gpu::CallAnswer::Kind::Refused) return;
+			writes.clear();
+			answer = walk_(words, call, &writes);
+			if (answer.kind != Gpu::CallAnswer::Kind::Refused) {
+				std::fprintf(out_, "%s%s: without %s the rest is taken\n", where_.c_str(), name, i == 0 ? "that one" : "these");
+				return true;
+			}
 			std::fprintf(out_, "%s%s: without that one: %s\n", where_.c_str(), name, answer.Text().c_str());
 		}
+		return false;
 	}
 
 	bool SamePlaceSameCommands() {
@@ -277,6 +284,7 @@ private:
 	std::unique_ptr<Block> memory_, commands_;
 	std::set<uint64_t>     written_; // the places of the context that commands write
 	void*                  context_ = nullptr;
+	bool                   refused_ = false; // some commands: the answer is no, whatever the rest says
 };
 } // namespace
 

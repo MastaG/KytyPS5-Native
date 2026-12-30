@@ -92,7 +92,7 @@ Words Whole() {
 	Words w = Cat({Nop(4), Marker(), Write(Label(), {0, 0}), Fill(Va(g_context), 4096), Event(0x407), Event(0x410), Event(0x2c), Event(0x2e), Acquire()});
 	for (uint32_t i = 0; i < kDispatches; i++) {
 		if (i % 6 == 0) Add(w, Program0());
-		Add(w, Cat({Sh(0x240, {i, 2, 3, 4, 5}), Dispatch(i + 1)}));
+		Add(w, Cat({Sh(0x240, {i, 2, 3, 4, 5}), i == 1 ? Sh(0x245, {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}) : Words {}, Dispatch(i + 1)}));
 		if (i < kWaits) Add(w, Cat({Release(Label(), i + 1), BeginTag(), Wait(Label(), i + 1), Tag(0xC6000000u)}));
 	}
 	Add(w, Nop(static_cast<uint32_t>(std::size(g_buffer) - w.size() - 1u), kFlipMarker));
@@ -142,7 +142,7 @@ void TestAllowed() {
 	}
 	const Words     all = Whole();
 	const CallCheck r   = CheckCall(all, *MakeCall(all));
-	Check(all.size() == 12288 && RegisterList(r.sh) == " 0x207-0x209 0x20c-0x20d 0x212-0x213 0x228 0x22a 0x240-0x244", "the registers it sets, those of tables too");
+	Check(all.size() == 12288 && RegisterList(r.sh) == " 0x207-0x209 0x20c-0x20d 0x212-0x213 0x228 0x22a 0x240-0x24f", "the registers it sets, those of tables too");
 }
 
 void TestRefused() {
@@ -172,7 +172,7 @@ void TestRefused() {
 	    {"an end mark for a compute queue", with(Release(Label(), 1), 0, Pkt(0x49, 7) | 2u), "a command under a condition"},
 	    {"a compute register", Sh(0x215, {0}), "it sets a register that is not allowed"},
 	    {"a graphics register", Sh(0x00c, {0}), "it sets a register that is not allowed"},
-	    {"one past the user data", Sh(0x244, {0, 0}), "it sets a register that is not allowed"},
+	    {"one past the user data", Sh(0x24f, {0, 0}), "it sets a register that is not allowed"},
 	    {"another UCONFIG register", {Pkt(0x79, 2), 0x242, 1}, "it sets a register that is not allowed"},
 	    {"three tags", {Pkt(0x79, 4), 0x342, 1, 2, 3}, "it sets a register that is not allowed"},
 	    {"a table with another register", Load(g_library + 100, 1), "it loads a register that is not allowed"},
@@ -220,6 +220,11 @@ void TestRefused() {
 		const auto  r = CheckCall(w, *MakeCall(w));
 		Check(r.answer.kind == CallAnswer::Kind::Refused && std::string(r.answer.reason).starts_with(b.reason), std::string(b.name) + ": " + r.answer.Text());
 		if (!b.alone && std::string(b.name) != "a program elsewhere") Check(r.answer.at_packet && r.answer.packet == 2 && r.answer.dword == 10, std::string(b.name) + ": which packet");
+	}
+	for (const Words& w: {Sh(0x24e, {1, 2, 3}), Load(g_library + 100, 1)}) { // which register
+		const Words       all  = Cat({ready, w});
+		const std::string text = CheckCall(all, *MakeCall(all)).answer.Text();
+		Check(text.ends_with(w[1] == 0x24eu ? ", register 0x250)" : ", register 0x215)"), "the register's number: " + text);
 	}
 	// Waits for what is not there: nothing written, another value, written only behind it, half of it, something nobody knows over it.
 	const Words mark = Release(Label(), 1);

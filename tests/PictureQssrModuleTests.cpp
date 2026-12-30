@@ -536,6 +536,11 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	EXPECT_EQ(draws.first, 1);
 	EXPECT_NE(draws.second.find("picture 1, a new history: failed: the translator would not take its commands: refused: a kind of command that is not allowed"), std::string::npos)
 	    << draws.second;
+	// The rest is looked at all the same, without what was refused, and it stays a no.
+	EXPECT_NE(draws.second.find("1920x1080, color space 0: picture 1, a new history: without that one the rest is taken\n"), std::string::npos) << draws.second;
+	EXPECT_NE(draws.second.find("1920x1080, color space 0: picture 4, like the second: taken"), std::string::npos) << draws.second;
+	EXPECT_NE(draws.second.find("1920x1080, color space 0: its own sharpening: taken\n"), std::string::npos) << draws.second;
+	EXPECT_EQ(store.Load().dispatch_rule, 0u);
 	// One that is wrong at one size alone: a no for all.
 	TheFake().now     = Fake::ResetsLabel;
 	TheFake().only_in = 3840 * 2160;

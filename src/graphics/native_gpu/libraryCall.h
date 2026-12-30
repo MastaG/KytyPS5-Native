@@ -11,6 +11,7 @@
 #include <bitset>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace Libs::Graphics::NativeGpu {
@@ -27,19 +28,20 @@ inline constexpr uint32_t kCallMostWords = 1u << 14u; // (QSSR's have 12288)
 inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::Call& call, std::vector<Picture::Gpu::CallWrite>* writes = nullptr) {
 	using Picture::Gpu::CallAnswer;
 	using Picture::Gpu::Memory;
-	// NUM_THREAD, the program, RSRC1 and RSRC2: a dispatch without all of them would run with the title's. RSRC3, SHADER_CHKSUM and USER_DATA_0..4 may be set too.
+	// NUM_THREAD, the program, RSRC1 and RSRC2: a dispatch without all of them would run with the title's. RSRC3, SHADER_CHKSUM and USER_DATA_0..15, a
+	// program's inputs, may be set too.
 	constexpr uint32_t kNeeded[] = {0x207u, 0x208u, 0x209u, 0x20cu, 0x20du, 0x212u, 0x213u};
-	constexpr uint32_t kMay[]    = {0x228u, 0x22au, 0x240u, 0x241u, 0x242u, 0x243u, 0x244u};
+	const auto may = [](uint32_t reg) { return reg == 0x228u || reg == 0x22au || (reg >= 0x240u && reg <= 0x24fu); };
 
 	CallCheck               r;
 	std::vector<Memory>     own = call.writes;
 	own.push_back({call.va, 4ull * call.dwords});
 	std::vector<LabelWrite> written; // in the buffer's order
 	uint64_t                program_lo = 0, program_hi = 0;
-	uint32_t                dw = 0, packet = 0, op = 0, size = 0, dispatches = 0;
+	uint32_t                dw = 0, packet = 0, op = 0, size = 0, dispatches = 0, not_allowed = 0;
 
 	const auto refuse = [&](const char* why) {
-		r.answer = {.kind = CallAnswer::Kind::Refused, .reason = why, .at_packet = true, .packet = packet, .dword = dw, .op = op};
+		r.answer = {.kind = CallAnswer::Kind::Refused, .reason = why, .at_packet = true, .packet = packet, .dword = dw, .op = op, .reg = std::exchange(not_allowed, 0)};
 		if (op == 0x50u && size == 7u && size <= words.size() - dw) r.answer.control = words[dw + 1], r.answer.command = words[dw + 6];
 		return r;
 	};
@@ -47,7 +49,10 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 		if (writes != nullptr) writes->push_back({va, bytes, from, each});
 	};
 	const auto set = [&](uint32_t reg, uint32_t value) {
-		if (std::ranges::find(kNeeded, reg) == std::end(kNeeded) && std::ranges::find(kMay, reg) == std::end(kMay)) return false;
+		if (std::ranges::find(kNeeded, reg) == std::end(kNeeded) && !may(reg)) {
+			not_allowed = reg;
+			return false;
+		}
 		r.sh.set(reg);
 		if (reg == 0x20cu) program_lo = static_cast<uint64_t>(value) << 8u;
 		if (reg == 0x20du) program_hi = static_cast<uint64_t>(value & 0xffu) << 40u;
