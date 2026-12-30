@@ -2535,11 +2535,14 @@ void TheLines(const std::filesystem::path& folder) {
 }
 
 #define CASE(name) {#name, name}
-constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // the longest first
-	CASE(NeverWorks), CASE(TheServiceStaysAway), CASE(Flat), CASE(InFullColour), CASE(NoFullColour), CASE(ClosedFromAfar), CASE(InHdr),
-	CASE(InTheHeadset), CASE(ThePads), CASE(AsItIsSeen), CASE(AtTheService), CASE(ByThePlayersWish), CASE(ByACode), CASE(ThePortIsTaken),
-	CASE(MadeOnes), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks)};
+constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
+	CASE(NeverWorks), CASE(InFullColour), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
+	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks)};
 #undef CASE
+// NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
+// for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.
+constexpr size_t QUIET = 7;
 
 } // namespace
 
@@ -2574,10 +2577,11 @@ int main(int argc, char** argv) {
 	int        code   = 0;
 	if (argc < 2) {
 		setenv("LINK_HOST_TESTS_LINES", config.c_str(), 1);
-		setenv("LP_NUM_THREADS", "2", 0); // (the driver for the processor takes one for each of its cores, and here are twenty such drivers)
+		setenv("LP_NUM_THREADS", "2", 0); // (the driver for the processor takes one for each of its cores, and here are several such drivers)
 		std::filesystem::create_directories(config);
-		code = SideBySide::All(std::span(CASES).first(1), 1); // NeverWorks takes the codec's library away for a while: nobody beside it
-		code = code != 0 ? code : SideBySide::All(std::span(CASES).subspan(1), std::size(CASES));
+		for (const auto& group: {std::span(CASES).first(1), std::span(CASES).subspan(1, QUIET), std::span(CASES).subspan(1 + QUIET)}) {
+			code = code != 0 ? code : SideBySide::All(group);
+		}
 		if (code == 0) {
 			TheLines(config);
 			std::printf("LinkHostTests: ok\n");

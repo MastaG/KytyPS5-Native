@@ -1584,10 +1584,10 @@ void ATitleAtTheService() {
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
-	CASE(WhoMayStart), CASE(TooManyWrong), CASE(KeepsCount), CASE(Watched), CASE(ATitleAtTheService), CASE(PadKinds), CASE(Pieces), CASE(Mixed),
-	CASE(WhoIsPaired), CASE(PairedByACode), CASE(AllowedOrBlocked), CASE(TurnedAway), CASE(Locked), CASE(NoRoomOnTheDisk), CASE(WhoseFiles),
-	CASE(ThePluginAsks), CASE(Switches), CASE(HowLarge), CASE(HowOften), CASE(InTurn), CASE(AskedAgain), CASE(Where), CASE(Secret), CASE(WhoIsToBlame),
-	CASE(Controllers), CASE(WhatIsHeard), CASE(Menu), CASE(PadOfTheApp), CASE(PadThatGoes), CASE(WhoeverListensLast)};
+	CASE(PadThatGoes), CASE(PadOfTheApp), CASE(WhoeverListensLast), CASE(NoRoomOnTheDisk), CASE(ATitleAtTheService), CASE(Locked), CASE(Watched),
+	CASE(PairedByACode), CASE(ThePluginAsks), CASE(WhoMayStart), CASE(TooManyWrong), CASE(KeepsCount), CASE(PadKinds), CASE(Pieces), CASE(Mixed),
+	CASE(WhoIsPaired), CASE(AllowedOrBlocked), CASE(TurnedAway), CASE(WhoseFiles), CASE(Switches), CASE(HowLarge), CASE(HowOften), CASE(InTurn),
+	CASE(AskedAgain), CASE(Where), CASE(Secret), CASE(WhoIsToBlame), CASE(Controllers), CASE(WhatIsHeard), CASE(Menu)};
 #undef CASE
 
 } // namespace
@@ -1597,7 +1597,7 @@ int main(int argc, char** argv) {
 	const auto* mine = argc < 2 ? nullptr : SideBySide::Mine(argv[1], std::span(CASES), code);
 	if (mine != nullptr) {
 		mine->run();
-	} else if (argc < 2 && (code = SideBySide::All(std::span(CASES), 16)) == 0) {
+	} else if (argc < 2 && (code = SideBySide::All(std::span(CASES))) == 0) {
 		std::printf("LinkTests: ok\n");
 	}
 	return code;

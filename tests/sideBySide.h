@@ -13,6 +13,7 @@
 #include <span>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -28,9 +29,11 @@ inline double Seconds() {
 	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// All cases by this program once more for each, `most` at a time. What the program ends with: 0, or as the first one that failed.
+// All cases by this program once more for each, in their order: the longest go first. As many at a time as half of the processors that it may use, for some of them do not only wait, and
+// measure how long something takes. What the program ends with: 0, or as the first one that failed.
 template <typename Run, size_t N>
-int All(std::span<const Case<Run>, N> cases, size_t most) {
+int All(std::span<const Case<Run>, N> cases) {
+	const size_t most = std::max(std::thread::hardware_concurrency() / 2, 2u);
 	struct One {
 		pid_t      process = 0;
 		std::FILE* said    = nullptr;

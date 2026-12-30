@@ -1000,8 +1000,8 @@ void AsAProgram() {
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
-	CASE(TheList), CASE(Pictures), CASE(Art), CASE(WithoutSteam), CASE(EndedAsItComes), CASE(EndedBeforeItComes), CASE(EndedAtARestart), CASE(WithSteam), CASE(NeverThere), CASE(NoPlaces),
-	CASE(AsAProgram)};
+	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam),
+	CASE(Pictures), CASE(NeverThere), CASE(Art), CASE(TheList)};
 #undef CASE
 
 } // namespace
@@ -1013,7 +1013,7 @@ int main(int argc, char** argv) {
 		Machine::g_path = std::getenv("PATH");
 		std::setvbuf(stdout, nullptr, _IOLBF, 0);
 		mine->run();
-	} else if (argc < 2 && (code = SideBySide::All(std::span(CASES), 16)) == 0) {
+	} else if (argc < 2 && (code = SideBySide::All(std::span(CASES))) == 0) {
 		std::printf("LinkServiceTests: ok\n");
 	}
 	return code;
