@@ -386,6 +386,21 @@ void TestStandstill() {
 	s.now_ms     = 8000;
 	s.planned_ms = 20;
 	Check(q.Feed(s) == WatchTrigger::StreamEnd, "parked through a standstill");
+	// Through a shorter one, which its limit would have taken for the worker's fault: told once, with and without the end of chains.
+	for (const bool ends: {true, false}) {
+		WatchConfig pc = EndingConfig();
+		pc.stream_end  = ends;
+		WatchDecider k(pc);
+		(void)k.Feed(Parked(0, 5));
+		s            = Parked(0, 5);
+		s.now_ms     = 4000;
+		s.planned_ms = 20;
+		Check(k.Feed(s) == WatchTrigger::StandstillLog && k.MissedMs() == 3980.0, "parked for 4 s in which nobody watched");
+		s.now_ms = s.planned_ms = 4020;
+		Check(k.Feed(s) == WatchTrigger::None, "told once");
+		Check(Poll(k, 4040, 9000, [](double) { return Parked(0, 5); }, &at) == (ends ? WatchTrigger::StreamEnd : WatchTrigger::StreamStall) && at == 6980.0,
+		      "and the worker has its 3 s from then on");
+	}
 	// A thread that comes a little late, as every thread does.
 	WatchDecider u(EndingConfig());
 	for (double now = 20; now < 9990; now += 20) {

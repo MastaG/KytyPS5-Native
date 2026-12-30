@@ -191,6 +191,9 @@ public:
 			if (stalled >= m_c.stream_ms && !m_c.stream_end) {
 				return WatchTrigger::StreamStall;
 			}
+			if (TellStandstill(whole, m_c.stream_ms)) {
+				return WatchTrigger::StandstillLog;
+			}
 			return LogOnce(stalled);
 		}
 		if (m_ended) {
