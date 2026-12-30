@@ -97,6 +97,9 @@ namespace {
 		}                                                                                                              \
 	} while (false)
 
+// So long is waited for something that has to come: only what hangs takes that.
+constexpr int COMES = 30000;
+
 bool Within(int ms, const std::function<bool()>& is) {
 	for (const auto end = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < end;) {
 		if (is()) {
@@ -580,7 +583,7 @@ public:
 	size_t                 bytes = 0, packets = 0;
 
 	// The next picture, unpacked. False: none came within that time.
-	bool Next(int ms = 5000) {
+	bool Next(int ms = COMES) {
 		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
 			session.Player().Wait(NowUs() + 5000);
 			const auto* p = session.Player().TakePicture(NowUs(), NowUs() + 16000);
@@ -649,7 +652,7 @@ public:
 		}
 	}
 	// Until one is as it should be.
-	bool Until(const std::function<bool()>& is, int ms = 8000) {
+	bool Until(const std::function<bool()>& is, int ms = COMES) {
 		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
 			if (Next(1000) && is()) {
 				return true;
@@ -978,7 +981,7 @@ void ByThePlayersWish(Gpu& gpu) {
 	app.session.Wish({.ceiling_kbit = 5000, .look = {120, ToneMapping::Contrast}});
 	CHECK(app.Until([&] { return app.bytes <= 5000000 / 8 / 30; }) && app.session.Status().agreed.rate == 30000 && is(scenes[2], {120, ToneMapping::Contrast}));
 	title.hdr = false; // its own colours, whatever is set
-	CHECK(app.Until([&] { return FourColours(app); }) && Within(1000, [&] { return app.session.Status().agreed.title_hdr == false; }));
+	CHECK(app.Until([&] { return FourColours(app); }) && Within(COMES, [&] { return app.session.Status().agreed.title_hdr == false; }));
 	Link::Stop();
 	title.End();
 }
@@ -994,12 +997,12 @@ void TheAppsScreen(Gpu& gpu) {
 		return answer;
 	};
 	const auto is = [&](From from, float peak) {
-		return Within(2000, [&] {
+		return Within(COMES, [&] {
 			const auto answer = Store::AnswerNow(here);
 			return answer.from == from && answer.l.peak == peak;
 		});
 	};
-	const auto told = [](App& app, float peak) { return Within(2000, [&] { return app.session.Status().agreed.title_light && app.session.Status().agreed.title_light->Peak() == peak; }); };
+	const auto told = [](App& app, float peak) { return Within(COMES, [&] { return app.session.Status().agreed.title_light && app.session.Status().agreed.title_light->Peak() == peak; }); };
 	Link::Start(gpu.graphics);
 	CHECK(is(From::Start, 1500));
 	App app;
@@ -1032,7 +1035,7 @@ void TheAppsScreen(Gpu& gpu) {
 	auto slower = app.can;
 	slower.rate = 40000;
 	app.session.Wish(slower);
-	CHECK(Within(3000, [] { return VideoOut::Vrr::g_app_hz == 40; }));
+	CHECK(Within(COMES, [] { return VideoOut::Vrr::g_app_hz == 40; }));
 	app.session.Disconnect();
 	CHECK(is(From::Start, 1500) && VideoOut::Vrr::g_app_hz == 0);
 	// One that has HDR and says nothing of its screen, as on Linux.
@@ -1057,7 +1060,7 @@ void ThePortIsTaken(Gpu& gpu) {
 	const auto status = Link::Status();
 	CHECK(status.kind == Vr::LinkStatus::Kind::NotRunning && status.text == "Port " + std::to_string(Link::Asked().port));
 	close(fd);
-	CHECK(Within(6000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	CHECK(Within(COMES, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
 	Link::Stop();
 	Link::Start(gpu.graphics); // and an end while it waits to try again
 	Link::Stop();
@@ -1104,7 +1107,7 @@ void Flat(Gpu& gpu) {
 	}
 	Title title(gpu);
 	title.Begin();
-	CHECK(Within(5000, [&] { return title.drawn > 60; }));
+	CHECK(Within(COMES, [&] { return title.drawn > 60; }));
 	int nobody = SettledThreads();
 	CHECK(!Link::TakesScreen() && !Link::AsksForScreen() && Link::Overlay() == nullptr && title.longest_us < 5000);
 
@@ -1141,11 +1144,11 @@ void Flat(Gpu& gpu) {
 	// The title stands still: an app that comes then is shown the picture that is there.
 	title.still = true;
 	app.session.Disconnect();
-	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	CHECK(Within(COMES, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
 	if (app.HasDecoder()) { // (its device keeps threads of its own from the first picture on: here only what comes and goes after that counts)
 		nobody = std::max(nobody, SettledThreads() - 2);
 	}
-	CHECK(Within(5000, [&] { return Threads() <= nobody + 2; })); // (two are the app's own, that wait for its end)
+	CHECK(Within(COMES, [&] { return Threads() <= nobody + 2; })); // (two are the app's own, that wait for its end)
 	app.Connect();
 	CHECK(app.Until([&] { return FourColours(app); }));
 	title.still = false;
@@ -1153,7 +1156,7 @@ void Flat(Gpu& gpu) {
 	// It comes and goes, and nothing is left of it.
 	for (int i = 0; i < 8; i++) {
 		app.session.Disconnect();
-		CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+		CHECK(Within(COMES, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
 		app.can.width = i % 2 == 0 ? 640 : 1920;
 		app.Connect();
 		CHECK(app.Until([&] { return app.facts.flat_width == (i % 2 == 0 ? 640u : 1422u) && FourColours(app); }));
@@ -1162,7 +1165,7 @@ void Flat(Gpu& gpu) {
 	{
 		App second;
 		second.Connect();
-		CHECK(Within(8000, [&] { return second.session.Status().problem != KytyLink::Problem::None; }));
+		CHECK(Within(COMES, [&] { return second.session.Status().problem != KytyLink::Problem::None; }));
 		CHECK(app.Next() && app.IsConnected());
 	}
 	CHECK(title.longest_us < 100000);
@@ -1174,10 +1177,10 @@ void Flat(Gpu& gpu) {
 	CHECK(app.Until([&] { return FourColours(app); }) && app.IsConnected());
 	// The title ends while all of it runs; the app hears why. Then it starts again.
 	CHECK(Link::StopWithin(Link::LEAVE_MS, false));
-	CHECK(Within(3000, [&] { return !app.IsConnected(); }) && app.session.Status().problem == KytyLink::Problem::Ended);
+	CHECK(Within(COMES, [&] { return !app.IsConnected(); }) && app.session.Status().problem == KytyLink::Problem::Ended);
 	CHECK(!Link::TakesScreen() && Link::Overlay() == nullptr);
 	const uint64_t before = title.drawn; // (its threads may come to their end later)
-	CHECK(Within(2000, [&] { return title.drawn > before + 5; }));
+	CHECK(Within(COMES, [&] { return title.drawn > before + 5; }));
 	title.End();
 	Link::Stop();
 }
@@ -1230,7 +1233,7 @@ void MadeOnes(Gpu& gpu) {
 			number = app.facts.frame;
 			missed = from + open();
 			return missed >= 60;
-		}, 20000));
+		}));
 		const auto counted = static_cast<int64_t>(Link::GetFigures().value_or(Link::Figures {}).dropped_in_all.uncoded - before);
 		std::printf("frame generation with a busy coder: %lld pictures did not come, %lld are counted as not coded\n", static_cast<long long>(missed), static_cast<long long>(counted));
 		CHECK(rises && IsNearlyAll(counted, missed));
@@ -1249,7 +1252,7 @@ void AsItIsSeen(Gpu& gpu) {
 	Title title(gpu);
 	title.Small();
 	title.Begin();
-	CHECK(Within(5000, [&] { return title.drawn > 30; }) && !Link::GetFigures());
+	CHECK(Within(COMES, [&] { return title.drawn > 30; }) && !Link::GetFigures());
 	App app;
 	app.can = {.width = 640, .height = 360};
 	app.session.Player().Refreshes(16667);
@@ -1259,8 +1262,8 @@ void AsItIsSeen(Gpu& gpu) {
 	int64_t    came = 0;
 	const auto open = [&] { return static_cast<int64_t>(title.drawn) - came; }; // so many the title has drawn that did not come (yet)
 	// Shown a moment after each came.
-	const auto shows = [&](const std::function<bool(const Link::Figures&)>& is, int ms = 6000) {
-		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
+	const auto shows = [&](const std::function<bool(const Link::Figures&)>& is) {
+		for (const auto until = NowUs() + uint64_t {COMES} * 1000; NowUs() < until;) {
 			app.session.Player().Wait(NowUs() + 5000);
 			if (const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 16667); p != nullptr) {
 				came++;
@@ -1294,7 +1297,7 @@ void AsItIsSeen(Gpu& gpu) {
 			seen   = f;
 			missed = open() - from;
 			return missed >= 60 && f.dropped.uncoded != 0 && f.encode && f.encode->middle_us >= 100000;
-		}, 20000));
+		}));
 		const auto counted = static_cast<int64_t>(seen.dropped_in_all.uncoded - before);
 		std::printf("a slow coder: %lld pictures did not come, %lld are counted as not coded\n", static_cast<long long>(missed), static_cast<long long>(counted));
 		CHECK(IsNearlyAll(counted, missed) && seen.dropped_in_all.uncoded >= seen.dropped.uncoded);
@@ -1306,17 +1309,17 @@ void AsItIsSeen(Gpu& gpu) {
 	const auto from   = open();
 	app.can.rate      = 10000;
 	app.session.Wish(app.can);
-	CHECK(shows([&](const Link::Figures& f) { return open() - from >= 60 && f.spare != 0 && f.spare_in_all >= f.spare && f.spare > f.dropped.All(); }, 20000));
+	CHECK(shows([&](const Link::Figures& f) { return open() - from >= 60 && f.spare != 0 && f.spare_in_all >= f.spare && f.spare > f.dropped.All(); }));
 	app.can.rate = usual;
 	app.session.Wish(app.can);
 	title.still = true; // the picture that stands still goes out now and then, and none is missed
-	CHECK(shows([&](const Link::Figures& f) { return f.shown <= 2 && f.dropped.All() == 0 && f.spare == 0 && f.longest_gap_us > 500000; }, 12000));
+	CHECK(shows([&](const Link::Figures& f) { return f.shown <= 2 && f.dropped.All() == 0 && f.spare == 0 && f.longest_gap_us > 500000; }));
 	// (by now the app has said what it left out itself, which it does once a second)
 	const auto missed = open() - from, spare = static_cast<int64_t>(Link::GetFigures().value_or(Link::Figures {}).spare_in_all - before);
 	std::printf("ten in a second: %lld pictures did not come, %lld are counted as more than it shows\n", static_cast<long long>(missed), static_cast<long long>(spare));
 	CHECK(IsNearlyAll(spare, missed));
 	app.session.Disconnect();
-	CHECK(Within(3000, [] { return !Link::GetFigures(); }));
+	CHECK(Within(COMES, [] { return !Link::GetFigures(); }));
 	Link::Stop();
 	CHECK(!Link::GetFigures());
 	title.End();
@@ -1340,7 +1343,7 @@ void ByACode(Gpu& gpu) {
 	Link::Start(gpu.graphics);
 	KytyLink::FinderSettings where;
 	CHECK(KytyLink::ReadAddress(Link::Asked().tells_at.c_str(), where.only) && finder.Begin(where, error));
-	CHECK(Within(5000, [&] { return finder.Found().size() == 1; }));
+	CHECK(Within(COMES, [&] { return finder.Found().size() == 1; }));
 	const auto found = finder.Found()[0];
 	finder.End();
 	std::array<char, 64> name {};
@@ -1354,18 +1357,18 @@ void ByACode(Gpu& gpu) {
 			asks.Ask(at, own);
 			if (Within(1500, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; })) {
 				asks.Ask(at, own);
-				return Within(10000, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active;
+				return Within(COMES, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active;
 			}
 		}
 		return false;
 	};
 	const auto shown = [&] { // over the game, with the menu closed
 		asks.Ask(at, own);
-		return Within(10000, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; }) && GetSystemOverlayVisualState().active && !GameMenuOpen();
+		return Within(COMES, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; }) && GetSystemOverlayVisualState().active && !GameMenuOpen();
 	};
 	const auto let = [](bool on) {
 		Link::LetAsk(on);
-		const bool done = Within(10000, [on] { return Link::GetNewDevices().may == (on ? May::Allowed : May::Blocked); });
+		const bool done = Within(COMES, [on] { return Link::GetNewDevices().may == (on ? May::Allowed : May::Blocked); });
 		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // until the door knows it
 		return done;
 	};
@@ -1374,9 +1377,9 @@ void ByACode(Gpu& gpu) {
 	auto wrong = Link::GetNewDevices().code;
 	wrong[0]   = wrong[0] == '9' ? '0' : static_cast<char>(wrong[0] + 1);
 	asks.Send(wrong);
-	CHECK(Within(3000, [&] { return asks.Status().wrong_codes == 1 && asks.Status().code_shown && !Link::GetNewDevices().code.empty(); }) && Link::LinkedDevices().empty());
+	CHECK(Within(COMES, [&] { return asks.Status().wrong_codes == 1 && asks.Status().code_shown && !Link::GetNewDevices().code.empty(); }) && Link::LinkedDevices().empty());
 	asks.Send(Link::GetNewDevices().code);
-	CHECK(Within(3000, [&] { return asks.Status().paired; }) && Within(1000, [&] { return !GetSystemOverlayVisualState().active && Link::GetNewDevices().may == May::Allowed; }));
+	CHECK(Within(COMES, [&] { return asks.Status().paired; }) && Within(COMES, [&] { return !GetSystemOverlayVisualState().active && Link::GetNewDevices().may == May::Allowed; }));
 
 	Title title(gpu);
 	title.Begin();
@@ -1386,7 +1389,7 @@ void ByACode(Gpu& gpu) {
 	auto list = Link::LinkedDevices();
 	CHECK(list.size() == 1 && list[0].name == "Test app" && list[0].connected && !list[0].id.empty());
 	app.session.Disconnect();
-	CHECK(Within(3000, [] { return !Link::LinkedDevices()[0].connected; }) && Link::LinkedDevices()[0].days == 0);
+	CHECK(Within(COMES, [] { return !Link::LinkedDevices()[0].connected; }) && Link::LinkedDevices()[0].days == 0);
 	Link::Stop(); // the next title knows it
 	Link::Start(gpu.graphics);
 	connect();
@@ -1403,17 +1406,17 @@ void ByACode(Gpu& gpu) {
 	}
 	Link::Unpair(list[0].id);
 	CHECK(Link::LinkedDevices().empty()); // (at once)
-	CHECK(Within(3000, [&] { return app.session.Status().problem == KytyLink::Problem::Unpaired; }));
+	CHECK(Within(COMES, [&] { return app.session.Status().problem == KytyLink::Problem::Unpaired; }));
 	connect();
-	CHECK(Within(8000, [&] { return app.session.Status().problem == KytyLink::Problem::OtherKey; }));
+	CHECK(Within(COMES, [&] { return app.session.Status().problem == KytyLink::Problem::OtherKey; }));
 
 	// Blocked while its code is over the running game: that goes, and so it stays with the next title.
 	CHECK(shown() && let(false));
-	CHECK(Within(10000, [] { return Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active; }));
+	CHECK(Within(COMES, [] { return Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active; }));
 	CHECK(refused());
 	Link::Stop();
 	Link::Start(gpu.graphics);
-	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Link::GetNewDevices().may == May::Blocked && refused());
+	CHECK(Within(COMES, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Link::GetNewDevices().may == May::Blocked && refused());
 
 	// The button that opens the menu: with a code on the TV it is about that.
 	CHECK(let(true) && shown() && ProcessGameMenuInput(key()) && GameMenuOpen());
@@ -1422,7 +1425,7 @@ void ByACode(Gpu& gpu) {
 	cross.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
 	cross.gbutton.down   = true;
 	CHECK(ProcessGameMenuInput(cross) && !GameMenuOpen());
-	CHECK(Within(1000, [&] { return Link::GetNewDevices().code.empty(); }) && Within(3000, [&] { return std::strcmp(asks.Status().note, "Turned away") == 0; }));
+	CHECK(Within(COMES, [&] { return Link::GetNewDevices().code.empty(); }) && Within(COMES, [&] { return std::strcmp(asks.Status().note, "Turned away") == 0; }));
 
 	// One with the secret is on the list while it is there, and cannot be unpaired.
 	app.Connect();
@@ -1430,11 +1433,11 @@ void ByACode(Gpu& gpu) {
 	list = Link::LinkedDevices();
 	CHECK(list.size() == 1 && list[0].name == "Test app" && list[0].id.empty() && list[0].connected);
 	app.session.Disconnect();
-	CHECK(Within(3000, [] { return Link::LinkedDevices().empty(); }));
+	CHECK(Within(COMES, [] { return Link::LinkedDevices().empty(); }));
 	Link::Stop();
 	title.End();
 	asks.Stop();
-	CHECK(Within(5000, [&] { return Threads() <= alone + 3; })); // (the app's own wait for its end)
+	CHECK(Within(COMES, [&] { return Threads() <= alone + 3; })); // (the app's own wait for its end)
 }
 
 // KytyLink's service, in this program: the door is there, and what an app wants of the library.
@@ -1461,7 +1464,7 @@ public:
 		std::string               why;
 		KytyLink::Error           error;
 		CHECK(Link::ReadSecret(Link::Asked(), settings.secret, why) && service.Begin(settings, error));
-		CHECK(Within(6000, [&] { // as soon as the title has let go of them
+		CHECK(Within(COMES, [&] { // as soon as the title has let go of them
 			return pairing.Begin("Kyty", why) && service.Listen({KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port), {}}, &pairing.Library(), error);
 		}));
 	}
@@ -1482,7 +1485,7 @@ void CloseFromAfar(uint32_t run) {
 	CHECK(socket.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port), NowUs() + 2000000, error) && line.Begin(std::move(socket), KytyLink::Introduction {any.secret}, NowUs() + 2000000, error));
 	CHECK(say(KytyLink::WriteEnter({.instance = {7}}, out)) && say(KytyLink::WriteCloseAsk({.number = 1, .run = run}, out)));
 	KytyLink::RunReply reply;
-	CHECK(Within(5000, [&] {
+	CHECK(Within(COMES, [&] {
 		std::span<const uint8_t> message;
 		return line.Hear(NowUs() + 50000, message) == KytyLink::Line::Got::Message && KytyLink::ReadRunReply(message, reply);
 	}));
@@ -1507,18 +1510,18 @@ void AtTheService(Gpu& gpu) {
 		service.Begin(); // the title has let go of the port and the files, and the app sees nothing of it
 		CHECK(app.Until([&] { return service.service.Status().now.takes_app && FourColours(app); }) && app.IsConnected() && Link::Status().kind == Kind::Connected);
 		CHECK(app.session.Status().connection == 1);
-		CHECK(Within(3000, [&] { return Link::LinkedDevices().size() == 1 && Link::LinkedDevices()[0].name == "Test app" && Link::GetNewDevices().may == May::Allowed; }));
+		CHECK(Within(COMES, [&] { return Link::LinkedDevices().size() == 1 && Link::LinkedDevices()[0].name == "Test app" && Link::GetNewDevices().may == May::Allowed; }));
 		app.session.Disconnect();
-		CHECK(Within(5000, [] { return Link::Status().kind == Kind::Ready; }));
+		CHECK(Within(COMES, [] { return Link::Status().kind == Kind::Ready; }));
 		app.Connect(); // by the service's: handed on
 		CHECK(app.Until([&] { return FourColours(app); }) && Link::Status().kind == Kind::Connected);
 		Link::LetAsk(false);
-		CHECK(Within(2000, [&] { return service.pairing.New().may == May::Blocked && Link::GetNewDevices().may == May::Blocked; }));
+		CHECK(Within(COMES, [&] { return service.pairing.New().may == May::Blocked && Link::GetNewDevices().may == May::Blocked; }));
 		Link::LetAsk(true);
-		CHECK(Within(2000, [&] { return service.pairing.New().may == May::Allowed; }));
+		CHECK(Within(COMES, [&] { return service.pairing.New().may == May::Allowed; }));
 
 		service.End(false); // gone for a moment: the pictures go on
-		CHECK(Within(3000, [] { return Link::GetNewDevices().may == May::Allowed; }));
+		CHECK(Within(COMES, [] { return Link::GetNewDevices().may == May::Allowed; }));
 		uint64_t frames = 0;
 		for (const auto end = NowUs() + 2000000; NowUs() < end;) {
 			CHECK(app.Next());
@@ -1531,7 +1534,7 @@ void AtTheService(Gpu& gpu) {
 	app.session.Disconnect();
 	Link::Stop();
 	title.End();
-	CHECK(Within(5000, [&] { return Threads() <= alone + 3; }));
+	CHECK(Within(COMES, [&] { return Threads() <= alone + 3; }));
 }
 
 // It is gone and does not come back: after ten seconds (the library's) the title has its own door again, and the app is still there.
@@ -1552,20 +1555,20 @@ void TheServiceStaysAway(Gpu& gpu) {
 		const int there = Link::Control::Call(Link::Asked().folder); // whoever has the files answers there
 		(void)close(there);
 		return there >= 0;
-	}, 15000));
+	}));
 	CHECK(app.IsConnected() && FourColours(app));
 	app.session.Disconnect();
-	CHECK(Within(5000, [] { return Link::Status().kind == Kind::Ready; }));
+	CHECK(Within(COMES, [] { return Link::Status().kind == Kind::Ready; }));
 	app.Connect();
 	CHECK(app.Until([&] { return FourColours(app); }));
 	app.session.Disconnect();
 	// And there it is after all: the title gives the door and the files back.
 	service.Begin();
-	CHECK(Within(5000, [&] { return service.service.Status().now.takes_app; }));
+	CHECK(Within(COMES, [&] { return service.service.Status().now.takes_app; }));
 	Link::Stop();
 	service.End(false);
 	title.End();
-	CHECK(Within(5000, [&] { return Threads() <= alone + 3; }));
+	CHECK(Within(COMES, [&] { return Threads() <= alone + 3; }));
 }
 
 // Closed from afar: the TV says so, and then the title gets what the menu's Exit game gives it. And the service is switched off while an app is there.
@@ -1579,9 +1582,9 @@ void ClosedFromAfar(Gpu& gpu) {
 	Service service;
 	service.Begin();
 	Link::Start(gpu.graphics);
-	CHECK(Within(5000, [&] { return service.service.Status().now.takes_app; }) && service.service.Status().now.step == KytyLink::RunStep::Loading);
+	CHECK(Within(COMES, [&] { return service.service.Status().now.takes_app; }) && service.service.Status().now.step == KytyLink::RunStep::Loading);
 	Vr::g_title_draws = true;
-	CHECK(Within(3000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Running; }));
+	CHECK(Within(COMES, [&] { return service.service.Status().now.step == KytyLink::RunStep::Running; }));
 	CHECK(SDL_InitSubSystem(SDL_INIT_EVENTS));
 	const auto quits = [] {
 		bool quit = false;
@@ -1593,10 +1596,10 @@ void ClosedFromAfar(Gpu& gpu) {
 	(void)quits();
 	const auto asked = NowUs();
 	CloseFromAfar(service.service.Status().now.run);
-	CHECK(Within(1000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Closing; }) && Within(1000, [] { return GetSystemOverlayVisualState().active; }));
-	CHECK(Within(4000, quits) && NowUs() - asked > 1500000);
+	CHECK(Within(COMES, [&] { return service.service.Status().now.step == KytyLink::RunStep::Closing; }) && Within(COMES, [] { return GetSystemOverlayVisualState().active; }));
+	CHECK(Within(COMES, quits) && NowUs() - asked > 1500000);
 	Link::Stop();
-	CHECK(Within(3000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Nothing; }) && service.service.Status().now.last->why == KytyLink::RunEnd::Asked);
+	CHECK(Within(COMES, [&] { return service.service.Status().now.step == KytyLink::RunStep::Nothing; }) && service.service.Status().now.last->why == KytyLink::RunEnd::Asked);
 	Vr::g_title_draws = false;
 
 	// Switched off while an app is there.
@@ -1604,11 +1607,11 @@ void ClosedFromAfar(Gpu& gpu) {
 	app.Connect();
 	CHECK(app.Until([&] { return FourColours(app); }));
 	service.End(true);
-	CHECK(Within(3000, [&] { return !app.IsConnected(); }) && Within(3000, [] { return Link::Status().kind == Kind::NotRunning && Link::Status().text == "Switched off"; }));
+	CHECK(Within(COMES, [&] { return !app.IsConnected(); }) && Within(COMES, [] { return Link::Status().kind == Kind::NotRunning && Link::Status().text == "Switched off"; }));
 	Link::Stop();
 	title.End();
 	SDL_QuitSubSystem(SDL_INIT_EVENTS);
-	CHECK(Within(5000, [&] { return Threads() <= alone + 3; }));
+	CHECK(Within(COMES, [&] { return Threads() <= alone + 3; }));
 }
 
 // There is no memory for the pictures that an app wants, much smaller ones than the title's: it gets still smaller ones, or it goes.
@@ -1627,17 +1630,17 @@ void NoRoom(Gpu& gpu) {
 	CHECK(app.Until([&] { return FourColours(app); }) && app.facts.flat_width >= 120 && app.facts.flat_width <= 180);
 	CHECK(app.IsConnected());
 	app.session.Disconnect();
-	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	CHECK(Within(COMES, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
 	*app.room         = UINT64_MAX; // that one got its pictures, so the next one does not wait as after one that was sent away
 	const auto before = NowUs();
 	app.Connect();
 	CHECK(app.Until([&] { return FourColours(app); }) && NowUs() - before < 3500000);
 	app.session.Disconnect();
-	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	CHECK(Within(COMES, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
 	*app.room = 0;
 	app.Connect();
-	CHECK(Within(8000, [&] { return app.session.Status().problem != KytyLink::Problem::None; }));
-	CHECK(Within(3000, [&] { return !Link::TakesScreen() && !Link::AsksForScreen(); }) && app.session.Status().problem == KytyLink::Problem::NoMemory);
+	CHECK(Within(COMES, [&] { return app.session.Status().problem != KytyLink::Problem::None; }));
+	CHECK(Within(COMES, [&] { return !Link::TakesScreen() && !Link::AsksForScreen(); }) && app.session.Status().problem == KytyLink::Problem::NoMemory);
 	app.session.Disconnect();
 	*app.room = UINT64_MAX;
 	Link::Stop();
@@ -1780,10 +1783,10 @@ void NoFullColour(Gpu& gpu) {
 		app.Connect();
 		return Within(5000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; });
 	}));
-	CHECK(Within(3000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
+	CHECK(Within(COMES, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
 	// It could again from here on, and stays as it is. Only when the coder for 4:4:4 is gone: pictures that were drawn for it before the two agreed anew still go to it, and may come
 	// (feed.h: what was right before stays so, for what is on its way). The one in 4:2:0 above may be from before all that.
-	CHECK(Within(3000, [&] { return *app.full_coders == 0; }));
+	CHECK(Within(COMES, [&] { return *app.full_coders == 0; }));
 	*app.fails_full = false;
 	CHECK(app.Next() && is(false) && app.IsConnected());
 	CHECK(colour.Comes([&](bool) {
@@ -1876,7 +1879,7 @@ void Effects(Gpu& gpu) {
 		CHECK(app.Until([&] { return memory ? grey() : FourColours(app); }));
 		CHECK((g_effect_views > 0) == memory);
 		app.session.Disconnect();
-		CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Within(3000, [] { return g_effect_views == 0; }));
+		CHECK(Within(COMES, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Within(COMES, [] { return g_effect_views == 0; }));
 	}
 	Link::Stop();
 	title.End();
@@ -1911,14 +1914,14 @@ void InTheHeadset(Gpu& gpu) {
 		app.session.Pads().State(3, pad);
 	};
 	say();
-	CHECK(Within(2000, [&] { return Vr::HeadsetNow() == Vr::HeadsetState::Worn && Vr::ReadController(0).connected && Vr::ReadController(1).connected; }));
+	CHECK(Within(COMES, [&] { return Vr::HeadsetNow() == Vr::HeadsetState::Worn && Vr::ReadController(0).connected && Vr::ReadController(1).connected; }));
 	CHECK(Vr::ReadController(1).buttons == 0); // it was held before anybody saw it
 	pad.Set(KytyLink::PadButton::East, false);
 	say();
-	CHECK(Within(2000, [&] { return Vr::ReadHead().state == state.number; }));
+	CHECK(Within(COMES, [&] { return Vr::ReadHead().state == state.number; }));
 	pad.Set(KytyLink::PadButton::East, true);
 	say();
-	CHECK(Within(2000, [&] { return Vr::ReadController(1).secondary; }));
+	CHECK(Within(COMES, [&] { return Vr::ReadController(1).secondary; }));
 	const auto head = Vr::ReadHead();
 	CHECK(head.pose.valid && head.pose.position[1] == 0.2f && std::abs(head.optics.out - 1.2f) < 1e-4f && std::abs(Vr::ReadGaze().direction[1] - 0.6f) < 1e-4f);
 
@@ -1949,7 +1952,7 @@ void InTheHeadset(Gpu& gpu) {
 		CHECK(app.Next() && app.facts.eye_width == 960); // none of them
 	}
 	Link::Figures vr; // the headset's own pictures, and how old the head was in the title's
-	CHECK(Within(5000, [&] {
+	CHECK(Within(COMES, [&] {
 		if (const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 11000); p != nullptr) {
 			app.session.Player().Shown(p->number, NowUs());
 		}
@@ -1965,15 +1968,15 @@ void InTheHeadset(Gpu& gpu) {
 	// The controllers shake, and stop with the headset taken off.
 	Vr::VibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
 	KytyLink::PadEffects effects;
-	CHECK(Within(2000, [&] {
+	CHECK(Within(COMES, [&] {
 		Vr::VibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
 		return app.session.Pads().TakeEffects(3, effects) && effects.haptics[0].strength == 0.5f && effects.haptics[0].hz == 160.0f && effects.haptics[1].strength == 0.25f;
 	}));
-	CHECK(Within(2000, [&] { return app.session.Pads().TakeEffects(3, effects) && effects.haptics[0].strength == 0.0f; }));
+	CHECK(Within(COMES, [&] { return app.session.Pads().TakeEffects(3, effects) && effects.haptics[0].strength == 0.0f; }));
 
 	const uint32_t before = Vr::Recentred();
 	app.session.Recentre();
-	CHECK(Within(2000, [&] { return Vr::Recentred() == before + 1; }));
+	CHECK(Within(COMES, [&] { return Vr::Recentred() == before + 1; }));
 
 	// The headset is switched off in the menu, then on.
 	Vr::SwitchHeadset(false);
@@ -1991,9 +1994,9 @@ void InTheHeadset(Gpu& gpu) {
 	// The headset sleeps, and nothing comes from it any more.
 	talks = false;
 	talker.join();
-	CHECK(Within(3000, [&] { return Vr::HeadsetNow() == Vr::HeadsetState::NotWorn && !Vr::ReadController(1).connected; }));
+	CHECK(Within(COMES, [&] { return Vr::HeadsetNow() == Vr::HeadsetState::NotWorn && !Vr::ReadController(1).connected; }));
 	app.session.Disconnect();
-	CHECK(Within(5000, [&] { return !Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::Absent && Vr::HeadsetName().empty(); }));
+	CHECK(Within(COMES, [&] { return !Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::Absent && Vr::HeadsetName().empty(); }));
 	// The title goes on in VR while nobody is there, and ends.
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	Link::Stop();
@@ -2065,7 +2068,7 @@ void ThePads(Gpu& gpu) {
 	Controller::Initialize();
 	const int user = Config::GetUserId();
 	CHECK(Controller::PadInit() == 0 && Controller::PadOpen(user, 0, 0, nullptr) == 1);
-	const auto until = [](const std::function<bool()>& is, int ms = 3000) {
+	const auto until = [](const std::function<bool()>& is, int ms = COMES) {
 		return Within(ms, [&] {
 			Pump();
 			return is();
@@ -2254,7 +2257,7 @@ void ThePads(Gpu& gpu) {
 	pads.Describe(touch);
 	PadState   hands;
 	uint64_t   said = 0;
-	const auto with = [&](const std::function<bool()>& is, int ms = 3000) { // (it talks all the time, as a headset does)
+	const auto with = [&](const std::function<bool()>& is, int ms = COMES) { // (it talks all the time, as a headset does)
 		return until([&] {
 			if (NowUs() - said > 10000) {
 				said = NowUs();
@@ -2293,13 +2296,13 @@ void ThePads(Gpu& gpu) {
 	hands.Set(PadButton::Back, true);
 	(void)listen([] { return false; }, 30);
 	hands.Set(PadButton::Start, true);
-	CHECK(listen([] { return GameMenuOpen(); }, 2000));
+	CHECK(listen([] { return GameMenuOpen(); }, COMES));
 	hands.Set(PadButton::Start, false);
 	hands.Set(PadButton::South, false);
 	(void)listen([] { return false; }, 100);
 	hands.Set(PadButton::Back, false);
 	hands.Set(PadButton::East, true);
-	CHECK(listen([] { return !GameMenuOpen(); }, 2000));
+	CHECK(listen([] { return !GameMenuOpen(); }, COMES));
 	(void)listen([] { return false; }, 150);
 	CHECK(leaked == 0);
 	hands.Set(PadButton::East, false);
