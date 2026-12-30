@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -1155,9 +1156,13 @@ void NoRoomOnTheDisk() {
 			fs::rename(list, aside, none);
 			fs::create_directories(list / "full");
 		} else {
-			fs::remove_all(list);
-			std::error_code none;
-			fs::rename(aside, list, none);
+			// In one step: Kyty tries again by itself, and what it writes must not be replaced by the old list.
+			if (fs::exists(aside)) {
+				CHECK(renameat2(AT_FDCWD, aside.c_str(), AT_FDCWD, list.c_str(), RENAME_EXCHANGE) == 0);
+				fs::remove_all(aside);
+			} else {
+				fs::remove_all(list);
+			}
 		}
 	};
 	const auto pair = [&] {
