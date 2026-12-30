@@ -11,10 +11,11 @@ namespace Libs::Link {
 // and SDR has its white at 250 nits (the presentation's shader, gpu_video_out_overlay.frag, which takes the mean of all that falls on a pixel here).
 class PicturePass {
 public:
-	PicturePass(Graphics::GraphicContext& graphics, bool hdr);
+	PicturePass(Graphics::GraphicContext& graphics, bool hdr, bool fine); // `fine`: SDR with 10 bits a colour
 	~PicturePass(); // (the GPU has done with it)
 	KYTY_CLASS_NO_COPY(PicturePass);
 	[[nodiscard]] bool Hdr() const { return m_hdr; }
+	[[nodiscard]] bool Fine() const { return m_fine; }
 	[[nodiscard]] bool IsRight() const { return m_pipeline != nullptr; } // false: there was no memory for it, and it cannot draw
 
 	struct Source {
@@ -30,6 +31,7 @@ public:
 private:
 	Graphics::GraphicContext& m_graphics;
 	const bool                m_hdr;
+	const bool                m_fine;
 	vk::Sampler               m_sampler;
 	vk::DescriptorSetLayout   m_set;
 	vk::PipelineLayout        m_layout;

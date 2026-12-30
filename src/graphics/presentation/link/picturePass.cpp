@@ -22,7 +22,7 @@ struct Push { // as in the shader
 
 } // namespace
 
-PicturePass::PicturePass(GraphicContext& graphics, bool hdr): m_graphics(graphics), m_hdr(hdr) {
+PicturePass::PicturePass(GraphicContext& graphics, bool hdr, bool fine): m_graphics(graphics), m_hdr(hdr), m_fine(fine) {
 	const auto            device = graphics.device;
 	bool                  ok     = true; // (without memory for it the app goes, and the title stays)
 	vk::SamplerCreateInfo sampler {};
@@ -81,7 +81,7 @@ PicturePass::PicturePass(GraphicContext& graphics, bool hdr): m_graphics(graphic
 	vk::PipelineDynamicStateCreateInfo dynamic {};
 	dynamic.dynamicStateCount = static_cast<uint32_t>(dynamic_states.size());
 	dynamic.pDynamicStates    = dynamic_states.data();
-	const vk::Format                format = Coder::Format(hdr);
+	const vk::Format                format = Coder::Format(hdr, fine);
 	vk::PipelineRenderingCreateInfo rendering {};
 	rendering.colorAttachmentCount    = 1;
 	rendering.pColorAttachmentFormats = &format;

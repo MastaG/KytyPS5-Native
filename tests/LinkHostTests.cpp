@@ -199,6 +199,7 @@ public:
 	explicit Title(Gpu& gpu): m_gpu(gpu) {}
 
 	std::atomic_bool generates {false}; // two pictures for each frame of the title's
+	std::atomic_bool fine_eyes {false}; // drawn with 10 bits a colour: four dark greys that 8 bits cannot tell apart
 	std::atomic_bool screen {true}, eyes {false}, flat_eyes {false}, over {false}, hdr {false}, still {false}; // still: the last frame is only drawn when it is asked for
 	std::atomic<const std::array<Colour, 4>*> fields {nullptr}; // others, for HDR
 	std::atomic_bool lines {false}, blank {false}; // in HDR: one bright row in three over the whole picture; or black, as while a title loads
@@ -349,6 +350,7 @@ private:
 	void Main() {
 		static constexpr std::array<Colour, 4> SDR {Colour {0.8f, 0.2f, 0.2f, 1}, Colour {0.2f, 0.7f, 0.2f, 1}, Colour {0.2f, 0.2f, 0.8f, 1}, Colour {0.5f, 0.5f, 0.5f, 1}};
 		static constexpr std::array<Colour, 4> PQ {Colour {0.5f, 0.5f, 0.5f, 1}, Colour {0.0f, 0.0f, 0.0f, 1}, Colour {0.4f, 0.4f, 0.4f, 1}, Colour {0.3f, 0.3f, 0.3f, 1}};
+		static constexpr std::array<Colour, 4> DARK {Colour {101 / 1023.0f, 101 / 1023.0f, 101 / 1023.0f, 1}, Colour {102 / 1023.0f, 102 / 1023.0f, 102 / 1023.0f, 1}, Colour {103 / 1023.0f, 103 / 1023.0f, 103 / 1023.0f, 1}, Colour {104 / 1023.0f, 104 / 1023.0f, 104 / 1023.0f, 1}};
 		// (premultiplied: half of white over the lower right quarter)
 		static constexpr std::array<Colour, 4> OVER {Colour {}, Colour {}, Colour {}, Colour {0.5f, 0.5f, 0.5f, 0.5f}};
 		KytyLink::Sleeper                      sleeper;
@@ -375,7 +377,7 @@ private:
 				auto& scheduler = m_gpu.renderer->GetCommandScheduler();
 				auto& command   = scheduler.BeginCommand();
 				auto& pair      = m_pairs[serial % m_pairs.size()];
-				Paint(command, pair, wide ? 2 * width : width.load(), height, vk::Format::eR8G8B8A8Unorm, SDR);
+				Paint(command, pair, wide ? 2 * width : width.load(), height, fine_eyes ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm, fine_eyes ? DARK : SDR);
 				const auto before = NowUs();
 				Vr::PictureHead(Vr::ReadHead(), std::nullopt, wide ? tables : nullptr);
 				Vr::ShowInHeadset(command, &pair, flat_eyes);
@@ -525,7 +527,8 @@ public:
 			refuses  = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_refuses"));
 			opened   = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_opened"));
 			fails_full = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_full"));
-			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr);
+			fails_fine = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_fine"));
+			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr && fails_fine != nullptr);
 			return;
 		}
 #define FIND(name)                                                                                                     \
@@ -562,6 +565,7 @@ public:
 	std::atomic<int>*      refuses  = nullptr; // LinkStandInCodec.cpp
 	std::atomic<int>*      opened   = nullptr;
 	std::atomic<bool>*     fails_full = nullptr;
+	std::atomic<bool>*     fails_fine = nullptr;
 	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 	KytyLink::PictureFacts facts; // of the last one
@@ -659,13 +663,14 @@ public:
 		const uint32_t w = facts.flat_width != 0 ? facts.flat_width : 2 * facts.eye_width, h = facts.flat_height != 0 ? facts.flat_height : facts.eye_height;
 		return At(w * static_cast<uint32_t>(1 + field % 2 * 2) / 4, h * static_cast<uint32_t>(1 + field / 2 * 2) / 4);
 	}
+	[[nodiscard]] bool IsWide() const { return facts.colour == KytyLink::Colour::Hdr10 || facts.bits > KytyLink::USUAL_BITS; } // its planes have 16 bits
 	[[nodiscard]] Colour At(uint32_t x, uint32_t y) const {
 		if (x >= facts.coded_width || y >= facts.coded_height || m_y.empty()) {
 			return {};
 		}
 		if (m_device == nullptr) {
 			const size_t at = (size_t {y / m_step} * ((facts.coded_width + m_step - 1) / m_step) + x / m_step) * 4;
-			if (facts.colour == KytyLink::Colour::Hdr10) {
+			if (IsWide()) {
 				uint32_t all = 0;
 				std::memcpy(&all, &m_y[at], sizeof(all));
 				return {static_cast<float>(all & 0x3ffu) / 1023.0f, static_cast<float>(all >> 10u & 0x3ffu) / 1023.0f, static_cast<float>(all >> 20u & 0x3ffu) / 1023.0f, 1.0f};
@@ -673,8 +678,12 @@ public:
 			return {static_cast<float>(m_y[at]) / 255.0f, static_cast<float>(m_y[at + 1]) / 255.0f, static_cast<float>(m_y[at + 2]) / 255.0f, 1.0f};
 		}
 		const size_t less = KytyLink::IsFullColour(facts.codec) ? 1 : 2, in_colour = size_t {y / less} * (facts.coded_width / less) + x / less;
+		const auto   wide = [](const std::vector<uint8_t>& plane, size_t i) { return static_cast<float>(plane[i * 2] | plane[i * 2 + 1] << 8u) / 65535.0f; };
+		if (facts.colour == KytyLink::Colour::Sdr709 && IsWide()) {
+			const float n = wide(m_y, size_t {y} * facts.coded_width + x), cb = wide(m_cb, in_colour) - 0.5f, cr = wide(m_cr, in_colour) - 0.5f, r = n + 1.5748f * cr, b = n + 1.8556f * cb;
+			return {r, (n - 0.2126f * r - 0.0722f * b) / 0.7152f, b, 1.0f};
+		}
 		if (facts.colour == KytyLink::Colour::Hdr10) {
-			const auto  wide = [](const std::vector<uint8_t>& plane, size_t i) { return static_cast<float>(plane[i * 2] | plane[i * 2 + 1] << 8u) / 65535.0f; };
 			const float n = wide(m_y, size_t {y} * facts.coded_width + x), cb = wide(m_cb, in_colour) - 0.5f, cr = wide(m_cr, in_colour) - 0.5f, r = n + 1.4746f * cr, b = n + 1.8814f * cb;
 			return {r, (n - 0.2627f * r - 0.0593f * b) / 0.678f, b, 1.0f};
 		}
@@ -723,7 +732,7 @@ private:
 		if (!decoder_decode_is_ready(m_decoder, true)) {
 			return false;
 		}
-		const bool   hdr = facts.colour == KytyLink::Colour::Hdr10; // two bytes each
+		const bool   hdr = IsWide(); // two bytes each
 		const size_t w = facts.coded_width, h = facts.coded_height, one = hdr ? 2 : 1, less = full ? 1 : 2;
 		m_y.resize(w * h * one);
 		m_cb.resize(w / less * (h / less) * one);
@@ -1607,19 +1616,19 @@ void TakesNone(Gpu& gpu) {
 	const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
 	std::string               why;
 	*app.refuses = 1;
-	CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
+	CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
 	const auto before = files();
 	for (int i = 0; i < 4; i++) {
 		*app.refuses = 1;
 		why.clear();
-		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
+		CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
 		*app.refuses = 2;
-		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot);
+		CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Cannot);
 		CHECK(fcntl(*app.opened, F_GETFD) >= 0 && files() == before + 1);
 		::close(*app.opened);
 	}
 	*app.refuses = 0;
-	CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Yes);
+	CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Yes);
 	coder.Close(all);
 }
 
@@ -1759,6 +1768,31 @@ void InTheHeadset(Gpu& gpu) {
 	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.flat_height == 1000 && app.facts.columns == 0; }));
 	title.flat_eyes = false;
 	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
+
+	// A title that draws its eyes with 10 bits a colour: the app gets four greys apart of which 8 bits would make two. A coder that cannot do it goes on with 8.
+	const auto greys = [&] {
+		bool all = app.facts.bits == 10 && app.facts.colour == KytyLink::Colour::Sdr709 && app.facts.eye_width == 960;
+		for (int i = 0; i < 4; i++) {
+			all = all && Near(app.At(i), Grey((101 + i) / 1023.0), 0.4f / 1023.0f);
+		}
+		return all;
+	};
+	CHECK(app.facts.bits == 8);
+	title.fine_eyes = true;
+	CHECK(app.Until(greys));
+	title.flat_eyes = true;
+	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.bits == 10; }));
+	title.flat_eyes = false;
+	title.fine_eyes = false;
+	CHECK(app.Until([&] { return app.facts.eye_width == 960 && app.facts.bits == 8 && FourColours(app); }));
+	if (app.fails_fine != nullptr) {
+		*app.fails_fine = true;
+		title.fine_eyes = true;
+		CHECK(app.Until([&] { return app.facts.bits == 8 && std::abs(app.At(0)[1] - 25 / 255.0f) < 1e-3f; }) && app.IsConnected());
+		*app.fails_fine = false;
+		title.fine_eyes = false;
+		CHECK(app.Until([&] { return FourColours(app); }));
+	}
 
 	// The controllers shake, and stop with the headset taken off.
 	Vr::VibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
@@ -2394,7 +2428,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 		marks.Agreed(status.agreed, NowUs());
 		std::printf("%d s: link %d problem %d, %d pictures (%d with holes) in %s%s, %ux%u flat %ux%u an eye %u+%u tables, %.1f Mbit/s, coding %.2f ms (most %.2f), longest gap %.1f ms, %d pieces of sound\n", second,
 		            static_cast<int>(status.link), static_cast<int>(status.problem), pictures, holes, KytyLink::IsFullColour(app.facts.codec) ? "4:4:4" : "4:2:0",
-		            app.facts.colour == KytyLink::Colour::Hdr10 ? " HDR" : "", app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
+		            app.facts.colour == KytyLink::Colour::Hdr10 ? " HDR" : app.facts.bits > KytyLink::USUAL_BITS ? " with 10 bits" : "", app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
 		            app.facts.rows, static_cast<double>(bytes) * 8e-6, static_cast<double>(code_us) / each / 1000.0, static_cast<double>(code_most) / 1000.0, static_cast<double>(gap) / 1000.0, sounds);
 		std::fflush(stdout);
 		if (!app.IsConnected() && second % 15 == 0) { // (the title is still starting)
@@ -2481,7 +2515,7 @@ int main(int argc, char** argv) {
 		Link::Coder           coder(gpu.graphics);
 		VulkanImage           images[Link::Coder::SLOTS];
 		const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
-		const auto            made = coder.Make(256, 256, false, false, all, why);
+		const auto            made = coder.Make(256, 256, false, false, false, all, why);
 		coder.Close(all);
 		if (made != Link::Coder::Made::Yes) {
 			NothingToTest(why.c_str());
