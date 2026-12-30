@@ -4086,19 +4086,20 @@ static uint32_t wait_reg_mem64_control(uint8_t compare_function, uint8_t op, uin
 }
 
 bool AgcIsInternalDataPacket(uint32_t cmd_id, const uint32_t* payload) {
-	if (payload == nullptr || ((cmd_id >> 8u) & 0xffu) != Pm4::IT_SET_UCONFIG_REG || payload[0] != AGC_INTERNAL_DATA_REGISTER) {
+	const auto size_dw = KYTY_PM4_LEN(cmd_id);
+	if (payload == nullptr || size_dw < 3u || ((cmd_id >> 8u) & 0xffu) != Pm4::IT_SET_UCONFIG_REG ||
+	    payload[0] != AGC_INTERNAL_DATA_REGISTER) {
 		return false;
 	}
 	// Debug markers (agc_marker_write), in DCBs and ACBs.
 	if (const uint32_t tag = payload[1] & 0xff000000u;
-	    (tag == AGC_MARKER_SET_TAG || tag == AGC_MARKER_PUSH_TAG || tag == AGC_MARKER_POP_TAG) && KYTY_PM4_LEN(cmd_id) <= 4u) {
+	    (tag == AGC_MARKER_SET_TAG || tag == AGC_MARKER_PUSH_TAG || tag == AGC_MARKER_POP_TAG) && size_dw <= 4u) {
 		return true;
 	}
 	if (KYTY_PM4_R(cmd_id) != 1u) {
 		return false;
 	}
 
-	const auto size_dw = KYTY_PM4_LEN(cmd_id);
 	if (size_dw == AGC_WAIT_USER_DATA_BEGIN_DW) {
 		const auto tag = payload[1] & 0xffff0000u;
 		return tag == AGC_WAIT_USER_DATA_BEGIN_32_TAG || tag == AGC_WAIT_USER_DATA_BEGIN_64_TAG ||
