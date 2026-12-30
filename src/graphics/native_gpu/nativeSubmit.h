@@ -1853,7 +1853,7 @@ private:
 		if (s.stream_n == 0 || m_stream_done == nullptr || !m_stream_release.load(std::memory_order_relaxed)) {
 			return false;
 		}
-		const uint32_t done = *m_stream_done;
+		const uint32_t done = __atomic_load_n(m_stream_done, __ATOMIC_RELAXED);
 		return static_cast<int32_t>(done - (s.stream_n + 1u)) >= 0;
 	}
 	// Slot `i` holds nothing still needed: free, or a streamed chunk the CP has left behind (then marked free).
@@ -2013,8 +2013,8 @@ private:
 				break;
 			}
 		}
-		const uint32_t flag_end = *flag;
-		const uint32_t done_end = *done;
+		const uint32_t flag_end = __atomic_load_n(flag, __ATOMIC_RELAXED);
+		const uint32_t done_end = __atomic_load_n(done, __ATOMIC_RELAXED);
 		const auto&    own_bos  = f.bo_lists.back();
 		bool           stuck    = false;
 		auto           rescue   = [&]() {
@@ -2050,8 +2050,8 @@ private:
 			}
 			if (streams) {
 				// As before the frame's first part was published: the CP waits for each part where the title's own did.
-				*flag = first_n - 1u;
-				*done = first_n - 1u;
+				__atomic_store_n(flag, first_n - 1u, __ATOMIC_RELAXED);
+				__atomic_store_n(done, first_n - 1u, __ATOMIC_RELAXED);
 				__sync_synchronize();
 			}
 			const uint64_t t0       = ReplayNowNs();
@@ -2090,7 +2090,7 @@ private:
 					continue;
 				}
 				// A trampoline is reused only once the CP has left behind the part that used it last.
-				while (e.n > run.tramps && static_cast<int32_t>(*done - (e.n - run.tramps)) < 0) {
+				while (e.n > run.tramps && static_cast<int32_t>(__atomic_load_n(done, __ATOMIC_RELAXED) - (e.n - run.tramps)) < 0) {
 					if (ReplayNowNs() > deadline) {
 						if (!rescue()) {
 							stuck = true;
@@ -2108,7 +2108,7 @@ private:
 					t[k] = e.tramp[k];
 				}
 				__sync_synchronize();
-				*flag = e.n;
+				__atomic_store_n(flag, e.n, __ATOMIC_RELAXED);
 				__sync_synchronize();
 			}
 			run.submit_ns[pass] = ReplayNowNs() - t0;
@@ -2141,8 +2141,8 @@ private:
 			return;
 		}
 		// The stream's words and the labels as the title left them.
-		*flag = flag_end;
-		*done = done_end;
+		__atomic_store_n(flag, flag_end, __ATOMIC_RELAXED);
+		__atomic_store_n(done, done_end, __ATOMIC_RELAXED);
 		__sync_synchronize();
 		if (labels_moved && run.restore.ib_bytes != 0) {
 			uint64_t seq = 0;

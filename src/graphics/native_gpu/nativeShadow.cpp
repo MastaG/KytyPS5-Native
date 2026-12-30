@@ -5560,9 +5560,6 @@ public:
 		if (!m_enabled || m_disabled || m_submitter == nullptr || !m_submitter->Async()) {
 			return false;
 		}
-		for (uint32_t slot = 0; slot < kTrackerSlots; slot++) {
-			*reinterpret_cast<volatile uint64_t*>(m_submitter->ScratchCpu() + kTrackerOffset + slot * kTrackerStride) = 0;
-		}
 		m_validate = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_VALIDATE");
 			return v == nullptr ? 1 : std::atoi(v);
@@ -5810,7 +5807,7 @@ public:
 		if (m_submitter == nullptr || slot >= kTrackerSlots) {
 			return 0;
 		}
-		return *reinterpret_cast<const volatile uint32_t*>(m_submitter->ScratchCpu() + kTrackerOffset + slot * kTrackerStride);
+		return LoadScratchWord(m_submitter->ScratchCpu(), kTrackerOffset + slot * kTrackerStride);
 #else
 		(void)slot;
 		return 0;
@@ -6183,8 +6180,7 @@ public:
 		const auto* sc = m_submitter->ScratchCpu();
 		std::fprintf(stderr, "native shadow: stream journal (state %d, pending %u, counter %u; CP saw counter %u, entered chunk %u):\n",
 		             static_cast<int>(m_stream.load()), m_stream_pending.load(), m_stream_counter,
-		             *reinterpret_cast<const volatile uint32_t*>(sc + kStreamFlagOffset),
-		             *reinterpret_cast<const volatile uint32_t*>(sc + kStreamDoneOffset));
+		             LoadScratchWord(sc, kStreamFlagOffset), LoadScratchWord(sc, kStreamDoneOffset));
 		const size_t n = std::min<size_t>(m_stream_journal_at, m_stream_journal.size());
 		for (size_t k = m_stream_journal_at - n; k < m_stream_journal_at; k++) {
 			const StreamEvent& e = m_stream_journal[k % m_stream_journal.size()];
@@ -6193,11 +6189,11 @@ public:
 		}
 		// Where the chain stood (G69 parts hang, 2026-12-19): the trampolines from the chunk the CP entered on, and the
 		// head and tail of the chunks published through them (if a later chunk took the same slot, it shows that one).
-		const uint32_t done_n = *reinterpret_cast<const volatile uint32_t*>(sc + kStreamDoneOffset);
+		const uint32_t done_n = LoadScratchWord(sc, kStreamDoneOffset);
 		m_submitter->DumpGfxCsLog();
 		// The dry word: the last chunk whose tail the CP reached (it writes n just before waiting for chunk n).
 		std::fprintf(stderr, "  dry word %u (the CP reached the wait for that chunk), last head seq %llu, tracker %llu\n",
-		             *reinterpret_cast<const volatile uint32_t*>(sc + kStreamDryOffset), static_cast<unsigned long long>(m_stream_head_seq),
+		             LoadScratchWord(sc, kStreamDryOffset), static_cast<unsigned long long>(m_stream_head_seq),
 		             static_cast<unsigned long long>(TrackerValue(0)));
 		const uint64_t sva    = m_submitter->ScratchVa();
 		auto           cpu_at = [&](uint64_t va, size_t dw) -> const volatile uint32_t* {
@@ -6271,14 +6267,6 @@ public:
 		NoteStream('B', m_stream_counter, static_cast<uint64_t>(m_stream.load()), m_stream_hold ? 1 : 0);
 		if (m_submitter == nullptr || !m_submitter->Async() || m_stream_hold) {
 			return;
-		}
-		if (!m_stream_ready) {
-			*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamFlagOffset) = 0;
-			*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDoneOffset) = 0;
-			*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDryOffset)  = 0;
-			__sync_synchronize();
-			m_stream_counter = 0;
-			m_stream_ready   = true;
 		}
 		if (m_stream != StreamState::Off) {
 			// The previous DCB's chain is still open (its last pieces held back): end it here, or its CP
@@ -6362,8 +6350,7 @@ public:
 			return true;
 		}
 		return s == StreamState::Cont && m_submitter != nullptr &&
-		       *reinterpret_cast<const volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDryOffset) ==
-		           m_stream_pending.load(std::memory_order_acquire);
+		       LoadScratchWord(m_submitter->ScratchCpu(), kStreamDryOffset) == m_stream_pending.load(std::memory_order_acquire);
 	}
 	bool CpShadowLoadActive() const {
 		return m_cp_shadow_load.load(std::memory_order_acquire);
@@ -7329,8 +7316,8 @@ public:
 			nanosleep(&nap, nullptr);
 		}
 		volatile uint8_t* sc   = m_submitter->ScratchCpu();
-		const uint32_t    flag = *reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset);
-		const uint32_t    done = *reinterpret_cast<volatile uint32_t*>(sc + kStreamDoneOffset);
+		const uint32_t    flag = LoadScratchWord(sc, kStreamFlagOffset);
+		const uint32_t    done = LoadScratchWord(sc, kStreamDoneOffset);
 		const uint32_t    n    = flag + 1u;
 		bool              ok   = n <= kStreamTramps || static_cast<int32_t>(done - (n - kStreamTramps)) >= 0;
 		if (ok) {
@@ -7343,7 +7330,7 @@ public:
 				t[k] = 0xffff1000u;
 			}
 			__sync_synchronize();
-			*reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset) = n;
+			StoreScratchWord(sc, kStreamFlagOffset, n);
 			__sync_synchronize();
 		}
 		m_stream_pub.clear(std::memory_order_release);
@@ -7627,8 +7614,8 @@ private:
 				}
 			}
 			s.gfx_start_ms = s.gfx_pending ? start : 0.0;
-			const uint32_t flag = *reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset);
-			const uint32_t done = *reinterpret_cast<volatile uint32_t*>(sc + kStreamDoneOffset);
+			const uint32_t flag = LoadScratchWord(sc, kStreamFlagOffset);
+			const uint32_t done = LoadScratchWord(sc, kStreamDoneOffset);
 			s.progress          = {TrackerValue(0), TrackerValue(kGfx1Slot), done};
 			s.stream_parked     = m_watch_stream_open.load(std::memory_order_acquire) && done == flag;
 			if (fault_query) {
@@ -7657,11 +7644,11 @@ private:
 			const WatchStreamSnapshot stream {
 			    .done    = done,
 			    .flag    = flag,
-			    .dry     = __atomic_load_n(reinterpret_cast<const volatile uint32_t*>(sc + kStreamDryOffset), __ATOMIC_RELAXED),
+			    .dry     = LoadScratchWord(sc, kStreamDryOffset),
 			    .pending = m_stream_pending.load(std::memory_order_relaxed),
 			};
 			const bool continuing = s.stream_parked && m_stream.load(std::memory_order_relaxed) == StreamState::Cont &&
-			                        __atomic_load_n(reinterpret_cast<const volatile uint32_t*>(sc + kStreamFlagOffset), __ATOMIC_RELAXED) == flag;
+			                        LoadScratchWord(sc, kStreamFlagOffset) == flag;
 			const GpuvmFault& f = d.Fault();
 			char detail[448];
 			std::snprintf(detail, sizeof(detail),
@@ -8436,10 +8423,10 @@ private:
 	// chunks), so first it waits until the CP has left behind the chunk that last used this trampoline;
 	// overwritten early, the CP followed the newer chain and the gfx ring hung.
 	void PublishStreamLocked(uint32_t n, uint64_t va, size_t len, bool wait_for_cp = true) {
-		const auto* done = reinterpret_cast<const volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDoneOffset);
+		auto* sc = m_submitter->ScratchCpu();
 		if (n > kStreamTramps && wait_for_cp) {
 			const double t0 = NowSecShadow();
-			while (static_cast<int32_t>(*done - (n - kStreamTramps)) < 0) {
+			while (static_cast<int32_t>(LoadScratchWord(sc, kStreamDoneOffset) - (n - kStreamTramps)) < 0) {
 				if (NowSecShadow() - t0 > m_timeout_sec) {
 					if (StreamGuards() != 0) {
 						OnGpuFailureLocked("stream trampoline still in use by the CP", -ETIMEDOUT);
@@ -8477,7 +8464,7 @@ private:
 				m_span_cpu[m_span_sub_next % kGpuTimesPairs].second = now;
 			}
 		}
-		auto* t = reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + StreamTrampOffset(n));
+		auto* t = reinterpret_cast<volatile uint32_t*>(sc + StreamTrampOffset(n));
 		uint32_t k = 0;
 		if (va != 0) {
 			t[k++] = StatPkt3(0x3f, 3);
@@ -8494,7 +8481,7 @@ private:
 			t[k++] = 0xffff1000u;
 		}
 		__sync_synchronize();
-		*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamFlagOffset) = n;
+		StoreScratchWord(sc, kStreamFlagOffset, n);
 		__sync_synchronize();
 		m_submitter->NoteReplayPublish(n, t);
 		if (va == 0) {
@@ -9790,9 +9777,22 @@ private:
 				}
 			}
 		});
-		// The stream's done counter, for giving a streamed chunk's slot back once the CP is past it
-		// (KYTY_NATIVE_GPU_STREAM_SLOT_RELEASE).
-		m_submitter->SetStreamDone(reinterpret_cast<const volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDoneOffset));
+		{
+			volatile uint8_t* sc = m_submitter->ScratchCpu();
+			// WatchLoop can sample these before EnableLabels or the first StreamBegin.
+			for (uint32_t slot = 0; slot < kTrackerSlots; slot++) {
+				const uint32_t offset = kTrackerOffset + slot * kTrackerStride;
+				StoreScratchWord(sc, offset, 0);
+				StoreScratchWord(sc, offset + 4, 0);
+			}
+			StoreScratchWord(sc, kStreamFlagOffset, 0);
+			StoreScratchWord(sc, kStreamDoneOffset, 0);
+			StoreScratchWord(sc, kStreamDryOffset, 0);
+			__sync_synchronize();
+			// The stream's done counter, for giving a streamed chunk's slot back once the CP is past it
+			// (KYTY_NATIVE_GPU_STREAM_SLOT_RELEASE).
+			m_submitter->SetStreamDone(reinterpret_cast<const volatile uint32_t*>(sc + kStreamDoneOffset));
+		}
 		// Never keep gfx_0.0.0 parked on a stream trampoline if FlattenIndirectBuffers has to sleep on an
 		// unvalidated REWIND (WaitRewindValid). Only where the inlining runs without m_mutex (RewindReleaseScope):
 		// Submit inlines under it, and EndOpenStream takes it.
@@ -10447,7 +10447,6 @@ private:
 	std::atomic<StreamState> m_stream {StreamState::Off}; // atomic: StreamDryNow reads it without the lock
 	bool        m_stream_final      = false;
 	bool        m_stream_hold       = false;  // KeepResident waits for an idle GPU: no new stream until it is done
-	bool        m_stream_ready      = false;  // the counter in the scratch page has been zeroed
 	uint32_t    m_stream_counter    = 0;      // the last value the CP has been or will be told to wait for
 	std::atomic<uint32_t> m_stream_pending {0}; // the trampoline the CP waits for now (StreamDryNow reads it without the lock)
 	uint64_t    m_stream_head_seq   = 0;
@@ -10723,6 +10722,20 @@ private:
 	static constexpr uint32_t kStreamTrampOffset = 2112;
 	static constexpr uint32_t kStreamTramps      = 60;
 	static constexpr uint32_t kStreamDryOffset   = 2104; // (superkeka's) the chunk the CP waits for: it has run dry
+
+	// ScratchCpu starts at a page-aligned mmap plus the IB-to-scratch displacement. The watchdog reads
+	// these words without m_mutex. Relaxed atomics cover host access; the CP still needs the publication fences.
+	static_assert((NativeSubmitter::kIbSize - NativeSubmitter::kScratchSize) % alignof(uint32_t) == 0);
+	static_assert(kTrackerOffset % alignof(uint32_t) == 0 && kTrackerStride % alignof(uint32_t) == 0);
+	static_assert(kStreamFlagOffset % alignof(uint32_t) == 0 && kStreamDoneOffset % alignof(uint32_t) == 0 &&
+	              kStreamDryOffset % alignof(uint32_t) == 0);
+	static uint32_t LoadScratchWord(const volatile uint8_t* sc, uint32_t offset) {
+		return __atomic_load_n(reinterpret_cast<const volatile uint32_t*>(sc + offset), __ATOMIC_RELAXED);
+	}
+	static void StoreScratchWord(volatile uint8_t* sc, uint32_t offset, uint32_t value) {
+		__atomic_store_n(reinterpret_cast<volatile uint32_t*>(sc + offset), value, __ATOMIC_RELAXED);
+	}
+
 	// Exit guards (Pm4Translator::SetExitGuard): the gfx ring's abort word (0 while the title runs), the
 	// compute rings' run word (1), and the empty IB a gfx guard chains to, past the trampolines.
 	static constexpr uint32_t kExitAbortOffset = 2056;
