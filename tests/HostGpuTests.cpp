@@ -23,6 +23,7 @@
 #include "graphics/presentation/window/copyRoute.h"
 #include "graphics/presentation/window/ownQueueWatch.h"
 #include "graphics/presentation/window/passTimes.h"
+#include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
@@ -943,6 +944,30 @@ public:
     Require(name, "what is drawn", drawn(&PictureNeeds::own_queue, false) && drawn(&PictureNeeds::storage, false) && drawn(&PictureNeeds::picture, false) &&
             drawn(&PictureNeeds::second_bus, true) && drawn(&PictureNeeds::post_effects, true) && drawn(&PictureNeeds::marks, true) && drawn(&PictureNeeds::taken, true),
             "a picture that needs draws goes by the compute pass");
+
+    // The copy of the display buffer. 0x80208 is a compression that the texture unit reads, 0x48 one that it does not (PPSA12544).
+    Require(name, "a plain copy", !CopyOnGraphics({}, nullptr), "a plain copy goes over the graphics queue");
+    for (bool CopyNeeds::*what : {&CopyNeeds::headset, &CopyNeeds::other_bits, &CopyNeeds::marks, &CopyNeeds::follows}) {
+      CopyNeeds n;
+      n.*what = true;
+      Require(name, "a copy that draws", CopyOnGraphics(n, nullptr), "a copy that needs the graphics queue does not go there");
+    }
+    const auto undone = [](uint64_t dcc, uint32_t control) {
+      NativeGpu::NativeDisplayDcc d;
+      d.dcc = dcc;
+      d.control = control;
+      return CopyOnGraphics({}, &d);
+    };
+    Require(name, "compression", undone(0x1000, 0x48) && !undone(0x1000, 0x80208) && !undone(0, 0x48), "the wrong display buffers are decompressed");
+    // Every layout that is imported: of all of them the texture unit reads one, with constant encode or without.
+    int layouts = 0;
+    for (uint32_t bits = 0; bits < 128; bits++) {
+      const uint32_t control = (bits & 3u) << 2u | (bits >> 2u & 3u) << 5u | (bits >> 4u & 1u) << 9u | (bits >> 5u & 1u) << 19u | (bits >> 6u & 1u) << 20u;
+      if (!NativeGpu::DisplayDccImportable(control)) continue;
+      layouts++;
+      Require(name, "every layout", undone(0x1000, control) == (control != 0x208 && control != 0x80208), "a layout goes over the wrong queue");
+    }
+    Require(name, "layouts", layouts == 24, "not every layout was asked for");
     std::printf("[host]    %-32s ok\n", name);
   }
 

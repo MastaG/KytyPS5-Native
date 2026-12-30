@@ -1225,6 +1225,7 @@ private:
 		ci.usage         = vk::ImageUsageFlagBits::eTransferSrc;
 		ci.sharingMode   = vk::SharingMode::eExclusive;
 		ci.initialLayout = vk::ImageLayout::eUndefined;
+		ctx.ShareWithPresentQueue(ci);
 		const auto created = device.createImage(ci);
 		if (created.result != vk::Result::eSuccess) return Fail("vkCreateImage with the modifier", static_cast<int>(created.result));
 		const vk::Image image        = created.value;
@@ -1341,12 +1342,13 @@ public:
 	}
 
 	// KYTY_PRESENT_DCC_IMPORT: the flip's buffer through its DCC import, or null (the plain copy is shown).
+	// `known`: the buffer's compression as ShadowDisplayDccOf gave it, before the queue of the copy was chosen by it; null: the flip is not taken from a plain copy.
 	vk::Image ForPresent(GraphicContext& ctx, CommandScheduler& scheduler, const ImageInfo& info, vk::Format format,
-	                     NativeGpu::NativeDisplayDcc* out) {
+	                     const NativeGpu::NativeDisplayDcc* known, NativeGpu::NativeDisplayDcc* out) {
 		std::lock_guard lock(m_mutex);
 		if (m_off) return nullptr;
-		NativeGpu::NativeDisplayDcc d;
-		if (!NativeGpu::ShadowDisplayDccOf(info.data.address, &d)) return Once(0, "the flip is not taken from a plain copy"), nullptr;
+		if (known == nullptr) return Once(0, "the flip is not taken from a plain copy"), nullptr;
+		const auto& d = *known;
 		if (d.dcc == 0) return Once(1, "the title's DCC is not learned yet"), nullptr;
 		if (d.width != info.extent.width || d.height != info.extent.height) return Once(2, "plain copy and buffer differ in size"), nullptr;
 		if (!ctx.drm_modifier_import_enabled) return Off("VK_EXT_image_drm_format_modifier not enabled", 0), nullptr;
@@ -1701,6 +1703,8 @@ private:
 		ci.samples       = vk::SampleCountFlagBits::e1;
 		ci.tiling        = vk::ImageTiling::eDrmFormatModifierEXT;
 		ci.usage         = vk::ImageUsageFlagBits::eTransferSrc;
+		// Not shared between the queues: each copy takes it over from the title (CopyFromDcc), and of a shared image RADV does not see that it comes from outside: it would never
+		// undo a compression that the texture unit cannot read.
 		ci.sharingMode   = vk::SharingMode::eExclusive;
 		ci.initialLayout = vk::ImageLayout::eUndefined;
 		const auto created = device.createImage(ci);
@@ -1982,10 +1986,16 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	                       info.pixel_format == vk::Format::eB8G8R8A8Srgb;
 	auto& maker = m_impl->renderer.GetCommandScheduler();
 	const bool with_draws = m_impl->copy_route.OnGraphics(m_impl->present_scheduler.Detours());
-	if (headset || !same_bits || Fkat::On() || with_draws) maker.NeedGraphics(); // (blits; marks are drawn)
+	// The title's compression, asked once: the queue of the copy and the import below go by the same answer.
+	const bool by_import = !headset && same_bits && PresentDccImport() != 0 && NativeGpu::ShadowShowsNativeFrames();
+	NativeGpu::NativeDisplayDcc title_dcc;
+	const bool has_dcc = (by_import || PresentDccCompareEvery() != 0) && NativeGpu::ShadowDisplayDccOf(info.data.address, &title_dcc);
+	if (CopyOnGraphics({.headset = headset, .other_bits = !same_bits, .marks = Fkat::On(), .follows = with_draws}, has_dcc ? &title_dcc : nullptr)) {
+		maker.NeedGraphics();
+	}
 	frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
-	// Then no picture waits for the title's frame, and it need not be cut. (Also where the copy itself is a blit on the graphics queue, for a buffer of another format: that
-	// stands right behind the frame it copies. PPSA21564: the generated picture 4 to 6 ms after the flip with the next frame whole, 10.5 with it cut.)
+	// Then no picture waits for the title's frame, and it need not be cut. Not measured: a copy that is itself on the graphics queue, for a buffer of another format (10 bits
+	// with frame generation) or one that has to be decompressed. With frame generation it is queued at the flip's interrupt, and the title's next frame may be there before it.
 	NativeGpu::ShadowPresentsApart(m_impl->present_scheduler.OwnQueue() && !with_draws);
 	const Frame::Filling filling {*frame, maker};
 	if (same_bits && m_impl->display_convert != nullptr) { // frame generation is off again
@@ -1994,13 +2004,13 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	}
 	// KYTY_PRESENT_DCC_IMPORT: the title's DCC display buffer through RADV's DCC import, one copy into the frame (=1);
 	// =2 imports only (control).
-	if (!headset && same_bits && PresentDccImport() != 0 && NativeGpu::ShadowShowsNativeFrames()) {
+	if (by_import) {
 		const auto copy_format = info.pixel_format == vk::Format::eR8G8B8A8Srgb   ? vk::Format::eR8G8B8A8Unorm
 		                         : info.pixel_format == vk::Format::eB8G8R8A8Srgb ? vk::Format::eB8G8R8A8Unorm
 		                                                                           : info.pixel_format;
 		NativeGpu::NativeDisplayDcc d;
 		const auto source = GetDccCompare().ForPresent(m_impl->window.graphic_ctx, m_impl->renderer.GetCommandScheduler(), info,
-		                                               copy_format, &d);
+		                                               copy_format, has_dcc ? &title_dcc : nullptr, &d);
 		if (source && PresentDccImport() == 1) {
 			uint32_t ts = PresentGpuTimes::kNone;
 			if (PresentGpuTimes::On()) {
