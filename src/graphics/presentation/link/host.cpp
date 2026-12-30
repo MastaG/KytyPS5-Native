@@ -1,5 +1,6 @@
 #include "graphics/presentation/link/host.h"
 
+#include "common/liveFlags.h"
 #include "common/logging/log.h"
 #include "common/emulatorConfig.h"
 #include "graphics/presentation/gameMenu.h"
@@ -9,6 +10,7 @@
 #include "graphics/presentation/link/overlayEnd.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/sound.h"
+#include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/vrr.h"
 #include "libs/audioHeadphones.h"
 #include "libs/controller.h"
@@ -425,15 +427,24 @@ std::optional<Figures> Host::Seen() {
 
 void Host::Told(void* self, KytyLink::HostNews what) {
 	auto& host = *static_cast<Host*>(self);
-	if (what == KytyLink::HostNews::App) {
-		host.AppNews();
-	} else {
-		host.News();
+	switch (what) {
+		case KytyLink::HostNews::App: host.AppNews(); break;
+		case KytyLink::HostNews::Covered: host.CoverNews(host.m_session.Status()); break;
+		case KytyLink::HostNews::Input: host.News(); break;
+	}
+}
+
+// Of an app that is gone or only watches the library never says it, so the title cannot stay paused for one. (The connection's thread, here and in AppNews.)
+void Host::CoverNews(const KytyLink::HostStatus& status) {
+	if (status.covered != Graphics::MenuPause::g_covered_there.exchange(status.covered)) {
+		const char* const told = Graphics::MenuPause::On() ? "" : ". The title is not told: that is switched off";
+		Common::Live::Stat(fmt::format("[menu] pause with a menu at the app: {}{}", status.covered ? "a menu of its system lies over the title" : "nothing lies over the title any more", told).c_str());
 	}
 }
 
 void Host::AppNews() {
 	const auto status = m_session.Status();
+	CoverNews(status);
 	{
 		std::lock_guard lock(m_mutex);
 		if (!HasNoPlace(status)) {

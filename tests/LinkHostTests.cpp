@@ -36,6 +36,7 @@
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/linkFigures.h"
 #include "graphics/presentation/linkStatus.h"
+#include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
@@ -54,6 +55,7 @@
 #include "libs/padData.h"
 #include "libs/padPorts.h"
 #include "libs/padProfiles.h"
+#include "loader/symbolDatabase.h"
 #include "session/appPairing.h"
 #include "session/appSession.h"
 #include "session/finder.h"
@@ -90,6 +92,10 @@
 #include <unistd.h>
 #include <utility>
 #include <vector>
+
+namespace Libs {
+void InitSystemService_1(Loader::SymbolDatabase* symbols);
+} // namespace Libs
 
 using namespace Libs;
 using namespace Libs::Graphics;
@@ -3149,6 +3155,65 @@ void TheChosenPlayer(Gpu& gpu) {
 	SDL_Quit();
 }
 
+// Steam's menu, or another one of the system's there, lies over the title at the app: the title is told that the system covers it, as while Kyty's Home menu is open, and nothing else happens.
+void TheirMenu(Gpu& gpu) {
+	Loader::SymbolDatabase symbols;
+	InitSystemService_1(&symbols);
+	const auto* const found = symbols.FindByNid("rPo6tV8D9bM", Loader::SymbolType::Func);
+	CHECK(found != nullptr);
+	const auto covered = [status = reinterpret_cast<int(KYTY_SYSV_ABI*)(void*)>(found->vaddr)] { // as a title asks
+		alignas(8) std::array<uint8_t, 136> is {};
+		CHECK(status(is.data()) == 0);
+		return is[4] != 0;
+	};
+	const auto stays = [&](bool is) { return !Within(200, [&] { return covered() != is; }); };
+	const auto wish  = [](App& app, uint8_t player) { app.session.Wish({.width = app.can.width, .height = app.can.height, .player = player}); };
+	const auto ready = [] { return Within(COMES, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }); };
+	Link::Start(gpu.graphics);
+	App app;
+	app.Connect();
+	CHECK(Within(COMES, [&] { return app.IsConnected() && Link::Status().kind == Vr::LinkStatus::Kind::Connected; }) && stays(false));
+	app.session.Covered(true);
+	CHECK(Within(COMES, covered) && !GameMenuOpen() && !GetSystemOverlayVisualState().active);
+	// The switch is the Home menu's, and counts at once.
+	MenuPause::Set(false);
+	CHECK(!covered());
+	MenuPause::Set(true);
+	CHECK(covered());
+	app.session.Covered(false);
+	CHECK(Within(COMES, [&] { return !covered(); }));
+	// As player 2 as well. Not one that only watches, now or from the start.
+	app.session.Covered(true);
+	CHECK(Within(COMES, covered));
+	wish(app, 2);
+	CHECK(Within(COMES, [&] { return app.session.Status().player == uint8_t {2}; }) && covered());
+	wish(app, 0);
+	CHECK(Within(COMES, [&] { return !covered(); }) && stays(false));
+	wish(app, 1);
+	CHECK(Within(COMES, covered));
+	// Its connection is lost while the menu is open, and the menu is closed when it is back: the title is not left as it was.
+	CHECK(CutAt(Link::Asked().port));
+	app.session.Covered(false);
+	CHECK(Within(COMES, [&] { return !covered(); }) && Within(COMES, [&] { return app.IsConnected(); }) && stays(false));
+	app.session.Covered(true);
+	CHECK(Within(COMES, covered));
+	// It leaves for good, and the next one has no menu open.
+	app.session.Disconnect();
+	CHECK(Within(COMES, [&] { return !covered(); }) && ready());
+	{
+		App next;
+		next.can.player = 0;
+		next.session.Covered(true);
+		next.Connect();
+		CHECK(Within(COMES, [&] { return next.IsConnected() && Link::Status().kind == Vr::LinkStatus::Kind::Connected; }) && stays(false));
+		wish(next, 1);
+		CHECK(Within(COMES, covered));
+		// And the title's end takes it back too.
+		Link::Stop();
+		CHECK(!covered());
+	}
+}
+
 // Kyty's overlay as the window draws it, and what of it the app has got.
 class Drawn {
 public:
@@ -3990,7 +4055,7 @@ constexpr auto FlatByPass = ByPass<Flat>, InHdrByPass = ByPass<InHdr>, InFullCol
 constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
 	CASE(NeverWorks), CASE(InFullColour), CASE(InFullColourByPass), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
 	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
-	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays)};
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays), CASE(TheirMenu)};
 #undef CASE
 // NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
 // for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.
