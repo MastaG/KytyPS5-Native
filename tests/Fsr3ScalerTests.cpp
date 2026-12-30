@@ -25,7 +25,7 @@ using L = vk::ImageLayout;
 Pixels Scaled(const Pixels& from, Size to, Queues queues) {
 	auto&      d      = TheDevice();
 	const auto format = from.ten ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
-	Health     health([](const char*) { CHECK(!"the pass failed"); });
+	Health     health([](Picture::FrameGen::Trouble) { CHECK(!"the pass failed"); });
 	uint64_t   passed = 0;
 	Scaler     scaler(d.g, queues, health, [&](uint64_t tick) { return tick <= passed; });
 	Image      source(from.size, from.ten), target(to, from.ten);

@@ -89,7 +89,7 @@ PICTURE_TEST(Fsr3ScalerFails) {
 		const auto to   = FakeVulkan::PresenterImage(kTo, kFormat, vk::ImageLayout::eTransferDstOptimal);
 		const int  before = FakeVulkan::Living();
 		g_scaler_told     = 0;
-		Fsr3::Health health([](const char*) { g_scaler_told++; });
+		Fsr3::Health health([](Picture::FrameGen::Trouble) { g_scaler_told++; });
 		Fsr3::Scaler scaler(g, Fsr3::Queues::Any, health, [](uint64_t) { return true; });
 		if (at != 0) FakeVulkan::FailAt(at);
 		for (int i = 0; i < 2; i++) scaler.Scale(command, from, kFrom, to, kTo, kFormat);
