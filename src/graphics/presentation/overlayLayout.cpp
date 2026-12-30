@@ -356,7 +356,7 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 		return head;
 	}
 
-	const auto wide  = [&](float most) { return measure && WidthOf(head, measure) + 2 * Arranged::PAD + Arranged::EDGE > most; };
+	const auto wide  = [&](float most) { return measure && std::ceil(WidthOf(head, measure) + 2 * Arranged::PAD) > most; };
 	auto       parts = TailParts(figures.running);
 	const auto tail  = static_cast<ptrdiff_t>(head.size());
 	if (!parts.empty()) {
@@ -484,19 +484,18 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 		a.x = AtCenter(place.at) || AtRight(place.at) ? a.x : BESIDE_BAR / size;
 		a.y = AtBottom(place.at) ? a.y : UNDER_STRIP / size;
 	}
-	// Until `put`, `x` and `y` are how far it is from the edges. It gets larger by what the text keeps from those that it touches.
+	// Until `put`, `x` and `y` are how far it is from the edges. It gets higher by what the text keeps from the one that it touches.
 	const bool right = AtRight(place.at), center = AtCenter(place.at), bottom = AtBottom(place.at);
 	a.left              = !right && !center && a.x <= 0;
 	a.right             = right && a.x <= 0;
-	const float edge_x = a.left || a.right ? Arranged::EDGE : 0, edge_y = a.y <= 0 ? Arranged::EDGE : 0;
-	a.width += edge_x;
-	a.height += edge_y;
+	const float edge = a.y <= 0 ? Arranged::EDGE : 0;
+	a.height += edge;
 	const auto put = [&] {
 		const float room = place.width / size - a.width;
 		a.x              = right ? room - a.x : center ? room / 2 : a.x;
 		if (figures.link && !figures.link->headset && place.at == Position::TopCenter && a.x + a.width > (place.width - SIGN_WIDTH) / size) {
 			a.y = std::max(a.y, UNDER_SIGN / size);
-			a.height -= edge_y;
+			a.height -= edge;
 		}
 		a.top    = !bottom && a.y <= 0;
 		a.bottom = bottom && a.y <= 0;
@@ -533,7 +532,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	const auto wide = [&measure](std::string_view text) { return measure(text, Arranged::ROW_SIZE); };
 	const auto fit  = [&] {
 		float label = LABEL_LEAST, value = 0, trouble = 0;
-		a.height = Arranged::HEAD_HEIGHT + 10 + edge_y;
+		a.height = Arranged::HEAD_HEIGHT + 10 + edge;
 		for (const auto& row: a.rows) {
 			a.height += a.HeightOf(row);
 			if (row.kind == Row::Kind::Trouble) {
@@ -548,7 +547,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 			}
 		}
 		a.values = label + 20;
-		a.width  = std::ceil(std::max({PANEL_LEAST, head + (a.corner.empty() ? 0 : wide(a.corner) + Arranged::GROUP_GAP), trouble, a.values + value + 2 * Arranged::PAD})) + edge_x;
+		a.width  = std::ceil(std::max({PANEL_LEAST, head + (a.corner.empty() ? 0 : wide(a.corner) + Arranged::GROUP_GAP), trouble, a.values + value + 2 * Arranged::PAD}));
 	};
 	const auto tidy = [&a] { // no gap at an end, or beside another one
 		for (size_t i = a.rows.size(); i > 0; i--) {

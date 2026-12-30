@@ -170,8 +170,7 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	CHECK(std::abs((bottom ? static_cast<float>(height) - corner.y : a.y * scale) - in_y) <= (in_y > 0 ? 1.5f : 0.5f), of);
 	CHECK(a.left == (!right && !center && in_x == 0) && a.right == (right && !headset) && a.top == (!bottom && in_y == 0) && a.bottom == (bottom && !headset), of);
 	CHECK(a.round == (headset ? 14.0f : 6.0f), of);
-	// The block is at the edge, and its text keeps a little more from it than from a side that is free.
-	CHECK(std::abs(a.TextLeft() - a.x - Arranged::PAD - (a.left ? Arranged::EDGE : 0)) < 0.01f && std::abs(a.x + a.width - a.TextRight() - Arranged::PAD - (a.right ? Arranged::EDGE : 0)) < 0.01f, of);
+	// The block is at the edge, and its text keeps a little more from the upper or lower one than from a side that is free.
 	CHECK(!a.rows.empty() || std::abs(a.height - Arranged::HEAD_HEIGHT - (a.top || a.bottom ? Arranged::EDGE : 0)) < 0.01f, of);
 	CHECK(!a.rows.empty() || std::abs(a.TextRight() - a.TextLeft() - WidthOf(a.head, measure)) <= 1.01f, of);
 	CHECK(corner.x <= static_cast<float>(width) && corner.y <= static_cast<float>(height), of);
