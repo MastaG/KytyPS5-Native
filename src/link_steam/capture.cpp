@@ -159,7 +159,7 @@ struct Capture::Inside {
 		}
 		{
 			const std::lock_guard lock(in.mutex);
-			in.withdrawn_at = param == nullptr ? NowUs() : 0;
+			in.withdrawn_at = param != nullptr ? 0 : in.withdrawn_at != 0 ? in.withdrawn_at : NowUs(); // (said once more by each try that comes to nothing: the first one counts)
 			if (param == nullptr) {
 				return;
 			}
@@ -347,6 +347,19 @@ Capture::Capture() = default;
 
 Capture::~Capture() {
 	End();
+}
+
+bool Capture::Ask(Screen& screen, std::string& why) {
+	Inside in;
+	in.pw = PipeWire::Get(why);
+	if (in.pw == nullptr) {
+		return false;
+	}
+	in.state        = State::There;
+	const bool good = in.Find(why);
+	in.Close();
+	screen = {.width = in.size.width, .height = in.size.height, .hdr = in.hdr};
+	return good;
 }
 
 bool Capture::Begin(std::string& why) {

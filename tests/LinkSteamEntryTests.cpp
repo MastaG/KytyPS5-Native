@@ -423,6 +423,7 @@ void TitleComes(World& world) {
 	viewer.session.Pads().Describe(Pad(0));
 	viewer.session.Pads().State(0, {});
 	CHECK(Within(3000, [&] { return Read(scene.pads).find("made") != std::string::npos; }));
+	const bool draws     = scene.Drawers() != 0;
 	const auto began     = NowUs();
 	scene.machine.begins = "MADE00001";
 	CHECK(Within(400, [&] { return Read(scene.pads).find("gone") != std::string::npos; })); // (the program itself is there for more than a second yet)
@@ -431,6 +432,7 @@ void TitleComes(World& world) {
 	CHECK(Within(3000, [&] { return !viewer.IsConnected(); }));
 	const auto now = scene.service.Status().now;
 	CHECK(now.step == RunStep::Starting && std::strcmp(now.title.data(), "MADE00001") == 0 && !now.last);
+	CHECK(!draws || (Within(2000, [&] { return scene.Drawers() == 0; }) && world.IsTaken())); // the memory is the title's at once, and does not wait for gamescope
 	scene.HasEndedWell();
 }
 
@@ -458,6 +460,26 @@ void NoPads(World& world) {
 	CHECK(Within(1500, [&] { return !viewer.IsConnected(); }));
 	scene.HasEndedWell();
 	scene.HasSaid(RunEnd::Stopped, "No controllers");
+}
+
+// The app knows the screen's size before anything is taken. And a gamescope that offers something else again and again is not run after for ever.
+void OtherPictures(World& world) {
+	Scene  scene(world, "other", {"one"});
+	Viewer viewer(scene.port, 1920, 1080);
+	CHECK(Within(3000, [&] { return viewer.IsConnected(); }));
+	const auto agreed = viewer.session.Status().agreed;
+	CHECK(agreed.width == 640 && agreed.height == 360);
+	CHECK(viewer.Next(8000));
+	for (int i = 1; i <= 3; i++) {
+		const int before = scene.Times("agreed");
+		kill(scene.gamescope, SIGUSR1);
+		CHECK(Within(6000, [&] { return scene.Times("agreed") > before && viewer.Next(); }));
+	}
+	CHECK(scene.Times("agreed hdr") == 2);
+	kill(scene.gamescope, SIGUSR1);
+	CHECK(Within(4000, [&] { return !viewer.IsConnected(); }));
+	scene.HasEnded(); // (this gamescope takes its buffers back itself, whatever flows)
+	scene.HasSaid(RunEnd::Stopped, "No pictures");
 }
 
 // The machine is busy: one that runs ends and says why, and one that is begun then takes nothing at all.
@@ -612,6 +634,7 @@ int main(int count, char** words) {
 	run("who may", WhoMay);
 	run("unannounced", Unannounced);
 	run("no pads", NoPads);
+	run("other pictures", OtherPictures);
 	world.End();
 	std::printf("LinkSteamEntryTests: all passed\n");
 	return 0;

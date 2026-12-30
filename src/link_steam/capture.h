@@ -40,6 +40,13 @@ public:
 	Capture(const Capture&)            = delete;
 	Capture& operator=(const Capture&) = delete;
 
+	struct Screen {
+		uint32_t width = 0, height = 0;
+		bool     hdr = false;
+	};
+	// What gamescope offers, and nothing of it is taken. False: as Begin.
+	[[nodiscard]] static bool Ask(Screen& screen, std::string& why);
+
 	// Finds gamescope and agrees on nothing yet: no picture comes before Want(true). False: `why` in a word or two, for the player.
 	bool Begin(std::string& why);
 	void End();

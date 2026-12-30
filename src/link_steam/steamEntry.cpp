@@ -23,11 +23,12 @@ constexpr uint64_t QUIET_US    = 1000000; // a picture that stands still goes ou
 constexpr int      PICTURE_MS  = 50;      // the longest wait for one, so that all else has its turn
 constexpr int      OWED_MS     = 4;       // and while the newest one has not gone out yet
 constexpr uint32_t MOST_FAILED = 3;       // pictures in a row
+constexpr uint64_t ANEW_US     = 30000000; // in that time the capture begins anew three times at most: each time gamescope is told to let go of its buffers
 
 } // namespace
 
 SteamEntry::SteamEntry(Settings settings): m_settings(std::move(settings)), m_seen(m_settings.seen) {
-	m_offer = {.width = 1920, .height = 1080, .full_colour = m_settings.colour}; // until gamescope has said its size
+	m_offer = {.full_colour = m_settings.colour};
 	if (!m_settings.sound) {
 		m_offer.sound.reset();
 	}
@@ -64,6 +65,18 @@ bool SteamEntry::Run(int end) {
 		Say("there is no service, or a title is there");
 		return false;
 	}
+	m_away_at = NowUs();
+	std::string     why;
+	Capture::Screen screen;
+	if (!IsOver(end, NowUs()) && !Capture::Ask(screen, why)) {
+		Say(why.c_str());
+		m_over = Over {KytyLink::RunEnd::NotStarted, why};
+	}
+	if (m_over) {
+		Finish();
+		return true;
+	}
+	Offer(screen);
 	KytyLink::HostSettings here {.secret = m_settings.secret, .service = &m_service, .tell = Told, .tell_context = this};
 	KytyLink::SetText(here.name, m_settings.name.c_str());
 	if (!m_session.Begin(here, m_offer, error)) {
@@ -73,7 +86,6 @@ bool SteamEntry::Run(int end) {
 		return true;
 	}
 	m_service.Say({.step = KytyLink::RunStep::Running, .takes_app = true});
-	m_away_at = NowUs();
 	while (!IsOver(end, NowUs())) {
 		const uint64_t now  = NowUs();
 		bool           news = false;
@@ -125,6 +137,8 @@ bool SteamEntry::IsOver(int end, uint64_t now_us) {
 		m_over = Over {KytyLink::RunEnd::Stopped, "System is busy"};
 	} else if (m_service.Now() != KytyLink::TitleAtService::State::Attached) { // it is gone or switched off: nobody could see who looks, or end it
 		m_over = Over {KytyLink::RunEnd::Stopped, "Connection lost"};
+	} else if (m_pads != nullptr && m_pads->HasFailed()) { // (the log says why)
+		m_over = Over {KytyLink::RunEnd::Stopped, "No controllers"};
 	} else if (!m_looks && now_us >= m_away_at + WAITS_US) {
 		m_over = Over {};
 	}
@@ -137,20 +151,32 @@ bool SteamEntry::Open() {
 		Say(why.c_str());
 		m_over = Over {KytyLink::RunEnd::Stopped, why};
 		m_capture.End();
-	} else if (m_pads != nullptr && m_pads->HasFailed()) { // (the log says why)
-		m_over = Over {KytyLink::RunEnd::Stopped, "No controllers"};
 		return false;
 	}
 	m_open = true;
-	Offer();
+	Offer({m_capture.Width(), m_capture.Height(), m_capture.IsHdr()});
 	return true;
 }
 
 void SteamEntry::Close() {
 	m_last.reset();
+	m_coder.End(); // first: its memory is wanted by the title that comes, and the capture may take seconds
 	m_capture.End();
-	m_coder.End();
 	m_open = false;
+}
+
+void SteamEntry::Anew() {
+	const uint64_t now   = NowUs();
+	const uint64_t third = m_anew.front();
+	std::ranges::rotate(m_anew, m_anew.begin() + 1);
+	m_anew.back() = now;
+	Close();
+	if (third != 0 && now < third + ANEW_US) {
+		Say("gamescope offers other pictures again and again");
+		m_over = Over {KytyLink::RunEnd::Stopped, "No pictures"};
+	} else if (Open()) {
+		m_capture.Want(true);
+	}
 }
 
 void SteamEntry::Look(uint64_t now_us) {
@@ -170,7 +196,15 @@ void SteamEntry::Look(uint64_t now_us) {
 		m_session.SendAway(word);
 		return;
 	}
+	// Before the first pad, and before anything is taken: whoever sits there is to know of it.
+	const auto device = m_session.Status().device;
+	if (!m_seen.By(device ? KytyLink::TextOf(*device).data() : "")) {
+		Say("the machine cannot be told that it is seen");
+		m_over = Over {KytyLink::RunEnd::Stopped, "Not announced"};
+		return;
+	}
 	if (!m_open && !Open()) {
+		m_seen.End();
 		return;
 	}
 	m_most    = {};
@@ -195,15 +229,7 @@ void SteamEntry::LookAway(uint64_t now_us) {
 		return;
 	}
 	std::unique_ptr<AppPads> pads;
-	// Before the first pad, and before anything is taken: whoever sits there is to know of it.
-	const auto device = m_session.Status().device;
-	if (!m_seen.By(device ? KytyLink::TextOf(*device).data() : "")) {
-		Say("the machine cannot be told that it is seen");
-		m_over = Over {KytyLink::RunEnd::Stopped, "Not announced"};
-		return;
-	}
 	{
-		m_seen.End();
 		const std::lock_guard lock(m_mutex);
 		pads.swap(m_pads);
 	}
@@ -220,12 +246,12 @@ void SteamEntry::LookAway(uint64_t now_us) {
 	Say("nobody sees it any more");
 }
 
-void SteamEntry::Offer() {
-	const Link::Size size = m_most.Of({m_capture.Width(), m_capture.Height()}, false);
+void SteamEntry::Offer(const Capture::Screen& screen) {
+	const Link::Size size = m_most.Of({screen.width, screen.height}, false);
 	auto             now  = m_offer;
 	now.width             = size.width;
 	now.height            = size.height;
-	now.title_hdr         = m_capture.IsHdr();
+	now.title_hdr         = screen.hdr;
 	now.colour            = now.title_hdr && m_settings.hdr ? KytyLink::Colour::Hdr10 : KytyLink::Colour::Sdr709;
 	now.rate              = m_rate.Rate();
 	if (now != std::exchange(m_offer, now)) {
@@ -250,15 +276,13 @@ void SteamEntry::Serve(uint64_t now_us) {
 		m_owed = true;
 		(void)m_rate.Step(picture.at_us);
 		m_menu.Picture(picture.at_us);
-		Offer();
+		Offer({m_capture.Width(), m_capture.Height(), m_capture.IsHdr()});
 	}
-	if (const auto state = m_capture.Now(); state != Capture::State::There) {
-		Close();
-		if (state == Capture::State::Lost || !Open()) {
-			m_over = m_over ? m_over : Over {KytyLink::RunEnd::Stopped, "Not in Gaming Mode"};
-			return;
-		}
-		m_capture.Want(true);
+	if (const auto state = m_capture.Now(); state == Capture::State::Lost) {
+		m_over = Over {KytyLink::RunEnd::Stopped, "Not in Gaming Mode"};
+		return;
+	} else if (state != Capture::State::There) {
+		Anew();
 		return;
 	}
 	const uint64_t now = std::max(NowUs(), now_us);
@@ -285,7 +309,7 @@ void SteamEntry::Serve(uint64_t now_us) {
 	}
 	const bool smaller = done == ScreenCoder::Done::NoRoom && m_most.Refused({wanted.width, wanted.height});
 	if (smaller) {
-		Offer();
+		Offer({m_capture.Width(), m_capture.Height(), m_capture.IsHdr()});
 	} else if (done == ScreenCoder::Done::NoRoom || ++m_failed >= MOST_FAILED) {
 		Say(why.c_str());
 		KytyLink::Close word {.reason = done == ScreenCoder::Done::NoRoom ? KytyLink::CloseReason::NoRoom : KytyLink::CloseReason::Other};

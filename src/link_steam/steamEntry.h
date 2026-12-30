@@ -12,6 +12,7 @@
 #include "session/hostSession.h"
 #include "session/titleAtService.h"
 
+#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -70,7 +71,8 @@ private:
 	void                Close();                    // the capture and what is made of it
 	bool                Open();
 	void                Serve(uint64_t now_us);
-	void                Offer();
+	void                Offer(const Capture::Screen& screen);
+	void                Anew(); // gamescope offers other pictures
 	void                Finish();
 	void                Say(const char* what) const;
 
@@ -97,6 +99,7 @@ private:
 	bool                            m_owed = false; // it has not gone out yet
 	uint64_t                        m_sent_at = 0, m_number = 0;
 	uint32_t                        m_failed = 0;
+	std::array<uint64_t, 3>         m_anew {}; // when the last times were, the oldest first
 	Link::PictureRate               m_rate;
 	Link::MostSize                  m_most;
 	KytyLink::HostOffer             m_offer;
