@@ -1,0 +1,18 @@
+// `kyty_emulator --qssr-check`, without a game running. What it writes are Kyty's own words, numbers and import codes, and of the library its build text and its
+// checksum: never a byte of it, nor what it says itself.
+#pragma once
+#include <cstdio>
+
+#include "graphics/picture/upscale/qssr/library.h"
+#include "loader/symbolDatabase.h"
+
+namespace Picture::Upscale::Qssr {
+
+const char* Name(Taken::Step step);
+
+// Loads the best copy, asks it for the size of a context at the usual output sizes, looks whether a context has a copy of the weights, lets the library go, and
+// keeps the sizes with the copy. `functions` and what else has to be there: Module::Load. `kyty`: this build of Kyty, for ContextSizes. No GPU, no title.
+// 0: all of it went well, or there is no copy.
+int Check(const Store& store, const Loader::SymbolDatabase& functions, const char* kyty, std::FILE* out);
+
+} // namespace Picture::Upscale::Qssr

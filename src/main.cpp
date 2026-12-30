@@ -12,6 +12,7 @@
 #include "common/trophies.h"
 #include "emulator.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/run/start.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/progressScreen.h"
 #include "kytyGitVersion.h"
@@ -42,6 +43,7 @@ static void PrintUsage() {
 	::printf("  --list-activities <dir|elf|zar>       List activity IDs and exit.\n");
 	::printf("  --supports-vr <dir|elf|zar>          Say yes or no and exit.\n");
 	::printf("  --link-service                       KytyLink's service, until it is ended (docs/KYTYLINK.md).\n");
+	::printf("  --qssr-check                         Load Kyty's copy of the QSSR library, say what it needs, and exit.\n");
 	::printf("  --zar-cat <zar> <file>               Write a file from a ZArchive to stdout and exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf(
@@ -522,6 +524,9 @@ static int Main(int argc, char* argv[]) {
 		return 0;
 	}
 	InitializeThreads();
+	if (argc == 2 && std::string_view(argv[1]) == "--qssr-check") {
+		return CheckQssr();
+	}
 
 	RunOptions options;
 	bool       show_help = false;

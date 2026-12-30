@@ -18,6 +18,9 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, as Kyty's own FSR 3.1 is under `upscale/` (`fsr31`), and
 `picture_tests` builds only those of its files that need neither. `picture_generator_tests` runs the frame generators whole, with the real SDK
 over a made-up Vulkan device and a stand-in for MAKO FG's program (`tests/generators/`).
+`upscale/qssr` is Sony's upscaler QSSR as a game of the player's brings it: Kyty's copy of the library (`library`), the library as code in this process (`module`,
+`importTable`) and the check without a game (`check`; `run/qssr` calls it with the switches). It upscales nothing yet. The library itself is in no file here, no
+test and no log.
 What an upscaler or a generator is, is said once: `upscale/upscalers.h`, `framegen/generators.h` (below: how to add one).
 Frame generation is one object, `framegen/stage`: it owns what it is doing (the table in `stageState.h`, from which the menu's rows, the overlay
 and whether frames are copied for it follow), asks for all its memory before any of it is taken, and gives all of it back when it pauses.

@@ -64,6 +64,7 @@ enum class Kind : uint16_t {
 	System,       // sampler: a = GPU MHz, b = MemFree MiB, c = MemAvailable MiB
 	Counter,      // sampler: a = name, b = growth in the last period
 	GpuBusy,      // the graphics ring worked: dur
+	ListWait,     // a mapping call, with the backing lock, waited for a submission's ioctl to close a buffer: a = who (name)
 };
 
 // Counters the hot paths add to; the sampler records what they grew by.
@@ -197,6 +198,7 @@ private:
 		std::thread([this] { Sample(); }).detach();
 	}
 
+public: // (the GPU's clock, for others that log it beside a time)
 	static bool ReadFile(int fd, char* text, size_t size) {
 		const ssize_t n = fd >= 0 ? ::pread(fd, text, size - 1, 0) : -1;
 		text[n > 0 ? n : 0] = 0;
@@ -228,6 +230,7 @@ private:
 		return fd;
 	}
 
+private:
 	void ListTasks() {
 		for (auto& [tid, t]: m_tasks) {
 			t.seen = false;
@@ -360,6 +363,7 @@ private:
 		switch (k) {
 			case Kind::GemWait: return field <= 1;
 			case Kind::GemHold:
+			case Kind::ListWait:
 			case Kind::GuestWait:
 			case Kind::Pad:
 			case Kind::Counter: return field == 0;

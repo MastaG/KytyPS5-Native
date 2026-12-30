@@ -48,8 +48,8 @@ for f in kyty_launcher kyty_emulator kytyps5-run.sh kyl4conv; do
 done
 [ -e "$app/program/libpyrowave-shared.so.1" ] || echo "without KytyLink: no libpyrowave-shared.so.1 in $install_dir"
 # kytyps5-run.sh looks for these next to itself: per-game defaults and tested upscaler profiles. The emulator reads
-# the controller defaults in title-defaults next to itself (libs/padProfiles.h).
-cp -r "$src/beta/title-defaults" "$src/beta/title-profiles" "$src/beta/astro-templates" "$app/program/"
+# the controller defaults in title-defaults next to itself (libs/padProfiles.h), and in qssr which builds of the QSSR library it knows.
+cp -r "$src/beta/title-defaults" "$src/beta/title-profiles" "$src/beta/astro-templates" "$src/beta/qssr" "$app/program/"
 # The upscaler scanner (also the ZArchive reader the syncer reads a .zar's name and pictures with).
 mkdir -p "$app/program/tools"
 cp -r "$src/tools/upscaler-scan" "$app/program/tools/"
