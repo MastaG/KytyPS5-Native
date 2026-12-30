@@ -273,7 +273,7 @@ check "without a stop it goes on" '[ "$(key state)" = running ] && [ ! -e "$T/em
 check "the screen knows the title" '[ "$(cat "$T/screen-env")" = "TEST00001 " ]'
 press
 check "the screen saw the last word" '[ "$(key state)" = cancelled ]'
-check "the game started, and knows why there is no HLX DLSS" '[ $RC = 0 ] && [ "$(envv KYTY_UPSCALER)" = game ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|$DLSS|Game'"'"'s own|its set-up was stopped. Kyty tries again at the next game start|waits" ] && [ "$(envv KYTY_NOTICE_TITLE)" = Upscaler ]'
+check "the game started, and knows why there is no HLX DLSS" '[ $RC = 0 ] && [ "$(envv KYTY_UPSCALER)" = game ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|$DLSS|Game|its set-up was stopped. Kyty tries again at the next game start|waits" ] && [ "$(envv KYTY_NOTICE_TITLE)" = Upscaler ]'
 check "nothing is left of the set-up" '[ -z "$(left_over)" ] && [ -z "$(ls -A "$S" | grep helix-dlss-status)" ] && [ -z "$(envv KYTYPS5_DLSS_SETUP)" ]'
 check "log: stopped" 'L | grep -q "HLX DLSS: its set-up was stopped (exit 3), tried again at the next game start"'
 rm -rf "$T"
