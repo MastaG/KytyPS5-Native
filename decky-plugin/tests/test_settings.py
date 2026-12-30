@@ -2034,7 +2034,7 @@ class ThisPc(unittest.TestCase):
         self.root = tempfile.mkdtemp(dir=TMP)
         self.saved = {k: getattr(main, k) for k in (
             "SYSFS", "PROC", "SYSCTL_CONF", "ZSWAP_CONF", "_run", "_kernel_status", "_in_group", "_helper_files",
-            "_pc_helper", "_game_running", "_read")}
+            "_pc_helper", "_game_running", "_read", "HELPER_SOCKET", "GPU_RIGHT_AT")}
         sysfs, proc = os.path.join(self.root, "sys"), os.path.join(self.root, "proc")
         def put(p, v):
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -2072,6 +2072,18 @@ class ThisPc(unittest.TestCase):
 
     def states(self):
         return {c["key"]: (c["state"], c["fix"]) for c in main._pc_checks()}
+
+    def test_helper_and_the_starter_that_is_installed(self):
+        said = lambda: next(c["detail"] for c in main._pc_checks() if c["key"] == "helper")
+        main.HELPER_SOCKET = os.path.join(self.root, "socket")
+        main.GPU_RIGHT_AT = (os.path.join(self.root, "a"), os.path.join(self.root, "b"))
+        self.put(os.path.join(self.root, "b", "kyty-gpu-right"), "")
+        self.assertTrue(said().startswith("Not running"))
+        self.assertNotIn("kyty-gpu-right", said())
+        self.put(main.HELPER_SOCKET, "")
+        self.assertEqual(said(), "Running. Your programs may ask for a GPU queue of high priority (kyty-gpu-right); Kyty does when it starts")
+        os.remove(os.path.join(self.root, "b", "kyty-gpu-right"))
+        self.assertEqual(said(), "Running")
 
     def test_vram_share(self):
         share = lambda mib: self.put(os.path.join(main.SYSFS, "class/drm/card0/device/mem_info_vram_total"), str(mib << 20))

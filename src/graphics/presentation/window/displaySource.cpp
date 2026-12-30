@@ -159,6 +159,7 @@ vk::Buffer DisplaySource::Import(int fd, uint64_t bo_size) {
 	info.size        = bo_size;
 	info.usage       = vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eStorageBuffer; // the detile shader reads it
 	info.sharingMode = vk::SharingMode::eExclusive;
+	m_graphics.ShareWithPresentQueue(info);
 	const auto created = device.createBuffer(info);
 	if (created.result != vk::Result::eSuccess) {
 		return nullptr;

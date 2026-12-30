@@ -8,26 +8,26 @@ namespace Picture::FrameGen::Mako {
 
 class CopyPass {
 public:
-	CopyPass(const VulkanFunctions& functions, VkDevice device, uint32_t queue_family): m_vk(functions), m_device(device), m_family(queue_family) {}
+	CopyPass(const VulkanFunctions& functions, VkDevice device): m_vk(functions), m_device(device) {}
 	~CopyPass() { Destroy(); }
 
 	bool Create();  // false: Destroy frees what was made
 	void Destroy(); // the GPU is done with it
 
+	// `family`: of the queue that will run `command` (it can change from one picture to the next: CommandScheduler::RecordingFamily).
 	// `linear`: the presenter's picture holds linear SDR values, the shared one sRGB-encoded ones. Both pictures are `extent` in size.
-	void In(VkCommandBuffer command, VkImageView real, const SharedImage& input, vk::Extent2D extent, bool linear) const;   // real: SHADER_READ_ONLY_OPTIMAL
-	void Out(VkCommandBuffer command, const SharedImage& output, VkImageView shown, vk::Extent2D extent, bool linear) const; // shown: GENERAL
+	void In(VkCommandBuffer command, uint32_t family, VkImageView real, const SharedImage& input, vk::Extent2D extent, bool linear) const;   // real: SHADER_READ_ONLY_OPTIMAL
+	void Out(VkCommandBuffer command, uint32_t family, const SharedImage& output, VkImageView shown, vk::Extent2D extent, bool linear) const; // shown: GENERAL
 
 private:
 	enum class Mode : int32_t { Plain = 0, ToEncoded = 1, ToLinear = 2 }; // makoCopy.comp
 
 	void Copy(VkCommandBuffer command, VkImageView from, VkImageLayout layout, VkImageView to, vk::Extent2D extent, Mode mode) const;
-	void FromProgram(VkCommandBuffer command, VkImage image, VkAccessFlags access) const;
-	void ToProgram(VkCommandBuffer command, VkImage image, VkAccessFlags access) const;
+	void FromProgram(VkCommandBuffer command, uint32_t family, VkImage image, VkAccessFlags access) const;
+	void ToProgram(VkCommandBuffer command, uint32_t family, VkImage image, VkAccessFlags access) const;
 
 	const VulkanFunctions& m_vk;
 	const VkDevice         m_device;
-	const uint32_t         m_family;
 	VkSampler              m_sampler    = VK_NULL_HANDLE;
 	VkShaderModule         m_module     = VK_NULL_HANDLE;
 	VkDescriptorSetLayout  m_set_layout = VK_NULL_HANDLE;

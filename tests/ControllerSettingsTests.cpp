@@ -1,15 +1,20 @@
 // Exercise the production controller with deterministic host output and time.
 #include <SDL3/SDL.h>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -141,6 +146,22 @@ bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
 #undef SDL_GetGamepadPowerInfo
 
 #include "graphics/presentation/vrInput.h"
+#include "libs/hmd2.h"
+#include "libs/systemService.h"
+
+namespace Libs::Hmd2 {
+bool vr_mode = false;
+bool InVrMode() {
+	return vr_mode;
+}
+} // namespace Libs::Hmd2
+
+std::vector<int32_t> system_events; // what a title was told by the system
+namespace Libs::SystemService {
+void NotifyEvent(int32_t event_type) {
+	system_events.push_back(event_type);
+}
+} // namespace Libs::SystemService
 
 namespace Libs::Vr {
 // No headset runtime: each Sense controller reads the first player.
@@ -200,8 +221,13 @@ bool Tick(int controller, int side, int gain_db) {
 } // namespace Libs::Controller::SteamGrip
 
 namespace Libs::LibKernel {
+std::function<void()> on_process_time; // done once, after the time was read and before it is given
 uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
-	return now * 1000;
+	const uint64_t time = now * 1000;
+	if (const auto then = std::exchange(on_process_time, nullptr)) {
+		then();
+	}
+	return time;
 }
 } // namespace Libs::LibKernel
 
@@ -1923,6 +1949,234 @@ void TestViewIsOptions() {
 	Config::Load(Config::ConfigOptions {});
 }
 
+// A title in VR mode with both Sense controllers and player 1's pad, which reads all of them ten times a second.
+struct VrTitle {
+	static constexpr int LEFT = PAD_HANDLE_VR_LEFT, RIGHT = PAD_HANDLE_VR_LEFT + 1;
+
+	VrTitle() {
+		const int user = Config::GetUserId();
+		Check(PadOpen(user, 3, 0, nullptr) == LEFT && PadOpen(user, 4, 0, nullptr) == RIGHT, "the Sense controllers' ports did not open");
+		Vr::headset_state = Vr::HeadsetState::Worn;
+		Hands(true);
+		Libs::Hmd2::vr_mode = true;
+		(void)Read(100);
+		system_events.clear();
+	}
+	~VrTitle() {
+		(void)PadClose(LEFT);
+		(void)PadClose(RIGHT);
+		Libs::Hmd2::vr_mode  = false;
+		Vr::headset_vibrates = false;
+		Vr::headset_state    = Vr::HeadsetState::Absent;
+		Vr::headset_hands[0] = Vr::headset_hands[1] = {};
+		system_events.clear();
+	}
+	static void Hands(bool there) {
+		Vr::headset_hands[0] = Vr::headset_hands[1] = {};
+		Vr::headset_hands[0].connected = Vr::headset_hands[1].connected = there;
+	}
+	static void Menu(bool down) {
+		Vr::headset_hands[1].buttons = down ? Vr::VR_BUTTON_MENU : 0u;
+		Vr::headset_hands[0].menu    = down; // (SenseButtons)
+	}
+	static void View(bool down) { Vr::headset_hands[0].buttons = down ? Vr::VR_BUTTON_VIEW : 0u; }
+	// For `ms`; whether the title is told at last that Options of the pair is down.
+	static bool Read(int ms) {
+		uint32_t buttons = 0;
+		for (int i = 0; i < ms; i += 100) {
+			now += 100;
+			std::array<uint8_t, 128> state {};
+			PadData                  pad {};
+			Check(PadVrControllerReadCombinedState(LEFT, RIGHT, reinterpret_cast<PadVrControllerCombinedState*>(state.data())) == OK && PadReadState(1, &pad) == OK,
+			      "the controllers could not be read");
+			std::memcpy(&buttons, state.data(), sizeof(buttons));
+		}
+		return (buttons & PAD_BUTTON_OPTIONS) != 0;
+	}
+	// How often it was asked to reset the view, and nothing else.
+	static size_t Asked() {
+		for (const auto event: system_events) {
+			Check(event == Libs::SystemService::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION, "another event than the one for a reset of the view");
+		}
+		return system_events.size();
+	}
+
+private:
+	struct VrConfig {
+		VrConfig() {
+			Config::ConfigOptions options;
+			options.vr_enabled = true;
+			Config::Load(options);
+		}
+		~VrConfig() { Config::Load(Config::ConfigOptions {}); }
+	} m_config; // (before the controller comes, and until it has gone)
+	Controller m_controller;
+};
+
+// Options held for a second in VR mode asks the title to reset the view, once for each time it is held. On the right Sense controller, and on player 1's
+// pad, whichever of its two calls reads it.
+void TestOptionsHeldAsksForReset() {
+	VrTitle title;
+	Libs::Hmd2::vr_mode = false;
+	title.Menu(true);
+	Check(title.Read(3000) && title.Asked() == 0, "a title that is not in VR mode was asked to reset the view");
+	// VR mode begins, ends and begins again while the button is down: only what is held in it counts.
+	Libs::Hmd2::vr_mode = true;
+	Check(title.Read(900) && title.Asked() == 0, "what was held before VR mode counted");
+	Libs::Hmd2::vr_mode = false;
+	Check(title.Read(200) && title.Asked() == 0, "the end of VR mode asked for a reset of the view");
+	Libs::Hmd2::vr_mode = true;
+	Check(title.Read(900) && title.Asked() == 0, "what was held before VR mode ended counted when it began again");
+	Check(title.Read(300) && title.Asked() == 1, "Options held since VR mode began did not ask for a reset of the view");
+	title.Menu(false);
+	Check(!title.Read(200), "Options stayed");
+	system_events.clear();
+
+	title.Menu(true);
+	Check(title.Read(900), "Menu is not Options");
+	title.Menu(false);
+	Check(!title.Read(200) && title.Asked() == 0, "a press of less than a second asked for a reset of the view");
+	title.Menu(true);
+	Check(title.Read(1000) && title.Asked() == 0, "it was asked for too early");
+	Check(title.Read(500) && title.Asked() == 1, "Options was held, and the title was not asked to reset the view");
+	Check(title.Read(5000) && title.Asked() == 1, "it was asked for again while Options was held on");
+	title.Menu(false);
+	Check(!title.Read(200), "Options stayed after it was let go");
+	title.Menu(true);
+	Check(title.Read(1500) && title.Asked() == 2, "Options held again did not ask again");
+	title.Menu(false);
+	Check(!title.Read(200), "Options stayed after it was let go again");
+	system_events.clear();
+
+	// Kyty's menu, opened meanwhile, has the controllers.
+	title.Menu(true);
+	Check(title.Read(600), "Menu is not Options any more");
+	HoldHeadsetPads(1, true);
+	Check(!title.Read(2000) && title.Asked() == 0, "Options was held for the title under Kyty's menu");
+	HoldHeadsetPads(1, false);
+	Check(!title.Read(2000) && title.Asked() == 0, "what was held through Kyty's menu asked for a reset of the view");
+	title.Menu(false);
+	Check(!title.Read(200), "Options came out of Kyty's menu");
+
+	// View takes over from Menu: two presses, and each has its own time.
+	title.Menu(true);
+	Check(title.Read(900), "Menu is not Options after Kyty's menu");
+	title.Menu(false);
+	title.View(true);
+	Check(title.Read(1100) && title.Asked() == 0, "the time of Menu counted for View");
+	Check(title.Read(300) && title.Asked() == 1, "View held did not ask for a reset of the view");
+	title.View(false);
+	Check(!title.Read(200), "Options stayed after View was let go");
+
+	// Player 1's pad, with either call.
+	const auto pad = [](bool all, int ms) {
+		for (int i = 0; i < ms; i += 100) {
+			now += 100;
+			std::array<PadData, 8> data {};
+			Check(all ? PadRead(1, data.data(), 8) > 0 : PadReadState(1, data.data()) == OK, "the pad could not be read");
+		}
+	};
+	for (const bool all: {false, true}) {
+		system_events.clear();
+		SetButton(1, PAD_BUTTON_OPTIONS, true);
+		pad(all, 900);
+		Check(title.Asked() == 0, "the pad's Options asked for a reset too early");
+		pad(all, 600);
+		Check(title.Asked() == 1, "the pad's Options was held, and the title was not asked to reset the view");
+		SetButton(1, PAD_BUTTON_OPTIONS, false);
+		pad(all, 200);
+	}
+}
+
+// Two threads of the title read at the same time: one has the time, and the other one's reading comes first.
+void TestOptionsReadByTwoThreads() {
+	VrTitle            title;
+	std::promise<void> done;
+	std::thread        other;
+	Libs::LibKernel::on_process_time = [&] {
+		other = std::thread([&] {
+			now += 5;
+			PadVrWatchOptions(OptionsOf::Sense, true);
+			done.set_value();
+		});
+		(void)done.get_future().wait_for(std::chrono::milliseconds(200)); // (it may have to wait for this one)
+	};
+	PadVrWatchOptions(OptionsOf::Sense, true);
+	other.join();
+	Check(title.Asked() == 0, "a tap that two threads read asked for a reset of the view");
+	PadVrWatchOptions(OptionsOf::Sense, false);
+}
+
+// The title does not read for a while (it loads): Options may have been let go and pressed anew, so the hold begins again.
+void TestOptionsHoldEndsWithTheReadings() {
+	VrTitle title;
+	title.Menu(true);
+	Check(title.Read(900) && title.Asked() == 0, "Menu is not Options");
+	now += 3000;
+	Check(title.Read(100) && title.Asked() == 0, "a press after a time without a reading counted from the press before it");
+	Check(title.Read(900) && title.Asked() == 0, "the hold did not begin again after a time without a reading");
+	Check(title.Read(200) && title.Asked() == 1, "Options held after a time without a reading did not ask for a reset of the view");
+	now += 3000; // held or pressed again: nobody knows, and it counts as a press of its own
+	Check(title.Read(1200) && title.Asked() == 2, "a hold after a time without a reading did not ask again");
+	title.Menu(false);
+	Check(!title.Read(200), "Options stayed");
+}
+
+// One hold is one reset, however many ports tell of it.
+void TestOptionsHeldTwiceIsOneHold() {
+	{
+		VrTitle title; // Menu in the hand and Options on the pad
+		title.Menu(true);
+		SetButton(1, PAD_BUTTON_OPTIONS, true);
+		Check(title.Read(2000) && title.Asked() == 1, "Options held on the Sense controller and on the pad did not ask once");
+		title.Menu(false);
+		Check(!title.Read(2000) && title.Asked() == 1, "the pad's Options, still held, asked again");
+		SetButton(1, PAD_BUTTON_OPTIONS, false);
+		(void)title.Read(200);
+		title.Menu(true);
+		Check(title.Read(1500) && title.Asked() == 2, "Options held again did not ask again");
+	}
+	{
+		VrTitle title; // a headset that is not the link's, without its controllers: the pad stands for them and keeps its own port
+		title.Hands(false);
+		SetButton(1, PAD_BUTTON_OPTIONS, true);
+		Check(title.Read(2000) && title.Asked() == 1, "the pad that stands for the Sense controllers did not ask once");
+		SetButton(1, PAD_BUTTON_OPTIONS, false);
+		Check(!title.Read(200) && title.Asked() == 1, "the pad's Options asked when it was let go");
+	}
+}
+
+// The controllers go away while Options is held, and come back with it.
+void TestOptionsHoldEndsWithTheController() {
+	{
+		VrTitle title;
+		SetButton(1, PAD_BUTTON_OPTIONS, true);
+		(void)title.Read(900);
+		Disconnect(1);
+		(void)title.Read(100);
+		Check(title.Asked() == 0, "a pad that went away asked for a reset of the view");
+		Connect(1);
+		SetButton(1, PAD_BUTTON_OPTIONS, true);
+		(void)title.Read(900);
+		Check(title.Asked() == 0, "the time before the pad went away counted");
+		(void)title.Read(200);
+		Check(title.Asked() == 1, "the pad that came back does not ask for a reset of the view");
+		SetButton(1, PAD_BUTTON_OPTIONS, false);
+	}
+	{
+		VrTitle title;
+		Vr::headset_vibrates = true; // the link's: nothing stands for them
+		title.Menu(true);
+		Check(title.Read(900), "Menu is not Options");
+		title.Hands(false);
+		Check(!title.Read(100) && title.Asked() == 0, "controllers that went away have Options");
+		title.Hands(true);
+		title.Menu(true);
+		Check(title.Read(1000) && title.Asked() == 0, "the time before the controllers went away counted");
+		Check(title.Read(300) && title.Asked() == 1, "the controllers that came back do not ask for a reset of the view");
+	}
+}
+
 } // namespace
 
 #ifdef KYTY_PAD_PLAYERS_TESTS
@@ -3191,6 +3445,11 @@ int main() {
 	TestSenseFingers();
 	TestHeadsetProfiles();
 	TestViewIsOptions();
+	TestOptionsHeldAsksForReset();
+	TestOptionsReadByTwoThreads();
+	TestOptionsHoldEndsWithTheReadings();
+	TestOptionsHeldTwiceIsOneHold();
+	TestOptionsHoldEndsWithTheController();
 	Config::Shutdown();
 	return 0;
 }

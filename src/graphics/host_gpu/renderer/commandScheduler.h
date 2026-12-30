@@ -2,11 +2,14 @@
 #define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_COMMANDSCHEDULER_H_
 
 #include "common/common.h"
+#include "common/threads.h"
 #include "common/uniqueFunction.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 
+#include <atomic>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -16,7 +19,10 @@ namespace Libs::Graphics {
 
 class CommandScheduler {
 public:
-	CommandScheduler(RenderContext& context, GraphicContext& graphics);
+	// On the queue that is asked for, if the device has it (GraphicContext::present_queue, flip_queue), else the graphics queue. What needs that one makes a detour
+	// (BeginCommand), in the order in which it was submitted, and all of it on this scheduler's one time line.
+	enum class Work : uint8_t { Graphics, Presents, Flips };
+	CommandScheduler(RenderContext& context, GraphicContext& graphics, Work work = Work::Graphics);
 	~CommandScheduler();
 	KYTY_CLASS_NO_COPY(CommandScheduler);
 
@@ -24,7 +30,19 @@ public:
 	void           Flush();
 	void           Flush(SubmitInfo& submit);
 	void           Finish();
-	CommandBuffer& BeginCommand();
+	// `graphics`: draws, blits and the like will be recorded, which a compute queue cannot run. On the graphics queue it makes no difference.
+	CommandBuffer& BeginCommand(bool graphics = false);
+	// For a scheduler that always has a command buffer open (Begin): what follows needs the graphics queue. What was recorded so far goes ahead of it.
+	void NeedGraphics();
+	[[nodiscard]] bool     OwnQueue() const noexcept { return m_detour_pool != nullptr; } // not the graphics queue
+	[[nodiscard]] uint32_t QueueFamily() const noexcept { return m_family; }
+	// Of the queue that will run what is being recorded: another one on a detour.
+	[[nodiscard]] uint32_t RecordingFamily() const noexcept { return m_recording_family; }
+	// Everything makes the detour from the next command buffer on, or what asks for it alone.
+	void AllOverGraphics(bool all) noexcept { m_all_over_graphics = all; }
+	[[nodiscard]] uint64_t Detours() const noexcept { return m_detours.load(std::memory_order_relaxed); } // so far; any thread
+	// The next submission here waits on the GPU for what `other` has submitted, up to `tick`. For two schedulers with one queue its order is enough: nothing happens.
+	void After(CommandScheduler& other, uint64_t tick);
 	uint64_t       Submit(SubmitInfo submit = {});
 	// Deferred callbacks can observe an externally owned drain, but cannot initiate shutdown:
 	// the priority runner cannot join itself.
@@ -36,7 +54,7 @@ public:
 	// Guest-memory completions use the priority queue; normal callbacks maintain GPU resources.
 	void                      DeferOperation(Common::UniqueFunction<void>&& operation);
 	void                      DeferPriorityOperation(Common::UniqueFunction<void>&& operation);
-    // Only host-owned presentation-frame completion callbacks, never guest-memory writes.
+    // Only completions of the presenter's own: of a frame, or of the copy of a display buffer, whose label goes to 0 then. No other writes to guest memory.
     void DeferPresentationCompletion(Common::UniqueFunction<void>&& operation);
     [[nodiscard]] bool HasPendingMemoryPriorityOperations();
 	[[nodiscard]] bool        HasPendingPriorityOperations();
@@ -54,7 +72,7 @@ public:
 private:
 	class CommandPool {
 	public:
-		CommandPool(GraphicContext& graphics, MasterSemaphore& master);
+		CommandPool(GraphicContext& graphics, MasterSemaphore& master, uint32_t family);
 		~CommandPool();
 		KYTY_CLASS_NO_COPY(CommandPool);
 
@@ -81,6 +99,7 @@ private:
 	};
 
 	void BeginNext();
+	void Send(vk::Queue queue, const SubmitInfo& submit, vk::CommandBuffer buffer, uint64_t tick);
 	void PriorityOperationsThread(std::stop_token stop);
 	void QueueOperation(Common::UniqueFunction<void>&& operation, bool priority, bool presentation = false);
 	void RunOperation(Common::UniqueFunction<void>&& operation);
@@ -88,7 +107,19 @@ private:
 	MasterSemaphore              m_master;
 	RenderContext&               m_context;
 	GraphicContext&              m_graphics;
+	vk::Queue                    m_queue       = nullptr;
+	Common::Mutex*               m_queue_mutex = nullptr;
+	uint32_t                     m_family      = 0;
 	CommandPool                  m_command_pool;
+	std::unique_ptr<CommandPool> m_detour_pool;           // of the graphics queue; only with a queue of its own
+	vk::Semaphore                m_detour_done = nullptr; // a time line: the tick whose detour is over
+	bool                         m_on_detour   = false;   // what is being recorded goes that way
+	bool                         m_all_over_graphics = false;
+	uint32_t                     m_recording_family  = m_family;
+	uint64_t                     m_last_detour = 0;       // the tick of the last one that did
+	std::atomic<uint64_t>        m_detours {0};
+	vk::Semaphore                m_after       = nullptr; // After: the other's time line, and how far
+	uint64_t                     m_after_tick  = 0;
 	CommandBuffer                m_command;
 	bool                         m_active = false; // Begin has been called
 	std::queue<PendingOperation> m_pending_operations;

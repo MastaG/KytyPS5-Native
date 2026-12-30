@@ -819,10 +819,7 @@ void Stop() {
 	if (g.graphics == nullptr) {
 		return;
 	}
-	{
-		Common::LockGuard queue_lock(g.graphics->queue_mutex);
-		(void)g.graphics->device.waitIdle();
-	}
+	g.graphics->WaitIdle();
 	for (auto& slot: g.staging) {
 		if (slot.image.image != nullptr) {
 			g.graphics->DeleteImage(slot.image);

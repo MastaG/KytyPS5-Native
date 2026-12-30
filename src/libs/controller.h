@@ -177,6 +177,12 @@ void TrackpadClickFeedback(int pad_id, bool right, bool down);
 int  PadCheckHandle(int handle);
 bool PadInitialized();
 
+// In VR mode Options that is held asks the title to reset the view (SYSTEM_SERVICE_EVENT_RESET_VR_POSITION). Taken to be the console's system that watches
+// the button, for a second, on the right Sense controller and on player 1's pad: PPSA01556 leaves a longer press to somebody else and waits for the event.
+// The title gets the button, too. Called at each reading, `down` as the title is told.
+enum class OptionsOf { Pad, Sense };
+void PadVrWatchOptions(OptionsOf which, bool down);
+
 // Virtual headset only (padVr.cpp): the Sense controller ports of the initial user. Their handles
 // stay outside the per-player range and otherwise act on the first player.
 constexpr int PAD_HANDLE_VR_LEFT = 0x10; // The right controller follows it.

@@ -2478,10 +2478,11 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 	std::atomic<float> look_x {0.0f}, look_y {0.0f}; // tangents: to the right, up
 	std::mutex         hold;
 	WatchHands         held; // under hold
+	std::atomic<float> turned {0.0f};                // the head, to the left
 	std::thread      talker([&] {
         KytyLink::HeadsetState state {.worn = true, .head = KytyLink::Pose {}, .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.1f, 1.1f, 0.032f}};
         while (talks) {
-            const float turn    = wish.still ? 0.0f : 0.1f * std::sin(static_cast<float>(NowUs() % 10000000) * 6.2831853e-7f); // to each side in ten seconds
+            const float turn    = turned + (wish.still ? 0.0f : 0.1f * std::sin(static_cast<float>(NowUs() % 10000000) * 6.2831853e-7f)); // to each side in ten seconds
             state.head          = KytyLink::Pose {};
             state.head->orientation[1] = std::sin(turn / 2);
             state.head->orientation[3] = std::cos(turn / 2);
@@ -2502,7 +2503,8 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
         }
     });
 	// What is written into FOLDER/press while it runs, a line each: a button of a DualSense, or after "h:" of the headset's controllers, held for some ms; or "save"; or "gaze X Y",
-	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen; or "hands PITCH YAW ROLL [X Y Z]" (WatchHands; the place stays if it is not said);
+	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen; or "turn DEGREES", where the head looks, to the left;
+	// or "hands PITCH YAW ROLL [X Y Z]" (WatchHands; the place stays if it is not said);
 	// or "picture NAME": FOLDER/NAME.ppm, and FOLDER/NAME.ppm.facts with what it was drawn for. "h:l2" and "h:r2" are the triggers.
 	// Of the headset's controllers alone, until the next such line: "aim DEGREES", how far below the grip they point, and "aim" when they do not tell; "felt LEFT RIGHT", the parts with
 	// a finger on them (HandPart, 0x...); "grip LEFT RIGHT SECOND_LEFT SECOND_RIGHT", 0 to 1; "near L2 R2 L1 R1", 0 to 255.
@@ -2578,6 +2580,12 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                     next.since = 0;
                     held       = next;
                 }
+                continue;
+            }
+            if (word == "turn") {
+                float degrees = 0.0f;
+                std::istringstream(line.substr(word.size())) >> degrees;
+                turned = degrees * 0.017453293f;
                 continue;
             }
             std::istringstream what(line.substr(word.size()));
