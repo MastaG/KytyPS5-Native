@@ -1,5 +1,6 @@
 // Exercise production output scheduling with a deterministic clock and consuming SDL queues.
 #include "common/threads.h"
+#include "kernel/titleClock.h"
 #include "libs/dualSenseHaptics.h"
 
 #include <SDL3/SDL.h>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -28,11 +30,16 @@ struct Stream {
 	std::vector<uint8_t> pcm;
 	uint64_t             opened = 0;
 	double               pulled = 0; // Device frames taken so far, whole periods if it has one.
+	double               step   = 1; // Queued frames that go for each of the device's (SDL's ratio, in whole Hz).
+	double               part   = 0; // What the last pull left of a millionth.
 };
 
 uint64_t                             now           = 1000000;
 double                               device_speed  = 1.0; // Its real rate over its nominal one.
 uint32_t                             device_period = 0;   // Frames it takes at once (0: smoothly).
+double                               title_rate    = 1.0; // What the kernel says of the title's clock.
+int                                  ratio_calls   = 0;   // How often a stream's ratio was set.
+bool                                 plain_ratio   = false; // The fake takes title_rate itself, whatever it is told.
 uint32_t                             oversleep = 0, processing = 0;
 std::vector<uint32_t>                sleeps;
 std::vector<std::unique_ptr<Stream>> streams;
@@ -54,12 +61,14 @@ void Drain(Stream& stream) {
 	    static_cast<double>(now - stream.opened) * stream.spec.freq * device_speed / 1e6;
 	const double due =
 	    device_period != 0 ? std::floor(device / device_period) * device_period : device;
-	if (!stalled && device_speed == 1.0 && device_period == 0) {
+	if (!stalled && device_speed == 1.0 && device_period == 0 && stream.step == 1) {
 		// Exact in millionths of a frame at the nominal rate.
 		const auto consumed = (now - stream.updated) * stream.spec.freq;
 		stream.frames -= std::min(stream.frames, consumed);
 	} else if (!stalled && due > stream.pulled) {
-		const auto consumed = static_cast<uint64_t>((due - stream.pulled) * 1e6);
+		const double exact    = (due - stream.pulled) * 1e6 * stream.step + stream.part;
+		const auto   consumed = static_cast<uint64_t>(exact);
+		stream.part           = exact - static_cast<double>(consumed);
 		stream.frames -= std::min(stream.frames, consumed);
 	}
 	stream.pulled  = std::max(stream.pulled, due);
@@ -135,6 +144,16 @@ void CloseAudioDevice(SDL_AudioDeviceID) {
 	held_open--;
 }
 
+// As SDL's GetAudioStreamResampleRate: the ratio counts in whole Hz of the stream's own rate.
+bool SetAudioStreamFrequencyRatio(SDL_AudioStream* stream, float ratio) {
+	auto& state = GetStream(stream);
+	Drain(state);
+	ratio_calls++;
+	const float set = plain_ratio ? static_cast<float>(title_rate) : ratio;
+	state.step      = static_cast<double>(static_cast<int>(static_cast<float>(state.spec.freq) * set)) / state.spec.freq;
+	return true;
+}
+
 bool ClearAudioStream(SDL_AudioStream* stream) {
 	auto& state   = GetStream(stream);
 	state.frames  = 0;
@@ -161,6 +180,7 @@ inline void SleepMicro(uint32_t micros) {
 #define SDL_GetAudioStreamQueued    Fake::GetAudioStreamQueued
 #define SDL_PutAudioStreamData      Fake::PutAudioStreamData
 #define SDL_ClearAudioStream        Fake::ClearAudioStream
+#define SDL_SetAudioStreamFrequencyRatio Fake::SetAudioStreamFrequencyRatio
 #define SDL_GetAudioStreamDevice    Fake::GetAudioStreamDevice
 #define SDL_GetAudioDeviceFormat    Fake::GetAudioDeviceFormat
 #define SDL_OpenAudioDevice         Fake::OpenAudioDevice
@@ -175,6 +195,7 @@ inline void SleepMicro(uint32_t micros) {
 #undef SDL_GetAudioStreamQueued
 #undef SDL_PutAudioStreamData
 #undef SDL_ClearAudioStream
+#undef SDL_SetAudioStreamFrequencyRatio
 #undef SDL_GetAudioStreamDevice
 #undef SDL_GetAudioDeviceFormat
 #undef SDL_OpenAudioDevice
@@ -215,6 +236,9 @@ namespace Libs::LibKernel {
 uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
 	return now;
 }
+double KernelTitleClockRate() {
+	return title_rate;
+}
 } // namespace Libs::LibKernel
 
 namespace Loader::Timer {
@@ -241,7 +265,13 @@ struct Fixture {
 		queued_pad_gains = nullptr;
 		device_speed                         = 1.0;
 		device_period                        = 0;
+		title_rate                           = 1.0;
+		ratio_calls                          = 0;
+		plain_ratio                          = false;
 		Libs::Audio::g_device_restart_logged = false;
+		Libs::Audio::g_clock_restart_logged  = false;
+		Libs::Audio::g_clock_off_logged      = false;
+		Libs::Audio::Counts::g_clock         = Libs::Audio::Counts::Clock::Unknown;
 		sleeps.clear();
 	}
 
@@ -689,9 +719,385 @@ void TestHostChannelsAreHeldFromBeforeTheFirstStream() {
 	Check(Libs::Audio::DetectedOutputChannels(true) == 2, "stereo device not detected once the ports closed");
 	Check(held_open == 0, "output still held at the old host channels");
 }
+
+// ---- The title's clock against the host's ----
+
+// The title's clock on a BC-250 with KYTY_TSC_GPU_LOCK: told 3.2 GHz, the TSC makes 3194.03 MHz. A device at its nominal rate by the host's clock then
+// takes 48000 / kTitleRate frames in a second of the title.
+constexpr double kTitleRate = 3194.03 / 3200.0;
+
+struct Drift {
+	uint64_t restarts = 0, underruns = 0;
+	int64_t  first = 0, last = 0; // the lowest level of the first and of the last minute, frames
+};
+
+uint64_t Restarts() {
+	namespace Counts = Libs::Audio::Counts;
+	return Counts::g_dry + Counts::g_stalled + Counts::g_backlog;
+}
+
+// `minutes` of the title's time in 256 frame blocks.
+Drift RunMinutes(Fixture& f, Audio::Id port, int minutes) {
+	namespace Counts = Libs::Audio::Counts;
+	Drift      drift;
+	const auto restarts = Restarts(), underruns = Counts::g_underruns.load();
+	for (int minute = 0; minute < minutes; minute++) {
+		Counts::NoLevel(0);
+		for (int i = 0; i < 11250; i++) {
+			f.Output(port);
+		}
+		drift.last = static_cast<int64_t>(Counts::g_lowest[0].load()) - 1;
+		if (minute == 0) {
+			drift.first = drift.last;
+		}
+	}
+	drift.restarts  = Restarts() - restarts;
+	drift.underruns = Counts::g_underruns - underruns;
+	return drift;
+}
+
+struct ClockCase {
+	double   rate, host_speed; // the title's clock and the device's, both against the host's
+	uint32_t period;
+	int      minutes;
+};
+Drift RunClock(const ClockCase& c, bool plain = false) {
+	Fixture f;
+	title_rate      = c.rate;
+	device_speed    = c.host_speed / c.rate;
+	device_period   = c.period;
+	plain_ratio     = plain;
+	const auto port = f.Open();
+	for (int i = 0; i < 20; i++) { // (the cushion, and a few blocks at the pace)
+		f.Output(port);
+	}
+	const auto drift = RunMinutes(f, port, c.minutes);
+	std::printf("  title %.6f, device %.6f, pulls of %4u, %2d min%s: %llu restarts, %llu underruns, lowest level %lld then %lld, ratio set %d times\n", c.rate, c.host_speed, c.period,
+	            c.minutes, plain ? ", plain ratio" : "", static_cast<unsigned long long>(drift.restarts), static_cast<unsigned long long>(drift.underruns),
+	            static_cast<long long>(drift.first), static_cast<long long>(drift.last), ratio_calls);
+	return drift;
+}
+
+// Sets KYTY_AUDIO_CLOCK_RATIO=0 for a while; the caller's own setting comes back after it.
+struct RatioOff {
+	std::string before;
+	bool        had = false;
+	RatioOff() {
+		if (const char* v = std::getenv("KYTY_AUDIO_CLOCK_RATIO"); v != nullptr) {
+			before = v;
+			had    = true;
+		}
+		setenv("KYTY_AUDIO_CLOCK_RATIO", "0", 1);
+	}
+	~RatioOff() { had ? setenv("KYTY_AUDIO_CLOCK_RATIO", before.c_str(), 1) : unsetenv("KYTY_AUDIO_CLOCK_RATIO"); }
+};
+
+void TestSoundFollowsTheTitlesClock() {
+	for (const uint32_t period: {0u, 256u, 1024u}) {
+		const auto drift = RunClock({kTitleRate, 1.0, period, 60});
+		Check(drift.restarts == 0 && drift.underruns == 0, "sound at the title's pace ran the device's queue dry");
+		Check(std::abs(drift.last - drift.first) <= 2, "the queue's level moved although the clocks' difference is known");
+	}
+}
+
+// The other way round: a title's clock ahead of the host's leaves a backlog.
+void TestSoundFollowsAFastTitleClock() {
+	const auto drift = RunClock({1.0 / kTitleRate, 1.0, 1024, 30});
+	Check(drift.restarts == 0 && drift.underruns == 0 && std::abs(drift.last - drift.first) <= 2, "a title's clock ahead of the host's left a backlog");
+}
+
+// SDL counts a ratio in whole Hz: the plain ratio still drifts, and this test's fake device shows it.
+void TestPlainRatioDrifts() {
+	const auto drift = RunClock({kTitleRate, 1.0, 0, 10}, true);
+	Check(drift.restarts != 0 || std::abs(drift.last - drift.first) >= 90, "a ratio cut to whole Hz did not drift: the test cannot see a missing alternation");
+}
+
+void TestEqualClocksAreLeftAlone() {
+	// (the last one: a BC-250 without the GPU's rate that is told 3194.0 MHz)
+	for (const double rate: {1.0, 1.0000005, 0.9999995, 1.0000094}) {
+		const auto drift = RunClock({rate, 1.0, 1024, 10});
+		Check(drift.restarts == 0 && drift.underruns == 0, "equal clocks restarted a queue");
+		Check(ratio_calls == 0 && Libs::Audio::Counts::g_clock == Libs::Audio::Counts::Clock::LeftAlone, "equal clocks had their sound converted");
+	}
+}
+
+// Without the GPU's rate the title is told one rounded to 0.1 MHz, on a BC-250 22 ppm off at worst. Its sound is left as it is, the queue runs dry once in
+// half an hour as before, and the log says that this is the clock and not the device.
+void TestRoundedRateIsLeftAlone() {
+	const auto drift = RunClock({0.999978, 1.0, 1024, 60});
+	Check(ratio_calls == 0, "the rounding of the title's rate had its sound converted");
+	Check(drift.restarts >= 1 && drift.restarts <= 4, "22 ppm are one restart in half an hour");
+	Check(Libs::Audio::g_clock_restart_logged && !Libs::Audio::g_device_restart_logged && !Libs::Audio::g_clock_off_logged, "the device was blamed for the clock");
+}
+
+// Just past what counts as equal.
+void TestSmallDifferenceOverAnHour() {
+	for (const uint32_t period: {0u, 1024u}) {
+		const auto drift = RunClock({0.99996, 1.0, period, 60});
+		Check(drift.restarts == 0 && drift.underruns == 0, "40 ppm ran the queue dry within an hour");
+		// (pulls of 1024 move against the blocks once in minutes here, so a minute's lowest level swings by a block)
+		Check(std::abs(drift.last - drift.first) <= (period != 0 ? 258 : 2), "40 ppm moved the queue's level");
+	}
+}
+
+// What is left is the device's own crystal, 7 ppm here: two hours, and the log names the device.
+void TestTheDevicesOwnCrystal() {
+	const auto drift = RunClock({kTitleRate, 1.000007, 1024, 120});
+	Check(drift.restarts >= 1 && drift.restarts <= 3 && drift.underruns == 0, "7 ppm are one restart in an hour or so");
+	Check(Libs::Audio::g_device_restart_logged && !Libs::Audio::g_clock_restart_logged, "the clock was blamed for the device");
+}
+
+// A title that does not come evenly, half an hour with small blocks and with large ones.
+void TestUnevenBlocks() {
+	namespace Counts = Libs::Audio::Counts;
+	for (const uint32_t block: {256u, 1024u}) {
+		Fixture f;
+		title_rate      = kTitleRate;
+		device_speed    = 1.0 / kTitleRate;
+		device_period   = 1024;
+		const auto port = f.Open(block);
+		for (int i = 0; i < 20; i++) {
+			f.Output(port);
+		}
+		const auto     restarts = Restarts(), underruns = Counts::g_underruns.load();
+		const uint32_t work     = block * 1000000 / 48000 * 3 / 4;
+		uint32_t       seed     = 1;
+		int64_t        first = 0, last = 0;
+		for (int minute = 0; minute < 30; minute++) {
+			Counts::NoLevel(0);
+			for (uint32_t i = 0; i < 2880000 / block; i++) {
+				seed = seed * 1103515245 + 12345;
+				now += (seed >> 16) % work; // the title's own work, less than a block
+				f.Output(port);
+			}
+			last = static_cast<int64_t>(Counts::g_lowest[0].load()) - 1;
+			if (minute == 0) {
+				first = last;
+			}
+		}
+		std::printf("  blocks of %u: lowest level %lld, then %lld\n", block, static_cast<long long>(first), static_cast<long long>(last));
+		Check(Restarts() == restarts && Counts::g_underruns == underruns, "uneven blocks ran the queue dry");
+		Check(first > 0 && std::abs(last - first) <= 8, "uneven blocks moved the queue's level");
+	}
+}
+
+// A push that does not wait (AudioOut2) follows the clock as well, and its level is seen.
+void TestPushesThatDoNotWait() {
+	namespace Counts = Libs::Audio::Counts;
+	Fixture f;
+	title_rate      = kTitleRate;
+	device_speed    = 1.0 / kTitleRate;
+	const auto port = f.Open();
+	for (int i = 0; i < 6; i++) {
+		f.Output(port, false);
+	}
+	const auto start = now;
+	uint32_t   low[2] {};
+	for (int minute = 0; minute < 10; minute++) {
+		Counts::NoLevel(0);
+		for (uint64_t i = 1; i <= 11250; i++) {
+			now = start + (uint64_t(minute) * 11250 + i) * 256 * 1000000 / 48000;
+			f.Output(port, false);
+		}
+		low[minute != 0] = Counts::g_lowest[0];
+	}
+	std::printf("  lowest level %u, then %u\n", low[0] - 1, low[1] - 1);
+	Check(low[0] > 1 && std::abs(static_cast<int>(low[0]) - static_cast<int>(low[1])) <= 2, "a push that does not wait lost its level");
+}
+
+// The rule for a device that is really off stays, and is not explained by the clock.
+void TestBrokenDeviceStillRestarts() {
+	for (const double speed: {0.86, 1.05}) {
+		const auto drift = RunClock({kTitleRate, speed, 1024, 1});
+		Check(drift.restarts > 0 && Libs::Audio::g_device_restart_logged, "a device far off its rate was not restarted");
+	}
+}
+
+void TestWithoutTheRatio() {
+	const RatioOff off;
+	const auto     drift = RunClock({kTitleRate, 1.0, 1024, 5});
+	Check(drift.restarts + drift.underruns >= 5 && ratio_calls == 0, "KYTY_AUDIO_CLOCK_RATIO=0 is not what Kyty did before");
+	Check(Libs::Audio::g_clock_off_logged && Libs::Audio::Counts::g_clock == Libs::Audio::Counts::Clock::SwitchedOff, "a port that opens does not say that its sound will break off");
+	Check(Libs::Audio::g_clock_restart_logged && !Libs::Audio::g_device_restart_logged, "the device was blamed for the clock");
+	// The clock is named for what it does, the device for the rest.
+	title_rate         = kTitleRate;
+	const auto  reason = [](bool dry, bool follows, uint64_t lasted_us) {
+		return Libs::Audio::RestartReason(Libs::Audio::ClockDidIt(dry, 48000, follows, 512, lasted_us), dry, 48000, 512);
+	};
+	const auto  clock  = reason(true, false, 6000000);
+	Check(clock.find("0.1866 % slower") != std::string::npos && clock.find("KYTY_AUDIO_CLOCK_RATIO=0") != std::string::npos && clock.find("about every 6 s") != std::string::npos,
+	      "the log does not name the title's clock");
+	Check(reason(true, false, 500000).find("output device ran ahead") != std::string::npos, "a queue that lasted half a second is not the clock's doing");
+	Check(reason(false, false, 6000000).find("output device fell behind") != std::string::npos, "a backlog under a slow clock is not the clock's doing");
+	Check(reason(true, true, 6000000).find("output device ran ahead") != std::string::npos, "with the clocks' difference taken out what is left is the device");
+	title_rate = 1.0 / kTitleRate;
+	Check(reason(false, false, 6000000).find("faster than the host's") != std::string::npos, "a fast title's clock is not named");
+}
+
+void TestTheReportSaysWhy() {
+	namespace Counts = Libs::Audio::Counts;
+	Counts::NoLevel(3);
+	Counts::Level(3, 900);
+	Counts::Level(3, 700);
+	Counts::Level(3, 800);
+	Check(Counts::g_lowest[3] == 701, "not the lowest level");
+	Counts::Level(3, 0);
+	Check(Counts::g_lowest[3] == 1, "an empty queue is a level too");
+	Counts::g_next_report = 1;
+	Check(Counts::Report(1) && Counts::g_lowest[3] == 0, "the report did not start the next minute's level");
+}
+
+void TestTitleClockRate() {
+	using namespace Libs::LibKernel;
+	Check(std::fabs(TitleClockRate(3194030000.0, 3200000000ull) - 0.998134375) < 1e-9, "the title clock's rate");
+	Check(TitleClockRate(0.0, 3200000000ull) == 1.0 && TitleClockRate(3194030000.0, 0) == 1.0, "no reading: no correction");
+	// 200 ms of 3194.03 MHz, each reading 100 ticks long.
+	const ClockReading a {1000000, 5000000, 100}, b {1000000 + 638806000, 205000000, 100};
+	const auto         measured = MeasureTsc(a, b);
+	Check(std::fabs(measured.hz - 3194030000.0) < 1 && measured.error > 1e-7 && measured.error < 2e-7, "the measured rate, or how good it is");
+	Check(MeasureTsc(b, a).hz == 0 && MeasureTsc(a, a).hz == 0, "readings that make no sense");
+	Check(TitleClockRate(measured, 3200000000ull) < 0.9982, "a clear difference was dropped");
+	Check(TitleClockRate(TscRate {3194030000.0, 0.01}, 3200000000ull) == 1.0, "a difference within the error counts as one");
+	Check(TitleClockRate(TscRate {3100000000.0, 1e-7}, 3200000000ull) == 1.0 && TitleClockRate(TscRate {0, 0}, 3200000000ull) == 1.0 &&
+	          !MakesSense(TscRate {3100000000.0, 1e-7}, 3200000000ull) && MakesSense(TscRate {3168000000.0, 1e-7}, 3200000000ull),
+	      "a reading that cannot be was used");
+	// A thread that loses its CPU in the middle of a read: that one is not taken.
+	uint64_t   tsc = 0, ns = 0;
+	int        read = 0;
+	const auto reading = ReadClocks([&] { return tsc += 50; }, [&] { tsc += read++ == 3 ? 40 : 30000000; return ++ns; });
+	Check(reading.window == 90 && reading.ns == 4, "not the tightest read");
+}
+
+void TestAlternation() {
+	for (const uint32_t freq: {48000u, 44100u, 96000u}) {
+		for (const uint32_t block: {128u, 256u, 1024u, 2048u, 65536u}) {
+			for (const double rate: {kTitleRate, 1.0 / kTitleRate, 0.99996, 0.99}) {
+				Libs::Audio::ClockRatio ratio(freq, block, rate);
+				Check(ratio.On(), "a difference was left alone");
+				const uint32_t window = std::max(1u, freq / block);
+				double         sum = 0, worst = 0;
+				int            changes = 0;
+				uint32_t       last    = 0;
+				const int      windows = 10000;
+				for (uint64_t i = 0; i < uint64_t(windows) * window; i++) {
+					const uint32_t hz = ratio.Next();
+					sum += hz - freq * rate;
+					worst = std::max(worst, std::fabs(sum) * block / freq); // frames the stream is off
+					changes += hz != last;
+					last = hz;
+					// What SDL makes of it (SDL_audiocvt.c, GetAudioStreamResampleRate).
+					if (i < 200 && static_cast<uint32_t>(static_cast<int>(static_cast<float>(freq) * Libs::Audio::ClockRatio::ForSdl(hz, freq))) != hz) {
+						Check(false, "SDL makes another rate of the ratio");
+					}
+				}
+				Check(std::fabs(sum / windows / window) < 1e-4, "the mean is not the rate asked for");
+				Check(worst <= (block > freq ? 2.0 : 1.0), "the stream is more than a frame off");
+				Check(changes <= 2 * windows, "more than two changes a second");
+			}
+		}
+	}
+	Check(!Libs::Audio::ClockRatio(48000, 256, 1.0).On() && !Libs::Audio::ClockRatio(48000, 256, 1.000029).On() && !Libs::Audio::ClockRatio(48000, 256, 0.0).On() &&
+	          !Libs::Audio::ClockRatio(48000, 256, std::numeric_limits<double>::quiet_NaN()).On() && Libs::Audio::ClockRatio(48000, 256, 1.000031).On(),
+	      "what counts as equal");
+}
+
+// SDL itself, no fake: ten seconds of a sine through a stream at the title's pace, in blocks of 256 and pulls of 1024.
+void TestRealStream() {
+	const auto play = [](double tone, SDL_AudioFormat format = SDL_AUDIO_F32, int channels = 1, int device_channels = 1) {
+		constexpr int           kFrames = 480000;
+		const SDL_AudioSpec     spec {format, channels, 48000}, device {SDL_AUDIO_F32, device_channels, 48000};
+		SDL_AudioStream*        stream = SDL_CreateAudioStream(&spec, &device);
+		Libs::Audio::ClockRatio ratio(48000, 256, kTitleRate);
+		std::vector<float>      out;
+		std::vector<float>      pull(size_t(1024) * device_channels);
+		std::vector<float>      block(size_t(256) * channels);
+		std::vector<int16_t>    block16(block.size());
+		const int               pull_size = static_cast<int>(pull.size() * sizeof(float)), frame_size = SDL_AUDIO_FRAMESIZE(spec);
+		uint32_t                set = 0;
+		Check(stream != nullptr, "no SDL stream");
+		for (int at = 0; at < kFrames; at += 256) {
+			for (int i = 0; i < 256; i++) {
+				for (int c = 0; c < channels; c++) {
+					block[i * channels + c]   = static_cast<float>(0.5 * std::sin(2 * 3.14159265358979323846 * tone * (at + i) / 48000));
+					block16[i * channels + c] = static_cast<int16_t>(std::lrint(block[i * channels + c] * 32767));
+				}
+			}
+			if (const uint32_t hz = ratio.Next(); hz != set) {
+				Check(SDL_SetAudioStreamFrequencyRatio(stream, Libs::Audio::ClockRatio::ForSdl(hz, 48000)), "SDL refused the ratio");
+				set = hz;
+			}
+			Check(SDL_PutAudioStreamData(stream, format == SDL_AUDIO_F32 ? static_cast<const void*>(block.data()) : block16.data(), 256 * frame_size), "SDL took no block");
+			while (SDL_GetAudioStreamAvailable(stream) >= pull_size) {
+				Check(SDL_GetAudioStreamData(stream, pull.data(), pull_size) == pull_size, "SDL gave less than it had");
+				for (size_t i = 0; i < pull.size(); i += device_channels) { // (the first channel)
+					out.push_back(pull[i]);
+				}
+			}
+		}
+		// What went in and is not waiting any more, against what came out.
+		const double taken = kFrames - static_cast<double>(SDL_GetAudioStreamQueued(stream)) / frame_size;
+		std::printf("  SDL, %5.0f Hz, %d to %d channels%s: %.0f frames in, %zu out, %.2f expected", tone, channels, device_channels, format == SDL_AUDIO_F32 ? "" : ", 16 bit", taken, out.size(), taken / kTitleRate);
+		Check(std::fabs(static_cast<double>(out.size()) - taken / kTitleRate) <= 2, "SDL's frames do not follow the title's clock");
+		SDL_DestroyAudioStream(stream);
+		double power = 0, step = 0;
+		for (size_t i = 1000; i < out.size(); i++) {
+			power += out[i] * out[i];
+			step = std::max(step, std::fabs(static_cast<double>(out[i]) - out[i - 1]));
+		}
+		const double level = 10 * std::log10(power / static_cast<double>(out.size() - 1000) / 0.125);
+		const double top   = std::max(0.5, std::sqrt(2 * power / static_cast<double>(out.size() - 1000))); // (the fold makes it louder)
+		const double most  = 2 * top * std::sin(3.14159265358979323846 * tone * kTitleRate / 48000);
+		std::printf(", level %+.2f dB, largest step %.4f of %.4f\n", level, step, most);
+		Check(step <= most * 1.02, "a hole or a jump in the sound");
+		return level;
+	};
+	Check(std::fabs(play(1000)) < 0.1, "1 kHz changed its level");
+	Check(std::fabs(play(16000)) < 1, "16 kHz is more than 1 dB off");
+	(void)play(20000); // (for the record)
+	Check(std::fabs(play(1000, SDL_AUDIO_S16, 2, 2)) < 0.1, "1 kHz of a 16 bit port changed its level");
+	(void)play(1000, SDL_AUDIO_F32, 8, 2); // (the fold has its own level)
+}
+
+// The new cases; an argument picks those whose name has it. They print what they measured.
+void ClockTests(const char* only) {
+	struct {
+		const char* name;
+		void (*run)();
+	} const cases[] {
+	    {"title_clock_rate", TestTitleClockRate},
+	    {"alternation", TestAlternation},
+	    {"real_stream", TestRealStream},
+	    {"follows_slow_clock", TestSoundFollowsTheTitlesClock},
+	    {"follows_fast_clock", TestSoundFollowsAFastTitleClock},
+	    {"plain_ratio_drifts", TestPlainRatioDrifts},
+	    {"equal_clocks", TestEqualClocksAreLeftAlone},
+	    {"rounded_rate", TestRoundedRateIsLeftAlone},
+	    {"small_difference", TestSmallDifferenceOverAnHour},
+	    {"devices_crystal", TestTheDevicesOwnCrystal},
+	    {"uneven_blocks", TestUnevenBlocks},
+	    {"pushes_that_do_not_wait", TestPushesThatDoNotWait},
+	    {"broken_device", TestBrokenDeviceStillRestarts},
+	    {"switch_off", TestWithoutTheRatio},
+	    {"report", TestTheReportSaysWhy},
+	};
+	for (const auto& c: cases) {
+		if (only == nullptr || std::strstr(c.name, only) != nullptr) {
+			std::printf("%s\n", c.name);
+			std::fflush(stdout);
+			c.run();
+		}
+	}
+}
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+	std::setvbuf(stdout, nullptr, _IOLBF, 0); // (what a case measured is in the log of one that fails)
+	if (argc > 1) {
+		ClockTests(argv[1]);
+		std::puts("AudioOutTimingTests: the cases asked for passed");
+		return 0;
+	}
+	ClockTests(nullptr);
 	TestPrimingAndSteadyCadence();
 	TestUnderrunAndStalledQueueRecovery();
 	TestDriftingDeviceDoesNotPaceGuest();
