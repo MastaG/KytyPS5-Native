@@ -608,8 +608,17 @@ fi
 EXTRA_ARGS=()
 SETUP=$(HDR=$HDR_ARGS HDR_FB=$HDR_FB HDR_FB_DETAIL=$HDR_FB_DETAIL HERE=$HERE CONFIG=$CONFIG SHARE=$SHARE TITLE=$TITLE GAME=$GAME EMU=$EMU PRESENT_SET=${#PRESENT_ARGS[@]} \
 	python3 -I - "$PARAM" 2>>"$LOG" <<'PY'
-import filecmp, glob, hashlib, json, os, shlex, shutil, subprocess, sys, time, zipfile
+import filecmp, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, time, zipfile
 E = os.environ
+ENV_FILE_SET = set()
+try:
+    with open(os.path.join(E['CONFIG'], 'env', E['TITLE']), encoding='utf-8', errors='replace') as _ef:
+        for _line in _ef:
+            _line = _line.split('#', 1)[0].strip()
+            if _m := re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=', _line):
+                ENV_FILE_SET.add(_m.group(1))
+except OSError:
+    pass
 user_upscaler = E.get('KYTY_UPSCALER', '')  # from the env file: the player's choice, kept as it is
 user_preset = E.get('KYTY_UPSCALE_PRESET', '')  # likewise: the env file's (or the launcher's) render preset
 env_preset = user_preset  # (the env file's alone: the menu file's is added to user_preset below)
@@ -621,7 +630,7 @@ def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL
 
 
 def export(name, value, force=False):
-    if force or not E.get(name):
+    if force or (name not in ENV_FILE_SET and not E.get(name)):
         E[name] = str(value)
         out.append('export %s=%s' % (name, shlex.quote(str(value))))
 # Switches that were called something else. Each file's line gets the new name where the file is read: Kyty itself sees the names, not the files,
