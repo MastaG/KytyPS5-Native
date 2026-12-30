@@ -247,6 +247,8 @@ static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_player
 // When player 1 last pressed something on the headset's controllers and on the machine's own pad (SDL_GetTicks; 0: never).
 static std::atomic<uint64_t> g_headset_used {0};
 static std::atomic<uint64_t> g_own_pad_used {0};
+// The same for what any player pressed and the title got: SincePressMs.
+static std::atomic<uint64_t> g_title_pressed {0};
 // Each player's special port (wheels, guitars, ...); no host device feeds it.
 static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_special_ports;
 
@@ -2019,18 +2021,31 @@ void PadUsed(int id) {
 	}
 }
 
+static void NoteTitlePress(bool down) {
+	if (down) {
+		g_title_pressed = std::max<uint64_t>(SDL_GetTicks(), 1);
+	}
+}
+
+int64_t SincePressMs() {
+	const uint64_t last = g_title_pressed;
+	return last != 0 ? static_cast<int64_t>(SDL_GetTicks() - last) : -1;
+}
+
 void SetButton(int id, uint32_t button, bool down) {
 	Common::LockGuard lock(g_router_mutex);
 	if (auto* held = HeldOn(id)) {
 		held->buttons = down ? held->buttons | button : held->buttons & ~button;
 	}
 	if (IsSense(id)) {
+		NoteTitlePress(down); // (which it reads by itself)
 		return;
 	}
 	if (down) {
 		ClaimPlayerOneIfSilent(id);
 	}
 	if (auto* player = PlayerForDevice(id)) {
+		NoteTitlePress(down);
 		if (down && player == g_players[0].get()) {
 			g_own_pad_used = SDL_GetTicks();
 		}
@@ -2051,13 +2066,16 @@ void SetAxis(int id, Axis axis, int value) {
 			g_headset_used = SDL_GetTicks();
 		}
 	}
+	const bool pulled = (axis == Axis::TriggerLeft || axis == Axis::TriggerRight) && value > 128; // L2 and R2 are buttons, too
 	if (IsSense(id)) {
+		NoteTitlePress(pulled);
 		return;
 	}
 	if (used && (PadsJoin() || headset || id == g_beside_headset)) {
 		ClaimPlayerOneIfSilent(id);
 	}
 	if (auto* player = PlayerForDevice(id)) {
+		NoteTitlePress(pulled);
 		if (used && player == g_players[0].get()) { // (asked for only with a headset: SenseInUse)
 			g_own_pad_used = SDL_GetTicks();
 		}
@@ -2081,6 +2099,7 @@ void SetTouchPad(int id, int finger, bool down, float x, float y, bool click) {
 		}
 	}
 	if (auto* player = PlayerForDevice(id)) {
+		NoteTitlePress(down && click && id == HOST_INPUT_CONTROLLER_ID); // (a pad's click comes by SetButton)
 		player->TouchPad(id, finger, down, x, y, click);
 	}
 }

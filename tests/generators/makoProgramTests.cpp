@@ -40,10 +40,10 @@ void Until(Condition condition) {
 struct Time { // for what the program is given: stands still until a test moves it
 	Time() {
 		now = 1000;
-		Picture::MonoSetSource([] { return now; });
+		Picture::MonoSetSource([] { return now.load(); });
 	}
 	~Time() { Picture::MonoSetSource(nullptr); }
-	inline static double now = 0;
+	inline static std::atomic<double> now {0};
 };
 
 // Failed, and nothing held once the presenter has let go of it, which it does at its next flip or vblank.
@@ -198,12 +198,13 @@ PICTURE_TEST(MakoProgramThatDoesNotStart) {
 	const struct {
 		StandInProgram::Behaviour how;
 		double                    given;
-	} cases[] = {{{.in_front = true}, 10}, {{.mute = Mute::Hello}, 120}, {{.mute = Mute::Open}, 120}};
+		bool                      only_late;
+	} cases[] = {{{.in_front = true}, 10, true}, {{.mute = Mute::Hello}, 120, false}, {{.mute = Mute::Open}, 120, true}};
 	for (const auto& c: cases) {
 		for (const bool leave: {false, true}) {
 			Time time;
 			StandInProgram::Prepare(c.how);
-			MakoWorld w(MakoWorld::OwnProgram {});
+			MakoWorld w(MakoWorld::OwnProgram {.patient = true});
 			w.at_once = true;
 			if (c.how.mute == Mute::Open) {
 				w.Settle();
@@ -219,6 +220,7 @@ PICTURE_TEST(MakoProgramThatDoesNotStart) {
 				CHECK(!w.Get().Failed());
 				Time::now += 2;
 				w.Turns(20);
+				CHECK(w.Get().OnlyLate() == c.only_late);
 				CheckOff(w);
 			}
 			CHECK(StandInProgram::Ended() && StandInProgram::Killed() == c.how.in_front && FakeVulkan::Living() == 0);
@@ -359,13 +361,14 @@ PICTURE_TEST(MakoProgramHangs) { // at the start of a history, at a frame, or be
 
 PICTURE_TEST(MakoProgramBreaksAPromise) { // it answered in time, PRESENT's queue waits for the frame, and nobody asks the program for another
 	StandInProgram::Prepare({.promises_at = 3});
-	MakoWorld w(MakoWorld::OwnProgram {});
+	MakoWorld w(MakoWorld::OwnProgram {.patient = true});
 	CHECK(!w.Fixed() && w.Fixed() && w.Fixed());
 	const auto since = std::chrono::steady_clock::now();
 	CHECK(!FakeVulkan::AllSignalled() && !w.Get().Failed());
 	Until([] { return FakeVulkan::AllSignalled(); });
 	const auto stood = std::chrono::steady_clock::now() - since;
 	CHECK(stood > std::chrono::milliseconds(2400) && stood < std::chrono::milliseconds(4500));
+	CHECK(w.Get().OnlyLate());
 	CheckOff(w);
 }
 
@@ -405,6 +408,111 @@ PICTURE_TEST(MakoProgramCrawls) {
 	CHECK(!quick_enough.failed && quick_enough.made == 39);
 }
 
+// Which ends say nothing against another try, with KYTY_MAKO_FG_PATIENCE. Without it none does.
+PICTURE_TEST(MakoProgramOnlyLate) {
+	const auto ends = [](StandInProgram::Behaviour how, bool patient) { // 0: not; 1: for good; 2: only late
+		StandInProgram::Prepare(std::move(how));
+		MakoWorld w(MakoWorld::OwnProgram {.patient = patient});
+		for (int i = 0; i < 12 && !w.Get().Failed(); i++) (void)w.Fixed();
+		const int end = !w.Get().Failed() ? 0 : w.Get().OnlyLate() ? 2 : 1;
+		w.Drop();
+		return end;
+	};
+	const auto slow = [](int ms) { return StandInProgram::Behaviour {.before_answer = [ms](int, bool) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }}; };
+	CHECK(ends(slow(150), true) == 2 && ends(slow(150), false) == 1); // three late answers
+	CHECK(ends(slow(80), true) == 2 && ends(slow(80), false) == 1);   // all in time, and the game held up
+	CHECK(ends({.refuse_at = 3}, true) == 1 && ends({.end_at = 3}, true) == 1 && ends({.refuse_open = "no memory"}, true) == 1);
+}
+
+// The clock ran on while Kyty itself did not run: what was waited for is not to blame.
+PICTURE_TEST(MakoProgramAfterAStandstill) {
+	Time                time;
+	std::atomic<double> goes_by {0.9};
+	StandInProgram::Prepare({.before_answer = [&](int, bool) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(30)); // (PRESENT waits by now)
+		Time::now += goes_by;
+		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (so much longer than PRESENT's wait that a busy machine does not turn it round)
+	}});
+	MakoWorld w(MakoWorld::OwnProgram {.patient = true});
+	for (int i = 0; i < 4; i++) CHECK(!w.Fixed() && !w.Get().Failed()); // (each asks twice: again once the late answer is there)
+	goes_by = 0.1; // it alone was late
+	CHECK(!w.Fixed() && !w.Get().Failed() && !w.Fixed());
+	CHECK(w.Get().Failed() && w.Get().OnlyLate());
+	CheckOff(w);
+}
+
+// The stage's thread waits 3 s for a late answer, and as long once more when most of that was a standstill. A program that has not gone by the end is known to be there.
+PICTURE_TEST(MakoProgramGetsItsTimeOnceMore) {
+	for (const bool patient: {true, false}) {
+		for (const bool stands: {true, false}) {
+			Time time;
+			Gate gate;
+			StandInProgram::Prepare({.before_answer = [&](int n, bool) { return n == 3 ? gate.Pass() : void(); }});
+			MakoWorld w(MakoWorld::OwnProgram {.patient = patient});
+			CHECK(!w.Fixed());
+			Time::now += 0.03;
+			CHECK(w.Fixed());
+			w.Settle();
+			w.at_once = true;
+			Time::now += 0.03;
+			CHECK(!w.Fixed());
+			const auto runs = [&](double sec) { // the clock, and the thread with it
+				for (double t = 0; t < sec; t += 0.015) {
+					Time::now += 0.015;
+					w.Turns(1);
+				}
+			};
+			if (stands) {
+				Time::now += 3.1; // (from before the thread's first look)
+				w.Turns(1);
+				CHECK(w.Get().Failed() == !patient);
+				if (patient) runs(2.8);
+				CHECK(w.Get().Failed() == !patient);
+				if (patient) Time::now += 2.2; // (not a third time)
+				w.Turns(1);
+			} else {
+				runs(2.9);
+				CHECK(!w.Get().Failed());
+				runs(0.2);
+			}
+			CHECK(w.Get().Failed() && w.Get().OnlyLate() == patient);
+			w.Leave();
+			w.Turns(5);
+			CHECK(w.Settled() && FakeVulkan::Living() == 0 && w.HasLeft() == patient);
+			gate.Open();
+			Until([&] { return !w.HasLeft(); });
+			CHECK(StandInProgram::Ended());
+			CheckRules();
+		}
+	}
+}
+
+// The same for the end of a context, when the frames change their size.
+PICTURE_TEST(MakoProgramClosesAfterAStandstill) {
+	for (const bool patient: {true, false}) {
+		Time time;
+		StandInProgram::Prepare({.slow_to_close = true});
+		MakoWorld w(MakoWorld::OwnProgram {.patient = patient});
+		CHECK(!w.Fixed());
+		w.Settle();
+		w.at_once = true;
+		w.size    = {2560, 1440};
+		CHECK(!w.Fixed());
+		w.Turns(1);
+		Time::now += 3.1;
+		w.Turns(1);
+		CHECK(w.Get().Failed() == !patient);
+		Time::now += 3.1;
+		w.Turns(1);
+		CHECK(w.Get().Failed() && w.Get().OnlyLate() == patient);
+		w.Drop();
+		CHECK(FakeVulkan::Living() == 0 && w.HasLeft() == patient);
+		StandInProgram::End();
+		Until([&] { return !w.HasLeft(); });
+		CheckRules();
+	}
+}
+
 PICTURE_TEST(MakoAnswerWaits) {
 	using Waits = Picture::FrameGen::Mako::AnswerWaits;
 	double at   = 100;
@@ -419,6 +527,9 @@ PICTURE_TEST(MakoAnswerWaits) {
 	CHECK(burst.Held(at + 11) == 0); // forgotten
 	burst.Add(at += 0.1, 0.1);
 	CHECK(burst.TooMuch(at));
+	Waits stood; // the machine did, in most of each
+	for (int i = 0; i < 50; i++) stood.Add(at += 0.1, 0.1, false);
+	CHECK(stood.Held(at) == 0 && stood.AtMost(1) == 0.1);
 	Waits told;
 	for (int i = 0; i < 1000; i++) told.Add(at, i < 980 ? 0.0009 : i < 999 ? 0.0041 : 0.25);
 	CHECK(told.Describe() == "answers after 1.00 ms (median), 4.25 (99 %), 250.0 at most");

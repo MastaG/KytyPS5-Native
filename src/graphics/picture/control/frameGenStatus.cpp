@@ -1,5 +1,6 @@
 #include "graphics/picture/control/frameGenStatus.h"
 
+#include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/unusableFrames.h"
 
 namespace Picture::Control {
@@ -34,6 +35,7 @@ const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 		case Why::Settling: return kWaitsForMemory;
 		case Why::Stuck: return "frame generation got stuck twice. Restart the game to use it again";
 		case Why::LastRun: return kLastRun;
+		case Why::Late: return kNoAnswer;
 		case Why::Format: return Words(Picture::FrameGen::Unfit::Format);
 		case Why::Frames:
 		case Why::TooSlow: break; // (the generator's words)

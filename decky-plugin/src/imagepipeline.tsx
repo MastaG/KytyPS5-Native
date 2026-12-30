@@ -54,10 +54,14 @@ const pauseOf = (row: string, all: PlanFallback[] | undefined) =>
   (all || []).find((f) => (f.waits === true || f.running === "paused") && f.why && (f.row === row || f.row.startsWith(`${row}_`)));
 const fallbackText = (f: PlanFallback) => {
   if (!f.asked || !f.running) return f.text;
+  // (the option "Game" within a sentence)
+  const games = catalog.rows.find((r) => r.key === "upscaler")?.options[0].label;
+  const said = (name: string, as: string) => (f.row === "upscaler" && name === games ? as : name);
+  const asked = said(f.asked, "The game's upscaler");
   const why = f.why ? `: ${f.why}.` : ".";
   // (a size does not "run")
   if (f.row === "render" || f.row === "output") return `${f.running[0].toUpperCase()}${f.running.slice(1)} was used instead of ${f.asked}${why}`;
-  return f.running === "Off" ? `${f.asked} wasn't running${why}` : `${f.asked} wasn't running. Kyty used ${f.running} instead${why}`;
+  return f.running === "Off" ? `${asked} wasn't running${why}` : `${asked} wasn't running. Kyty used ${said(f.running, "the game's upscaler")} instead${why}`;
 };
 
 export function ImagePipelineSection(props: {
@@ -146,13 +150,17 @@ export function ImagePipelineSection(props: {
     // What the row holds: the env file's pinned value, else the menu file's, else "default" (no line). Upscale to's 4K is
     // a 2160 line (the option value ""): over a title default's size it must be written (G41).
     const raw = env ?? info.values[row.menu_key] ?? "default";
-    const selected = raw === "default" ? undefined : optionOf(row, raw);
+    // Sharpening's "Game" is Off but for a Kyty upscaler in place of the game's own FSR 3: left out elsewhere. (The plan is from the last start, the upscaler as chosen now.)
+    const noGame = row.key === "sharpen" && (!isKytyUpscaler(info.env_sets.KYTY_UPSCALER ?? info.values.KYTY_UPSCALER ?? info.defaults.KYTY_UPSCALER ?? "game")
+      || pr?.options.find((o) => o.value === "game")?.reason === "no_hook");
+    const asShown = (v: string) => (noGame && v === "game" ? "off" : v);
+    const selected = raw === "default" ? undefined : optionOf(row, asShown(raw));
     const value = selected?.value ?? raw;
-    const def = defaultOf(row);
+    const def = asShown(defaultOf(row));
     const opts = [
       { data: "default", label: `Default: ${defaultLabel(row, def)}` },
       // (40 fps: only where Kyty said at the game's last start that the screen can show it, or where it is chosen)
-      ...row.options.filter((o) => row.key !== "fps_cap" || o.value !== "40" || value === "40" || !!pr?.options.find((x) => x.value === "40")?.ok).map((o) => {
+      ...row.options.filter((o) => !(noGame && o.value === "game")).filter((o) => row.key !== "fps_cap" || o.value !== "40" || value === "40" || !!pr?.options.find((x) => x.value === "40")?.ok).map((o) => {
         const po = pr?.options.find((x) => x.value === o.value);
         // The reason is in the toast when it is chosen. A usable option with a note (a profile not checked on this copy)
         // keeps the note in its label.

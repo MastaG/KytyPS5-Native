@@ -173,12 +173,12 @@ int main() {
 		(void)p.Watch(5);
 		CHECK(g_text.ends_with(" ms| FG idle|"));
 		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.6 FG (2x)", "paused", "Frame limit 30", true);
-		Picture::Control::ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "why", true);
+		Picture::Control::ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game", "why", true);
 		(void)p.Watch(5);
-		CHECK(g_text.ends_with(" ms| FG paused| Game's own upscaler|"));
+		CHECK(g_text.ends_with(" ms| FG paused| Game's upscaler|"));
 		Picture::Control::ClearFallback("framegen_room");
 		(void)p.Watch(5);
-		CHECK(g_text.find("shown (FG)| Game's own upscaler|") != std::string::npos);
+		CHECK(g_text.find("shown (FG)| Game's upscaler|") != std::string::npos);
 		Picture::Control::ClearFallback("upscaler");
 		(void)p.Watch(5);
 		CHECK(g_text.ends_with("shown (FG)|"));

@@ -280,7 +280,7 @@ void FgWorks() { g_run.guides.Stage().Works(); }
 void FgBroke(const char* why) { g_run.guides.Stage().Broke(why); }
 void FgUnusable(FrameGen::Unfit what) { g_run.guides.Stage().Unusable(what); }
 bool FgHudMoves() { return HudMoves(); }
-void FgLost(const FrameGen::Grant& grant) { g_run.guides.Stage().Lost(grant); }
+void FgLost(const FrameGen::Grant& grant, bool only_late) { g_run.guides.Stage().Lost(grant, only_late); }
 void FgFramesAre(Size size) { g_run.guides.Stage().FramesAre(size); }
 bool FgHasHudless() { return Adapters::Hud::HasWay(g_run.title.Profile()); }
 uint32_t FgDepthFlags() { return g_run.guides.DepthFlags(); }
@@ -335,6 +335,7 @@ void SetSharpen(int step) { g_run.changes.SetSharpen(step); }
 int Despeckle() { return g_run.choices.Now().despeckle; }
 void SetDespeckle(int mode) { g_run.changes.SetDespeckle(mode); }
 bool DespeckleApplies(UpscalerKind u) { return u != UpscalerKind::Game && g_run.title.Profile().LastPassHasTable(); }
+bool GameSharpens() { return g_run.title.Profile().fsr3.has_value(); }
 void SetFrameGen(FrameGenMode m) { g_run.changes.SetFrameGen(m); }
 std::string FrameGenStatus() { return Control::FrameGenWaitsFor(g_run.guides.Stage().Now()); }
 int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_run.guides.Stage().CostMiB(g_run.guides.ChoiceOf(m))); }

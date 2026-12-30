@@ -769,7 +769,7 @@ for k in FORMER_NAMES:
 # why: for the player, without a final full stop. detail: the technical cause, for the log only.
 # BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
 UPSCALER_LABEL = {
-    'game': "Game's own",
+    'game': 'Game',
     'fsr3': 'FSR 3.1.6 (Kyty)',
     'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
     'hlx_fsr4_full': 'HLX FSR 4.1.2 Full',
@@ -1549,7 +1549,7 @@ elif out_h == '1080' and out_h not in out_kyty:  # (else it is Kyty's upscaler's
     if '1080' in out_game and 'KYTY_UPSCALE_OUTPUT' in menu_set:
         unused('KYTY_UPSCALE_OUTPUT', '', "it goes with the game's own upscaler")
     else:
-        fallback('output', '1080p', '4K', "it works only with Upscaler: Game's own" if '1080' in out_game else 'it is not available for this game')
+        fallback('output', '1080p', '4K', "it works only with Upscaler: Game" if '1080' in out_game else 'it is not available for this game')
         export('KYTY_UPSCALE_OUTPUT', '', force=True)
 # E1: HDR asked for and not given (the shell part above)
 if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'], E.get('HDR_FB_DETAIL', ''))
@@ -1558,7 +1558,8 @@ for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TE
     row, asked, running, why, waits = (f + '|').split('|')[:5]
     label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
              'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
-    # (picture/control/fallbacks.cpp FallbackText: a size does not "run")
+    # (picture/control/fallbacks.cpp FallbackText: a size does not "run", and the option "Game" is the game's upscaler)
+    if row == 'upscaler': asked, running = ({UPSCALER_LABEL['game']: s}.get(x, x) for x, s in ((asked, "The game's upscaler"), (running, "the game's upscaler")))
     text = "%s is used instead of %s: %s." % (running[:1].upper() + running[1:], asked, why) if row in ('render', 'output') else \
            "%s isn't running. Using %s instead: %s." % (asked, running, why)
     for k, v in (('KYTY_NOTICE_TITLE', label if waits else label + ' changed'), ('KYTY_NOTICE_TEXT', text)):

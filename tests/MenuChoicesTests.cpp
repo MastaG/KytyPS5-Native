@@ -72,6 +72,7 @@ RenderResolutionInfo          RenderResolutionState() { return {}; }
 int                           Sharpen() { return -1; }
 int                           Despeckle() { return 1; }
 bool                          DespeckleApplies(UpscalerKind) { return false; }
+bool                          GameSharpens() { return false; }
 FrameGenMode                  FrameGen() { return g_run.framegen; }
 void                          SetFrameGen(FrameGenMode m) { g_run.framegen = m; }
 int                           FrameGenCostMiB(FrameGenMode) { return 0; }
@@ -238,7 +239,7 @@ static void AnotherUpscalerAndBack() {
 	Open();
 	Choose(RowKey::Upscaler, "game");
 	Apply();
-	CHECK(Row(RowKey::Output).value == "1440p" && Row(RowKey::Output).greyed && Row(RowKey::Output).desc.find("Doesn't work with Upscaler: Game's own. ") != std::string::npos);
+	CHECK(Row(RowKey::Output).value == "1440p" && Row(RowKey::Output).greyed && Row(RowKey::Output).desc.find("Doesn't work with Upscaler: Game. ") != std::string::npos);
 	CHECK(NextStartChanges() == 0); // (it changes nothing of the next start)
 	Close();
 	CHECK(Has("KYTY_UPSCALER=game") && Has("KYTY_UPSCALE_OUTPUT=1440") && g_message.empty());
@@ -637,7 +638,7 @@ static void NotSetUp() {
 		CHECK(r.detail == (std::string(why).find("stopped") != std::string::npos ? "Its set-up was stopped" : "Its set-up failed") && IP::FallbackText(told[0]).find(why) != std::string::npos);
 		CHECK(r.desc.find("Cross: set it up now.") != std::string::npos && r.desc.find("FSR 3.1.6 (Kyty)") != std::string::npos);
 		// (what Kyty says of the one that runs is not the reason)
-		IP::ReportFallback("upscaler", "FSR 3.1.6 (Kyty)", "Game's own", "the game shows no scene yet", true);
+		IP::ReportFallback("upscaler", "FSR 3.1.6 (Kyty)", "Game", "the game shows no scene yet", true);
 		CHECK(Row(RowKey::Upscaler).detail == r.detail);
 		IP::ClearFallback("upscaler");
 		SaveMenuChoice();
