@@ -258,6 +258,7 @@ FrameGenMode FrameGen() { return g_run.choices.Now().framegen; }
 bool FrameGenRuns() { return g_run.guides.Stage().Now() == FrameGen::Machine {FrameGen::State::Running}; }
 FrameGen::Machine FrameGenNow() { return g_run.guides.Stage().Now(); }
 float UpscalerMs() { return g_run.upscaler.LastMs(); }
+Titles::OwnUpscaler GameUpscalerNow() { return Titles::FindOwnUpscaler(g_run.title.Profile(), g_run.title.PssrRoute()); }
 FrameGen::Grant FgAllowed() { return g_run.guides.Stage().Allowed(g_run.guides.Chosen()); }
 bool FgHold(const FrameGen::Grant& grant) { return g_run.guides.Stage().Hold(grant); }
 void FgLetGo() { g_run.guides.Stage().LetGo(); }

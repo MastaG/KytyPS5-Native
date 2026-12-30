@@ -4,6 +4,7 @@
 #include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/framegen/generators.h"
 #include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/titles/ownUpscaler.h"
 #include "graphics/picture/upscale/upscalers.h"
 #include "graphics/presentation/overlayRules.h"
 
@@ -24,6 +25,10 @@ namespace Libs::Graphics::OverlayRules {
 [[nodiscard]] Feature UpscalerFeature(Picture::Upscale::Kind asked, const Picture::Control::Fallback* fallback);
 // The upscaler that runs, by its long name; empty: the game's own, or none.
 [[nodiscard]] std::string UpscalerThatRuns(Picture::Upscale::Kind asked, const Picture::Control::Fallback* fallback);
+
+// The title's own, while none of Kyty's is chosen: "TAA (game)", "Game" when it is not known. `said`: its title-defaults file's word, which wins.
+// `fallback`: the row's. "plain scaling" where the title has none to go back to.
+[[nodiscard]] std::string GameUpscalerText(Picture::Titles::OwnUpscaler found, const std::string& said, const Picture::Control::Fallback* fallback);
 
 struct FrameGenFacts {
 	Picture::FrameGen::Mode    chosen = Picture::FrameGen::Mode::Off;

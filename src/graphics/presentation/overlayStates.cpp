@@ -154,6 +154,15 @@ std::string UpscalerThatRuns(Kind asked, const PC::Fallback* fallback) {
 	return PC::FallbackLasting(*fallback) && runs ? LongName(*runs) : "";
 }
 
+std::string GameUpscalerText(Picture::Titles::OwnUpscaler found, const std::string& said, const PC::Fallback* fallback) {
+	using Own = Picture::Titles::OwnUpscaler;
+	if (found == Own::None || (fallback != nullptr && fallback->running == PC::kPlainScaling)) {
+		return "plain scaling";
+	}
+	const std::string name = !said.empty() ? said : found == Own::Taa ? "TAA" : found == Own::Fsr3 ? "FSR 3" : "";
+	return name.empty() ? "Game" : name + " (game)";
+}
+
 Feature FrameGenFeature(const FrameGenFacts& facts) {
 	Feature f;
 	if (facts.chosen == FG::Mode::Off) {

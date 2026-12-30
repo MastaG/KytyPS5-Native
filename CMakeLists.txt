@@ -501,8 +501,11 @@ target_include_directories(overlay_rules_tests PRIVATE ${inc_headers})
 add_executable(overlay_states_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayStatesTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayStates.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/control/upscalerStatus.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/frameGenStatus.cpp")
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/upscalerStatus.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/frameGenStatus.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/titles/ownUpscaler.cpp")
 target_include_directories(overlay_states_tests PRIVATE ${inc_headers})
+target_link_libraries(overlay_states_tests PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(overlay_states_tests PRIVATE KYTY_TITLE_DEFAULTS="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-defaults")
 
 # The same overlay painted by the real ImGui, on the processor.
 add_executable(overlay_picture_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayPictureTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp"

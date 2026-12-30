@@ -29,6 +29,7 @@ struct Figures {
 		int         output_h = 0;
 	};
 	std::optional<Picture> picture;
+	std::string            game_upscaler; // the title's own: "TAA (game)"; shown while none of Kyty's is chosen
 	double                 upscaler_ms = 0; // a frame, on the GPU, its own work alone; 0: not known, or none of Kyty's runs
 
 	std::string            generator; // of the generated pictures: "MAKO"; before the name in `running`

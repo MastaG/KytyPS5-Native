@@ -228,7 +228,7 @@ void PictureRows(Rows& rows, const Figures& f) {
 	if (upscaler.state != State::AsAsked) {
 		rows.Fact("Upscaler", Tint::Upscaler, {{StateText(upscaler), Tint::Text}, {took, Tint::Text}});
 	} else if (f.picture && f.picture->upscaler.empty()) {
-		rows.Fact("Upscaler", Tint::Upscaler, "Game");
+		rows.Fact("Upscaler", Tint::Upscaler, f.game_upscaler);
 	} else if (!took.empty()) { // (its name stands in the row above, too: this one goes when there is no room)
 		rows.Fact("Upscaler", Tint::Upscaler, {{f.picture ? f.picture->upscaler : upscaler.name, Tint::Text}, {took, Tint::Text}}, 1);
 	}

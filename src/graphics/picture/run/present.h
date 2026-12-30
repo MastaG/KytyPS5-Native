@@ -11,6 +11,7 @@
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/titles/ownUpscaler.h"
 
 namespace Picture::Run {
 
@@ -21,6 +22,7 @@ FrameGenMode FrameGen(); // the player's choice, whether it runs or not. Any thr
 bool         FrameGenRuns(); // it makes pictures now. Any thread
 FrameGen::Machine FrameGenNow(); // or what it waits for. Any thread
 float             UpscalerMs();  // what the last picture of Kyty's upscaler took on the GPU, its own work alone; 0: none yet. It stays when the upscaler rests
+Titles::OwnUpscaler GameUpscalerNow(); // what the title's own is, as far as Kyty knows it
 
 // ---- What may run now, and what becomes of it: FrameGen::Stage's functions of these names. The player's choice is read here, once a call ----
 FrameGen::Grant FgAllowed();

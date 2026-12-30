@@ -101,6 +101,7 @@ std::vector<Case> Cases() {
 	add("gpu_limited", "gpu_limited").figures.running = {};
 	cases.back().figures.picture                       = Figures::Picture {1440, true, "", 2160};
 	cases.back().figures.upscaler_ms                   = 0;
+	cases.back().figures.game_upscaler                 = "TAA (game)";
 	const Running dlss {As("DLSS"), As("2x")};
 	add("fg_even", "fg_even").figures.running     = dlss;
 	add("fg_uneven", "fg_uneven").figures.running = dlss;
@@ -166,7 +167,7 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	CHECK(level != Level::Line || g_wide || a.width <= 672, of);
 	CHECK(level != Level::Bar || a.width <= (c.figures.link && c.figures.link->headset ? 1440 : 1640), of);
 	if (c.figures.picture && c.figures.picture->upscaler.empty() && (level == Level::Panel || level == Level::Full)) { // the title's upscaler
-		CHECK(std::ranges::any_of(a.rows, [](const Row& row) { return row.label == "Upscaler" && row.values.size() == 1 && row.values[0].text == "Game"; }), of);
+		CHECK(std::ranges::any_of(a.rows, [](const Row& row) { return row.label == "Upscaler" && row.values.size() == 1 && row.values[0].text == "TAA (game)"; }), of);
 	}
 	// The panel's own right edge is free: nothing runs over it.
 	const auto ground = [&](float x, float y) { return drawn.At(x, y); };

@@ -6,6 +6,9 @@
 #include "graphics/picture/framegen/unusableFrames.h"
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
 
 namespace PC = Picture::Control;
 namespace FG = Picture::FrameGen;
@@ -90,6 +93,38 @@ std::string FrameGeneration(const FrameGenFacts& facts) {
 int main() {
 	Expect("the game's own", Upscaler(Kind::Game), "");
 	Expect("as asked", Upscaler(Kind::Hlx), "FSR 4");
+	{ // The title's own, by its profile, by its title-defaults file, or not known.
+		namespace PT = Picture::Titles;
+		Picture::Facts::TitleProfile profile;
+		const auto                   text = [&profile](const char* said = "", bool pssr = false, const PC::Fallback* row = nullptr) { return GameUpscalerText(PT::FindOwnUpscaler(profile, pssr), said, row); };
+		Expect("no profile", text(), "Game");
+		Expect("no profile, but a word", text("TSR"), "TSR (game)");
+		profile.taa.emplace();
+		Expect("a TAA", text(), "TAA (game)");
+		Expect("the file's word wins", text("TSR"), "TSR (game)");
+		Expect("PSSR has the picture", text("TSR", true), "plain scaling");
+		const PC::Fallback lent {.row = "upscaler", .asked = "", .running = PC::kPlainScaling, .why = "", .source = ""};
+		Expect("its memory is lent", text("", false, &lent), "plain scaling");
+		profile.taa.reset();
+		profile.fsr3.emplace();
+		Expect("an FSR 3", text(), "FSR 3 (game)");
+
+		std::string problem;
+		for (const auto& file: std::filesystem::directory_iterator(KYTY_TITLE_DEFAULTS)) {
+			if (file.path().extension() != ".json") continue;
+			const auto said = PT::ReadOwnUpscaler(file.path(), &problem);
+			Expect(file.path().filename().c_str(), problem, "");
+			if (file.path().stem() == "PPSA07631") Expect("the shipped word", said, "TSR");
+		}
+		Expect("no file", PT::ReadOwnUpscaler({}, &problem) + problem, "");
+		const auto path = std::filesystem::temp_directory_path() / ("own-upscaler-" + std::to_string(getpid()) + ".json");
+		for (const char* bad: {"[]", "{", "{\"own_upscaler\": 3}", "{\"own_upscaler\": \"\"}", "{\"own_upscaler\": \"much too long a name\"}", "{\"own_upscaler\": \"a\\nb\"}"}) {
+			std::ofstream(path) << bad;
+			problem.clear();
+			if (!PT::ReadOwnUpscaler(path, &problem).empty() || problem.empty()) Expect(bad, "taken", "refused");
+		}
+		std::filesystem::remove(path);
+	}
 	const std::string full = PC::UpscalerName(Kind::HlxFull), lite = PC::UpscalerName(Kind::Hlx), games = PC::UpscalerName(Kind::Game);
 	const PC::Fallback by_lite {.row = "upscaler", .asked = full, .running = lite, .why = "it is not there", .source = "start"};
 	Expect("another runs", Upscaler(Kind::HlxFull, &by_lite), "FSR 4 Lite, not Full");

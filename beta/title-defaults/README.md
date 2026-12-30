@@ -25,6 +25,9 @@ any, at least 8 known ones in a row; they have to be in the executable's code ex
 stands (4 bytes, counted from behind them). The number is a float in seconds. Such a game measures its time, but counts a shorter frame as this
 long and so runs too fast above its own frame rate; with the entry Kyty lowers the number while the frame rate cap allows more frames.
 
+`own_upscaler` names what the game makes its picture with by itself, for the performance overlay: `"own_upscaler": "TSR"` shows as "TSR (game)", up to 12 plain
+characters. Needed only where the game has no upscaler profile, or the profile's word (TAA, FSR 3) is not right; without either the overlay says "Game".
+
 | File | Game (version tested) | Defaults |
 |---|---|---|
 | PPSA26344.json | Ghost of Yōtei 02.002.000 | HLX FSR 4, Quality preset, 4K output, FSR 3 frame generation |

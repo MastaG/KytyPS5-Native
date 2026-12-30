@@ -3,6 +3,7 @@
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/hostStats.h"
+#include "common/shippedFile.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/fallbackStore.h"
@@ -102,7 +103,13 @@ private:
 // What nobody has to ask the present thread for. May take some milliseconds.
 class Looker {
 public:
-	Looker(): m_limits(AskGovernor()) {}
+	Looker(): m_limits(AskGovernor()) {
+		std::string problem;
+		m_said = Picture::Titles::ReadOwnUpscaler(Common::TitleDefaultsFile(RunningTitle().id), &problem);
+		if (!problem.empty()) {
+			std::fprintf(stderr, "performance overlay: %s.json: %s\n", RunningTitle().id.c_str(), problem.c_str());
+		}
+	}
 
 	void Measure(Level level, uint64_t flips, double flipped, double fps, Figures& f, Machine& machine) {
 		m_host.SetGpuLoadWanted(level >= Level::Line); // (200 reads a second; the first level shows nothing of it)
@@ -153,7 +160,7 @@ public:
 	}
 
 private:
-	static void States(const Picture::FrameGen::Machine& stage, Figures& f) {
+	void States(const Picture::FrameGen::Machine& stage, Figures& f) {
 		const auto all  = PC::RunningFallbacks().All();
 		const auto find = [&all](const char* row) {
 			const auto it = std::ranges::find(all, row, &PC::Fallback::row);
@@ -164,12 +171,14 @@ private:
 		f.generator                = ShortName(Picture::FrameGen::Of(chosen).maker);
 		if (const auto picture = GameOverlayPicture()) {
 			f.running.upscaler = picture->feature;
+			f.game_upscaler    = GameUpscalerText(NativeUpscaler::GameUpscalerNow(), m_said, find("upscaler"));
 			f.upscaler_ms      = picture->upscaler.empty() ? 0 : static_cast<double>(NativeUpscaler::UpscalerMs());
 			f.picture          = Figures::Picture {picture->render_h, picture->up_to, picture->upscaler, picture->output_h};
 		}
 	}
 
 	const std::optional<Heat::Limits> m_limits;
+	std::string                       m_said; // the title's own upscaler, by its title-defaults file
 	Common::HostStatsSampler          m_host;
 	GpuWork                           m_gpu;
 	Heat                              m_heat;

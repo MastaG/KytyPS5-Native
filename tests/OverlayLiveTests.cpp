@@ -71,6 +71,7 @@ namespace Picture::Run {
 Control::FrameGenMode FrameGen() { return Control::FrameGenMode::Fsr3; }
 FrameGen::Machine     FrameGenNow() { return {FrameGen::State::Running}; }
 float                 UpscalerMs() { return 2.4F; }
+Titles::OwnUpscaler   GameUpscalerNow() { return Titles::OwnUpscaler::Taa; }
 } // namespace Picture::Run
 namespace Libs::Graphics {
 std::optional<OverlayRules::Heat::Limits> AskGovernor() { return OverlayRules::Heat::Limits {90, 85, 1963}; }
@@ -149,7 +150,7 @@ int main() {
 	{
 		std::scoped_lock lock(OverlayLive::TheFed().mutex);
 		const auto&      f = OverlayLive::TheFed().figures;
-		CHECK(f.read_mb == 300 && f.read_mb_most == 900 && f.upscaler_ms > 2.3 && f.upscaler_ms < 2.5);
+		CHECK(f.game_upscaler == "TAA (game)" && f.read_mb == 300 && f.read_mb_most == 900 && f.upscaler_ms > 2.3 && f.upscaler_ms < 2.5);
 	}
 
 	// An app comes; the menu is opened, and that the title stands then is no trouble.
