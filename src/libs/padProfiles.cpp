@@ -59,9 +59,14 @@ namespace {
 constexpr std::array<const char*, static_cast<size_t>(Strength::Count)> kStrengthKeys = {
     "vibration",        "trigger_effects", "speaker_volume", "trackpad_click",
     "light_brightness", "stick_dead_zone", "trigger_start",  "trigger_end",
-    "grip"};
-constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMin = {0, 0, 0, 0, 10, 0, 0, 50, 0};
-constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMax = {100, 100, 200, 200, 100, 30, 50, 100, 2};
+    "grip",             "hand_angle"};
+constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMin = {0, 0, 0, 0, 10, 0, 0, 50, 0, 0};
+constexpr std::array<int, static_cast<size_t>(Strength::Count)> kStrengthMax = {100, 100, 200, 200, 100, 30, 50, 100, 2, 60};
+static_assert(kStrengthMax[static_cast<size_t>(Strength::HandAngle)] == -2 * kHandAngleLeast);
+// What a file has is this much more than the value here, which is never negative: -1 is "no line".
+constexpr int FileOffset(size_t i) {
+	return i == static_cast<size_t>(Strength::HandAngle) ? kHandAngleLeast : 0;
+}
 constexpr std::array<const char*, static_cast<size_t>(Option::Count)> kOptionKeys = {"grip_speaker", "receiver_mono"};
 constexpr const char* kHeadsetKind = "headset";
 // Bounds: profiles kept (kinds seen in this run), mapping lines per layer, lines of other games kept per file.
@@ -197,12 +202,12 @@ Profile Load(const std::string& kind) {
 		for (size_t i = 0; i < kStrengthKeys.size(); i++) {
 			if (setting == kStrengthKeys[i]) {
 				char*      end = nullptr;
-				const long v   = std::strtol(value.c_str(), &end, 10);
+				const long v   = std::strtol(value.c_str(), &end, 10) - FileOffset(i);
 				if (end != value.c_str() && *end == '\0' && v >= kStrengthMin[i] && v <= kStrengthMax[i]) {
 					strength[i] = static_cast<int>(v);
 				} else {
-					std::fprintf(stderr, "pad: %s: '%s' ignored (%d-%d)\n", kind.c_str(), line.c_str(), kStrengthMin[i],
-					             kStrengthMax[i]);
+					std::fprintf(stderr, "pad: %s: '%s' ignored (%d-%d)\n", kind.c_str(), line.c_str(), kStrengthMin[i] + FileOffset(i),
+					             kStrengthMax[i] + FileOffset(i));
 				}
 				used = true;
 			}
@@ -259,7 +264,7 @@ void Save(const std::string& kind, const Profile& p) {
 	             KindLabel(kind).c_str());
 	for (size_t i = 0; i < kStrengthKeys.size(); i++) {
 		if (p.strength[i] >= 0) {
-			std::fprintf(f, "%s=%d\n", kStrengthKeys[i], p.strength[i]);
+			std::fprintf(f, "%s=%d\n", kStrengthKeys[i], p.strength[i] + FileOffset(i));
 		}
 	}
 	for (size_t i = 0; i < kOptionKeys.size(); i++) {
@@ -274,7 +279,7 @@ void Save(const std::string& kind, const Profile& p) {
 	if (!title.empty()) {
 		for (size_t i = 0; i < kStrengthKeys.size(); i++) {
 			if (p.title_strength[i] >= 0) {
-				std::fprintf(f, "%s.%s=%d\n", title.c_str(), kStrengthKeys[i], p.title_strength[i]);
+				std::fprintf(f, "%s.%s=%d\n", title.c_str(), kStrengthKeys[i], p.title_strength[i] + FileOffset(i));
 			}
 		}
 		for (size_t i = 0; i < kOptionKeys.size(); i++) {
@@ -420,6 +425,11 @@ int StrengthPercent(int id, Strength strength) {
 	std::scoped_lock lock(g_mutex);
 	const auto*      p = ProfileOf(id);
 	return p != nullptr ? Effective(p->title_strength, p->strength, static_cast<size_t>(strength)) : -1;
+}
+
+int HandAngle(int id) {
+	const int value = StrengthPercent(id, Strength::HandAngle);
+	return value < 0 ? 0 : value + kHandAngleLeast;
 }
 
 void SetStrengthPercent(int id, Strength strength, int percent) {

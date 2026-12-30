@@ -425,11 +425,25 @@ void Controllers() {
 	CHECK(!PoseOf({}).valid && PoseOf(KytyLink::Pose {}).valid && ProfileName(pad) == "frame_controller_valve");
 }
 
-// What a newer app says of each hand: its buttons, fingers and grips.
+// What a newer app says of each hand: its buttons, fingers, grips, and where it points.
 void HandsOfANewerApp() {
 	using namespace KytyLink;
 	namespace Vr   = Libs::Vr;
 	const auto bit = [](auto... buttons) { return ((1u << static_cast<uint32_t>(buttons)) | ...); };
+	const auto near_to = [](const Vr::VrPose& a, const Vr::VrPose& b) {
+		float off = 0.0f, same = 0.0f, turned = 0.0f;
+		for (int i = 0; i < 3; i++) {
+			off = std::max(off, std::abs(a.position[i] - b.position[i]));
+		}
+		for (int i = 0; i < 4; i++) {
+			same   = std::max(same, std::abs(a.orientation[i] - b.orientation[i]));
+			turned = std::max(turned, std::abs(a.orientation[i] + b.orientation[i]));
+		}
+		return a.valid && b.valid && off < 1e-5f && std::min(same, turned) < 1e-5f;
+	};
+	const auto pose = [](const Vr::VrPose& p) {
+		return KytyLink::Pose {.orientation = {p.orientation[0], p.orientation[1], p.orientation[2], p.orientation[3]}, .position = {p.position[0], p.position[1], p.position[2]}};
+	};
 	Vr::VrControllerInput out[2];
 	HeadsetState          headset;
 	// The left one of one kind, the right one of another, which has no bumper: its grip stands in for it.
@@ -442,7 +456,7 @@ void HandsOfANewerApp() {
 	Hands hands;
 	CHECK(hands.Step(1000, pad, headset, out) && hands.Step(1050, pad, headset, out) && out[0].connected && out[1].connected);
 	CHECK(out[0].has == (Vr::VR_BUTTON_UP | Vr::VR_BUTTON_VIEW | Vr::VR_BUTTON_BUMPER | Vr::VR_BUTTON_STICK) && out[1].has == (Vr::VR_BUTTON_A | Vr::VR_BUTTON_X | Vr::VR_BUTTON_MENU | Vr::VR_BUTTON_STICK));
-	CHECK(out[0].stages && !out[1].stages && out[0].feels == (Vr::VR_PART_GRIP | Vr::VR_PART_UP) && out[1].feels == Vr::VR_PART_A);
+	CHECK(out[0].stages && !out[1].stages && out[0].feels == (Vr::VR_PART_GRIP | Vr::VR_PART_UP) && out[1].feels == Vr::VR_PART_A && !out[0].points);
 	pad.state.Set(PadButton::West, true);
 	pad.state.Set(PadButton::LeftShoulder, true);
 	pad.state.Set(PadButton::RightShoulder, true);
@@ -460,6 +474,56 @@ void HandsOfANewerApp() {
 	pad.state     = {.presses = pad.state.presses, .felt = {PART_GRIP, 0}};
 	headset.hands = {};
 	CHECK(hands.Step(7000, pad, headset, out) && !out[0].connected && out[0].felt == 0 && !out[1].connected);
+
+	// Where they point. 40 degrees below the grip, and a hand that is itself turned in all three ways.
+	const Vr::VrPose below = Vr::TurnBy(-40.0f, 0.0f, 0.0f);
+	Vr::VrPose       grip  = Vr::TurnBy(20.0f, 30.0f, -10.0f);
+	grip.position[0]       = 0.2f;
+	grip.position[1]       = -0.3f;
+	Vr::VrPose aim         = Vr::Compose(grip, below);
+	aim.position[2]        = -0.1f;
+	headset.hands          = {std::nullopt, pose(grip)};
+	headset.aims           = {std::nullopt, pose(aim)};
+	const Vr::HandPoseRule off = Vr::HandPoseRuleOf(nullptr), on = Vr::HandPoseRuleOf("1");
+	auto                   step = [&, now = uint64_t {8000}](const Vr::HandPoseRule& rule, float up = 0.0f) mutable {
+		CHECK(hands.Step(now += 10, pad, headset, out, rule, up));
+		return out[1].pose;
+	};
+	const auto held = PoseOf(headset.hands[1]);
+	for (const float up: {0.0f, 12.0f}) { // off: the grip, to the last bit, whatever was set
+		const auto got = step(off, up);
+		CHECK(out[1].points && std::memcmp(got.orientation, held.orientation, sizeof(held.orientation)) == 0 && std::memcmp(got.position, held.position, sizeof(held.position)) == 0);
+	}
+	Vr::VrPose want = aim;
+	std::copy(std::begin(grip.position), std::end(grip.position), want.position); // the aim's direction at the grip's place
+	CHECK(near_to(step(on), want));
+	want.orientation[0] = 0.0f; // worked out by hand: level, and 5 degrees higher than the aim
+	grip                = {.valid = true};
+	aim                 = below;
+	headset.hands[1]    = pose(grip);
+	headset.aims[1]     = pose(aim);
+	const auto higher   = Vr::GazeOf(step(on, 5.0f)); // -z of a hand that points 35 degrees down
+	CHECK(std::abs(higher.direction[0]) < 1e-5f && std::abs(higher.direction[1] + 0.573576f) < 1e-5f && std::abs(higher.direction[2] + 0.819152f) < 1e-5f);
+	// The runtime tells only the grip for a moment: no jump. Other controllers, and an app that tells no aim: the grip.
+	headset.aims[1].reset();
+	headset.hands[1]->position = {0.5f, 0.0f, 0.0f};
+	want                       = below;
+	want.position[0]           = 0.5f;
+	CHECK(near_to(step(on), want));
+	pad.plugged = 2;
+	(void)step(on);
+	(void)step(on);
+	const auto plain = PoseOf(headset.hands[1]);
+	CHECK(near_to(hands.Step(9000, pad, headset, out, on, 5.0f) ? out[1].pose : Vr::VrPose {}, plain) && !out[1].points);
+	// The switch's words.
+	using What = Vr::HandPoseRule::What;
+	for (const char* const no: {"", "0", "2", "on", "1,2,3", "1,2,3,4,5,6", "0,0,0,0,0,0x", "nan,0,0,0,0,0"}) {
+		CHECK(Vr::HandPoseRuleOf(no).what == What::Grip);
+	}
+	const auto turned = Vr::HandPoseRuleOf("90,0,0,0,0.25,0");
+	CHECK(turned.what == What::Turned);
+	headset.hands[1] = Pose {.position = {1, 2, 3}};
+	CHECK(hands.Step(9010, pad, headset, out, turned) && std::abs(Vr::GazeOf(out[1].pose).direction[1] - 1.0f) < 1e-5f && std::abs(out[1].pose.position[1] - 2.25f) < 1e-5f);
 }
 
 void WhatIsHeard() {

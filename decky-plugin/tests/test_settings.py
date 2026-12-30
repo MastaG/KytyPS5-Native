@@ -2243,7 +2243,7 @@ class Controllers(unittest.TestCase):
         self.assertFalse(asyncio.run(p.get_controllers())["hands"])
         self.assertFalse(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])  # old Kyty
         with open(emu, "ab") as f:
-            f.write(main.PAD_HANDS + b"\0")
+            f.write(b"hand_angle\0")
         os.utime(emu, ns=(1, 2))  # another size and time: read again
         self.assertTrue(asyncio.run(p.get_controllers())["hands"])
         self.assertTrue(asyncio.run(p.get_game_controllers("PPSA07631"))["hands"])
@@ -2268,7 +2268,9 @@ class Controllers(unittest.TestCase):
             return re.search(name + r" = \{(.*?)\};", text, re.S).group(1).split(",")
         keys = [k.strip().strip('"') for k in values("kStrengthKeys")]
         bounds = zip(map(int, values("kStrengthMin")), map(int, values("kStrengthMax")))
-        self.assertEqual(dict(zip(keys, bounds)), main.PAD_PERCENT)
+        kyty = dict(zip(keys, bounds))
+        self.assertEqual(kyty.pop("hand_angle"), (0, 60))  # (the Home menu's alone)
+        self.assertEqual(kyty, main.PAD_PERCENT)
 
     def test_game_mappings(self):
         path = os.path.join(main.PAD_DIR, "steam")

@@ -35,8 +35,8 @@ static std::string g_title;
 const std::string& Title() { return g_title; }
 std::string        PadKind(int id) { return id == 7 ? "headset" : "dualsense"; }
 bool               IsHeadset(std::string_view kind) { return kind.starts_with("headset"); }
-static int         g_grip = -1;
-int                StrengthPercentIn(int, Strength s, bool title) { return !title && s == Strength::Grip ? g_grip : -1; }
+static int         g_grip = -1, g_angle = -1;
+int                StrengthPercentIn(int, Strength s, bool title) { return !title && s == Strength::Grip ? g_grip : !title && s == Strength::HandAngle ? g_angle : -1; }
 int                StrengthPercent(int id, Strength s) { return StrengthPercentIn(id, s, false); }
 bool               HasMapping(int) { return false; }
 std::string        KindLabel(std::string_view) { return "Touch controllers"; }
@@ -504,11 +504,11 @@ static void ControllerRows() {
 	V2ControllerRows(p, {});
 	CHECK(p.rows[2].desc == "As Sense controllers." && p.rows[1].desc != "As Sense controllers.");
 	using R = std::vector<PadRow>;
-	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Grip, PadRow::Mapping, PadRow::Back}) && (PadPageRows(99) == R {PadRow::Back}));
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Grip, PadRow::HandAngle, PadRow::Mapping, PadRow::Back}) && (PadPageRows(99) == R {PadRow::Back}));
 	CHECK((PadPageRows(5) == R {PadRow::Player, PadRow::Vibration, PadRow::Triggers, PadRow::Speaker, PadRow::Mapping, PadRow::Back})); // no pad of this machine has them
 	Controller::PadProfiles::g_title = "PPSA00001";
-	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Scope, PadRow::Vibration, PadRow::Grip, PadRow::Mapping, PadRow::Back}));
-	// How the grip gives L1 and R1: a choice that does nothing with these controllers is grey and says why.
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Scope, PadRow::Vibration, PadRow::Grip, PadRow::HandAngle, PadRow::Mapping, PadRow::Back}));
+	// How the grip gives L1 and R1, and where they point: a row that does nothing with these controllers is grey and says why.
 	using namespace Controller::PadProfiles;
 	const auto row = [](const char* label) {
 		V2Page page;
@@ -529,6 +529,10 @@ static void ControllerRows() {
 	CHECK(row("Grip").value == "All games: Off" && row("Grip").greyed && row("Grip").desc.starts_with("Light is used"));
 	Vr::g_right.has = Vr::VR_BUTTON_BUMPER;
 	CHECK(!row("Grip").greyed);
+	g_angle = 29;
+	CHECK(row("Angle").value == "All games: -1 degree" && row("Angle").greyed && row("Angle").desc.find("KYTY_VR_HAND_POSE") != std::string::npos); // (the rule is off here)
+	g_angle = 35;
+	CHECK(row("Angle").value == "All games: +5 degrees");
 }
 
 // The headset's controllers have A, B, X and Y: the hints name those as soon as they were used last, and only then.

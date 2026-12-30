@@ -3,7 +3,9 @@
 #include "common/logging/log.h"
 #include "graphics/presentation/headsetGamepad.h"
 #include "graphics/presentation/headsetShared.h"
+#include "libs/controller.h"
 #include "libs/padPorts.h"
+#include "libs/padProfiles.h"
 #include "transport/sleeper.h"
 
 #include <algorithm>
@@ -31,9 +33,10 @@ void Headset::Look() {
 	// Its controllers: the first pad that is described by a profile.
 	KytyLink::HostPad     pad;
 	Vr::VrControllerInput hands[2];
+	const int             up     = Controller::PadProfiles::HandAngle(Controller::HeadsetPadId());
 	uint8_t               number = m_with_controllers ? 0 : KytyLink::MAX_PADS;
 	for (; number < KytyLink::MAX_PADS; number++) {
-		if (m_pads.Look(now, number, pad) && m_hands.Step(now / 1000, pad, headset.state, hands)) {
+		if (m_pads.Look(now, number, pad) && m_hands.Step(now / 1000, pad, headset.state, hands, Vr::TheHandPoseRule(), static_cast<float>(up))) {
 			break;
 		}
 	}

@@ -250,8 +250,9 @@ PAD_GAME_STRENGTHS = b"per-game strengths and switches for"
 # Kyty that knows the light brightness and the dead zones has their keys; an older one would ignore the lines.
 PAD_SHAPING = b"stick_dead_zone"
 PAD_SHAPING_KEYS = ("light_brightness", "stick_dead_zone", "trigger_start", "trigger_end")
-# Kyty that knows how the grip of a headset's controllers gives L1 and R1 has the switch that came with it.
-PAD_HANDS = b"KYTY_VR_FINGERS"
+# Kyty that knows how the grip of a headset's controllers gives L1 and R1 has its other setting's key, too. That one, hand_angle, does nothing until Kyty is
+# started with a switch, and is set in the Home menu only.
+PAD_HANDS = b"hand_angle"
 
 
 def _pad_value_refused(key, value):

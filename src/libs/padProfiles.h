@@ -26,6 +26,8 @@
 //   grip=1                           a headset's controllers, for a title that has them as Sense controllers: how the grip
 //                                    gives L1 and R1. 0: pulled half of the way (absent), 1: pressed on beyond the
 //                                    pull, where it has a second stage, 2: not at all, where there is a bumper
+//   hand_angle=5                     a headset's controllers, with KYTY_VR_HAND_POSE=1: they point so many degrees
+//                                    higher, -30 to 30 (absent: 0)
 //   grip_speaker=1                   the pad speaker port plays on the grips (Steam Controller (2026)); 0: on the
 //                                    main output; absent: KYTY_STEAM_GRIP_SPEAKER decides (off unless 1)
 //   receiver_mono=1                  over the wireless receiver, 8 kHz mono to both grips instead of 4 kHz stereo
@@ -66,6 +68,7 @@ enum class Strength {
 	TriggerStart,
 	TriggerEnd,
 	Grip,
+	HandAngle, // counted from its least: 0 is 30 degrees down (HandAngle below)
 	Count
 };
 
@@ -96,10 +99,13 @@ const std::string& Title();
 int  StrengthPercent(int id, Strength strength);
 // Sets the line for every game; -1 removes it. Values are bounded to the key's range (vibration, trigger_effects
 // 0-100; speaker_volume, trackpad_click 0-200; light_brightness 10-100; stick_dead_zone 0-30; trigger_start 0-50;
-// trigger_end 50-100; grip 0-2).
+// trigger_end 50-100; grip 0-2; hand_angle 0-60 for -30 to 30 degrees, as -1 is no line).
 void SetStrengthPercent(int id, Strength strength, int percent);
 // One layer only (this game: title true), -1 when it has no line. Setting this game's layer needs a known title.
 int  StrengthPercentIn(int id, Strength strength, bool title);
+// How many degrees higher a headset's controllers are to point, in this game.
+int  HandAngle(int id);
+constexpr int kHandAngleLeast = -30;
 void SetStrengthPercentIn(int id, Strength strength, bool title, int percent);
 
 // Switches for the pad's kind, kept like the strengths (same layers): -1 (no line) leaves the default (an env

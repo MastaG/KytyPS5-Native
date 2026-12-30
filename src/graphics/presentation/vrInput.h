@@ -218,6 +218,7 @@ struct VrControllerInput {
 	uint32_t felt      = 0;     // VrPart: those that have one on them now. It is never a press
 	uint8_t  near_trigger = 0;  // how near one is, 255: on it; 0 also: not known
 	uint8_t  near_grip    = 0;
+	bool     points    = false; // the headset tells where it points, and not only how it is held
 	bool     shoulder  = false; // L1 or R1 of a title with Sense controllers (HeadsetControllers)
 	uint64_t at_ms     = 0; // the headset's time of this state (HeadsetClock), the same for both
 };
