@@ -294,7 +294,7 @@ static void NameOfTheGamesOwn() {
 		Write("KYTY_UPSCALER=game\n");
 		Start({{"KYTY_UPSCALER", "game"}});
 		Open();
-		CHECK(Row(RowKey::Upscaler).value == name && header().find(" " + name + " ") != std::string::npos);
+		CHECK(Row(RowKey::Upscaler).value == name && header().find(" " + (own.empty() ? "game's upscaler" : own) + " ") != std::string::npos);
 		Choose(RowKey::Upscaler, "fsr3"); // (chosen and not applied: what runs is named beside it)
 		CHECK(Row(RowKey::Upscaler).value == IP::OptionLabel(RowKey::Upscaler, Shown(RowKey::Upscaler)));
 		CHECK(Row(RowKey::Upscaler).desc.find("Now: " + name + ". ") != std::string::npos);

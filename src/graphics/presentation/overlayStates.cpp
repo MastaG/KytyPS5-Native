@@ -103,6 +103,7 @@ std::string ShortReason(const std::string& why) {
 	    {"Kyty can't tell when the game's frames are finished", "can't use picture"},
 	    {"it can't use this game's picture format", "picture format"},
 	    {PC::kLearnsPicture, "learning, 1 min"},
+	    {PC::kNoAnswer, "no answer"},
 	    {PC::kPacketsUnknown, "PSSR unknown"},
 	    {PC::kOldProfile, "old Kyty file"},
 	    {PC::kSizeMoves, "size changes"},
