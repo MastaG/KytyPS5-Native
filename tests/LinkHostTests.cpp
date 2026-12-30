@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/picture/control/cadenceSwitches.h"
+#include "graphics/picture/base/base.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/fkat.h"
 #include "graphics/presentation/gameMenu.h"
@@ -248,6 +249,7 @@ public:
 	std::shared_ptr<const Hmd2::SpreadTables> tables;
 	std::atomic<uint64_t> longest_us {0}, drawn {0};
 	std::atomic<uint32_t> rate {60};
+	std::atomic<uint64_t> shown_us[256] = {}; // when a picture went to the display, by its number (NowUs)
 
 	// For a case that is not about the size: a ninth of the pixels to paint, on a processor that has no graphics card to do it.
 	void Small() {
@@ -376,6 +378,11 @@ private:
 		wait(m_small.image, TO, vk::ImageLayout::eTransferSrcOptimal);
 		cmd.blitImage(m_small.image, vk::ImageLayout::eTransferSrcOptimal, f.image.image, TO, static_cast<uint32_t>(rows.size()), rows.data(), vk::Filter::eNearest);
 	}
+	void Show(const Presenter::Frame& f) {
+		const double at = Picture::MonoSec();
+		shown_us[f.serial % std::size(shown_us)] = Picture::ToUs(at);
+		Link::Shown(f.serial, at);
+	}
 	// As frame generation at 2x does it: the picture between two frames goes to the display, the title's frame after it is drawn now, too, and shown half an interval
 	// later. That frame has the lower number.
 	void Two(uint64_t& serial, uint64_t at, KytyLink::Sleeper& sleeper, const std::array<Colour, 4>& colours) {
@@ -395,12 +402,12 @@ private:
 			Link::Screen(stream, *m_present, *f, none, f == &made ? Link::Comes::Next : Link::Comes::Later);
 		}
 		m_last = real.present_tick = made.present_tick = m_present->Submit();
-		Link::Shown(made.serial);
+		Show(made);
 		sleeper.Until(at + 500000 / rate);
 		// Drawn once more at its time, as when the overlay has changed: the app has it already, if it was there by then.
 		Link::Screen(m_present->BeginCommand(!Link::TakesByPass()), *m_present, real, none, Link::Comes::Next);
 		m_last = real.present_tick = m_present->Submit();
-		Link::Shown(real.serial);
+		Show(real);
 		drawn += 2;
 		m_present->Wait(m_last);
 	}
@@ -467,6 +474,7 @@ private:
 			}
 			longest_us = std::max(longest_us.load(), NowUs() - before + took);
 			m_last = f.present_tick = m_present->Submit();
+			Show(f);
 			drawn++;
 			m_present->Wait(f.present_tick > 2 ? f.present_tick - 2 : 0); // (a frame is painted again after three)
 		}
@@ -1630,6 +1638,35 @@ void MadeOnes(Gpu& gpu) {
 	const int all = painter.drawn - drawn;
 	std::printf("frame generation: %d of %d pictures came, %d right behind another one\n", count, all, close);
 	CHECK(count * 10 >= all * 9 && close * 10 <= count);
+	// When it is due, for an app that asks: the moment at which it went to the display here. Both ends have the same clock in this test.
+	CHECK(!app.facts.due_us);
+	app.can.due_times = true;
+	app.session.Wish(app.can);
+	CHECK(app.Until([&] { return app.facts.due_us.has_value(); }));
+	const auto look = [&](const char* what) {
+		int without = 0;
+		for (uint32_t i = 0, before = *app.facts.due_us; i < 40; i++) {
+			CHECK(app.Next());
+			if (!app.facts.due_us) {
+				without++;
+				continue;
+			}
+			const uint32_t due = *app.facts.due_us;
+			CHECK(static_cast<int32_t>(due - before) > 0 && static_cast<int32_t>(static_cast<uint32_t>(NowUs()) - due) >= 0);
+			CHECK(std::ranges::any_of(painter.shown_us, [&](const auto& at) { return static_cast<uint32_t>(at.load()) == due; }));
+			before = due;
+		}
+		std::printf("when they are due, %s: %d of 40 did not say it\n", what, without);
+		CHECK(without <= 4); // (coded before the painter's thread got on)
+	};
+	look("with frame generation");
+	painter.generates = false;
+	CHECK(app.Until([&, before = app.pictures] { return app.pictures > before + 10 && app.facts.due_us.has_value(); }));
+	look("without");
+	painter.generates = true;
+	app.can.due_times = false;
+	app.session.Wish(app.can);
+	CHECK(app.Until([&] { return !app.facts.due_us; }));
 	if (app.takes_ms != nullptr) { // sixty a second, and a coder that takes nine pictures' time for each (also when this machine draws only ten): what it does not get to is left out and counted, and the others come in their order
 		painter.rate      = 30;
 		*app.takes_ms     = 150;
