@@ -131,8 +131,10 @@ in its picture: by it its owner could let in a second device, which may. Unpaire
 
 ## The entry "Steam"
 
-With it the app's library has one entry more: Gaming Mode as a whole, with Steam's pages, its menu, and the games that are started there. **Off by default**, and a switch of its own, for **every paired device then has all of Steam, the shop and the chat included**.
-The switch is **Steam** on the plugin's page **Linked devices**, "Full control of Steam"; without the plugin the file `~/.config/KytyPS5-Native/kytylink-steam` with the word `on`. It counts at once. A device that may not start games does not get in there either.
+With it the app's library has one entry more: Gaming Mode as a whole, with Steam's pages, its menu, and the games that are started there. **Off by default**, and a switch of its own, for **every paired device then has all of Steam**: it can start every game there, reach the plugin's
+page and with it the rights and the codes of other devices, buy in the shop, write in the chat, switch the machine off, and sees and hears whatever is typed and played. This switch is all that is between a paired device and that.
+The switch is **Steam** on the plugin's page **Linked devices**; without the plugin the file `~/.config/KytyPS5-Native/kytylink-steam` with the word `on`. It counts at once, also for whoever is in there: "Switched off". A device that may not start games does not get in
+either ("Not allowed"), and is sent out when that right is taken from it.
 
 It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), which the service begins in the unit `kytylink-steam` when an app wants to see the entry. Its process is called `KytyLinkSteam`.
 
@@ -141,18 +143,23 @@ It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), wh
 - **The sound** is what the machine's output plays, in two channels. The machine goes on playing it.
 - **The PS button** is Steam's there: its menu, and Steam's own combinations. The app's panel opens as always by Share with both shoulder buttons held. In a title of Kyty the PS button is Kyty's menu.
 - **Controllers** become Xbox 360 controllers of this machine, made by uinput, four at most, with vibration. Steam uses the layout for that kind. Not carried: gyro, touchpad, trigger effects, and a headset's own controllers.
+  Where `/dev/uinput` cannot be opened there are none: the entry ends with "No controllers" as soon as the app has one, and the log says why.
 - **A title of Kyty** that is started there takes over: its own stream is the better one. As soon as its run script begins, the controllers above are unplugged, for the title would take them for further players, and the entry ends. The app sees the title starting.
-- **Whoever sits at the machine is told**: the plugin says "Connected" and "Disconnected" with the device's name, over a game as well, and its page has the name for as long as somebody is there. Without the plugin nothing says it.
+  A title that takes no part in KytyLink (`KYTY_KYTYLINK=0`) runs at the TV alone, and the app is told so at once: "TV only".
+- **Whoever sits at the machine is told**: the plugin says "Connected" and "Disconnected" with the device's name, over a game as well. As long as somebody is there its icon has another colour, and its panel and its page have the name. One who is back within a minute is not
+  told of again. The entry says it in a file before it makes a controller or takes a picture, and where that file cannot be written nobody gets in ("Not announced"). Without the plugin nothing shows it.
 - **Steam has to run**, in Gaming Mode. While a title of Kyty runs Steam is mostly unloaded, and the entry says "Another game runs".
 
 **gamescope can crash when a program that takes its picture goes in the wrong moment** (up to 3.17.4, its [issue 2641](https://github.com/ValveSoftware/gamescope/issues/2641)), and the game goes with it. So nothing is taken while nobody looks, and whatever ends the looking,
 the capture first pauses, waits until gamescope has its pictures back, and only then goes. If the entry's program is killed there is no help. 
 
-**A stopgap** for gamescope before 3.17.2, which makes no new picture for PipeWire when Steam's menu alone changes, so that the menu did not appear over a game that stands still: while the menu is open there the entry puts a window of two pixels, that nobody can see, beside the
-game's and redraws it 60 times a second (`src/link_steam/menuOverStill.h`). With 3.17.2 and later it does nothing.
+**A screen that stands still**: gamescope makes a picture for PipeWire only when a window has changed since the last one, whoever got that. So whoever came back, or came second, would see nothing until something moves. When none comes the entry puts a window of two pixels, that
+nobody can see, beside the one in front, and redraws it until there is one (`src/link_steam/stillScreen.h`). With gamescope before 3.17.2 it does the same while Steam's menu is open over a game that stands still, for there a change of the menu alone does not count; that part is a stopgap.
+
+**Its memory**: 768 MB, above which it is slowed down, and 1 GB at the very most. What draws and codes goes first when the looking ends, so that a title that comes has the memory. When gamescope offers other pictures more than three times in half a minute it ends with "No pictures".
 
 **When the machine is busy** with something that nothing may run beside, a measurement for instance, a sign keeps the entry away: somebody holds a lock on the file `kytylink.busy` in `$XDG_RUNTIME_DIR`. `flock $XDG_RUNTIME_DIR/kytylink.busy COMMAND` gives it for as long as the command
-runs (not with `-n`). An entry that runs ends with "System is busy", and none begins.
+runs (not with `-n`). An entry that runs ends with "System busy", and none begins.
 
 **A build without PipeWire's headers** has all of KytyLink but this entry: it is not in the library whatever the switch says, and `--link-steam` says so. The headers are needed only when Kyty is built; PipeWire's library is loaded when the entry begins, and Kyty runs without it.
 
