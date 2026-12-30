@@ -28,6 +28,7 @@ bool DynamicFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	Waiting w {&real};
 	if (works) w.has_guides = generators.Get()->TakeGuides(&w.guides, real.fg_boundary);
 	m_queue.push_back(w);
+	GivePassed(given_up);
 	DropOldest(given_up);
 	return true;
 }

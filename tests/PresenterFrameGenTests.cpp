@@ -586,6 +586,19 @@ void NothingAcrossAGap() {
 // ---- Frames that come close together: a generator that wants every pair gets those too that no vblank saw, in order, and starts over once only ----
 void EveryPair() {
 	int starts[2] {}, made[2] {};
+	for (const int at_once: {4, 6}) { // more than may wait: those that are given up as they arrive
+		Begin("EveryPair", at_once, {Maker::Helix, true});
+		Side side;
+		for (int i = 0; i < 240; i++) {
+			g.now += 1.0 / 60;
+			for (int k = i % 8 == 0 ? at_once : i % 2 == 0 ? 1 : 0; k > 0; k--) side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+		}
+		CHECK(g.resets == 1 && g.shown_generated > 0);
+		g.Allow({});
+		side.Flip(side.NewFrame());
+		side.Clear();
+	}
 	for (const bool every: {false, true}) {
 		Begin("EveryPair", every ? 1 : 0, {every ? Maker::Helix : Maker::Mako, true});
 		Side side;
