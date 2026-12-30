@@ -54,7 +54,8 @@ public:
 	[[nodiscard]] bool Schedule() override;
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
 	void               Submitted(uint64_t tick) override { m_last_tick = std::max(m_last_tick, tick); }
-	void               SetHudMoves(bool on) override { // (it gets no picture without HUD)
+	void               SetHudMoves(Hud::Wish wish) override { // (it gets no picture without HUD)
+		const bool on = wish != Hud::Wish::Off;
 		if (!std::exchange(m_hud_moves, on) && on) std::fprintf(stderr, "[MAKO FG] KYTY_FRAMEGEN_HUD_MOVES: nothing to do: MAKO FG's own program gets no picture without HUD\n");
 	}
 

@@ -87,7 +87,7 @@ void FgWorked() {}
 void FgWorks() {}
 void FgBroke(FrameGen::Trouble) {}
 void FgUnusable(FrameGen::Unfit) {}
-bool FgHudMoves() { return false; }
+FrameGen::Hud::Wish FgHudMoves() { return FrameGen::Hud::Wish::Off; }
 void FgLost(const FrameGen::Grant&, FrameGen::Ended) {}
 void FgFramesAre(Size) {}
 bool FgHasHudless() { return false; }

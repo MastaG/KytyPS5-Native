@@ -377,6 +377,7 @@ void CmdCopyBuffer(VkCommandBuffer, VkBuffer, VkBuffer, uint32_t, const VkBuffer
 void CmdFillBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t) {
 	g.fills++;
 }
+void CmdUpdateBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, const void*) {}
 void CmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline pipeline) {
 	(void)Find("Pipeline", pipeline);
 }
@@ -418,7 +419,9 @@ void CmdDispatch(VkCommandBuffer, uint32_t x, uint32_t y, uint32_t) {
 	}
 	g.pushes.push_back(std::move(push));
 }
-void CmdDispatchIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize) {}
+void CmdDispatchIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize at) {
+	g.pushes.push_back({std::exchange(g.constants, {}), 0, 0, at});
+}
 
 // ---- The physical device: the board's two kinds of memory, no extension but the one of HasHalf.
 void GetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures* out) {
@@ -456,7 +459,7 @@ VkResult EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint3
 	X(AllocateMemory) X(FreeMemory) X(BindBufferMemory) X(BindImageMemory) X(MapMemory) X(UnmapMemory) X(AllocateDescriptorSets)       \
 	X(FreeDescriptorSets) X(UpdateDescriptorSets) X(QueueWaitIdle) X(CmdPipelineBarrier) X(CmdPipelineBarrier2)                        \
 	X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBlitImage) X(CmdClearColorImage) X(CmdCopyBuffer)             \
-	X(CmdFillBuffer) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdDispatch) X(CmdDispatchIndirect)             \
+	X(CmdFillBuffer) X(CmdUpdateBuffer) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdDispatch) X(CmdDispatchIndirect)             \
 	X(CmdPushDescriptorSetKHR) X(GetMemoryFdKHR) X(CreateSemaphore) X(DestroySemaphore) X(GetSemaphoreFdKHR)                           \
 	X(GetSemaphoreCounterValue) X(SignalSemaphore) X(WaitSemaphores)
 #define PHYSICAL_FUNCTIONS(X)                                                                                                          \

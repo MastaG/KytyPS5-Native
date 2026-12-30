@@ -28,6 +28,7 @@ void CheckRules() {
 struct Commands {
 	bool  looked = false, matched = false, put = false; // its elements found; held against the frame before's; put on
 	bool  pasted = false;                               // makoHudPaste.comp
+	bool  look_skips = false, put_skips = false;        // passes of it that the GPU runs only where there is something for them (KYTY_FRAMEGEN_HUD_SKIP)
 	float t      = 0;
 	friend bool operator==(const Commands&, const Commands&) = default;
 };
@@ -39,7 +40,9 @@ Commands Taken() {
 			std::memcpy(&k, push.constants.data(), sizeof(k));
 			if (k.strong <= 0 || k.strong > 0.01f) continue; // (makoFlow.comp's are as many bytes)
 			c.looked  = c.looked || k.t == 0;
-			c.matched = c.matched || (k.t == 0 && push.x == Hud::kElements);
+			const bool skips = push.x == 0;
+			c.matched = c.matched || (k.t == 0 && (push.x == Hud::kElements || (skips && push.groups == 64))); // (of_elements in hudBuffer.glsl)
+			(k.t == 0 ? c.look_skips : c.put_skips) |= skips;
 			c.put     = c.put || k.t > 0;
 			c.t       = std::max(c.t, k.t);
 		} else if (push.constants.size() == 16) {
@@ -51,7 +54,7 @@ Commands Taken() {
 	return c;
 }
 constexpr Commands kNothing {};
-Commands Put(float t) { return {.looked = true, .matched = true, .put = true, .t = t}; }
+Commands Put(float t, bool skips = false) { return {.looked = true, .matched = true, .put = true, .look_skips = skips, .put_skips = skips, .t = t}; }
 
 template <class World>
 constexpr bool kIsMako = std::is_same_v<World, MakoWorld>;
@@ -165,6 +168,43 @@ PICTURE_TEST(HudMovesInFsr3) {
 				CHECK(FakeVulkan::Living() == 0);
 			}
 		}
+	}
+}
+
+// KYTY_FRAMEGEN_HUD_SKIP, turned on and off during play: from the next frame on, with no picture left out and no memory of its own.
+template <class World>
+void SkipsFromTheNextFrame(World& w, bool dynamic) {
+	const float t    = dynamic ? 0.3f : 0.5f;
+	const auto  next = [&] {
+        (void)FakeVulkan::TakePushes();
+        return (dynamic ? w.Dynamic(0.3f) : w.Fixed()) ? Taken() : kNothing;
+	};
+	w.hud_moves = true;
+	for (int i = 0; i < 6; i++) (void)next();
+	CHECK(next() == Put(t));
+	const uint64_t bytes = FakeVulkan::Bytes();
+	for (const bool skip: {true, false, true}) {
+		w.hud_skip = skip;
+		CHECK(next() == Put(t, skip) && next() == Put(t, skip) && FakeVulkan::Bytes() == bytes);
+	}
+	w.hud_moves = false; // (alone it does nothing)
+	CHECK(next() == AsBefore<World>(false));
+	w.hud_moves = true;
+	for (int i = 0; i < 6; i++) (void)next();
+	CHECK(next() == Put(t, true));
+	CheckRules();
+}
+PICTURE_TEST(HudSkipFromTheNextFrame) {
+	for (const bool dynamic: {false, true}) {
+		{
+			MakoWorld w({}, true);
+			SkipsFromTheNextFrame(w, dynamic);
+		}
+		{
+			Fsr3World w;
+			SkipsFromTheNextFrame(w, dynamic);
+		}
+		CHECK(FakeVulkan::Living() == 0);
 	}
 }
 

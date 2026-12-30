@@ -55,7 +55,7 @@ public:
 	[[nodiscard]] bool Schedule() override;
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* /*submit*/) override { Output(command, output, 0.5f); }
 	void               Submitted(uint64_t tick) override;
-	void               SetHudMoves(bool on) override;
+	void               SetHudMoves(Hud::Wish wish) override;
 	[[nodiscard]] bool NeedsGraphicsQueue() const override { return !m_settings.own_queue; }
 
 	[[nodiscard]] bool CanDynamic() const override { return true; }
@@ -195,8 +195,8 @@ void Runtime::Submitted(uint64_t tick) {
 	if (m_failed) FreeAll(); // (now, not only with the object: the presenter drops a failed one at its next flip or vblank. The submission may have used what it holds)
 }
 
-void Runtime::SetHudMoves(bool on) {
-	m_hud.Want(on && !Failed());
+void Runtime::SetHudMoves(Hud::Wish wish) {
+	m_hud.Want(Failed() ? Hud::Wish::Off : wish);
 	if (m_hud.Wanted() && !HudlessSource()) m_hud.Cannot(m_settings.hud.on ? "nothing to do: this title's profile names no picture without HUD" : "nothing to do: KYTY_MAKO_FG_HUD_MASK=0");
 }
 

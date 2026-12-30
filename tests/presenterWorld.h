@@ -251,7 +251,7 @@ void     FgWorked() {}
 void     FgWorks() {}
 void     FgBroke(Picture::FrameGen::Trouble why) { g.broke = why; }
 void     FgUnusable(Picture::FrameGen::Unfit what) { g.broke = TroubleOf(what); }
-bool     FgHudMoves() { return false; }
+Picture::FrameGen::Hud::Wish FgHudMoves() { return Picture::FrameGen::Hud::Wish::Off; }
 void     FgLost(const Grant& grant, Picture::FrameGen::Ended how) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
@@ -358,7 +358,7 @@ struct Generator::Impl {
 Generator::Generator(GraphicContext&, const Setup&): m_impl(std::make_unique<Impl>()) {}
 Generator::~Generator() = default;
 void Generator::SetHdr(bool) {}
-void Generator::SetHudMoves(bool) {}
+void Generator::SetHudMoves(Picture::FrameGen::Hud::Wish) {}
 bool Generator::Begin(vk::CommandBuffer, const Target& real) {
 	g.pair_to   = static_cast<double>(real.guides);
 	g.pair_from = g.pair_to - 1;
@@ -414,7 +414,7 @@ struct Fake final: Generator {
 	bool               Schedule() override { return !std::exchange(again, false) && !g.ended && !g.Chance(g.refuse); }
 	void               RecordOutput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override { g.Made(0.5); }
 	void               Submitted(uint64_t) override {}
-	void               SetHudMoves(bool) override {}
+	void               SetHudMoves(Picture::FrameGen::Hud::Wish) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override {
 		CHECK(Ready());
@@ -459,7 +459,7 @@ struct Fake final: Generator { // it checks the order that helix/generator.h ask
 		return g.ready && !g.ended;
 	}
 	void               Reset() override { reset = true; }
-	void               SetHudMoves(bool) override {}
+	void               SetHudMoves(Picture::FrameGen::Hud::Wish) override {}
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override { return Ready() && GuidesOf(out, boundary); }
 	bool               Give(vk::CommandBuffer, const FrameRef& real, const GuideFrame& guides, SubmitInfo*) override {
 		CHECK(!coming && g.recording);

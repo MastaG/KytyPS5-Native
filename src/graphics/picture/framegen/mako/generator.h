@@ -20,6 +20,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
+#include "graphics/picture/framegen/hud/rules.h"
 #include "graphics/picture/framegen/mako/settings.h"
 #include "graphics/picture/framegen/unusableFrames.h"
 
@@ -71,7 +72,7 @@ public:
 	// The presenter's tick of a submission that used the generator's images (they are freed only after it).
 	virtual void Submitted(uint64_t tick) = 0;
 	// Before each real frame: whether HUD elements go with the scene in the generated ones (hud/step.h).
-	virtual void SetHudMoves(bool on) = 0;
+	virtual void SetHudMoves(Hud::Wish wish) = 0;
 
 	// Records what a compute queue does not run (a blit).
 	[[nodiscard]] virtual bool NeedsGraphicsQueue() const { return true; }

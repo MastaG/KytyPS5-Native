@@ -17,7 +17,7 @@ PICTURE_TEST(HudCells) {
 	CHECK(is({1920, 1080}, 4, {480, 270}) && is({1280, 720}, 4, {320, 180}) && is({1919, 1079}, 4, {480, 270}));
 	CHECK(is({7680, 4320}, 16, {480, 270}) && is({64, 64}, 4, {16, 16}));
 	// One buffer: 2.0 MiB at most for any picture there is, a 16th of one picture at 4K.
-	CHECK(Hud::BytesFor({3840, 2160}) == 480 * 270 * 16 + 224 + 512 * 160 + 64 && Hud::BytesFor({3840, 2160}) == Hud::BytesFor({1920, 1080}));
+	CHECK(Hud::BytesFor({3840, 2160}) == 480 * 270 * 16 + 160 + 224 + 512 * 160 + 64 && Hud::BytesFor({3840, 2160}) == Hud::BytesFor({1920, 1080}));
 	CHECK(Hud::BytesFor({3840, 2160}) * 15 < 3840ull * 2160 * 4 && Hud::BytesFor({2560, 1440}) < 1024 * 1024);
 }
 
@@ -43,6 +43,11 @@ PICTURE_TEST(HudPairs) {
 	CHECK(p.Looked(true).follows);
 	p.Broken(); // a frame that was not looked at
 	CHECK(!p.Moves() && !p.Looked(true).follows && p.Looked(true).follows);
+}
+
+PICTURE_TEST(HudSwitches) {
+	static_assert(Hud::WishFor(true, false) == Hud::Wish::On && Hud::WishFor(true, true) == Hud::Wish::OnSkip);
+	static_assert(Hud::WishFor(false, true) == Hud::Wish::Off && Hud::WishFor(false, false) == Hud::Wish::Off);
 }
 
 PICTURE_TEST(HudCountsInWords) {
