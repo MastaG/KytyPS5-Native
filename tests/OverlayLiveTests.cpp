@@ -297,6 +297,21 @@ int main() {
 		OverlayLive::Presented(at, i % 2 == 0 ? PictureKind::Generated : PictureKind::Real, false);
 	}
 	CHECK(fed.judge.Beat() > 0 && fed.in_a_row >= OverlayLive::GENERATES_FROM);
+
+	// Generated pictures given 9 ms after the real one and finished 6 ms later: on the display they are as far apart as they should be. Counted from when they were given they are not.
+	for (const bool told: {true, false}) {
+		OverlayLive::Begin();
+		at = fed.began + 1;
+		for (int i = 0; i < 300; i++) {
+			OverlayLive::Presented(at + 0.0089, PictureKind::Generated, false);
+			if (told) OverlayLive::Finished(at + 0.0148);
+			at += 0.0295;
+			OverlayLive::Presented(at, PictureKind::Real, false);
+			std::scoped_lock lock(fed.mutex);
+			fed.judge.Tick(fed.Ms(at), {});
+		}
+		CHECK((fed.judge.Now().word == OverlayRules::Word::FgUneven) == !told);
+	}
 	std::printf("OverlayLiveTests: %s\n", g_failed == 0 ? "ok" : "failed");
 	std::fflush(stdout);
 	std::_Exit(g_failed != 0 ? 1 : 0); // (what is not linked could be called by what ends)

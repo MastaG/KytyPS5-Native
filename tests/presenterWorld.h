@@ -86,6 +86,7 @@ struct World {
 	double   work = 0;                      // how long the game's last frame took, as FrameGen::NoteGameFrame has it
 	double   hold = 0;                      // how long each of the game's frames has to stand, in seconds (FrameGenHost::hold)
 	int      holds = 0;                     // how often that changed
+	int finished = 0; // times the presenter was told that a generated picture is done
 	bool     room = true;                   // what the player was told: the display has refreshes for a second picture
 	bool     ended = false;                 // MAKO FG's generator, by itself
 	bool     ready = true;                  // MAKO FG's generator is there, not still starting
@@ -531,7 +532,8 @@ struct Side {
 		                                 g.holds++;
 	                                 },
 	                             .work = [] { return g.work; },
-	                             .menu = [] { return g.menu; }}};
+	                             .menu = [] { return g.menu; },
+	                             .finished = [](double at) { g.finished += at <= g.now + 1e-9 ? 1 : 0; }}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
 	uint32_t          flags = 0; // of the game's frames: 4 is HDR (PQ)

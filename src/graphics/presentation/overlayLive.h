@@ -25,6 +25,8 @@ namespace Libs::Graphics::OverlayLive {
 void Begin();
 // A picture was given to the display at `at` (Picture::MonoSec, the presenter's own). Not for one that is only shown again.
 void Presented(double at, OverlayRules::PictureKind kind, bool hdr);
+// The generated one that was given last was finished by the GPU at `at`, for a pacing that gives it away before: the display has it from then on, not from when it was given.
+void Finished(double at);
 void Flipped(double at); // the title gave a frame
 
 // The narrow font that the design was measured with. Without it the menu's is used, and everything is a tenth wider.

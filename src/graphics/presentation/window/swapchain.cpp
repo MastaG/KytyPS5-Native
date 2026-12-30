@@ -326,7 +326,8 @@ struct Presenter::Impl {
 	                                 .room       = TellRoom,
 	                                 .hold       = TellHold,
 	                                 .work       = FrameGen::GameWork,
-	                                 .menu       = GameMenuOpen}};
+	                                 .menu       = GameMenuOpen,
+	                                 .finished   = PerformanceOverlayRecordFinished}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };

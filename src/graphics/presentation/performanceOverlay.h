@@ -16,6 +16,8 @@ void PerformanceOverlayRecordFlip(uint32_t guest_width, uint32_t guest_height) n
 // Every image presented to the display, generated frames included (the overlay shows their rate next to the
 // game's with frame generation on). `at`: when, by Picture::MonoSec. `picture`: nothing for one that is only shown again. Any thread.
 void PerformanceOverlayRecordPresent(double at, std::optional<OverlayRules::PictureKind> picture, bool hdr) noexcept;
+// The generated picture recorded last was finished by the GPU at `at`: it was given to the display before that.
+void PerformanceOverlayRecordFinished(double at) noexcept;
 
 [[nodiscard]] bool PerformanceOverlayEnabled() noexcept;
 void               TogglePerformanceOverlay() noexcept;

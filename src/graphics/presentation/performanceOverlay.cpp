@@ -1142,6 +1142,12 @@ void PerformanceOverlayRecordPresent(double at, std::optional<OverlayRules::Pict
 	g_frames.present_rate.Count(Clock::now());
 }
 
+void PerformanceOverlayRecordFinished(double at) noexcept {
+	if (Common::DebugCounters::Enabled() && OverlayLive::Chosen()) {
+		OverlayLive::Finished(at);
+	}
+}
+
 void PerformanceOverlayRecordFlip(uint32_t guest_width, uint32_t guest_height) noexcept {
 	StatusShmFlip();
 	if (!Common::DebugCounters::Enabled()) {

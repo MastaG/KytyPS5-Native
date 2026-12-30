@@ -57,11 +57,18 @@ struct Fed {
 	double     shown = -1, flipped = -1, generated = -1e9, drawn = 0; // milliseconds since then; -1: none yet
 	double     rests_for = RESTS_2X;
 	int        in_a_row  = 0; // generated ones, less than a second apart
+	double     waits     = -1; // a generated one, given at this time: counted with the next picture, for its time may still change (Finished); -1: none
 	uint64_t   flips = 0;
 	bool       hdr   = false;
 	Figures    figures;
 
 	[[nodiscard]] double Ms(double at) const { return (at - began) * 1000; }
+
+	void Count(double now, PictureKind kind) {
+		if (const double before = std::exchange(shown, now); before >= 0) {
+			judge.Shown(now, now - before, kind);
+		}
+	}
 };
 Fed& TheFed() { // made when the overlay is first shown, and then there for good
 	static Fed fed;
@@ -279,6 +286,7 @@ void Begin() {
 		fed.shown = fed.flipped = -1;
 		fed.generated           = -1e9;
 		fed.in_a_row            = 0;
+		fed.waits               = -1;
 		fed.drawn               = 0;
 		fed.flips               = 0;
 		fed.figures             = {};
@@ -302,10 +310,20 @@ void Presented(double at, PictureKind kind, bool hdr) {
 			fed.judge.Generates(true);
 		}
 	}
-	const double before = std::exchange(fed.shown, now);
-	fed.hdr             = hdr;
-	if (before >= 0) {
-		fed.judge.Shown(now, now - before, kind);
+	fed.hdr = hdr;
+	if (const double generated = std::exchange(fed.waits, kind == PictureKind::Generated ? now : -1); generated >= 0) {
+		fed.Count(generated, PictureKind::Generated);
+	}
+	if (kind != PictureKind::Generated) {
+		fed.Count(now, kind);
+	}
+}
+
+void Finished(double at) {
+	auto&            fed = TheFed();
+	std::scoped_lock lock(fed.mutex);
+	if (fed.waits >= 0) {
+		fed.waits = std::max(fed.waits, fed.Ms(at));
 	}
 }
 
