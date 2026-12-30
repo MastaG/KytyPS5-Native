@@ -48,7 +48,8 @@ struct Settings {
 
 	bool hud_moves = false; // HUD elements go with the scene, for the memory it takes (Generator::SetHudMoves turns it on)
 
-	// Its commands can go to the presenter's own compute queue: pictures are scaled by a compute pass, and what it makes belongs to both queues.
+	// Its commands can go to the presenter's own compute queue: pictures are scaled by a compute pass, and what it makes belongs to both queues. (Asked for
+	// by default, KYTY_FRAMEGEN_FSR3_OWN_QUEUE; who makes the generator knows whether there is such a queue.)
 	bool own_queue = false;
 
 	DumpSettings dump;

@@ -47,7 +47,7 @@ PICTURE_TEST(Fsr3SettingsSwitches) {
 	CHECK(!With({{"EDGE", "0"}}).edge && !With({{"PG", "0"}}).occluder && !With({{"STEADY", "0"}}).steady);
 	CHECK(With({{"FP16", "1"}}).half_precision && !With({{"FP16", "0"}}).half_precision && With({{"FP16", ""}}).half_precision);
 	CHECK(With({{"FILTERED_READS", "1"}}).filtered_reads && !With({{"FILTERED_READS", "0"}}).filtered_reads && With({{"FILTERED_READS", ""}}).filtered_reads);
-	CHECK(!With({}).own_queue && !With({{"FSR3_OWN_QUEUE", "0"}}).own_queue && !With({{"FSR3_OWN_QUEUE", ""}}).own_queue && With({{"FSR3_OWN_QUEUE", "1"}}).own_queue);
+	CHECK(With({}).own_queue && !With({{"FSR3_OWN_QUEUE", "0"}}).own_queue && With({{"FSR3_OWN_QUEUE", ""}}).own_queue && With({{"FSR3_OWN_QUEUE", "1"}}).own_queue);
 	using Fill = Settings::FillImage;
 	CHECK(With({}).fill_image == Fill::TenBit && With({{"FILL_IMAGE", ""}}).fill_image == Fill::TenBit);
 	CHECK(With({{"FILL_IMAGE", "0"}}).fill_image == Fill::Never && With({{"FILL_IMAGE", "1"}}).fill_image == Fill::Always);
