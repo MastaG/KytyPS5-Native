@@ -110,10 +110,70 @@ class Installer(unittest.TestCase):
                 path = os.path.join(self.d, "state", file)
                 with open(path, "w") as f:
                     f.write(text + "\n")
-                code, said = self.run_it("install", "1000")
+                code, said = self.run_it("install", "1000", self.there)
                 os.remove(path)
                 self.assertEqual((code, os.path.exists(self.there)), (3 if others else 0, not others))
                 self.assertEqual("others are in the group" in said, others)
+
+    def refusals(self):
+        """Why there may be none, each with what makes it so; the state is put back after it."""
+        state = lambda name: os.path.join(self.d, "state", name)
+        with open(state("listed"), "w") as f:
+            f.write("guest\n")
+        yield "others are in the group"
+        os.remove(state("listed"))
+        with open(state("nocaps"), "w"):
+            pass
+        os.chmod(self.there, 0o755)  # (so that it is looked at again)
+        yield "takes no capabilities"
+        os.remove(state("nocaps"))
+        os.remove(os.path.join(self.d, "tools", "getcap"))
+        yield "no setcap here"
+        self.tool("getcap", FAKE["getcap"])
+
+    def test_refused_and_somebody_elses_is_left(self):
+        self.run_it("install", "1000")
+        before = os.stat(self.there).st_ino
+        for why in self.refusals():
+            with self.subTest(why):
+                code, said = self.run_it("install", "1000")
+                self.assertEqual(code, 0)
+                self.assertIn(why, said)
+                self.assertIn("works and is left: " + self.there, said)
+                self.assertNotIn("normal GPU priority", said)  # (Kyty is started by the one that is left)
+                with open(os.path.join(self.d, "state", "withheld"), "w"):
+                    pass
+                code, said = self.run_it("install", "1000", "/somewhere/else/kyty-gpu-right")
+                os.remove(os.path.join(self.d, "state", "withheld"))
+                self.assertEqual(code, 3)
+                self.assertIn("does not work and is left, " + self.there, said)
+                self.assertEqual((os.stat(self.there).st_ino, os.listdir(os.path.join(self.d, "bin"))), (before, ["kyty-gpu-right"]))
+
+    def test_refused_and_the_callers_goes(self):
+        self.run_it("install", "1000")
+        for why in self.refusals():
+            with self.subTest(why):
+                code, said = self.run_it("install", "1000", self.there)
+                self.assertEqual(code, 3)
+                self.assertIn(why, said)
+                self.assertTrue(said.endswith(": Kyty runs at normal GPU priority\n"))
+                self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
+            with open(self.there, "w") as f:
+                f.write("the program")
+
+    def test_remove(self):
+        other = os.path.join(self.d, "other", "kyty-gpu-right")
+        os.mkdir(os.path.dirname(other))
+        for path in (self.there, other):
+            with open(path, "w"):
+                pass
+        self.assertEqual(self.run_it("remove", other), (0, f"kyty-gpu-right removed: {other}\n"))
+        self.assertEqual((os.path.exists(other), os.path.exists(self.there)), (False, True))
+        self.assertEqual(self.run_it("remove", other), (0, ""))
+        self.assertEqual(self.run_it("remove", self.brought + ".sh")[0], 1)
+        self.assertTrue(os.path.exists(self.brought + ".sh"))
+        self.assertEqual(self.run_it("remove"), (0, f"kyty-gpu-right removed: {self.there}\n"))
+        self.assertFalse(os.path.exists(self.there))
 
     def test_put_right(self):
         def no_cap():
@@ -142,7 +202,7 @@ class Installer(unittest.TestCase):
         os.chmod(self.there, 0o755)  # (so that it is looked at again)
         with open(os.path.join(self.d, "state", "nocaps"), "w"):
             pass
-        self.assertEqual(self.run_it("install", "1000")[0], 3)
+        self.assertEqual(self.run_it("install", "1000", self.there)[0], 3)
         self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
 
     def test_without_setcap(self):

@@ -1521,20 +1521,23 @@ def _gpu_right_shipped():
     return any(_on(env.get(GPU_PRIORITY)) for env in envs if isinstance(env, dict))
 
 
-def _gpu_right_mark():
-    """Which file the starter is: another one put in its place by somebody else has another mark. None: there is none."""
+def _gpu_right_marks():
+    """The starters that are there, in the order of the places: [path, inode, time] of each. Another file in the same place has another mark."""
+    marks = []
     for d in GPU_RIGHT_AT:
+        path = os.path.join(d, "kyty-gpu-right")
         try:
-            s = os.stat(os.path.join(d, "kyty-gpu-right"))
-            return [s.st_ino, s.st_mtime_ns]
+            s = os.stat(path)
         except OSError:
-            pass
-    return None
+            continue
+        marks.append([path, s.st_ino, s.st_mtime_ns])
+    return marks
 
 
 def _gpu_right_ours():
-    mark = _gpu_right_mark()
-    return mark is not None and _load().get("gpu_right") == mark
+    """The path of the starter that this plugin set up, "" when there is none (any more)."""
+    mark = _load().get("gpu_right")
+    return mark[0] if mark in _gpu_right_marks() else ""
 
 
 def _gpu_right_there():
@@ -1550,7 +1553,7 @@ def _gpu_right_said(code, out, otherwise):
 
 def _gpu_right():
     """Sets the starter up for the player's group, on request alone (GPU_PRIORITY): the script leaves it alone when it is as it should be, and puts it right after an
-    update of the system or of this plugin. Why it could not, or "". Settings "gpu_right": _gpu_right_mark() of the one this plugin brought, "removed" when the player had it taken
+    update of the system or of this plugin. Why it could not, or "". Settings "gpu_right": the mark (_gpu_right_marks) of the one this plugin brought, "removed" when the player had it taken
     away with the helper (pc_undo); a starter that somebody else set up (install-helper.sh --gpu-priority) is none of these and is not taken away."""
     global _gpu_right_why
     if not _ps5_apu():
@@ -1558,12 +1561,14 @@ def _gpu_right():
     elif not os.path.exists(GPU_RIGHT):
         why = "this plugin came without the starter for it"
     else:
-        ours = _gpu_right_ours() or not _gpu_right_there()
-        why = _gpu_right_said(*_run("sh", GPU_RIGHT, "install", str(_ids()[1])), "the starter for it could not be installed")
+        ours, before = _gpu_right_ours(), _gpu_right_marks()
+        why = _gpu_right_said(*_run("sh", GPU_RIGHT, "install", str(_ids()[1]), *([ours] if ours else [])), "the starter for it could not be installed")
         with _settings() as s:
             s.pop("gpu_right", None)
-            if ours and _gpu_right_there():
-                s["gpu_right"] = _gpu_right_mark()
+            # Its own: the one it had, as it is now, or a new one where there was none.
+            for mark in _gpu_right_marks():
+                if mark[0] == ours or mark[0] not in [m[0] for m in before]:
+                    s["gpu_right"] = mark
     _gpu_right_why = why
     return why
 
@@ -1578,8 +1583,10 @@ def _gpu_right_keep():
 
 
 def _gpu_right_remove():
-    if os.path.exists(GPU_RIGHT):
-        _run("sh", GPU_RIGHT, "remove")
+    """Takes away the one this plugin set up, and no other."""
+    ours = _gpu_right_ours()
+    if ours and os.path.exists(GPU_RIGHT):
+        _run("sh", GPU_RIGHT, "remove", ours)
     with _settings() as s:
         s.pop("gpu_right", None)
 
