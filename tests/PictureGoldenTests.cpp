@@ -83,7 +83,7 @@ void MenuLooks() { // what the player is told, on the menu's page and as notices
 		NU::FallbackTick();
 		Line("  the menu's line: %s", NU::Status().c_str());
 		for (const auto& f: Picture::Control::RunningFallbacks().All()) {
-			Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.c_str(), f.why.c_str());
+			Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.empty() ? StateKey(f.state) : f.running.c_str(), f.why.c_str());
 		}
 	});
 	Advance(1000);

@@ -84,8 +84,8 @@ public:
 	KytyLink::PictureFacts               facts;
 	int                                  pictures = 0;
 
-	explicit Viewer(uint16_t port, uint32_t width = 640, uint32_t height = 360, const KytyLink::Introduction& by = Secret()) {
-		session.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, port), by, {.width = width, .height = height, .most_packets = 4000});
+	explicit Viewer(uint16_t port, uint32_t width = 640, uint32_t height = 360, const KytyLink::Introduction& by = Secret(), uint8_t player = 1) {
+		session.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, port), by, {.width = width, .height = height, .most_packets = 4000, .player = player});
 	}
 	// A pad as early as there can be one: what is said of it before there is a connection goes nowhere.
 	bool Plug(uint8_t number) {
@@ -612,6 +612,24 @@ void NothingThere(World& world) {
 
 } // namespace
 
+// Whose pads are whose is Steam's own matter. So there is no player 2 to choose and nobody can only watch: who wants that is told, and none of his presses comes to Steam. Who has got in as a
+// player and wants it then is told as well.
+void NoPlayers(World& world) {
+	Scene      scene(world, "players");
+	const auto is = [](Viewer& viewer, const char* note) { return viewer.session.Status().problem == KytyLink::Problem::NotStarted && std::strcmp(viewer.session.Status().note.data(), note) == 0; };
+	for (const uint8_t player: {uint8_t {0}, uint8_t {2}}) {
+		Viewer viewer(scene.port, 640, 360, Secret(), player);
+		CHECK(Within(3000, [&] { return is(viewer, player == 0 ? "No watching" : "No player 2"); }));
+	}
+	CHECK(scene.Times("agreed") == 0 && Read(scene.pads).empty());
+	const auto now = scene.service.Status().now;
+	CHECK(now.step == RunStep::Running && now.second == KytyLink::PlaceTwo::NotOffered && !now.watch); // (so an app does not offer it in the first place)
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000));
+	viewer.session.Wish({.width = 640, .height = 360, .most_packets = 4000, .player = 0});
+	CHECK(Within(3000, [&] { return is(viewer, "No watching"); }) && Within(1500, [&] { return scene.Rests(); }) && Read(scene.pads).empty());
+}
+
 int main(int count, char** words) {
 	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
 		return MadeUp(words[2], {words + 3, words + count}).Run();
@@ -669,6 +687,7 @@ int main(int count, char** words) {
 	run("stands still", StandsStill);
 	run("unannounced", Unannounced);
 	run("no pads", NoPads);
+	run("no players", NoPlayers);
 	run("other pictures", OtherPictures);
 	world.End();
 	std::printf("LinkSteamEntryTests: all passed\n");

@@ -56,6 +56,12 @@ bool HeadsetMayLeave() {
 Libs::Controller::FarPad::Choice HeadsetChosen() {
 	return chosen;
 }
+std::string presses; // that reached the title, as what
+void        TitleGotPresses(const char* as, uint32_t buttons) {
+	if (buttons != 0) {
+		presses = as;
+	}
+}
 void HeadsetNoPlace() {
 	refused++;
 }
@@ -63,6 +69,10 @@ void HeadsetNoPlace() {
 namespace Libs::Controller {
 bool HeadsetPadsHeld() {
 	return held;
+}
+bool sense = false; // the title has them as Sense controllers
+bool PadVrPortsOpen() {
+	return sense;
 }
 } // namespace Libs::Controller
 
@@ -255,6 +265,21 @@ void Plugged() {
 		shared.input[0].buttons = left;
 		shared.input[1].buttons = right;
 	};
+	// What is pressed reaches the title as a pad: not while a menu has it, nor in a title that has them as Sense controllers.
+	put(0, VR_BUTTON_A);
+	(void)far->Look();
+	CHECK(presses == "a pad");
+	for (bool* const not_the_titles: {&held, &Libs::Controller::sense}) {
+		*not_the_titles = true;
+		presses.clear();
+		(void)far->Look();
+		CHECK(presses.empty());
+		*not_the_titles = false;
+	}
+	(void)far->Look();
+	CHECK(presses == "a pad");
+	put(0, 0);
+	(void)Events(30);
 	// Menu and View together, as the window's thread sees it: PS once, and never one of the two.
 	shared.input[0].connected = true;
 	shared.input[0].has       = VR_BUTTON_VIEW;

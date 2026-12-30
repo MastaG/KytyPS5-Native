@@ -60,7 +60,7 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
   on, with a tenth more contrast around middle grey. Both go by the strongest of red, green and blue, so that a bright colour does not become
   another one. Middle grey is the same in all three.
 - While an app is shown the TV's picture, flips do not go to the display directly (`KYTY_DIRECT_PRESENT`), because Kyty has to have them.
-- The sound; this machine is silent meanwhile unless **TV sound** says otherwise. With a headset: while it is worn.
+- The sound; this machine is silent meanwhile unless **TV sound** says otherwise, or the app chose Watch. With a headset: while it is worn.
 - Kyty's menu, messages, a title's dialogs and keyboard, over the picture.
 - When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on. The effects of the Picture tab are left out
   when there is none for them.
@@ -73,6 +73,7 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 Each controller of the app is one of Kyty's, as if it was plugged in here: with its own kind, name, buttons, touchpad, gyro and battery, a row in the
 menu's Controllers, and the settings and the mapping of its kind. Others than the first join with Share and Options together (View and Menu on a Steam Controller or an Xbox pad, Minus and Plus on a Switch pad), or their PS button:
 Kyty asks who plays with it, there as on the TV. Pressing anything else on one that has no player shows a line that says so.
+While the question is there nobody else's input gets to the game. So it closes after 20 seconds, anybody can take it away (Circle or the PS button, Escape or F10), and that controller can ask again only a minute later.
 
 **Which player** the one at the app is, he says there, and his first controller has that place as soon as it comes, without a press:
 
@@ -81,8 +82,11 @@ Kyty asks who plays with it, there as on the TV. Pressing anything else on one t
   while the app is there it is shared with player 1.
   While one of the app's controllers is away, with an empty battery or because the hands in the headset are down, the place waits for it or for another one of the app; a press at the machine does not take it. When the connection is lost the app counts as gone as soon as that is noticed.
   Whoever is at the machine gets the place at any time with Share and Options together on his controller, or its PS button; then the app's has to join in the same way.
-- **Play as Player 2**: player 1 notices nothing. When somebody is player 2 the app shows it ("Taken"), and one that comes too late is told and sent away. A player whose controller is off keeps his place on the console, but an app may have it. In VR there is no player 2 ("VR game").
-- He may change it while the game runs: the app's page Library, the game. After a lost connection it is as it was, also when somebody at the machine had taken the place back meanwhile.
+- **Play as Player 2**: player 1 keeps his place. When somebody is player 2 the app shows it ("Taken"), and one that comes too late is told and sent away. A player whose controller is off keeps his place on the console, but an app may have it. In VR there is no player 2 ("VR game").
+- **Watch**: he only looks on. His controllers are there, are no player's and take no place; in the game, in the title's dialogs and in Kyty's menu their presses do nothing. The PS button, or Share and Options together, asks who plays, as above, and that question is seen by all. A controller that joined is a player's as any other; those that did not still watch,
+  and so does one that is made to leave on the menu's Controllers page. Choosing Play at the app ends it for all. The TV keeps its sound, its HDR and its pictures a second. There is no switch for it in Kyty: nothing of this happens unless an app asks for it. Not in VR ("VR game"), where the picture follows the head that wears the headset.
+- He may change it while the game runs: the app's page Library, the game. The app is told which player it is, also when a controller has joined, has changed places or was made to leave, and offers the others; choosing the same as last time counts as well. What
+  it had is given up at once, also while all of its controllers are off. After a lost connection it is as it was, also when somebody at the machine had taken the place back meanwhile.
 - With `KYTY_PAD_PLAYERS=all` it is the same, but whoever gives way gets the next free place.
 - What is held on a controller comes with it when it gets a place; what is held in the menu counts once it is pressed again.
 
@@ -290,6 +294,8 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
 | `KYTY_KYTYLINK_HDR=0` | an app gets SDR of an HDR title, also when its screen shows HDR |
 | `KYTY_KYTYLINK_COLOUR=0` | an app gets 4:2:0 also when its player wants full colour |
+| `KYTY_KYTYLINK_PASS=1` | the TV's picture is made ready for the app by a compute pass, and an app no longer sends the TV's pictures over the graphics queue (`KYTY_PRESENT_QUEUE`); without it, and with effects of the Picture tab or a second picture of the title's over the first, they are drawn |
+| `KYTY_KYTYLINK_BITS=10` | a headset whose app can take it gets 10 bits a colour when the title draws its eyes so, and not 8 |
 | `KYTY_KYTYLINK_RATE=0` | the frame rate that an app wants (its screen's, or what is set there) is no limit for the title |
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
 | `KYTY_KYTYLINK_SERVICE=0` | the title does not look for the service |

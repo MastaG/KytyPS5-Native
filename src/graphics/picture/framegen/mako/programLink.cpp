@@ -16,14 +16,15 @@ ProgramLink::ProgramLink(Libs::Graphics::GraphicContext& graphics, Libs::Graphic
     : m_graphics(graphics), m_scheduler(scheduler), m_errands(errands), m_settings(std::move(settings)), m_copy(m_vk, m_device),
       m_latency([this](uint64_t value, uint64_t ns) { return Failed() ? Timeline::Wait::Gone : m_timeline.WaitFor(value, ns); }) {}
 
-void ProgramLink::Fail(const std::string& why, bool late) {
+void ProgramLink::Fail(const std::string& why, Ended how) {
 	Over none = Over::No;
-	if (!m_end.compare_exchange_strong(none, late ? Over::Late : Over::Failed)) return;
-	std::fprintf(stderr, "[MAKO FG] %s: %s\n", OnlyLate() ? "given up for now" : "off", why.c_str());
+	if (!m_end.compare_exchange_strong(none, how == Ended::Late ? Over::Late : how == Ended::Refused ? Over::Refused : Over::Failed)) return;
+	const Ended end = HowEnded();
+	std::fprintf(stderr, "[MAKO FG] %s: %s\n", end == Ended::Late ? "given up for now" : end == Ended::Refused ? "off for frames of this size" : "off", why.c_str());
 }
 // Not in Fail: a program that is alive signals its values itself, later, and a timeline takes no value twice.
-void ProgramLink::Gone(const std::string& why, bool late) {
-	Fail(why, late);
+void ProgramLink::Gone(const std::string& why, Ended how) {
+	Fail(why, how);
 	m_timeline.Release();
 }
 
@@ -89,13 +90,13 @@ bool ProgramLink::StepStart() {
 	const auto  progress = m_host.Start(m_gpu, &why);
 	if (progress == Progress::Later) return false;
 	if (progress == Progress::Failed) {
-		Fail(why, m_host.WasLate());
+		Fail(why, m_host.WasLate() ? Ended::Late : Ended::ForGood);
 		return true;
 	}
 	// (PRESENT's queue stands still behind a frame that the program has promised and does not make: 3 s, and up to one look more.)
 	m_host.Watch([this] { Gone("mako-fg-host ended"); },
 	             [this] {
-		             if (m_timeline.Stuck(static_cast<int>(kReplySeconds * 1000) / kWatchMs)) Gone("mako-fg-host did not finish a frame", true);
+		             if (m_timeline.Stuck(static_cast<int>(kReplySeconds * 1000) / kWatchMs)) Gone("mako-fg-host did not finish a frame", Ended::Late);
 	             });
 	std::fprintf(stderr, "MAKO FG: program %s (%s), %s, GPU %d, motion period %d\n", m_settings.host.c_str(),
 	             m_settings.host_named ? "KYTY_MAKO_FG_HOST" : "the downloaded one", m_host.Label().c_str(), m_host.Gpu(), m_settings.motion_period);
@@ -134,11 +135,14 @@ bool ProgramLink::StepOpen(vk::Extent2D extent, Encoding encoding) {
 	const auto      answer = m_context.Receive(&reply, 0);
 	if (answer == Channel::Answer::NotYet && MonoSec() < m_until) return false;
 	if (answer == Channel::Answer::NotYet) {
-		Fail("mako-fg-host did not open a context", true);
+		Fail("mako-fg-host did not open a context", Ended::Late);
 		return true;
 	}
 	if (answer == Channel::Answer::Gone) return IsOver("mako-fg-host stopped responding (open)");
-	if (reply.failed != 0) return IsOver("open: " + Protocol::TextOf(reply));
+	if (reply.failed != 0) {
+		Fail("open: " + Protocol::TextOf(reply), Ended::Refused);
+		return true;
+	}
 	std::fprintf(stderr, "[MAKO FG] context %ux%u %s, motion period %d, flow %.3f, analysis %ux%u, %.0f MB shared\n", extent.width, extent.height,
 	             encoding == Encoding::Hdr10Pq ? "HDR10 PQ" : "SDR 8-bit", m_settings.motion_period,
 	             static_cast<double>(Protocol::FlowScale(m_settings.flow_percent, extent.height)), reply.first, reply.second,
@@ -169,7 +173,7 @@ bool ProgramLink::WaitGoesOn() {
 bool ProgramLink::StepAwait(const std::optional<uint64_t>& frame, bool* answered) {
 	if (m_leaving.load() || Failed()) return true;
 	const bool in_time = WaitGoesOn();
-	const auto late    = [this](const char* why) { return Fail(why, true), true; };
+	const auto late    = [this](const char* why) { return Fail(why, Ended::Late), true; };
 	if (!*answered) {
 		Protocol::Reply reply;
 		const auto      answer = m_context.Receive(&reply, 0);
@@ -200,7 +204,7 @@ bool ProgramLink::StepClose(uint64_t last_tick) {
 		}
 		if (!Failed() && !m_context.TheirsIsClosed()) {
 			if (WaitGoesOn()) return false;
-			Fail("mako-fg-host did not close its context", true);
+			Fail("mako-fg-host did not close its context", Ended::Late);
 		}
 		LeaveContext();
 		m_closing = false;

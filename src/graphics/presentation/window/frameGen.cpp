@@ -63,13 +63,14 @@ Presenter::Frame& NewGenerated(GraphicContext& graphics, FramePool& frames, cons
 	Presenter::Frame&  f      = *frames.Acquire(extent, real.image.format);
 	f.source_flags            = real.source_flags;
 	f.blank                   = false;
+	f.generated               = true;
 	f.fg_boundary             = 0;
 	f.Configure(graphics, extent, real.image.format);
 	return f;
 }
 
 void Generators::TellLost() const {
-	if (m_driver != nullptr && m_driver->Failed()) NativeUpscaler::FgLost(m_grant, m_driver->OnlyLate());
+	if (m_driver != nullptr && m_driver->Failed()) NativeUpscaler::FgLost(m_grant, m_driver->HowEnded());
 }
 
 void Generators::KeepOnly(const Grant& grant) {
@@ -88,10 +89,10 @@ Generators::~Generators() {
 bool Generators::Ready(const Grant& grant) {
 	if (m_grant != grant) {
 		if (grant.choice.maker == Maker::Mako && grant.choice.dynamic && !Picture::Control::Mako::LocalSelected()) {
-			NativeUpscaler::FgBroke("MAKO FG's own program has no dynamic mode. Choose another MAKO FG variant for it");
+			NativeUpscaler::FgBroke(Picture::FrameGen::Trouble::OnlyDouble);
 			return false;
 		}
-		if (const char* const missing = grant.choice.maker == Maker::Helix ? Picture::Control::HelixMissing() : ""; missing[0] != '\0') {
+		if (const auto missing = grant.choice.maker == Maker::Helix ? Picture::Control::HelixMissing() : Picture::FrameGen::Trouble::None; missing != Picture::FrameGen::Trouble::None) {
 			NativeUpscaler::FgBroke(missing);
 			return false;
 		}

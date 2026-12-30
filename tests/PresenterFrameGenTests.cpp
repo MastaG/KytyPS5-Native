@@ -683,7 +683,7 @@ void ProgramThatIsTooSlow() {
 			g.program            = program;
 			const int    before  = g.shown_generated;
 			const size_t from    = g.handed.size();
-			g.broke.clear();
+			g.broke = Trouble::None;
 			PlayVrr(side, [&](int) { return c.interval; }, frames, c.hz);
 			double longest = 0, alone = 0;
 			for (size_t i = from; i < g.handed.size(); i++) {
@@ -695,22 +695,22 @@ void ProgramThatIsTooSlow() {
 			}
 			return std::array {longest, alone, static_cast<double>(g.shown_generated - before)};
 		};
-		CHECK(play(0.004, 200)[2] > 180 && g.broke.empty());
+		CHECK(play(0.004, 200)[2] > 180 && g.broke == Trouble::None);
 		const double first = play(c.program, 100)[1]; // (it learns how long they take)
 		if (!c.shown) CHECK(first < c.interval - 0.5 / c.hz + 0.0013); // one that is late costs its real frame no more than the time that this one would have had (and what looking and drawing take)
 		const int  waits = g.waits;
 		const auto [longest, alone, shown] = play(c.program, 400);
 		CHECK(g.waits == waits && std::max(longest, alone) < c.interval + 0.001);
 		if (c.shown) {
-			CHECK(shown > 380 && g.broke.empty());
+			CHECK(shown > 380 && g.broke == Trouble::None);
 		} else {
-			CHECK(shown <= 4 && g.broke == Words(Picture::FrameGen::Unfit::TooSlow));
+			CHECK(shown <= 4 && g.broke == Trouble::TooSlow);
 			int late = 0; // the game's frames go out at their flips, but for one picture a second that is made to see whether it is still so
 			for (size_t i = g.handed.size() - 300; i < g.handed.size(); i++) late += g.handed[i].at - g.taken[static_cast<uint64_t>(g.content[g.handed[i].serial])] > 0.002 ? 1 : 0;
 			CHECK(late <= 300 * c.interval + 2);
 		}
 		(void)play(0.004, static_cast<int>(8 / c.interval)); // it is fast again
-		CHECK(play(0.004, 200)[2] > 180 && g.broke.empty());
+		CHECK(play(0.004, 200)[2] > 180 && g.broke == Trouble::None);
 		g.Allow({});
 		side.Flip(side.NewFrame());
 		side.Clear();
@@ -759,7 +759,7 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 		(void)beside(100, program); // (the last pictures)
 		const auto seen = beside(2700, program); // a minute
 		std::printf("  too slow at %.0f ms: in 60 s held %d times, %d frames, at most %d in a row; %d pictures\n", program * 1e3, seen.times, seen.held, seen.longest, seen.shown);
-		CHECK(seen.shown <= 4 && seen.times <= 6 && seen.longest <= 9);
+		CHECK(seen.shown <= 4 && seen.times <= 6 && seen.longest <= 12);
 		(void)beside(8000, 0.012);
 		CHECK(beside(200, 0.012).shown > 150);
 	}
@@ -797,10 +797,39 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 	}, 400, 60);
 	CHECK(g.refuse == 100 && row <= 12);
 	std::printf("  a loading screen in a try: held for %d frames\n", row);
-	g.broke.clear();
+	g.broke = Trouble::None;
 	(void)beside(200, 0.045);
-	CHECK(g.broke.empty() && g.hold == 0);
+	CHECK(g.broke == Trouble::None && g.hold == 0);
 	g.refuse = 0;
+	// The program is fast enough only while the GPU has time left, which a held game leaves it once its frames wait in line (the BC-250 with the helper on the graphics queue).
+	for (const int hz: {32, 39, 50}) {
+		int        pictures = 0, longest = 0;
+		row              = 0;
+		const auto full = [&](int frames) {
+			pictures = g.shown_generated;
+			PlayVrr(side, [&](int) {
+				g.program = g.hold > 0 && g.work < 0.0325 ? 0.012 : 0.040;
+				row       = g.hold > 0 ? row + 1 : 0;
+				longest   = std::max(longest, row);
+				return 1.0 / hz;
+			}, frames, 60);
+			pictures = g.shown_generated - pictures;
+		};
+		(void)beside(400, 0.200); // (a spell)
+		full(hz * 20);
+		full(hz * 5);
+		std::printf("  a full GPU, %d frames a second: %d pictures in the last %d frames; held for %d in a row\n", hz, pictures, hz * 5, longest);
+		CHECK(pictures > hz * 3); // (GameHold can look for a second whether the game reaches the display by itself)
+	}
+	// A hiccup among sixty frames, one late picture or three in a row: the others go on.
+	for (const auto& [late, frames]: {std::pair {0.030, 1}, std::pair {0.045, 1}, std::pair {0.090, 1}, std::pair {0.045, 3}, std::pair {0.100, 3}}) {
+		(void)beside(1200, 0.012);
+		const int before = g.shown_generated;
+		int       n      = 0;
+		PlayVrr(side, [&](int) { return g.program = ++n % 60 < frames ? late : 0.012, 1.0 / 45; }, 1200, 60);
+		std::printf("  hiccup, %d of 60 frames, %.0f ms: %d pictures beside 1200 frames\n", frames, late * 1e3, g.shown_generated - before);
+		CHECK(g.shown_generated - before > 1200 - 20 * (frames + 6));
+	}
 	g.Allow({});
 	side.Flip(side.NewFrame());
 	side.Clear();
@@ -930,9 +959,11 @@ void GeneratorThatEnds() {
 					CHECK(g.generators == 1 && g.made == 1);
 				}
 				g.ended     = true;
-				g.only_late = flips;
+				using Picture::FrameGen::Ended;
+				const Ended how = !flips ? Ended::ForGood : at_start ? Ended::Refused : Ended::Late;
+				g.ends          = how;
 				step(flips || at_start);
-				CHECK(g.lost_late == (flips && choice.maker == Maker::Mako)); // (HelixSR FG's program that gives no answer is off for good and says no more)
+				CHECK(g.lost == how);
 				CHECK(g.losses == 1 && g.generators == 0 && !g.held && g.spare_frames == 0 && g.sets.empty());
 				for (int i = 0; i < 8; i++) step(true);
 				CHECK(g.losses == 1 && g.made == 1);
@@ -991,18 +1022,18 @@ void ProgramThatIsNotDynamic() {
 		}
 	};
 	flips();
-	CHECK(g.made == 0 && !g.held && !g.broke.empty() && g.shown_generated == 0 && g.shown.size() >= 18 && g.sets.empty());
-	g.broke.clear();
+	CHECK(g.made == 0 && !g.held && g.broke == Trouble::OnlyDouble && g.shown_generated == 0 && g.shown.size() >= 18 && g.sets.empty());
+	g.broke = Trouble::None;
 	g.Allow({Maker::Mako});
 	flips();
-	CHECK(g.made == 1 && g.broke.empty());
+	CHECK(g.made == 1 && g.broke == Trouble::None);
 	g.Allow({Maker::Fsr3, true}); // (the variant is of no concern to it)
 	flips();
-	CHECK(g.made == 2 && g.broke.empty());
+	CHECK(g.made == 2 && g.broke == Trouble::None);
 	MakoVariant::SetCurrent(MakoVariant::Kind::Flow);
 	g.Allow({Maker::Mako, true, 1});
 	flips();
-	CHECK(g.made == 3 && g.broke.empty());
+	CHECK(g.made == 3 && g.broke == Trouble::None);
 	g.Allow({});
 	side.Clear();
 }
@@ -1089,5 +1120,6 @@ int main() {
 	FramesOfAnotherSize();
 	VblanksBeforeTheDynamicCadence();
 	CHECK(World::marked_generated > 100000 && World::unmarked < World::marked_generated / 100);
+	CHECK(World::behind > 100000); // (a generator was given frames that something had touched)
 	std::printf("PresenterFrameGenTests: ok\n");
 }

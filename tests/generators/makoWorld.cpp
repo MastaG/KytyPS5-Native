@@ -119,7 +119,7 @@ void MakoWorld::Begin(long fail_at) {
 MakoWorld::MakoWorld(Mako::RuntimeSettings settings, bool title_hudless, long fail_at): has_way(title_hudless) {
 	Begin(fail_at);
 	settings.model_dir = Folder();
-	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), m_errands, Guides(), [](Picture::FrameGen::Unfit what) { g_world->unusable.emplace_back(Words(what)); }, std::move(settings));
+	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), m_errands, Guides(), [](Picture::FrameGen::Unfit what) { g_world->unusable.push_back(what); }, std::move(settings));
 }
 
 MakoWorld::MakoWorld(OwnProgram how, long fail_at) {
@@ -162,10 +162,10 @@ void MakoWorld::Pause() {
 	m_generator->Reset();
 }
 
-Mako::FrameRef MakoWorld::Frame() {
+Mako::FrameRef MakoWorld::Frame(bool generated) {
 	Mako::FrameRef f;
-	f.image  = FakeVulkan::PresenterImage(size, format, vk::ImageLayout::eGeneral);
-	f.view   = reinterpret_cast<VkImageView>(0x55);
+	f.image  = FakeVulkan::PresenterImage(size, format, generated ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal); // (as the presenter hands them over)
+	f.view   = FakeVulkan::PresenterView(f.image);
 	f.extent = size;
 	f.format = format;
 	f.hdr    = format == vk::Format::eA2B10G10R10UnormPack32;
@@ -200,7 +200,7 @@ bool MakoWorld::Flip() {
 	Submit(input);
 	if (after_input) std::exchange(after_input, nullptr)();
 	if (!recorded || !m_generator->Schedule()) return false;
-	m_generator->RecordOutput(command, Frame(), &output);
+	m_generator->RecordOutput(command, Frame(true), &output);
 	Submit(output);
 	return true;
 }
@@ -214,7 +214,7 @@ bool MakoWorld::Dynamic(float phase) {
 	m_generator->SetHudMoves(hud_moves);
 	const bool guided = m_generator->TakeGuides(&f, g_books.frame);
 	const bool ready  = m_generator->RecordInputDynamic(command, Frame(), guided ? &f : nullptr) && m_generator->Schedule();
-	if (ready) m_generator->RecordOutputAt(command, Frame(), phase);
+	if (ready) m_generator->RecordOutputAt(command, Frame(true), phase);
 	m_generator->Submitted(++g_books.tick);
 	return ready;
 }

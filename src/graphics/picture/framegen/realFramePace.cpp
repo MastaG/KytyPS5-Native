@@ -13,7 +13,7 @@ void RealFramePace::Flip(double now, double grain) {
 	const double gap = now - flip_;
 	late_            = gap <= 0.25 ? late_frame_.Is(gap, interval_, 1.05 * grain) : interval_ > 0;
 	if (!late_) interval_ = gap > 0.25 ? 0 : late_frame_.Learned(gap, interval_, 1.05 * grain, 0.2);
-	if (interval_ == 0) latency_ = 0;
+	if (interval_ == 0) latency_ = 0, known_ = 0;
 	flip_ = now;
 }
 
@@ -26,7 +26,10 @@ void RealFramePace::Done(double now, bool midway) {
 	done_                = now;
 	const double latency = now - flip_;
 	if (midway && latency_ > 0 && interval_ > 0) wait_ = Bounded((interval_ + latency_ - latency) * 0.5);
-	if (latency > 0 && latency < 0.1) latency_ = latency_ == 0 ? latency : 0.9 * latency_ + 0.1 * latency;
+	if (latency > 0 && latency < 0.1) {
+		latency_ = latency_ == 0 ? latency : 0.9 * latency_ + 0.1 * latency;
+		Note(latency);
+	}
 }
 
 bool RealFramePace::Taken(double now, bool lead) {

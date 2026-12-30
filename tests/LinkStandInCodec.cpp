@@ -58,6 +58,7 @@ struct pyrowave_encoder_opaque {
 	std::vector<StandIn::Place> places; // one for each packet
 	size_t                      boundary = 0;
 	VkFormat                    plane    = VK_FORMAT_UNDEFINED;
+	bool                        hdr      = false; // as it was told with the picture
 };
 
 EXPORTED int pyrowave_stand_in = 1;
@@ -68,6 +69,10 @@ EXPORTED std::atomic<int> pyrowave_stand_in_refuses {0};
 EXPORTED std::atomic<int> pyrowave_stand_in_opened {-1}; // then: a file that has got the descriptor's number, as another thread's might
 // Cannot code in 4:4:4 after all, as when there is no memory for what PyroWave takes with the first picture.
 EXPORTED std::atomic<bool> pyrowave_stand_in_fails_full {false};
+// The same with 10 bits a colour in SDR.
+EXPORTED std::atomic<bool> pyrowave_stand_in_fails_fine {false};
+// So many encoders were made.
+EXPORTED std::atomic<int> pyrowave_stand_in_encoders {0};
 EXPORTED std::atomic<int> pyrowave_stand_in_full {0}; // coders for 4:4:4 that there are
 // And takes so long for each picture, as when the GPU does not get on.
 EXPORTED std::atomic<uint32_t> pyrowave_stand_in_takes_ms {0};
@@ -196,6 +201,7 @@ EXPORTED pyrowave_result pyrowave_encoder_create(const pyrowave_encoder_create_i
 	(void)v->d.vkMapMemory(v->device, e->memory, 0, VK_WHOLE_SIZE, 0, &mapped);
 	e->pixels = static_cast<const uint8_t*>(mapped);
 	v->users++;
+	pyrowave_stand_in_encoders++;
 	pyrowave_stand_in_full += full ? 1 : 0;
 	*out = e;
 	return PYROWAVE_SUCCESS;
@@ -221,13 +227,17 @@ EXPORTED pyrowave_result pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder e, 
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 	}
 	// It would code anything. What it is told has to be what is in the image, and one coder keeps to the planes of its first picture.
-	const bool hdr   = acquire->images[0].image->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-	const auto space = hdr ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-	const auto plane = hdr ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
-	if (info->input_color_space != space || info->output_color_space != space || info->intermediate_plane_format != plane || (e->plane != VK_FORMAT_UNDEFINED && e->plane != plane)) {
+	const bool wide  = acquire->images[0].image->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32; // HDR, or SDR with 10 bits a colour
+	const auto space = info->input_color_space;
+	const auto plane = wide ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
+	if (wide && space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR && pyrowave_stand_in_fails_fine) {
+		return PYROWAVE_ERROR_OUT_OF_DEVICE_MEMORY;
+	}
+	if ((space != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR && (!wide || space != VK_COLOR_SPACE_HDR10_ST2084_EXT)) || info->output_color_space != space || info->intermediate_plane_format != plane || (e->plane != VK_FORMAT_UNDEFINED && e->plane != plane)) {
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 	}
 	e->plane = plane;
+	e->hdr   = space == VK_COLOR_SPACE_HDR10_ST2084_EXT; // (the image does not say it: the app's end compares it with what the picture's facts say)
 	const VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
 	(void)v->d.vkBeginCommandBuffer(v->command, &begin);
 	VkImageMemoryBarrier take {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -264,7 +274,7 @@ EXPORTED pyrowave_result pyrowave_encoder_compute_num_packets(pyrowave_encoder e
 		// (the first one is larger than was asked for, as PyroWave makes a few)
 		const size_t   bytes = first == 0 ? boundary * 2 + 100 : boundary;
 		const uint32_t some  = std::min(static_cast<uint32_t>((bytes - sizeof(StandIn::Place)) / 4), all - first);
-		e->places.push_back({StandIn::MAGIC, first, some, e->full ? 1u : 0u, e->step});
+		e->places.push_back({StandIn::MAGIC, first, some, (e->full ? 1u : 0u) | (e->hdr ? 2u : 0u), e->step});
 		first += some;
 	}
 	*count = e->places.size();

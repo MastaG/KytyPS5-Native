@@ -36,7 +36,7 @@ PICTURE_TEST(GeneratorMemory) {
 	const FrameGen::Mako::RuntimeSettings mako;
 	CHECK(MiB(RuntimeBytesFor(mako, {3840, 2160}, kGuides, true)) == 178 && MiB(RuntimeBytesFor(mako, {3840, 2160}, kGuides, false)) == 146);
 	CHECK(MiB(RuntimeBytesFor(mako, {2560, 1440}, kGuides, true)) == 113);
-	CHECK(MiB(FrameGen::Mako::ProgramBytesFor({3840, 2160})) == 435);
+	CHECK(MiB(FrameGen::Mako::ProgramBytesFor({3840, 2160})) == 435 && MiB(FrameGen::Mako::ProgramAgainBytesFor({3840, 2160})) == 295);
 }
 
 // What the stage asks for: the generator, and the frames that wait for it.
@@ -50,6 +50,11 @@ PICTURE_TEST(GeneratorMemoryOfAStart) {
 	CHECK(GeneratorBytes(ask({Maker::Fsr3}, true)) == frame + Fsr3::BytesFor({}, {3840, 2160}, kGuides, true, false));
 	CHECK(GeneratorBytes(ask({Maker::Fsr3, true}, false)) == 2 * frame + Fsr3::BytesFor({}, {3840, 2160}, kGuides, false, true));
 	CHECK(GeneratorBytes(ask({Maker::Mako}, false, true)) == frame + Mako::ProgramBytesFor({3840, 2160}));
+	for (const auto& [choice, program]: {std::pair {Choice {Maker::Mako}, true}, {Choice {Maker::Mako}, false}, {Choice {Maker::Fsr3}, false}}) {
+		auto again  = ask(choice, true, program); // after an end of the same: another figure for the program alone
+		again.again = true;
+		CHECK(GeneratorBytes(again) == (program ? frame + Mako::ProgramAgainBytesFor({3840, 2160}) : GeneratorBytes(ask(choice, true, program))));
+	}
 	auto small                = ask({Maker::Fsr3}, true); // with the player's settings, not the usual ones
 	small.fsr3.working_height = 1080;
 	CHECK(GeneratorBytes(small) == frame + Fsr3::BytesFor(small.fsr3, {3840, 2160}, kGuides, true, false) && GeneratorBytes(small) != GeneratorBytes(ask({Maker::Fsr3}, true)));

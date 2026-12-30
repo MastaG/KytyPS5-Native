@@ -28,6 +28,7 @@ bool Has(vk::PhysicalDevice device, const char* name) {
 
 // The shader's flags (graphics/presentation/link/picturePass.h).
 constexpr uint32_t IS_PQ = 4, IS_OPAQUE = 16;
+constexpr bool FINE = false; // an SDR picture of gamescope's has 8 bits a colour
 
 vk::Format FormatOf(bool hdr) {
 	return hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eB8G8R8A8Unorm;
@@ -238,17 +239,17 @@ ScreenCoder::Done ScreenCoder::MakeTarget(const Kind& kind, std::string& why) {
 	}
 	FreeTarget();
 	if (m_pass == nullptr || m_pass->Hdr() != kind.hdr) {
-		m_pass = std::make_unique<Link::PicturePass>(m_graphics, kind.hdr);
+		m_pass = std::make_unique<Link::PicturePass>(m_graphics, kind.hdr, FINE);
 	}
 	if (!m_pass->IsRight()) {
 		m_pass.reset();
 		why = "No memory";
 		return Done::NoRoom;
 	}
-	if (const auto made = m_coder->Make(kind.width, kind.height, kind.hdr, kind.full, {&m_image}, why); made != Coder::Made::Yes) {
+	if (const auto made = m_coder->Make(kind.width, kind.height, kind.hdr, FINE, kind.full, {&m_image}, why); made != Coder::Made::Yes) {
 		return made == Coder::Made::NoRoom ? Done::NoRoom : Done::Cannot;
 	}
-	const vk::ImageViewCreateInfo view {.image = m_image.image, .viewType = vk::ImageViewType::e2D, .format = Coder::Format(kind.hdr), .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+	const vk::ImageViewCreateInfo view {.image = m_image.image, .viewType = vk::ImageViewType::e2D, .format = Coder::Format(kind.hdr, FINE), .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
 	if (m_graphics.device.createImageView(&view, nullptr, &m_view) != vk::Result::eSuccess) {
 		m_view = nullptr;
 		FreeTarget();

@@ -1,6 +1,7 @@
 // Fixed 2x at a fixed refresh rate: which refresh each picture gets (slotPace.h).
 #include "graphics/picture/framegen/gameHold.h"
 #include "graphics/picture/framegen/heldTry.h"
+#include "graphics/picture/framegen/realFramePace.h"
 #include "graphics/picture/framegen/slotPace.h"
 #include "graphics/presentation/heldFlips.h"
 #include "picture/check.h"
@@ -341,7 +342,7 @@ PICTURE_TEST(HeldTryInterrupted) {
 	HeldTry  t;
 	double   now   = 100;
 	uint64_t count = 0;
-	const auto flip = [&](int after = 1) { return now += 0.033, count += static_cast<uint64_t>(after), t.Flip(now, count, true); };
+	const auto flip = [&](int after = 1) { return now += 0.033, count += static_cast<uint64_t>(after), t.Flip(now, count, true, 0); };
 	CHECK(flip() && t.Took(now, true, now) == HeldTry::Says::Nothing); // (it settles)
 	CHECK(flip() && t.Took(now, true, now) == HeldTry::Says::Nothing);
 	CHECK(flip(30) && t.Took(now, true, now) == HeldTry::Says::Nothing); // the hold's own look was between: it settles anew
@@ -361,4 +362,110 @@ PICTURE_TEST(HeldTryInterrupted) {
 	t.Back(now);
 	now += HeldTry::kGood;
 	CHECK(flip() && !t.Waits(now)); // in time for long: as the first time
+}
+
+// A held game fills the GPU until its frames wait in line: a late picture says nothing before that, and one in time does.
+PICTURE_TEST(HeldTryOfAFullGpu) {
+	using Picture::FrameGen::HeldTry;
+	constexpr double kFlip = 0.0333;
+	for (const int full: {0, 3, 17}) { // so many flips
+		HeldTry    t;
+		double     now   = 100;
+		uint64_t   count = 0;
+		const auto flip  = [&](bool gpu_is_full) { return now += kFlip, t.Flip(now, ++count, true, gpu_is_full ? kFlip : 0.026); };
+		CHECK(flip(true));
+		for (int i = 0; i < full; i++) CHECK(flip(true) && t.Took(now, false, now) == HeldTry::Says::Nothing);
+		int flips = 0;
+		do {
+			CHECK(flip(false) && ++flips < 5);
+		} while (t.Took(now, false, now) == HeldTry::Says::Nothing);
+		CHECK(!flip(true) && flips == (full == 0 ? 3 : 2));
+		now += HeldTry::kWait;
+		CHECK(flip(true) && flip(true) && flip(true) && t.Took(now, true, now) == HeldTry::Says::Nothing && flip(true) && t.Took(now, true, now) == HeldTry::Says::Fast);
+	}
+	HeldTry  t; // it does not get free: the end without an answer
+	double   now   = 100;
+	uint64_t count = 0;
+	int      held  = 0;
+	for (int i = 0; i < 100; i++) {
+		now += kFlip;
+		held += t.Flip(now, ++count, true, kFlip) ? 1 : 0;
+		CHECK(t.Took(now, false, now) == HeldTry::Says::Nothing);
+	}
+	CHECK(held == HeldTry::kLongest);
+	// Too slow again: the wait after 1, 6 and 11 s of pictures in time, after one of 4 s that was to be 8 the next time.
+	for (const auto& [good, wait]: {std::pair {1.0, 8.0}, std::pair {6.0, 4.0}, std::pair {11.0, 0.0}}) {
+		HeldTry    h;
+		const auto next = [&](double sec) { return now += sec, h.Flip(now, ++count, true, 0); };
+		const auto slow = [&] {
+			CHECK(next(kFlip) && next(kFlip));
+			CHECK(h.Took(now, false, now) == HeldTry::Says::Nothing && h.Took(now, false, now) == HeldTry::Says::Slow);
+		};
+		CHECK(next(kFlip));
+		slow();
+		CHECK(next(2.001));
+		slow();
+		CHECK(!next(3.9) && next(0.2));
+		h.Back(now);
+		if (wait == 0) {
+			CHECK(next(good));
+			continue;
+		}
+		CHECK(!next(good) && !next(wait - 0.1) && next(0.2));
+	}
+}
+
+// Game frames that are slower than the held ones do not cost the program its try: a few end nothing, and many end it without a longer wait.
+PICTURE_TEST(HeldTryOfASlowerGame) {
+	using Picture::FrameGen::HeldTry;
+	HeldTry    t;
+	double     now   = 100;
+	uint64_t   count = 0;
+	const auto flip  = [&](bool helps) { return now += 0.036, t.Flip(now, ++count, helps, 0.026); };
+	CHECK(!flip(false) && flip(true));
+	for (int i = 1; i < HeldTry::kOut; i++) CHECK(flip(false));
+	CHECK(flip(true) && t.Took(now, true, now) == HeldTry::Says::Nothing && t.Took(now, true, now) == HeldTry::Says::Fast);
+	t = {};
+	for (int times = 0; times < 4; times++) {
+		CHECK(flip(true));
+		for (int i = 1; i < HeldTry::kOut; i++) CHECK(flip(false));
+		CHECK(!flip(false) && !flip(true));
+		now += HeldTry::kWait;
+	}
+}
+
+// A hiccup of a few late pictures says nothing of the program; most of the last nine do.
+PICTURE_TEST(FewLatePicturesAreNotTooSlow) {
+	Picture::FrameGen::RealFramePace p;
+	(void)p.SetShortestFrame(1.0 / 60);
+	double now = 100;
+	for (int i = 0; i < 60; i++) p.Flip(now += 1.0 / 30, 0);
+	const auto seen = [&](int pictures) { // in time, so they were shown
+		for (int i = 0; i < pictures; i++) {
+			p.Flip(now += 1.0 / 30, 0);
+			p.Done(now + 0.016, false);
+		}
+	};
+	for (int i = 0; i < 9; i++) p.Took(0.020);
+	for (int late = 1; late <= 4; late++) {
+		for (int times = 0; times < 5; times++) {
+			for (int i = 0; i < late; i++) {
+				p.Took(0.1);
+				CHECK(!p.TooSlow(0) && p.Latency() < 0.021);
+			}
+			seen(9 - late);
+			CHECK(!p.TooSlow(0));
+		}
+	}
+	for (int i = 0; i < 5; i++) p.Took(0.1);
+	CHECK(p.TooSlow(0));
+	p.Learned(0.012); // (from a held try: whatever was before)
+	for (int i = 0; i < 4; i++) p.Took(0.1);
+	CHECK(!p.TooSlow(0));
+	p.Another();
+	p.Took(0.040); // (the first one is all that is known)
+	CHECK(p.TooSlow(0));
+	p.Another();
+	p.Took(0.012), p.Took(0.012), p.Took(0.1);
+	CHECK(!p.TooSlow(0));
 }

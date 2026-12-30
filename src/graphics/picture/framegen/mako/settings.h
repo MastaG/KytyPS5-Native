@@ -13,7 +13,7 @@ struct ProgramSettings {
 	int         motion_period = 2;     // motion is searched for every n-th pair (1 to 4)
 	int         flow_percent  = 0;     // the size of its motion analysis, 25 to 100 % of the frame; 0: as MAKO (Protocol::FlowScale)
 	bool        latency_log   = false; // print how long each frame took (latencyLog.h)
-	bool        patient       = false; // one that was only late may come back, and what the machine stood still for does not count (Generator::OnlyLate)
+	bool        patient       = false; // one that was only late may come back, one that refused a size for another size, and what the machine stood still for does not count (Generator::HowEnded)
 };
 
 // The HUD, for a title with a picture without it.

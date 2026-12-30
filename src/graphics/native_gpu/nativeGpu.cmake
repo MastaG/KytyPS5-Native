@@ -111,6 +111,7 @@ endif()
 # sk-native-poc: the scan runs beside the translator only (KYTY_NATIVE_GPU_SCAN_SHADOW).
 add_executable(native_gpu_safe_forms_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuSafeFormsTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
@@ -551,6 +552,7 @@ if(LINUX)
 
 	# What the menu writes for the next start: the real gameMenu.cpp with the real rules of its rows, linked in the same way.
 	add_executable(menu_choices_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuChoicesTests.cpp" ${kyty_image_options_src}
+		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/helixSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
@@ -603,6 +605,20 @@ if(LINUX)
 	if(BUILD_TESTING)
 		add_test(NAME performance_overlay COMMAND $<TARGET_FILE:performance_overlay_tests>)
 		add_dependencies(kyty_tests performance_overlay_tests)
+	endif()
+
+	# The one of KYTY_OVERLAY_NEW=1, fed from threads as in Kyty.
+	add_executable(overlay_live_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayLiveTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayLayout.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayPaint.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayStates.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp")
+	target_include_directories(overlay_live_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
+	target_compile_options(overlay_live_tests PRIVATE -fno-pie)
+	target_link_options(overlay_live_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(overlay_live_tests PRIVATE imgui fmt::fmt Vulkan::Headers Threads::Threads)
+	if(BUILD_TESTING)
+		add_test(NAME overlay_live COMMAND $<TARGET_FILE:overlay_live_tests>)
+		add_dependencies(kyty_tests overlay_live_tests)
 	endif()
 
 	# KytyLink's figures there, drawn by the real ImGui.

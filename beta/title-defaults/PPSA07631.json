@@ -1,4 +1,5 @@
 {
+  "own_upscaler": "TSR",
   "env": {
     "KYTY_NATIVE_GPU_KFD_FLUSH_ON_MAP": "1"
   },

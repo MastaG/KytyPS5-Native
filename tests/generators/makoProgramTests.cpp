@@ -20,6 +20,7 @@
 #include <sys/resource.h>
 
 using GeneratorTests::MakoWorld;
+using Picture::FrameGen::Ended;
 using Picture::FrameGen::Mako::HostProcess;
 
 namespace {
@@ -198,7 +199,7 @@ PICTURE_TEST(MakoProgramThatDoesNotStart) {
 	const struct {
 		StandInProgram::Behaviour how;
 		double                    given;
-		bool                      only_late;
+		bool                      late;
 	} cases[] = {{{.in_front = true}, 10, true}, {{.mute = Mute::Hello}, 120, false}, {{.mute = Mute::Open}, 120, true}};
 	for (const auto& c: cases) {
 		for (const bool leave: {false, true}) {
@@ -220,7 +221,7 @@ PICTURE_TEST(MakoProgramThatDoesNotStart) {
 				CHECK(!w.Get().Failed());
 				Time::now += 2;
 				w.Turns(20);
-				CHECK(w.Get().OnlyLate() == c.only_late);
+				CHECK((w.Get().HowEnded() == Ended::Late) == c.late);
 				CheckOff(w);
 			}
 			CHECK(StandInProgram::Ended() && StandInProgram::Killed() == c.how.in_front && FakeVulkan::Living() == 0);
@@ -368,7 +369,7 @@ PICTURE_TEST(MakoProgramBreaksAPromise) { // it answered in time, PRESENT's queu
 	Until([] { return FakeVulkan::AllSignalled(); });
 	const auto stood = std::chrono::steady_clock::now() - since;
 	CHECK(stood > std::chrono::milliseconds(2400) && stood < std::chrono::milliseconds(4500));
-	CHECK(w.Get().OnlyLate());
+	CHECK((w.Get().HowEnded() == Ended::Late));
 	CheckOff(w);
 }
 
@@ -410,18 +411,20 @@ PICTURE_TEST(MakoProgramCrawls) {
 
 // Which ends say nothing against another try, with KYTY_MAKO_FG_PATIENCE. Without it none does.
 PICTURE_TEST(MakoProgramOnlyLate) {
-	const auto ends = [](StandInProgram::Behaviour how, bool patient) { // 0: not; 1: for good; 2: only late
+	const auto ends = [](StandInProgram::Behaviour how, bool patient) { // 0: not; 1: for good; 2: only late; 3: it refused the size
 		StandInProgram::Prepare(std::move(how));
 		MakoWorld w(MakoWorld::OwnProgram {.patient = patient});
 		for (int i = 0; i < 12 && !w.Get().Failed(); i++) (void)w.Fixed();
-		const int end = !w.Get().Failed() ? 0 : w.Get().OnlyLate() ? 2 : 1;
+		const int end = !w.Get().Failed() ? 0 : w.Get().HowEnded() == Ended::Late ? 2 : w.Get().HowEnded() == Ended::Refused ? 3 : 1;
 		w.Drop();
 		return end;
 	};
 	const auto slow = [](int ms) { return StandInProgram::Behaviour {.before_answer = [ms](int, bool) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }}; };
 	CHECK(ends(slow(150), true) == 2 && ends(slow(150), false) == 1); // three late answers
 	CHECK(ends(slow(80), true) == 2 && ends(slow(80), false) == 1);   // all in time, and the game held up
-	CHECK(ends({.refuse_at = 3}, true) == 1 && ends({.end_at = 3}, true) == 1 && ends({.refuse_open = "no memory"}, true) == 1);
+	CHECK(ends({.refuse_at = 3}, true) == 1 && ends({.end_at = 3}, true) == 1 && ends({.refuse_open = "no memory"}, true) == 3);
+	CHECK(ends({.refuse_at = 3, .before_answer = [](int n, bool) { std::this_thread::sleep_for(std::chrono::milliseconds(n == 3 ? 150 : 0)); }}, true) == 1); // a refusal that comes late is one
+	CHECK(ends({.refuse_at = 3}, false) == 1 && ends({.refuse_open = "no memory"}, false) == 1);
 }
 
 // The clock ran on while Kyty itself did not run: what was waited for is not to blame.
@@ -437,7 +440,7 @@ PICTURE_TEST(MakoProgramAfterAStandstill) {
 	for (int i = 0; i < 4; i++) CHECK(!w.Fixed() && !w.Get().Failed()); // (each asks twice: again once the late answer is there)
 	goes_by = 0.1; // it alone was late
 	CHECK(!w.Fixed() && !w.Get().Failed() && !w.Fixed());
-	CHECK(w.Get().Failed() && w.Get().OnlyLate());
+	CHECK(w.Get().Failed() && (w.Get().HowEnded() == Ended::Late));
 	CheckOff(w);
 }
 
@@ -475,7 +478,7 @@ PICTURE_TEST(MakoProgramGetsItsTimeOnceMore) {
 				CHECK(!w.Get().Failed());
 				runs(0.2);
 			}
-			CHECK(w.Get().Failed() && w.Get().OnlyLate() == patient);
+			CHECK(w.Get().Failed() && (w.Get().HowEnded() == Ended::Late) == patient);
 			w.Leave();
 			w.Turns(5);
 			CHECK(w.Settled() && FakeVulkan::Living() == 0 && w.HasLeft() == patient);
@@ -504,7 +507,7 @@ PICTURE_TEST(MakoProgramClosesAfterAStandstill) {
 		CHECK(w.Get().Failed() == !patient);
 		Time::now += 3.1;
 		w.Turns(1);
-		CHECK(w.Get().Failed() && w.Get().OnlyLate() == patient);
+		CHECK(w.Get().Failed() && (w.Get().HowEnded() == Ended::Late) == patient);
 		w.Drop();
 		CHECK(FakeVulkan::Living() == 0 && w.HasLeft() == patient);
 		StandInProgram::End();

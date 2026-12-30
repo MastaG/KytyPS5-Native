@@ -158,6 +158,8 @@ PRESENT_DCC_IMPORT_MARK = b"the presenter's driver does not offer the DCC import
 STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 # Builds where fallbacks are ticked without an overlay unless KYTY_FALLBACK_TICK=0 (gameMenu.cpp GameMenuIdleTick).
 FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=0: "
+# Builds with the second performance overlay (presentation/overlayLive.h).
+OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=1)"
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
 # only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="
@@ -219,10 +221,10 @@ ENV_DEFAULT = os.path.join(CONFIG_DIR, "env-default")
 # other games, comments) and writes only while no game runs.
 PAD_DIR = os.path.join(CONFIG_DIR, "controllers")
 PAD_KINDS = ("steam", "dualsense", "xbox")
-PAD_KIND = re.compile(r"steam|dualsense|xbox|headset|usb-[0-9a-f]{4}-[0-9a-f]{4}")
+PAD_KIND = re.compile(r"steam|dualsense|xbox|headset(?:-[a-z0-9_]{1,40})?|usb-[0-9a-f]{4}-[0-9a-f]{4}")
 PAD_PERCENT = {"vibration": (0, 100), "trigger_effects": (0, 100), "speaker_volume": (0, 200), "trackpad_click": (0, 200),
                "light_brightness": (10, 100), "stick_dead_zone": (0, 30), "trigger_start": (0, 50),
-               "trigger_end": (50, 100)}  # key: least, most
+               "trigger_end": (50, 100), "grip": (0, 2)}  # key: least, most
 PAD_SWITCHES = ("grip_speaker", "receiver_mono")
 # Mappings (padProfiles.cpp kSources / kTargets): "map.<source>=<target>" for every game, "<title id>.map.<source>="
 # for one game, over the every-game line and over the shipped title-defaults' "controllers" block.
@@ -250,6 +252,9 @@ PAD_GAME_STRENGTHS = b"per-game strengths and switches for"
 # Kyty that knows the light brightness and the dead zones has their keys; an older one would ignore the lines.
 PAD_SHAPING = b"stick_dead_zone"
 PAD_SHAPING_KEYS = ("light_brightness", "stick_dead_zone", "trigger_start", "trigger_end")
+# Kyty that knows how the grip of a headset's controllers gives L1 and R1 has its other setting's key, too. That one, hand_angle, does nothing until Kyty is
+# started with a switch, and is set in the Home menu only.
+PAD_HANDS = b"hand_angle"
 
 
 def _pad_value_refused(key, value):
@@ -261,7 +266,8 @@ def _pad_value_refused(key, value):
         ok = key in PAD_SWITCHES and value in (None, "0", "1")
     if not ok:
         return "not a value for that setting"
-    if key in PAD_SHAPING_KEYS and not _binary_has(_emulator(), PAD_SHAPING):
+    if (key in PAD_SHAPING_KEYS and not _binary_has(_emulator(), PAD_SHAPING)) or \
+            (key == "grip" and not _binary_has(_emulator(), PAD_HANDS)):
         return "the Kyty in use does not have this setting"
     return ""
 
@@ -538,7 +544,7 @@ IMAGE_ROWS = {
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
     "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic"),
     "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
-    "KYTY_FLIP_RATE": ("title", "0", "40", "1", "2"),
+    "KYTY_FLIP_RATE": ("title", "unlocked", "0", "40", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
     "KYTY_HELIXSR_FG_SIZE": ("half", "full"),
     "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
@@ -588,8 +594,9 @@ SHARPNESS_WRAPPER_MARK = "'KYTY_UPSCALER_SHARPNESS'"
 # despeckle row (2026-12-17); Kyty's menu changes it live.
 DESPECKLE = ("0", "1", "2")
 DESPECKLE_WRAPPER_MARK = "'KYTY_HLX_DESPECKLE'"
-# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third, 40 forty frames a second (VRR on a 120 Hz screen).
-FLIP_RATES = ("title", "0", "40", "1", "2")
+# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third, 40 forty frames a second (VRR on a 120 Hz screen),
+# "unlocked" up to 120 on a 120 Hz screen beside the game's 60 vblanks.
+FLIP_RATES = IMAGE_ROWS["KYTY_FLIP_RATE"]
 # Render presets that fix the render size (a profile's runtime.taa.startup_render_presets): quality is the game's own
 # size (2560x1440 for PPSA38500, as on a base PS5), balanced and performance render below it.
 RENDER_PRESETS_BASE = ("quality", "balanced", "performance")
@@ -3123,9 +3130,8 @@ def _upscaler_versions(tid, render_presets=False):
     return sorted(v for v in versions if v)
 
 
-# The game's own upscaler by the profile's runtime adapter, as Kyty names it (nativeUpscaler.cpp UpscalerName,
-# picture/titles/profileReader.cpp): the TAA adapters, else the FSR3 one.
-_UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR3"}
+# The game's own upscaler by the profile's runtime adapter, as Kyty names it (picture/titles/ownUpscaler.cpp): the TAA adapters, else the FSR3 one.
+_UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR 3"}
 
 
 def _profile_path(tid, version):
@@ -3199,9 +3205,12 @@ def _resolution_offer(size_facts, defaults, fixed, env):
 
 
 def _upscaler_kind(tid, version):
-    """What the game's own upscaler is ("TAA", "FSR3"), from the upscaler profile Kyty would load for this title
+    """What the game's own upscaler is ("TAA", "FSR 3"): "own_upscaler" of its title-defaults file, else from the upscaler profile Kyty would load for this title
     and version (the env file's KYTY_UPSCALER_PROFILE in the user's config, else the shipped title-profiles the
     wrapper picks from); "" when there is none or the profiles found disagree."""
+    said = _title_defaults(tid).get("own_upscaler")
+    if isinstance(said, str) and re.fullmatch(r"[ -~]{1,12}", said):
+        return said
     named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_UPSCALER_PROFILE", "")
     paths = [named] if named and _in_config(named) else []
     if not paths:
@@ -3386,7 +3395,7 @@ def _flags(tid):
                      "present_dcc_import": _binary_has(_emulator(), PRESENT_DCC_IMPORT_MARK),
                      "present_import_gtt": _binary_has(_emulator(), PRESENT_IMPORT_GTT_MARK),
                      "stop_skip_kfd": _binary_has(_emulator(), STOP_SKIP_KFD_MARK),
-                     "fallback_tick": _binary_has(_emulator(), FALLBACK_TICK_MARK),
+                     "fallback_tick": _binary_has(_emulator(), FALLBACK_TICK_MARK), "overlay_new": _binary_has(_emulator(), OVERLAY_NEW_MARK),
                      "hlx_skip_guard": _wrapper_has(HLX_SKIP_WRAPPER_MARK),
                      "hlx_skip_retry": _wrapper_has(HLX_SKIP_RETRY_MARK),
                      "oom_adj": _wrapper_has(OOM_ADJ_WRAPPER_MARK),
@@ -3568,7 +3577,7 @@ def _launch_settings(tid, version):
         # The despeckle row: a title whose profile names its final composite, with a wrapper that passes the line.
         "despeckle_supported": _wrapper_has(DESPECKLE_WRAPPER_MARK) and _has_composite(tid, version),
         "despeckle": menu.get("KYTY_HLX_DESPECKLE") if menu.get("KYTY_HLX_DESPECKLE") in DESPECKLE else "default",
-        # "TAA" or "FSR3": what the game's own upscaler ("Game default") is, as Kyty's Home menu shows it.
+        # "TAA", "FSR 3", ...: what the game's own upscaler is, as Kyty's Home menu names it; "" when not known.
         "upscaler_game_kind": _upscaler_kind(tid, version),
         "upscaler_versions": versions,
         "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
@@ -4961,7 +4970,7 @@ class Plugin:
         if key == "KYTY_FRAMEGEN" and value.startswith("helixsr") and not await asyncio.to_thread(_binary_has, _emulator(), HELIXSR_FG_MARK):
             return {"ok": False, "log": "This Kyty has no HelixSR FG: update it in Setup"}
         if key == "KYTY_UPSCALER" and value == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
-            return {"ok": False, "log": "HLX FSR 4.1.2 Full is not part of the upscaler files on this PC"}
+            return {"ok": False, "log": "Not in the upscaler files on this PC"}
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":
             value = "2160"  # 4K as a line: a title default's output (Demon's Souls 1440) would apply without one (G41)
         try:
@@ -5140,7 +5149,8 @@ class Plugin:
                             "mappings": maps})
             return out
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
-                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING)}
+                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING),
+                "hands": await asyncio.to_thread(_binary_has, _emulator(), PAD_HANDS)}
 
     async def get_game_controllers(self, title_id):
         """A game's mappings by kind of controller: this game's lines, the every-game lines and the shipped ones
@@ -5164,7 +5174,8 @@ class Plugin:
         # Strengths per game are offered only when the Kyty in use reads them; an older one would ignore the lines.
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
                 "game_strengths": await asyncio.to_thread(_binary_has, _emulator(), PAD_GAME_STRENGTHS),
-                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING)}
+                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING),
+                "hands": await asyncio.to_thread(_binary_has, _emulator(), PAD_HANDS)}
 
     async def set_game_strength(self, title_id, kind, key, value):
         """A strength or switch for one game ("<title id>.<key>=<value>", over the kind's line for every game); None

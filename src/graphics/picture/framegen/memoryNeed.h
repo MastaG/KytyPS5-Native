@@ -11,6 +11,7 @@ namespace Picture::FrameGen {
 struct GeneratorAsk {
 	Choice choice;
 	bool   program = false;     // MAKO FG's own program, not Kyty's runtime for its model
+	bool   again   = false;     // ... after one that has run and was only late
 	Size   output {};           // of the pictures
 	Size   guides {};           // the largest plane of depth and motion; 0 x 0: it reads none
 	bool   hud_moves = false;   // HUD elements go with the scene (Helix; the others have it in their settings)

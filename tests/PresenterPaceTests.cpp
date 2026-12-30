@@ -460,8 +460,9 @@ void FrameLimit() {
 		const uint32_t low = choice.dynamic ? 40 : 30;
 		for (const uint32_t limit: {low, 0u, low}) {
 			Game game {.interval = [](int) { return 1.0 / 30; }, .frames = 200};
-			const int before = g.shown_generated;
+			const int before = g.shown_generated, finished = g.finished;
 			PlayVrr(side, game, 60, 120, limit);
+			if (!choice.dynamic) CHECK(std::abs((g.finished - finished) - (g.shown_generated - before)) <= 2); // (each one that was shown, for the overlay's times)
 			CHECK(g.room == (limit == 0) && (g.shown_generated - before > 150) == (limit == 0) && (choice.dynamic || limit == 0 || g.told == FrameGenHost::Room::Full)); // (30 frames of 30 at 2x)
 		}
 		const int told = g.rooms;

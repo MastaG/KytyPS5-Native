@@ -46,8 +46,9 @@ private:
 class PlayerChoice {
 public:
 	using Choice = Controller::FarPad::Choice;
-	// `anew`: chosen once more, though it may be the same one.
-	void Is(int player, bool anew) {
+	// `anew`: chosen once more, though it may be the same one. `connection`: of the app (HostStatus).
+	void Is(int player, bool anew, uint32_t connection) {
+		m_connection   = connection; // (first: see Connection)
 		const auto now = Now();
 		if (anew || now.player != player) {
 			m_now = uint64_t {now.number + 1} << 32u | static_cast<uint32_t>(player);
@@ -57,9 +58,12 @@ public:
 		const uint64_t now = m_now;
 		return {.player = static_cast<int>(now & UINT32_MAX), .number = static_cast<uint32_t>(now >> 32u)};
 	}
+	// Whose it is. Asked after Now(), it is that one's or a later one's: so a choice of the next app is never taken for one of the app before.
+	[[nodiscard]] uint32_t Connection() const { return m_connection; }
 
 private:
-	std::atomic<uint64_t> m_now {0}; // one thread writes
+	std::atomic<uint64_t> m_now {0}; // one thread writes, this and the next
+	std::atomic<uint32_t> m_connection {0};
 };
 
 // One of an app's pads as Kyty's (libs/farPad.h). It is there for as long as the app's is plugged in.

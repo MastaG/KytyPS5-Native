@@ -5,8 +5,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 
 namespace Picture::Control {
+
+std::string UpscalerNamed(std::string name, const TitleCaps& caps) {
+	return !caps.own_upscaler.empty() && name == UpscalerName(UpscalerKind::Game) ? caps.own_upscaler : std::move(name);
+}
 
 namespace {
 constexpr const char* kDot = " \xc2\xb7 ", *kArrow = " \xe2\x86\x92 ";
@@ -20,12 +25,12 @@ std::string RenderText(const TitleCaps& caps, const ImageSettings& s) {
 		const bool  drs  = caps.backend == Backend::Table || caps.backend == Backend::Step || caps.backend == Backend::Bounds;
 		std::string text = (drs ? "up to " : "") + std::to_string(h) + "p";
 		if (caps.ps5_h <= 0) return text;
-		if (h == caps.ps5_h) return text + " (PS5)";
+		if (h == caps.ps5_h) return text;
 		return text + " (" + std::to_string(static_cast<int>(std::lround(100.0 * h / caps.ps5_h))) + " %)";
 	}
 	// A backend that has yet to find the size a Scale is taken of (PPSA26344: by a probe) renders the game's until then.
 	if (s.render.kind == RenderResolution::Kind::Scale && caps.backend != Backend::None) {
-		return "the game's size until Scale " + std::to_string(s.render.value) + " % is ready";
+		return "the game's size, Scale " + std::to_string(s.render.value) + " % soon";
 	}
 	return "the game's size";
 }
@@ -39,43 +44,50 @@ const Fallback* Find(const Plan& plan, const char* row) {
 std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
 	const bool        pssr_only = caps.PssrOnly();
 	const bool        offered   = caps.profile || pssr_only;
-	const std::string games     = OptionLabel(RowKey::Upscaler, static_cast<int>(UpscalerKind::Game));
 	const Fallback*   instead   = Find(plan, "upscaler");
-	const std::string runs      = instead != nullptr ? UpscalerRunning(*instead)
-	                              : offered          ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler))
-	                                                 : games;
-	const std::string output    = std::to_string(plan.output_h) + "p";
+	const auto        chosen    = static_cast<int>(offered ? s.upscaler : UpscalerKind::Game);
+	const std::string runs      = instead != nullptr ? UpscalerRunning(*instead) : OptionLabel(RowKey::Upscaler, chosen);
+	const bool        games     = (instead != nullptr ? instead->value : OptionValue(RowKey::Upscaler, chosen)) == OptionValue(RowKey::Upscaler, static_cast<int>(UpscalerKind::Game));
+	const std::string output    = plan.output_h == 2160 ? "4K" : std::to_string(plan.output_h) + "p"; // (as the row names it)
 
 	std::string text;
 	if (offered && s.upscaler != UpscalerKind::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
 		text += std::string(kDot) + "PSSR";
 	}
-	if (runs != games || !caps.own_stretches) return text + kArrow + (runs == games ? "game's upscaler" : runs) + kArrow + output;
+	if (!games || !caps.own_stretches) {
+		const bool plainly = instead != nullptr && instead->value == kPlain;
+		return text + kArrow + (games ? (caps.own_upscaler.empty() ? "game's upscaler" : caps.own_upscaler) : plainly ? "plain scaling" : runs) + kArrow + output;
+	}
 	const int h = RenderHeight(caps, s);
-	return h <= 0 || h < plan.output_h ? text + ", stretched to " + output : text;
+	return h <= 0 || h < plan.output_h ? text + kArrow + "stretched" + kArrow + output : text;
 }
 
-std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
-	if (const Fallback* f = Find(plan, "framegen"); f != nullptr && FallbackLasting(*f)) return f->running == "Off" ? "off" : f->running;
+// "FG off", "FG paused", "FG not needed"; "": it runs.
+std::string FrameGenAway(const Plan& plan, const ImageSettings& s) {
+	if (const Fallback* f = Find(plan, "framegen"); f != nullptr && FallbackLasting(*f)) return "FG off";
 	for (const char* row: {"framegen_pause", "framegen_inputs", "framegen_room"}) {
-		if (const Fallback* f = Find(plan, row); f != nullptr) return f->running == kFrameGenIdle ? kFrameGenIdle : "paused";
+		if (const Fallback* f = Find(plan, row); f != nullptr) return f->state == FallbackState::NotNeeded ? "FG not needed" : "FG paused";
 	}
-	return s.framegen == FrameGenMode::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
+	return s.framegen == FrameGenMode::Off ? "FG off" : "";
+}
+std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
+	const std::string away = FrameGenAway(plan, s);
+	return away.empty() ? OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen)) : away;
 }
 // The same without the generator's name: its row has it.
 std::string FrameGenBrief(const Plan& plan, const ImageSettings& s) {
-	const std::string text = FrameGenText(plan, s);
-	const auto        from = text.find('('), to = text.find_first_of(" )", from);
-	return from == std::string::npos || to == std::string::npos ? text : text.substr(from + 1, to - from - 1); // "FSR 3.1.6 FG (dynamic 60)": "dynamic"
+	const std::string away = FrameGenAway(plan, s);
+	return !away.empty() ? away : Picture::FrameGen::Of(s.framegen).dynamic ? "FG dynamic" : "FG 2x";
 }
 
 std::string CapText(const ImageSettings& s, const DisplayState& disp) {
-	return (s.fps_cap >= 0 && disp.refresh_hz > 0 ? "cap " : "cap: ") + CapLabel(s.fps_cap, disp);
+	const std::string label = CapLabel(s.fps_cap, disp);
+	return (disp.refresh_hz > 0 && label[0] >= '0' && label[0] <= '9' ? "cap " : "cap: ") + label;
 }
 } // namespace
 
 std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp) {
-	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenText(plan, s) + kDot + CapText(s, disp);
+	return PictureLine(plan, caps, s) + kDot + FrameGenText(plan, s) + kDot + CapText(s, disp);
 }
 
 std::string PictureLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
@@ -85,7 +97,7 @@ std::string PictureLine(const Plan& plan, const TitleCaps& caps, const ImageSett
 }
 
 std::string HeaderLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
-	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenBrief(plan, s);
+	return PictureLine(plan, caps, s) + kDot + FrameGenBrief(plan, s);
 }
 
 int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts) {
@@ -103,13 +115,13 @@ std::string MemoryLine(const Plan& now, const Plan* staged) {
 	std::string   bar;
 	for (int i = 0; i < kCells; i++) bar += i < used ? "\xe2\x96\x88" : "\xe2\x96\x91"; // full / light shade
 
-	const std::string kyty = now.kyty_mib <= 0 && !now.mib_partial ? "Kyty adds nothing" : "Kyty " + std::string(now.mib_partial ? "over " : "") + std::to_string(now.kyty_mib) + " MB";
-	const auto        rest = [&now](int kyty_mib) {
-		const int left = now.budget_mib - kyty_mib;
-		return left >= 0 ? std::to_string(left) + " MB left" : std::to_string(-left) + " MB too much";
-	};
-	std::string line = "Memory " + bar + " " + kyty + kDot + rest(now.kyty_mib);
-	if (staged != nullptr && staged->kyty_mib != now.kyty_mib) line += kArrow + rest(staged->kyty_mib);
+	const std::string kyty = "Kyty " + std::string(now.mib_partial ? "over " : "") + std::to_string(now.kyty_mib) + " MB";
+	const auto        left = [&now](int kyty_mib) { return now.budget_mib - kyty_mib; };
+	const auto        rest = [](int mib) { return std::to_string(std::abs(mib)) + (mib >= 0 ? " MB left" : " MB short"); };
+	const bool        then = staged != nullptr && staged->kyty_mib != now.kyty_mib;
+	const int         mib  = left(now.kyty_mib);
+	std::string       line = "Memory " + bar + " " + kyty + kDot + (then && mib >= 0 ? std::to_string(mib) : rest(mib));
+	if (then) line += kArrow + rest(left(staged->kyty_mib));
 	return line;
 }
 

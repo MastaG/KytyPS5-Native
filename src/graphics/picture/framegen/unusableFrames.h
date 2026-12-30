@@ -10,15 +10,33 @@ enum class Unfit : uint8_t {
 	Guides,  // their depth and motion cannot be used: a loading screen, or all of the game's
 	TooSlow, // the generated pictures come too late to be shown. As fast as the game is now: a menu can be too fast for them and the game itself not
 };
-[[nodiscard]] constexpr const char* Words(Unfit what) { // the player's
+// Why frame generation has failed, or makes nothing now. The words for it are the menu's (control/frameGenStatus.h).
+enum class Trouble : uint8_t {
+	None,
+	Format, Guides, TooSlow, // Unfit
+	Stopped,                 // by itself, after its first picture
+	NoStart,
+	NotThisSize,             // it did not take frames of this size (why: in the program's own words, in the log)
+	OnlyDouble,              // the program that was chosen cannot do the dynamic cadence
+	NoFiles,
+	NoProton,
+};
+[[nodiscard]] constexpr Trouble TroubleOf(Unfit what) {
 	switch (what) {
-		case Unfit::Format: return "it can't use this game's picture format";
-		case Unfit::Guides: return "this game's depth and motion can't be used";
-		case Unfit::TooSlow: return "it can't keep up";
+		case Unfit::Format: return Trouble::Format;
+		case Unfit::Guides: return Trouble::Guides;
+		case Unfit::TooSlow: return Trouble::TooSlow;
 	}
-	return "";
+	return Trouble::None;
 }
 using TellUnusable = void (*)(Unfit what);
+
+// What the end of a generator that ended by itself says about another one (Stage::Lost).
+enum class Ended : uint8_t {
+	ForGood, // nothing speaks for another try
+	Late,    // it gave no answer in time: one after a while may
+	Refused, // it did not take frames of this size: one for others may
+};
 
 // Guides that cannot be used are usual at a loading screen: told only from so many in a row on.
 class UnusableGuides {
