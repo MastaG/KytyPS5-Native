@@ -2814,7 +2814,7 @@ void ThePads(Gpu& gpu) {
 	CHECK(with([] {
 		const auto left = Vr::ReadController(0), right = Vr::ReadController(1);
 		return left.felt == Vr::VR_PART_STICK && left.stages && left.second == 1.0f && std::abs(left.squeeze - 0.3f) < 0.001f && left.points && left.has == Vr::VR_BUTTON_BUMPER &&
-		       right.has == (Vr::VR_BUTTON_A | Vr::VR_BUTTON_X) && !right.stages && !right.points && left.pose.orientation[3] == 1.0f; // (the rule for the pose is off)
+		       right.has == (Vr::VR_BUTTON_A | Vr::VR_BUTTON_X) && !right.stages && !right.points && std::abs(left.pose.orientation[0] + 0.6f) < 0.001f && std::abs(left.pose.orientation[3] - 0.8f) < 0.001f; // (turned to where it points)
 	}));
 	const auto senses = [] { return Controller::HeadsetControllers(); };
 	CHECK(with([&] { return senses().fingers[0].touch == (Controller::PAD_BUTTON_L3 | Controller::PAD_BUTTON_L1) && !senses().hand[0].shoulder; })); // (pulled, and not far enough for L1)
