@@ -81,13 +81,9 @@ public:
 	}
 	// 1 to 8 bytes as hex digits.
 	uint8_t Bytes(const Json& object, const char* key, uint8_t (&out)[8]) {
-		const std::string text = Text(object, key);
-		if (text.empty() || text.size() % 2 != 0 || text.size() > 16 || text.find_first_not_of("0123456789abcdef") != std::string::npos) {
-			Bad(key);
-			return 0;
-		}
-		for (size_t i = 0; i < text.size() / 2; i++) out[i] = static_cast<uint8_t>(std::strtoul(text.substr(i * 2, 2).c_str(), nullptr, 16));
-		return static_cast<uint8_t>(text.size() / 2);
+		const uint8_t n = PatchBytes(Text(object, key), out);
+		if (n == 0) Bad(key);
+		return n;
 	}
 	void Bad(const char* what) {
 		if (problem.empty()) problem = std::string("the field \"") + what + "\" is missing or not as it has to be";

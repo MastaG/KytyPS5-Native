@@ -2335,7 +2335,7 @@ std::string OldProfile(const std::string& name) {
 	auto&          taa     = runtime["taa"];
 	file["schema_version"] = 2;
 	for (const char* newer: {"pssr", "framegen_depth"}) runtime.erase(newer);
-	for (const char* newer: {"exact_inputs", "draw_history"}) taa.erase(newer);
+	for (const char* newer: {"exact_inputs", "draw_history", "jitter_order"}) taa.erase(newer);
 	if (taa.contains("hudless")) {
 		for (const char* newer: {"ui", "hdr_ui_table"}) taa["hudless"].erase(newer);
 	}

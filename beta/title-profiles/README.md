@@ -23,12 +23,13 @@ the game's env file wins. Kyty itself reads that one file and knows no title.
 **What Kyty checks.** Before anything is replaced: with FSR 3 the `fingerprint`, with a TAA that the pass with the hash runs; then 60 frames whose images
 are what the profile says.
 
-**A file from an older Kyty.** `schema_version` says which facts the writer of a file could know. Below 3, the version of this Kyty, a file is used
+**A file from an older Kyty.** `schema_version` says which facts the writer of a file could know. Below 4, the version of this Kyty, a file is used
 with what it has; the log has a line `profile_outdated` and the menu's Upscaling page says so, since what is missing may be known by now. So the
 emulator, the run script and this folder go to a PC together.
 
 | Version | New in it |
 |---|---|
+| 4 | `taa.jitter_order` |
 | 3 | `pssr`, `framegen_depth`, `taa.exact_inputs`, `taa.draw_history`, `taa.hudless.ui`, `taa.hudless.hdr_ui_table`: until then Kyty knew these of single titles |
 | 1, 2 | the rest |
 
@@ -162,6 +163,9 @@ Without a field marked *needed* the profile is not usable.
 | `taa.camera.near`, `taa.camera.far`, `taa.camera.fov` | near and far plane and the vertical field of view, where nothing better is read | world units, radians | 0.1, 10000, 1 |
 | `taa.depth_linear` | the depth is a distance; Kyty makes reversed depth of it, with a near plane of 0.1 | true, false | false |
 | `taa.hlx_flags` | FidelityFX's creation flags for this input: 1 HDR, 8 inverted depth, 16 no far plane, 32 automatic exposure, 64 dynamic resolution | sum | 89; frame generation: `framegen_depth` |
+| `taa.jitter_order.at`, `taa.jitter_order.from`, `taa.jitter_order.to` | a change of the game's code that gives its jitters another order while one of Kyty's upscalers works at its TAA (`src/loader/taaJitterOrder.h` says what for): it has the length of their round in it as a number. Made at every start, before the game runs; where the bytes differ, or another patch has changed them, the game's own order stays. The log says what came of it (`[taa-jitter]`). `KYTY_TAA_JITTER_ORDER=0`, the PSSR route and Pro mode leave the game's code as it is. All of `taa.jitter_order` or nothing of it | rva; the bytes there and those in their place, 4 to 8, as many as there were, as hex digits | the game's own order |
+| `taa.jitter_order.number_at` | where that number is in `to`: four bytes, 0 in the file. In the game's memory they begin at a multiple of four, so that the number can change while the game runs | bytes from the first of `to` | the game's own order |
+| `taa.jitter_order.upscaler`, `taa.jitter_order.game` | the length while one of Kyty's upscalers makes the picture, and with the game's own: that is the one its code would give. The number follows within half a second when the player or the automatic start changes the upscaler | frames, 1 to 32 | the game's own order |
 
 ### What is measured, for `taa_static_v1`
 
@@ -237,7 +241,7 @@ wrong is not used, and the log names the field (`[pssr-base]`). Before anything 
 | `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least |
 | `compares`, `soc` | the `cmp byte [soc], 1` that choose PSSR, and the byte they read; Kyty changes the 1 to 0. Not needed with `patches` |
 | `patches` | `at`, and the bytes there `from` and `to`, at most 8, as many as there were. Not needed with `compares` |
-| `jitter_order` | patches like those above that give the game's jitters another order (`KYTY_PSSR_JITTER_ORDER=0` leaves the game's own); where the bytes differ the game's order stays and the log says so. Not needed |
+| `jitter_order` | patches like those above that give the game's jitters another order on this route (`KYTY_PSSR_JITTER_ORDER=0` leaves the game's own); where the bytes differ the game's order stays and the log says so. Not needed |
 | `unchanged` | `at` and `bytes`: code around them that has to be as in the file, or another patch is in the way |
 | `render_size` | `"scale_load"`: Kyty sets the render size; `"game"`: the game's dynamic resolution does |
 | `scale_load` | with `"scale_load"`: where the PSSR path loads its render scale (`at`), and where Kyty's own load goes on (`resume`) |

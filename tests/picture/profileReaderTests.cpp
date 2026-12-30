@@ -319,6 +319,48 @@ PICTURE_TEST(ProfileOfExactInputs) {
 	CHECK(!Read(r).taa->exact);
 }
 
+PICTURE_TEST(ProfileOfTheOrderOfJitters) {
+	for (auto r: {Studied(), Found()}) {
+		auto& taa = r["taa"];
+		CHECK(!Read(r).taa->jitter_order);
+		const Json good = Parse(R"({"at": 4099, "from": "c4e1fa2cc041", "to": "b80000000041", "number_at": 1, "upscaler": 19, "game": 8})");
+		taa["jitter_order"] = good;
+		const auto order    = Read(r).taa->jitter_order;
+		CHECK(order && order->code.rva == 4099 && order->code.len == 6 && order->code.from[0] == 0xc4 && order->code.to[0] == 0xb8 && order->code.to[5] == 0x41);
+		CHECK(order->number_at == 1 && order->upscaler == 19 && order->own == 8 && WithoutEffect(r).empty());
+		// One field that cannot be used, and there is no order: not the half of it. The rest of the profile stays.
+		const auto none = [&](const Json& entry) {
+			taa["jitter_order"] = entry;
+			const auto names    = WithoutEffect(r);
+			CHECK(Read(r).usable && !Read(r).taa->jitter_order && std::find(names.begin(), names.end(), "taa.jitter_order") != names.end());
+		};
+		for (const auto& [key, value]: {std::pair {"at", Json("0x1003")}, {"at", Json(-1)}, {"at", Json(4096)}, {"at", Json(4100)}, // (the last two: the number is not aligned)
+		                                {"from", Json("9")}, {"from", Json("9G")}, {"from", Json("")}, {"from", Json(90)}, {"from", Json("909090909090909090")},
+		                                {"to", Json("b800000000")}, {"to", Json("b81300000041")}, {"to", Json(nullptr)}, {"number_at", Json(5)}, {"number_at", Json(3)}, {"number_at", Json(-3)},
+		                                {"upscaler", Json(0)}, {"upscaler", Json(33)}, {"upscaler", Json("19")}, {"game", Json(0)}, {"game", Json(33)}, {"game", Json(nullptr)}}) {
+			Json bad = good;
+			bad[key] = value;
+			none(bad);
+		}
+		for (const auto& other: {Json::array(), Json::object(), Json::array({good}), Json("c4")}) none(other);
+	}
+}
+
+// A copy from before the entry (schema_version 3) loses that alone: it is used with what it has, and said to be older.
+PICTURE_TEST(ProfileFromBeforeTheOrderOfJitters) {
+	for (const char* name: {"/PPSA38500-01.002.001-4a8b2d1dc72d.json", "/PPSA38500-01.003.001-a8a89fac5b24.json"}) {
+		std::ifstream in(std::string(KYTY_TITLE_PROFILES) + name);
+		Json          file = Json::parse(in);
+		const auto    now  = Titles::ParseProfile(file.dump());
+		CHECK(now.usable && !now.outdated && now.taa->jitter_order && now.taa->exact && now.last_pass);
+		file["schema_version"] = 3;
+		file["runtime"]["taa"].erase("jitter_order");
+		const auto before = Titles::ParseProfile(file.dump());
+		CHECK(before.usable && before.outdated && !before.taa->jitter_order);
+		CHECK(before.taa->shader == now.taa->shader && before.taa->exact && before.last_pass && before.start_sizes == now.start_sizes);
+	}
+}
+
 PICTURE_TEST(ProfileOfPssrAndDepth) {
 	auto       r    = Studied();
 	const auto bare = Read(r);
@@ -459,7 +501,7 @@ PICTURE_TEST(ProfileOfTheRunningTitle) {
 	put("chosen.json", Json {{"schema_version", kProfileVersion - 1}, {"runtime", Fsr3()}}.dump());
 	lines.clear();
 	CHECK(ProfileOf(folder + "/chosen.json", folder, "PPSA00000").outdated && lines.size() == 2);
-	CHECK(lines[0] == "{\"event\":\"profile_outdated\",\"wanted_schema_version\":3}");
+	CHECK(lines[0] == "{\"event\":\"profile_outdated\",\"wanted_schema_version\":4}");
 	std::filesystem::remove_all(folder);
 	LogSetSink(nullptr);
 }

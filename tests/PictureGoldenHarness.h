@@ -263,6 +263,9 @@ namespace RenderDrsBounds {
 void WantUpsampling(bool) { Golden::NotUnderTheLock("the engine's upsampling"); }
 Info State() { return Golden::g_drs_bounds; }
 } // namespace RenderDrsBounds
+namespace TaaJitterOrder {
+void Follow(bool) { Golden::NotUnderTheLock("the order of the jitters"); }
+} // namespace TaaJitterOrder
 namespace RenderModeTable {
 Info State() {
 	Golden::NotUnderTheLock("the table of modes");

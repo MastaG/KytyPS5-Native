@@ -1,6 +1,6 @@
 {
  "schema": "kyty-upscaler-profile",
- "schema_version": 3,
+ "schema_version": 4,
  "game": {
   "title_id": "PPSA26344",
   "version": "02.002.000",

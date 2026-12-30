@@ -80,6 +80,7 @@ std::atomic<long>     g_own_takes {0}; // MiB, of the game's own upscaler, while
 std::atomic<bool>     g_own_there {true};
 std::atomic<int>      g_sharpen {-1};
 std::atomic<bool>     g_filter_sharpens {false}; // the filter after the picture, and not the upscaler
+std::atomic<int>  g_by_kyty {-1}; // who makes the picture, as the run has told the loader; -1: not yet
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
@@ -138,6 +139,7 @@ constexpr Run::Emulator kEmulator {
     .pssr_undecided      = [] { return false; },
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
+    .picture_by_kyty     = [](bool on) { g_by_kyty = on ? 1 : 0; },
     .sharpen_step        = [] { return g_sharpen.load(); },
     .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler, InTheMiddle(); },
     .mako_variant        = [] { return 0u; },
@@ -182,6 +184,7 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500", bool load
 	g_shares    = nullptr;
 	Control::ClearFallback("upscaler");
 	g_sharpen = -1;
+	g_by_kyty = -1;
 	MemoryIs(kPlenty);
 	static auto& runs = *new std::vector<Run::GameRun*>; // (held, so that a leak checker finds nothing lost)
 	auto&        run  = *runs.emplace_back(new Run::GameRun(kEmulator));
@@ -680,6 +683,45 @@ PICTURE_TEST(RunTellsThatNoFrameComes) {
 	flips(run, 100, false);
 	CHECK(RowOfUpscaler(run).empty() && run.frames.Idle().seconds == 0);
 	MonoSetSource(nullptr);
+}
+
+// The order of the title's jitters goes by who makes the picture, not by the choice's word: with "auto" the game's own does until its input is proven, then the
+// one that starts by itself; another choice in play, both ways; and one that has failed is none. Each run of an upscaler begins a history of its own, so none goes
+// on over a change of the order.
+PICTURE_TEST(RunTellsWhoMakesThePicture) {
+	const auto by_kyty = [](Run::GameRun& run) {
+		(void)RowOfUpscaler(run); // (a tick)
+		return g_by_kyty.load();
+	};
+	const Env own_taa = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}};
+	const auto start   = [&](const char* upscaler) -> Run::GameRun& {
+		Env env = own_taa;
+		env.push_back({"KYTY_UPSCALER", upscaler}), env.push_back({"KYTY_UPSCALER_AUTO", "fsr3"});
+		auto& run = NewRun(env, "PPSA01341");
+		run.title.RunsCode(Run::Title::Code::Profiled);
+		return run;
+	};
+	auto& run = start("auto");
+	CHECK(by_kyty(run) == 0);
+	Proves(run); // (and with that the automatic start comes, on a thread of its own)
+	CHECK(Soon([&] { return run.choices.Now().upscaler == UpscalerKind::Fsr3; }) && by_kyty(run) == 1); // (it is about to)
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && by_kyty(run) == 1);
+	CHECK(run.upscaler.TakeHistoryBegins() && !run.upscaler.TakeHistoryBegins());
+
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	CHECK(by_kyty(run) == 0 && Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && by_kyty(run) == 1 && run.upscaler.TakeHistoryBegins());
+
+	FakeBoard::g_server.dies = true; // the choice stays, the game's own takes over
+	Owes(run, 1);
+	run.frames.InputsPassed(1, true);
+	CHECK(Opens(run, 1) && Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Failed; }));
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Fsr3 && by_kyty(run) == 0);
+	Leaves(run);
+
+	CHECK(by_kyty(start("game")) == 0 && by_kyty(start("fsr3")) == 1);
 }
 
 namespace {
