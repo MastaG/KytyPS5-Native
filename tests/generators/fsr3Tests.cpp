@@ -143,6 +143,52 @@ PICTURE_TEST(Fsr3FailedStart) {
 	fail_each(true, 1080, true);
 }
 
+// A frame that could not be scaled is not one to show: the generator is off at that very frame.
+PICTURE_TEST(Fsr3ShowsNoUnscaledFrame) {
+	for (const bool dynamic: {false, true}) {
+		bool all_worked = false;
+		for (int which = 1; !all_worked; which++) {
+			CHECK(which < 20);
+			Fsr3::Settings settings;
+			settings.own_queue      = true;
+			settings.working_height = 1080;
+			Fsr3World  w(settings);
+			const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+			CHECK(!next() && next());
+			FakeVulkan::FailUsageView(which);
+			const bool shown = next();
+			CHECK(shown != w.off);
+			all_worked = shown;
+			CHECK(!all_worked || which > 4); // (two each to shrink a frame and to bring the generated one up)
+		}
+	}
+}
+
+// What the own queue may still use is waited for there before it is freed.
+PICTURE_TEST(Fsr3WaitsForBothQueues) {
+	{
+		Fsr3::Settings settings;
+		settings.own_queue = true;
+		Fsr3World w(settings);
+		CHECK(!w.Fixed() && w.Fixed());
+		const int waits = FakeVulkan::OwnQueueWaits();
+		w.guide_buffer++;
+		CHECK(w.Fixed() && FakeVulkan::OwnQueueWaits() == waits + 1);
+	}
+	for (const auto queues: {Fsr3::Queues::Graphics, Fsr3::Queues::Any}) {
+		FakeVulkan::Restart();
+		Libs::Graphics::GraphicContext g;
+		FakeVulkan::Prepare(g);
+		if (queues == Fsr3::Queues::Any) FakeVulkan::HasOwnQueue(g);
+		Fsr3::OwnedImage image;
+		const auto       fit = [&](uint32_t width) { return Fsr3::FitImage(g, image, vk::Format::eR8G8B8A8Unorm, {width, 720}, queues); };
+		CHECK(fit(1280) && fit(1280) && FakeVulkan::OwnQueueWaits() == 0);
+		CHECK(fit(1920) && FakeVulkan::OwnQueueWaits() == (queues == Fsr3::Queues::Any ? 1 : 0));
+		Fsr3::FreeImage(g, image);
+		CheckRules();
+	}
+}
+
 // On the presenter's own queue: nothing that only the graphics queue can do, and nothing made for one queue alone (CheckRules).
 PICTURE_TEST(Fsr3OnAComputeQueue) {
 	for (const bool dynamic: {false, true}) {

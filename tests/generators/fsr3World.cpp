@@ -42,7 +42,7 @@ void Release(int /*set*/) {
 }
 int BufferFd(uint64_t* size, uint64_t* generation) {
 	*size       = 64u << 20u;
-	*generation = 1;
+	*generation = g_world->guide_buffer;
 	return ::open("/dev/null", O_RDONLY | O_CLOEXEC);
 }
 

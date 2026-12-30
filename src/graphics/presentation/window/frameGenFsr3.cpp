@@ -53,7 +53,9 @@ Fsr3::Target Output(const Presenter::Frame& f) {
 
 class Fsr3Driver final: public Driver {
 public:
-	explicit Fsr3Driver(const DriverParts& parts): parts_(parts), own_queue_(OnOwnQueue(parts)), generator_(parts.graphics, NewSetup(parts)) {}
+	explicit Fsr3Driver(const DriverParts& parts): parts_(parts), own_queue_(OnOwnQueue(parts)), generator_(parts.graphics, NewSetup(parts)) {
+		if (TheKept().settings.own_queue) std::fprintf(stderr, "[frame generation] FSR 3 goes to %s\n", own_queue_ ? "Kyty's own queue" : "the graphics queue: Kyty has none of its own");
+	}
 
 	[[nodiscard]] bool NeedsGraphicsQueue() const override { return !own_queue_; }
 	void Reset() override { generator_.Reset(); }

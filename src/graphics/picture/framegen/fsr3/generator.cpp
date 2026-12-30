@@ -335,7 +335,7 @@ bool Generator::Record(vk::CommandBuffer command, const Target& real, const Targ
 	Target small {}, generated {};
 	if (!i.working.Open(command, real, output, &small, &generated) || !i.Record(command, small, generated)) return false;
 	i.working.Close(command, output);
-	return true;
+	return !i.health.Failed(); // (else nothing was scaled into it)
 }
 
 bool Generator::TakeGuides(Guides* out, uint64_t boundary) {
@@ -367,7 +367,7 @@ bool Generator::Generate(vk::CommandBuffer command, const Target& real, const Ta
 	Target small {}, generated {};
 	if (!i.working.Open(command, real, output, &small, &generated) || !i.Generate(command, small, generated, phase)) return false;
 	i.working.Close(command, output);
-	return true;
+	return !i.health.Failed(); // (else nothing was scaled into it)
 }
 
 void Generator::Submitted(uint64_t tick) {

@@ -43,6 +43,7 @@ struct Device {
 	bool                       half  = false;
 	bool                       own_queue = false; // HasOwnQueue
 	int                        own_queue_waits = 0;
+	int                        usage_view_to_fail = 0; // FailUsageView
 	std::vector<uint8_t>       constants;
 	std::vector<Push>          pushes;
 	std::vector<bool>          scaled;
@@ -144,15 +145,18 @@ Object Describe(const VkImageCreateInfo& info) {
 	VkResult Create##NAME(VkDevice, const INFO*, const VkAllocationCallbacks*, TYPE* out) { return Make(#NAME, out); }                 \
 	void     Destroy##NAME(VkDevice, TYPE handle, const VkAllocationCallbacks*) { Destroy(#NAME, handle); }
 VkResult CreateImageView(VkDevice, const VkImageViewCreateInfo* info, const VkAllocationCallbacks*, VkImageView* out) {
+	bool fails = false;
 	if (const Object* image = Find("Image", info->image); image != nullptr) {
 		const auto* only = static_cast<const VkImageViewUsageCreateInfo*>(info->pNext);
 		if (only != nullptr && only->sType == VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO && (only->usage & ~image->usage) != 0) {
 			Break("a view for usage 0x%x of an image made for 0x%x", only->usage, image->usage);
 		}
+		fails = only != nullptr && g.usage_view_to_fail > 0 && --g.usage_view_to_fail == 0;
 		if (image->format != VK_FORMAT_UNDEFINED && image->format != info->format) Break("a view in format %d of an image in %d", info->format, image->format);
 	}
 	Object o;
 	o.seen = info->image;
+	if (fails) return VK_ERROR_OUT_OF_HOST_MEMORY;
 	return Make("ImageView", out, std::move(o));
 }
 void DestroyImageView(VkDevice, VkImageView handle, const VkAllocationCallbacks*) {
@@ -550,6 +554,9 @@ void HasOwnQueue(Libs::Graphics::GraphicContext& graphics) {
 	graphics.present_queue_family = 1;
 	graphics.both_queue_families  = {0, 1};
 }
+void FailUsageView(int which) {
+	g.usage_view_to_fail = which;
+}
 int OwnQueueWaits() {
 	return g.own_queue_waits;
 }
@@ -597,6 +604,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 extern "C" {
 VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo* info, const VmaAllocationCreateInfo* how, VkBuffer* out, VmaAllocation* allocation,
                          VmaAllocationInfo* made) {
+	FakeVulkan::OfBothQueues("a buffer", info->sharingMode);
 	FakeVulkan::Object o;
 	o.bytes = info->size;
 	*made   = {};

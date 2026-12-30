@@ -41,6 +41,7 @@ void HasHalf(Libs::Graphics::GraphicContext& graphics);
 // ---- The presenter has a compute queue of its own, after Restart: what such a queue cannot do, and what is made for one queue alone, is written down as broken.
 void HasOwnQueue(Libs::Graphics::GraphicContext& graphics);
 int  OwnQueueWaits(); // how often it was waited for until idle
+void FailUsageView(int which); // the which-th view from now on that is made for a usage of its own (VkImageViewUsageCreateInfo)
 int  HalfShaders(); // shaders made so far that use them
 
 // ---- The shared timeline, one at a time
