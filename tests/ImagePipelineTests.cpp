@@ -941,6 +941,18 @@ void FallbackTextBlock() {
 	const Fallback hud {"framegen_hud", "", "The HUD moves", "why", "kyty"};
 	CHECK(FallbackText(hud) == "The HUD moves: why." && FallbackLasting(hud) && FallbackRow(hud.row) == RowKey::Count);
 	CHECK(RunningName({hud}, RowKey::FrameGen, "MAKO FG (2x)") == "MAKO FG (2x)");
+	for (const auto& [running, text]: {std::pair {kQueueShared, "The GPU is full. Kyty's pictures share the game's GPU queue for now."},
+	                                   std::pair {kQueueSharedForGood, "The GPU is full. Kyty's pictures share the game's GPU queue until the game is closed."}}) {
+		const Fallback queue {"present_queue", "", running, "", "kyty"};
+		CHECK(FallbackText(queue) == text && FallbackLasting(queue) && FallbackRow(queue.row) == RowKey::Count && OverlayMarks({queue}).empty());
+	}
+	const Fallback priority {"present_priority", "High GPU priority", "normal priority", "Kyty has no right to it", "kyty"};
+	CHECK(FallbackText(priority) == "High GPU priority isn't running. Using normal priority instead: Kyty has no right to it.");
+	CHECK(FallbackLasting(priority) && FallbackRow(priority.row) == RowKey::Count && OverlayMarks({priority}).empty());
+	// Those without a row that get a notice.
+	const auto notice = [](const char* row, const char* source) { const char* t = NoticeTitle({row, "", "", "", source}); return std::string(t != nullptr ? t : "none"); };
+	CHECK(notice("present_priority", "kyty") == "Frame pacing" && notice("present_queue", "kyty") == "Frame pacing" && notice("framegen_hud", "kyty") == "Frame generation");
+	CHECK(notice("hdr", "kyty") == "HDR changed" && notice("hdr", "start") == "none" && notice("present_mode", "kyty") == "none" && notice("upscaler", "kyty") == "none");
 	// A frame generation that failed is not also listed as waiting.
 	const Fallback failed {"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"};
 	const Fallback pause {"framegen_pause", "MAKO FG (2x)", "paused", "the upscaler starts first", "kyty", true};

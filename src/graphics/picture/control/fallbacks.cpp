@@ -134,6 +134,13 @@ RowKey FallbackRow(const std::string& row) {
 	return RowKey::Count;
 }
 
+const char* NoticeTitle(const Fallback& f) {
+	if (f.row == "hdr" && f.source == "kyty") return "HDR changed";
+	if (f.row == "framegen_hud") return "Frame generation";
+	if (f.row == "present_queue" || f.row == "present_priority") return "Frame pacing";
+	return nullptr;
+}
+
 std::pair<bool, std::string> FallbackRunningValue(const Fallback& f) {
 	const auto starts = [&f](const char* p) { return f.running.rfind(p, 0) == 0; };
 	switch (FallbackRow(f.row)) {

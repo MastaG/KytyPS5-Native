@@ -36,6 +36,12 @@ private:
 	float    mean_  = 0;     // work a frame
 };
 
+// Into how many jobs the title's frame goes. `asked`: KYTY_FRAMEGEN_GPU_TURNS, below 0 unset. `apart`: no picture waits for the frame (ShadowPresentsApart).
+constexpr uint32_t TurnsFor(int asked, bool frame_generation, bool apart) {
+	if (!frame_generation) return 0;
+	return asked >= 0 ? static_cast<uint32_t>(asked < 64 ? asked : 64) : apart ? 0u : 16u;
+}
+
 // How a job ends behind the part that was just queued.
 enum class JobEnd : uint8_t {
 	No,     // not here

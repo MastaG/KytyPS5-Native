@@ -1780,6 +1780,17 @@ oom_adj() {
 	fi
 	# KYTYPS5_LOG=0 (the env file): Kyty's own output is dropped and its diagnostics that cost time are off (the GEM
 	# lock statistics, the page-table journal); this log keeps the start and exit lines.
+	# KYTY_PRESENT_QUEUE_HIGH=1: kyty-gpu-right (install-helper.sh --gpu-priority, or the Decky plugin) starts Kyty with the right to a GPU queue of high priority, which Kyty uses once at its start and gives up.
+	RIGHT=()
+	if [ "${KYTY_PRESENT_QUEUE:-1}" != 0 ] && [ "${KYTY_PRESENT_QUEUE_HIGH:-0}" != 0 ] && [ "${EMU:0:1}" = / ] &&
+		grep -qaF KYTY_GPU_RIGHT "$EMU"; then # (an emulator from before it would keep the right, and the title's code with it)
+		for a in /usr/local/bin /var/usrlocal/bin /var/lib/kyty-lodhw; do
+			# (Tried first: a starter that does not work must not keep the game from starting.)
+			[ -x "$a/kyty-gpu-right" ] && "$a/kyty-gpu-right" /bin/sh -c : 2>/dev/null && RIGHT=("$a/kyty-gpu-right") && break
+		done
+	fi
+	unset KYTY_GPU_RIGHT
+	[ ${#RIGHT[@]} -eq 0 ] || export KYTY_GPU_RIGHT=${RIGHT[0]} # (for the title's next program: loadExec.cpp)
 	run_emu() {
 		if [ "$LAUNCHER" = 1 ]; then
 			# The launcher's arguments, then the title's patch file unless the launcher names one (its cheats) and
@@ -1787,12 +1798,12 @@ oom_adj() {
 			local patch=("${PATCH_ARGS[@]}") a
 			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && patch=(); done
 			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
-				KYTY_END_NOTICE="$END_NOTICE" "$EMU" \
+				KYTY_END_NOTICE="$END_NOTICE" "${RIGHT[@]}" "$EMU" \
 				"${LAUNCHER_ARGS[@]}" "${patch[@]}" "${EXTRA_ARGS[@]}"
 			return
 		fi
 		SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
-			KYTY_END_NOTICE="$END_NOTICE" KYTY_GAMESCOPE_APPID=$GAME_APPID "$EMU" --game "$GAME" \
+			KYTY_END_NOTICE="$END_NOTICE" KYTY_GAMESCOPE_APPID=$GAME_APPID "${RIGHT[@]}" "$EMU" --game "$GAME" \
 			--screen-width "${SCREEN%x*}" --screen-height "${SCREEN#*x}" --fullscreen --no-splash --skip-notice-screen $HDR_ARGS $LANGUAGE_ARGS \
 			"${ADDCONT_ARGS[@]}" "${PATCH_ARGS[@]}" "${PRESENT_ARGS[@]}" "${VBLANK_ARGS[@]}" "${USER_ARGS[@]}" "${EXTRA_ARGS[@]}"
 	}
