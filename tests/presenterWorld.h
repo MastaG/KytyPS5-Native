@@ -85,6 +85,7 @@ struct World {
 	bool     ready = true;                  // MAKO FG's generator is there, not still starting
 	bool     no_first = false;              // MAKO FG's generator does not take the first frame of a pair that follows no other
 	int      losses = 0;                    // how often the stage was told
+	bool     only_late = false, lost_late = false; // it ended for that; the stage was told so
 	std::string broke;                      // why nothing comes, as the stage is told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
 	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
@@ -232,10 +233,11 @@ void     FgWorks() {}
 void     FgBroke(const char* why) { g.broke = why; }
 void     FgUnusable(const char* why) { g.broke = why; }
 bool     FgHudMoves() { return false; }
-void     FgLost(const Grant& grant) {
+void     FgLost(const Grant& grant, bool only_late) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
 	g.losses++;
+	g.lost_late = only_late;
 	g.grant = {};
 }
 void     FgFramesAre(Picture::Size size) {
@@ -366,6 +368,7 @@ struct Fake final: Generator {
 	Counted counted;
 	bool    reset = true;
 	[[nodiscard]] bool Failed() const override { return g.ended; }
+	[[nodiscard]] bool OnlyLate() const override { return g.only_late; }
 	[[nodiscard]] bool Ready() const override { return g.ready && !g.ended; }
 	bool               again = false;
 	void               Reset() override { reset = again = true; }

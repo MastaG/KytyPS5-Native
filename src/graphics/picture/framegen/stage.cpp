@@ -9,6 +9,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/memory/keptForGpu.h"
 #include "graphics/picture/memory/order.h"
+#include "graphics/picture/memory/returnRule.h"
 
 namespace Picture::FrameGen {
 namespace {
@@ -155,15 +156,21 @@ void Stage::InTheWay(const char* why, bool of_frames) {
 	trouble_looks_ = quiet_looks_ = 0;
 	worked_.store(false);
 }
-void Stage::Lost(const Grant& grant) {
+void Stage::Lost(const Grant& grant, bool only_late) {
 	Seen seen;
 	{
 		std::lock_guard lock(mutex_);
 		if (grant_.load() != Pack(grant)) return; // (that one is over already, by another choice or a pause)
 		seen.asked = asked_;
-		trouble_   = made_.load() ? "it stopped by itself" : kNoStart;
+		if (only_late) {
+			lates_++;
+			late_asked_ = asked_;
+			trouble_.clear();
+		} else {
+			trouble_ = made_.load() ? "it stopped by itself" : kNoStart;
+		}
 	}
-	(void)Tell(seen, Event::Broke, Why::None, nullptr, 0);
+	(void)Tell(seen, only_late ? Event::TakeBack : Event::Broke, only_late ? Why::Late : Why::None, nullptr, 0);
 }
 void Stage::FramesAre(Size size) {
 	shown_.store(PackSize(size));
@@ -231,7 +238,7 @@ void Stage::Turn() {
 
 Stage::Seen Stage::Look() const {
 	std::lock_guard lock(mutex_);
-	return {machine_, choice_, asked_, uses_guides_};
+	return {machine_, choice_, asked_, uses_guides_, lates_, late_asked_};
 }
 bool Stage::RuleIsDue() {
 	const double now = MonoSec();
@@ -265,8 +272,20 @@ bool Stage::Tell(const Seen& seen, Event event, Why why, const Memory::SystemMem
 	return true;
 }
 
+// The last generator of this choice was only late, and its while is not over. Told what is in the way meanwhile, if it is nothing else.
+bool Stage::WaitsForLate(const Seen& seen) {
+	if (!late_waits_) return false;
+	late_waits_ = seen.late_asked == seen.asked && late_.StillWaits(Memory::SystemMemory {}, 0) != Memory::ReturnRule::Wait::None;
+	if (late_waits_) (void)Tell(seen, Event::Hold, Why::Late, nullptr, 0);
+	return late_waits_;
+}
+
 // It wants to run. No memory is taken before the last line.
 void Stage::Ask(const Facts& facts, const Seen& seen) {
+	if (std::exchange(lates_seen_, seen.lates) != seen.lates) {
+		late_.Lost();
+		late_waits_ = true;
+	}
 	const auto hold = [&](Why why) {
 		rule_.NotYet();
 		other_until_ = MonoSec();
@@ -297,11 +316,14 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	}
 
 	const bool first = seen.machine == Machine {State::Waiting};
-	if (guard_ && !first && !RuleIsDue()) return;
+	const bool late  = late_waits_;
+	if ((guard_ || late) && !first && !RuleIsDue()) return;
+	if (WaitsForLate(seen)) return;
+	if (plan.generator.program && errands_.HasLeft()) return hold(Why::LastRun); // (it has that memory, and a second one that hangs would have as much)
 	Need need = NeedOf(plan);
 	if (IsThere(images_.State()) && Suits(plan)) need.guides = 0; // (it is there)
 	const auto now = hooks_.memory();
-	if (const Why why = WhyNot(seen, now, need.All()); why != Why::None) {
+	if (const Why why = WhyNot(first || late, now, need.All()); why != Why::None) {
 		// (what it waited for is over but for the last seconds: no other reason for the player to read)
 		const bool nearly = (why == Why::Settling || why == Why::Pressure) && MonoSec() - other_until_ < kNearlySec;
 		if (nearly && !OfMemory(seen.machine.why)) return;
@@ -323,13 +345,15 @@ Stage::Need Stage::NeedOf(const Plan& plan) const {
 	return {.generator = MiB(GeneratorBytes(generator) + plan.more), .guides = guides, .output = generator.output};
 }
 
-Why Stage::WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need) {
+// `first`: it has not waited for memory yet.
+Why Stage::WhyNot(bool first, const Memory::SystemMemory& now, long need) {
 	if (!guard_) return Why::None;
-	if (seen.machine == Machine {State::Waiting}) return ReasonOf(Memory::Judge(now, need, 0)); // the first question
+	if (first) return ReasonOf(Memory::Judge(now, need, 0));
 	return ReasonOf(rule_.StillWaits(now, need));
 }
 
 void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need) {
+	if (std::exchange(late_choice_, seen.choice) != seen.choice) late_ = Memory::ReturnRule(Memory::ReturnRule::kFrameGen);
 	generator_mib_.store(need.generator);
 	if (need.guides != 0) guides_mib_.store(need.guides);
 	{
@@ -367,6 +391,7 @@ void Stage::Watch(const Facts& facts, const Seen& seen) {
 		return;
 	}
 	if (!RuleIsDue()) return;
+	if (made_.load()) late_.Runs(); // (a start that takes minutes is no run)
 	if (guard_) {
 		const auto now = hooks_.memory();
 		if (held_.load() && made_.load()) brought_back_.Runs({seen.choice, asked_for_, generator_mib_.load(), seen.uses_guides ? guides_mib_.load() : 0}, now);

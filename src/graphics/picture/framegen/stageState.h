@@ -29,6 +29,7 @@ enum class Why : uint8_t {
 	Stuck,     // the same, and the GPU will not be done with it any more: too many have been kept already (memory/keptForGpu.h)
 	Frame,     // the game's first frame that could have guides
 	Unusable,  // Kyty cannot read the frames there are
+	Late,      // the last one gave no answer in time: a while, and then another
 	Frames,    // the generator can make nothing from the frames there are: it keeps its memory, for others that come
 };
 constexpr bool OfMemory(Why w) {
@@ -85,7 +86,7 @@ constexpr const char* Name(State s) { // for log lines, as the next
 	return kNames[static_cast<uint8_t>(s)];
 }
 constexpr const char* Name(Why w) {
-	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run", "stuck", "frame", "unusable", "frames"};
+	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run", "stuck", "frame", "unusable", "late", "frames"};
 	return kNames[static_cast<uint8_t>(w)];
 }
 

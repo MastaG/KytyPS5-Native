@@ -122,11 +122,12 @@ MakoWorld::MakoWorld(Mako::RuntimeSettings settings, bool title_hudless, long fa
 	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), m_errands, Guides(), [](const char* why) { g_world->unusable.emplace_back(why); }, std::move(settings));
 }
 
-MakoWorld::MakoWorld(OwnProgram, long fail_at) {
+MakoWorld::MakoWorld(OwnProgram how, long fail_at) {
 	Begin(fail_at);
 	m_program = true;
 	Mako::ProgramSettings settings;
-	settings.host = "stand-in";
+	settings.host    = "stand-in";
+	settings.patient = how.patient;
 	m_generator   = Mako::MakeProgram(m_graphics, Scheduler(), m_errands, std::move(settings));
 }
 

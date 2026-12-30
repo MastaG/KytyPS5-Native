@@ -650,8 +650,10 @@ void GeneratorThatEnds() {
 					for (int i = 0; i < 8; i++) step(true);
 					CHECK(g.generators == 1 && g.made == 1);
 				}
-				g.ended = true;
+				g.ended     = true;
+				g.only_late = flips;
 				step(flips || at_start);
+				CHECK(g.lost_late == flips);
 				CHECK(g.losses == 1 && g.generators == 0 && !g.held && g.spare_frames == 0 && g.sets.empty());
 				for (int i = 0; i < 8; i++) step(true);
 				CHECK(g.losses == 1 && g.made == 1);

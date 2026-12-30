@@ -67,7 +67,7 @@ Presenter::Frame& NewGenerated(GraphicContext& graphics, FramePool& frames, cons
 }
 
 void Generators::TellLost() const {
-	if (m_driver != nullptr && m_driver->Failed()) NativeUpscaler::FgLost(m_grant);
+	if (m_driver != nullptr && m_driver->Failed()) NativeUpscaler::FgLost(m_grant, m_driver->OnlyLate());
 }
 
 void Generators::KeepOnly(const Grant& grant) {

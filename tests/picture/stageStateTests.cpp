@@ -1,4 +1,5 @@
 // What frame generation is doing (stageState.h): every event in every state, and what the player is told of each.
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/framegen/stageState.h"
 #include "picture/check.h"
@@ -82,6 +83,10 @@ PICTURE_TEST(StageStatesAsThePlayerReadsThem) {
 		CHECK(!upscaler.failed && upscaler.waits && upscaler.waits->waits && upscaler.waits->running == "paused" && upscaler.waits->why == "the upscaler starts first");
 		CHECK(memory.waits && memory.waits->why == Picture::Control::kWaitsForMemory);
 		for (const W w: {W::GpuWindow, W::Pressure, W::Settling}) CHECK(FrameGenWaitsFor({s, w}) == memory.waits->why); // one reason, so one message
+		const auto late = rows({s, W::Late});
+		CHECK(!late.failed && late.waits && late.waits->waits && late.waits->running == "paused" && late.waits->why == "no answer in time. It starts by itself");
+		// (the menu writes over the player's choice only for one that lasts)
+		CHECK(!Picture::Control::FallbackLasting({.row = "framegen_pause", .asked = late.waits->asked, .running = late.waits->running, .why = late.waits->why, .waits = late.waits->waits}));
 		CHECK(FrameGenWaitsFor({s, W::Measuring}) == std::string(Picture::Control::kLearnsPicture));
 		CHECK(FrameGenWaitsFor({s, W::Unusable}) == std::string(Picture::Control::kUnusable));
 	}

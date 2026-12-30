@@ -86,8 +86,10 @@ public:
 	// comes or no such frame does. Only one that has never made a picture fails for it, after 30 s: this game's frames may all be like that.
 	void Unusable(const char* why);
 	// This grant's generator has ended and makes no picture any more: it has failed now. The player reads whether it stopped or never started, the
-	// grant is over, and with it goes the generator, at the next Allowed; nobody makes it again before the player chooses.
-	void Lost(const Grant& grant);
+	// grant is over, and with it goes the generator, at the next Allowed; nobody makes it again before the player chooses. One that was `only_late` is
+	// paused instead, and started again after a while: 5 s, which each run shorter than a minute doubles, up to 80 s. One of a minute leaves it as it is, and
+	// each further minute halves it again (memory/returnRule.h).
+	void Lost(const Grant& grant, bool only_late = false);
 	// The game's frames have another look, and this size: a generator's images are as large, so for larger ones it asks again, and what failed
 	// with the last ones may work with these.
 	void FramesAre(Size size);
@@ -118,6 +120,7 @@ private:
 		Choice   choice;
 		uint32_t asked       = 0;
 		bool     uses_guides = false;
+		uint32_t lates = 0, late_asked = 0;
 	};
 
 	[[nodiscard]] Seen Look() const;
@@ -125,7 +128,8 @@ private:
 	[[nodiscard]] bool RuleIsDue();
 	bool               Tell(const Seen& seen, Event event, Why why, const Memory::SystemMemory* now, long need);
 	void               Ask(const Facts& facts, const Seen& seen);
-	[[nodiscard]] Why  WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need);
+	[[nodiscard]] Why  WhyNot(bool first, const Memory::SystemMemory& now, long need);
+	[[nodiscard]] bool WaitsForLate(const Seen& seen);
 	struct Need { // MiB
 		long generator = 0;
 		long guides    = 0;
@@ -168,6 +172,7 @@ private:
 	Machine            machine_;
 	Choice             choice_;
 	uint32_t           asked_ = 0, grants_ = 0; // choices and grants so far
+	uint32_t           lates_ = 0, late_asked_ = 0; // generators that were only late; what was asked_ of the last one
 	bool               uses_guides_ = false; // the present grant's
 	Size               asked_for_;           // the last start's Need::output
 	std::string        trouble_;
@@ -192,6 +197,10 @@ private:
 	// The thread's own.
 	Memory::PauseRule rule_;
 	BroughtBack       brought_back_;
+	Memory::ReturnRule late_ {Memory::ReturnRule::kFrameGen}; // when one that was late may come back: time alone, whatever memory there is
+	Choice            late_choice_;          // whose runs it counts
+	uint32_t          lates_seen_   = 0;     // of lates_
+	bool              late_waits_   = false; // ... the last one's time is not over
 	double            looked_       = -1;
 	double            other_until_  = 0;     // it waited for something else than memory until then
 	bool              to_measure_   = false; // Facts::measuring at the last look
