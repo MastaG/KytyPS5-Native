@@ -3584,7 +3584,8 @@ void V2PatchRows(V2Page& p) {
 		             : c.live               ? (c.enabled ? "On (live)" : "Off (live)")
 		                                    : (c.applied ? "On" : "Off");
 		r.next     = c.applied != c.enabled && !refused;
-		r.desc     = !message.empty() ? message : refused ? c.refused : std::string("Patches marked live change at once. The others need a restart.");
+		const std::string when = c.live ? "Turning it on or off works at once." : "Turning it on or off works from the next start.";
+		r.desc     = !message.empty() ? message : refused ? c.refused : c.note.empty() ? std::string("Patches marked live change at once. The others need a restart.") : r.next ? c.note : c.note + " " + when;
 		r.activate = [i] { SetCheatMessage(Loader::GamePatch::ToggleCheat(i).message); };
 		p.rows.push_back(std::move(r));
 	}

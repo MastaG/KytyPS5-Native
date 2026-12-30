@@ -567,6 +567,21 @@ if(LINUX)
 		add_dependencies(kyty_tests menu_choices_tests)
 	endif()
 
+	# The shipped patches from their files to their rows in the menu: the real gamePatch.cpp and gameMenu.cpp, linked in the same way.
+	add_executable(menu_patches_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuPatchesTests.cpp"
+		"${KYTY_SOURCE_DIR}/loader/elf.cpp"
+		"${KYTY_SOURCE_DIR}/loader/gamePatch.cpp"
+		"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+	target_include_directories(menu_patches_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
+	target_compile_definitions(menu_patches_tests PRIVATE KYTY_PATCH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/beta/patches")
+	target_compile_options(menu_patches_tests PRIVATE -fno-pie)
+	target_link_options(menu_patches_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(menu_patches_tests PRIVATE common imgui fmt::fmt Vulkan::Headers SDL3::SDL3-static nlohmann_json::nlohmann_json Zydis::Zydis Threads::Threads)
+	if(BUILD_TESTING)
+		add_test(NAME menu_patches COMMAND $<TARGET_FILE:menu_patches_tests>)
+		add_dependencies(kyty_tests menu_patches_tests)
+	endif()
+
 	# The title's headset and its sources: the real headset.cpp and openxrHeadset.cpp with OpenXR's loader, linked in the same way.
 	add_library(headset_made_up_runtime SHARED EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetMadeUpRuntime.cpp")
 	set_target_properties(headset_made_up_runtime PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/headset")

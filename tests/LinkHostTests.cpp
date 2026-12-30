@@ -3514,7 +3514,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 		app.session.HasHeadset(gaze);
 	}
 	app.Connect();
-	std::atomic_bool   talks {eyes}, looks {gaze};
+	std::atomic_bool   talks {eyes}, looks {gaze}, worn {true};
 	std::atomic<float> look_x {0.0f}, look_y {0.0f}; // tangents: to the right, up
 	std::mutex         hold;
 	WatchHands         held; // under hold
@@ -3531,6 +3531,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                 const float x = look_x, y = look_y, length = std::sqrt(x * x + y * y + 1.0f);
                 state.gaze = std::array {x / length, y / length, -1.0f / length};
             }
+            state.worn = worn;
             state.number++;
             {
                 const std::scoped_lock lock {hold};
@@ -3548,6 +3549,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 	// or "picture NAME": FOLDER/NAME.ppm, and FOLDER/NAME.ppm.facts with what it was drawn for. "h:l2" and "h:r2" are the triggers.
 	// Of the headset's controllers alone, until the next such line: "aim DEGREES", how far below the grip they point, and "aim" when they do not tell; "felt LEFT RIGHT", the parts with
 	// a finger on them (HandPart, 0x...); "grip LEFT RIGHT SECOND_LEFT SECOND_RIGHT", 0 to 1; "near L2 R2 L1 R1", 0 to 255.
+	// or "worn 0" and "worn 1": the headset is taken off and put on again.
 	auto&                 pads = app.session.Pads();
 	std::atomic_bool      save {false};
 	std::string           name; // of the next picture, under hold
@@ -3620,6 +3622,10 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                     next.since = 0;
                     held       = next;
                 }
+                continue;
+            }
+            if (word == "worn") {
+                worn = line != "worn 0";
                 continue;
             }
             if (word == "turn") {

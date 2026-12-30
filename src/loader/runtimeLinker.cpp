@@ -2104,6 +2104,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 			EXIT("Failed to apply game cheat\n");
 		}
 	}
+	GamePatch::ListUnused(game_patch);
 	// PPSA38500 graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
 	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front());
 	// KYTY_PAD_GLYPHS (off by default; PPSA38500 01.002.001 and 01.003.001, checks its bytes): the controller-glyph switch's prompt
