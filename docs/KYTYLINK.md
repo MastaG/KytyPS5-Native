@@ -145,7 +145,8 @@ It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), wh
 - **Controllers** become Xbox 360 controllers of this machine, made by uinput, four at most, with vibration. Steam uses the layout for that kind. Not carried: gyro, touchpad, trigger effects, and a headset's own controllers.
   Where `/dev/uinput` cannot be opened there are none: the entry ends with "No controllers" as soon as the app has one, and the log says why.
 - **A title of Kyty** that is started there takes over: its own stream is the better one. As soon as its run script begins, the controllers above are unplugged, for the title would take them for further players, and the entry ends. The app sees the title starting.
-  A title that takes no part in KytyLink (`KYTY_KYTYLINK=0`) runs at the TV alone, and the app is told so at once: "TV only".
+  A title that takes no part in KytyLink (`KYTY_KYTYLINK=0`) runs at the TV alone. The library shows it all the same, whoever has started it, once it is a second old: it cannot be seen there ("TV only", grey), and whoever may close titles closes it as any other.
+  It hears no question of KytyLink's, so the service ends it as from outside: the emulator is told to end by the system, has some seconds for it, and the run script puts it away.
 - **Whoever sits at the machine is told**: the plugin says "Connected" and "Disconnected" with the device's name, over a game as well. As long as somebody is there its icon has another colour, and its panel and its page have the name. One who is back within a minute is not
   told of again. The entry says it in a file before it makes a controller or takes a picture, and where that file cannot be written nobody gets in ("Not announced"). Without the plugin nothing shows it.
 - **Steam has to run**, in Gaming Mode. While a title of Kyty runs Steam is mostly unloaded, and the entry says "Another game runs".

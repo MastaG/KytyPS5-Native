@@ -34,6 +34,7 @@ public:
 	KytyLink::RunAnswer  Start(const KytyLink::TitleId& title, KytyLink::PlayOn on, const KytyLink::TitleId& before, KytyLink::LibraryText& text) override;
 	std::optional<Ended> HasEnded(const KytyLink::TitleId& title) override;
 	std::optional<Begun> Begins() override;
+	std::optional<Begun> Alone() override;
 	void                 EndFromOutside(const KytyLink::TitleId& title, int process) override;
 	bool                 MayStart(const KytyLink::PublicKey& device) override { return m_settings.may_start(device); }
 	void                 Log(const char* line) override;
@@ -41,6 +42,7 @@ public:
 	[[nodiscard]] std::optional<std::string> AfterQuit(const std::string& id) const { return m_run.AfterQuit(id); }
 
 private:
+	[[nodiscard]] Begun              Named(const std::string& title) const;
 	bool                             Look(); // reads the list when it is another one
 	[[nodiscard]] const ListedTitle* Find(const KytyLink::TitleId& title) const;
 	void                             SayOnce(const std::string& what);

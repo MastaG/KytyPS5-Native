@@ -171,7 +171,11 @@ std::optional<TitleRun::Running> TitleRun::Now() const {
 
 std::optional<TitleRun::Seen> TitleRun::Runs() const {
 	const auto now = Now();
-	return now ? std::optional(Seen {.title = now->title, .ended = now->ended}) : std::nullopt;
+	if (!now) {
+		return std::nullopt;
+	}
+	std::error_code ignored; // (the script says how it has ended a moment before it says that it has, and has put the last one's word away long before it knows `alone`)
+	return Seen {.title = now->title, .ended = now->ended, .alone = now->alone && !fs::exists(m_places.share / "data" / (".ended-" + now->title), ignored)};
 }
 
 TitleRun::Steam TitleRun::SteamIs() const {
@@ -317,7 +321,7 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 		return is_over(RunEnd::Stopped);
 	}
 	if (now && now->title == id) {
-		return now->alone && !now->ended ? std::optional(is_over(RunEnd::NotStarted, "TV only")) : std::nullopt; // (it runs: for the service it has not begun, and nobody waits for it)
+		return std::nullopt;
 	}
 	if (!ours) {
 		return now_us >= m_asked.since_us + UNSAID_US ? std::optional(is_over(RunEnd::Unknown)) : std::nullopt;

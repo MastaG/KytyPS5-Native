@@ -653,11 +653,22 @@ void OnlyAtTheMachine() {
 	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
 	Put(m.config / "env/MADE00001", "KYTY_KYTYLINK=0\n");
 	CHECK(Start(run, title) == RunAnswer::Accepted && Within(COMES, [&] { return m.Runs(); }));
-	const auto how = run.HasEnded(title.id, NowUs());
-	CHECK(how && how->why == RunEnd::NotStarted && std::string_view(how->text.data()) == "TV only" && m.Runs());
-	CHECK(run.Runs() && !run.Runs()->ended); // it runs all the same, and nothing else starts
+	CHECK(!run.HasEnded(title.id, NowUs()) && run.Runs() && run.Runs()->alone && !run.Runs()->ended); // it runs, and nothing else starts
 	KytyLink::LibraryText text;
 	CHECK(run.Start(title, PlayOn::AsSet, {}, text) == RunAnswer::Failed && std::string_view(text.data()) == "Another game runs");
+	// For the service it is one that never comes, whoever has started it; it is closed from outside, and its script puts it away as any other.
+	MachineTitles machine({.list = m.at / "none.json", .art = m.at / "art", .places = m.Where(), .may_start = [](const auto&) { return true; }, .steam = {}});
+	const auto    alone = machine.Alone();
+	CHECK(alone && alone->title == title.id && !machine.HasEnded(title.id));
+	machine.EndFromOutside(title.id, -1);
+	std::optional<KytyLink::TitlesHere::Ended> how;
+	CHECK(Within(COMES, [&] { return (how = machine.HasEnded(title.id)).has_value(); }) && how->why == RunEnd::Stopped && !machine.Alone());
+	CHECK(Within(COMES, [&] { return m.IsPutAway(); }));
+	// One that takes part is none of these.
+	std::error_code ignored;
+	fs::remove(m.config / "env/MADE00001", ignored);
+	Put(m.config / "kytylink", "network\n");
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(COMES, [&] { return m.Runs(); }) && run.Runs() && !run.Runs()->alone && !machine.Alone());
 	Put(m.at / "ends", "0");
 	CHECK(Within(COMES, [&] { return m.IsPutAway(); }));
 }

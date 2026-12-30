@@ -56,6 +56,7 @@ public:
 	struct Seen {
 		std::string title;
 		bool        ended = false; // it is still being put away
+		bool        alone = false; // without KytyLink: it never comes to the service
 	};
 	[[nodiscard]] std::optional<Seen> Runs() const; // a title of Kyty's, from the first moment of its script on, whoever has started it
 	enum class Steam : uint8_t { Up, Coming, Down };
@@ -69,7 +70,7 @@ private:
 		uint64_t    began   = 0;
 		int         shell   = 0;
 		bool        ended   = false;
-		bool        alone   = false; // without KytyLink: it never comes to the service
+		bool        alone   = false; // as Seen's
 	};
 	[[nodiscard]] std::optional<Running> Now() const; // the script that runs a title
 	[[nodiscard]] bool  HasScreen() const;

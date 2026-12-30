@@ -109,11 +109,18 @@ std::optional<KytyLink::TitlesHere::Ended> MachineTitles::HasEnded(const KytyLin
 
 std::optional<KytyLink::TitlesHere::Begun> MachineTitles::Begins() {
 	const auto now = m_run.Runs();
-	if (!now || now->ended) {
-		return std::nullopt;
-	}
+	return now && !now->ended ? std::optional(Named(now->title)) : std::nullopt;
+}
+
+// KYTY_KYTYLINK=0 for this one, or for all: its script says so.
+std::optional<KytyLink::TitlesHere::Begun> MachineTitles::Alone() {
+	const auto now = m_run.Runs();
+	return now && !now->ended && now->alone ? std::optional(Named(now->title)) : std::nullopt;
+}
+
+KytyLink::TitlesHere::Begun MachineTitles::Named(const std::string& title) const {
 	Begun begun;
-	now->title.copy(begun.title.data(), begun.title.size() - 1);
+	title.copy(begun.title.data(), begun.title.size() - 1);
 	if (const auto* one = Find(begun.title); one != nullptr) {
 		one->name.copy(begun.name.data(), begun.name.size() - 1);
 	}
