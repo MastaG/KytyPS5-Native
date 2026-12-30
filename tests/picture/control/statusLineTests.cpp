@@ -144,7 +144,7 @@ PICTURE_TEST(StatusLinePictureOfTheOverlay) { // the sizes and what upscales, as
 	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + UpscalerName(UpscalerKind::Hlx) + to + std::to_string(now.output_h) + "p");
 	now.fallbacks = {{"upscaler", UpscalerName(UpscalerKind::Hlx), UpscalerName(UpscalerKind::Game), "why", "kyty", true}};
 	now.output_h  = 2160;
-	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + UpscalerName(UpscalerKind::Game) + to + "2160p");
+	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + "game's upscaler" + to + "2160p");
 	c.backend = Backend::Step;
 	CHECK(PictureLine(now, c, s).starts_with("Up to 1080p"));
 }
