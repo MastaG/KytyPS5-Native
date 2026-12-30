@@ -1316,7 +1316,7 @@ void WhoMayStart() {
 		Pairing p(settings);
 		CHECK(p.Begin("Kyty", why));
 		const bool may = p.MayStart(device.Shown());
-		CHECK(Libs::Graphics::Link::MayStart(settings.folder, device.Shown()) == may); // who has not got the files reads the same out of them
+		CHECK(Libs::Link::MayStart(settings.folder, device.Shown()) == may); // who has not got the files reads the same out of them
 		return may;
 	};
 	CHECK(!next(one) && next(two));
