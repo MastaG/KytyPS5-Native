@@ -11,7 +11,7 @@
 namespace Picture::Control {
 
 struct Fallback {
-	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud"
+	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud", "present_queue"
 	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game's own"); `asked` empty: `running` says all of it, as a sentence
 	std::string why;            // as text for the player, without a final full stop
 	std::string source;         // "start" (found by the run script) or "kyty" (reported while running)
@@ -20,6 +20,10 @@ struct Fallback {
 constexpr size_t kMaxFallbacks = 16;
 // `running` of a frame generation with nothing to do: the game's own frames fill the display. Nothing is wrong, unlike "paused".
 inline constexpr const char* kFrameGenIdle = "idle";
+// The row "present_queue", as a sentence (`running`): Kyty's own GPU queue had to be left while the title runs. There is a notice, the player has just seen it stutter. It says
+// what was measured, that the GPU had no room: whether the title, a generator or an upscaler takes it is not known.
+inline constexpr const char* kQueueShared        = "The GPU is full. Kyty's pictures share the game's GPU queue for now";
+inline constexpr const char* kQueueSharedForGood = "The GPU is full. Kyty's pictures share the game's GPU queue until the game is closed";
 
 // The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields).
 // Malformed entries are skipped; at most kMaxFallbacks; source "start".
@@ -52,7 +56,7 @@ struct OverlayMark {
 	bool        operator==(const OverlayMark&) const = default;
 };
 std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all);
-// The catalog row a fallback belongs to; RowKey::Count for one that no row of the menu chooses ("hdr", "present_mode", "framegen_hud").
+// The catalog row a fallback belongs to; RowKey::Count for one that no row of the menu chooses ("hdr", "present_mode", "framegen_hud", "present_queue").
 RowKey FallbackRow(const std::string& row);
 // The menu-file value of what runs, for the rows where it follows from the fallback's text: {true, value}. {false, ""}: not known here
 // (Upscaler: the caller knows the names).

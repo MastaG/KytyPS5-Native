@@ -4825,7 +4825,7 @@ void ReleaseFlexibleMemory(uint64_t size) {
 	g_flexible_memory->Release(size);
 }
 
-void SetProgramMemoryProtection(uint64_t vaddr, uint64_t size, VirtualMemory::Mode mode) {
+bool SetProgramMemoryProtection(uint64_t vaddr, uint64_t size, VirtualMemory::Mode mode) {
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
 
 	const auto ranges = RequireGuestRuntimeMemory(vaddr, size);
@@ -4845,12 +4845,15 @@ void SetProgramMemoryProtection(uint64_t vaddr, uint64_t size, VirtualMemory::Mo
 	}
 	{
 		std::lock_guard state(g_memory_state_mutex);
-		EXIT_IF(!g_guest_address_space->Protect(vaddr, size, host_mode));
+		if (!g_guest_address_space->Protect(vaddr, size, host_mode)) {
+			return false;
+		}
 		g_virtual_ranges->Protect(vaddr, size, ProgramProtection(mode));
 	}
 #if KYTY_GEM_BACKING_SUPPORTED
 	NativeGpuRebindGpuRange(vaddr, size);
 #endif
+	return true;
 }
 
 uint32_t MakeRuntimeMemoryGpuResident(uint64_t vaddr, uint64_t size) {
@@ -4938,8 +4941,8 @@ bool FreeGuestMemory(uint64_t vaddr, uint64_t size) {
 	       g_virtual_ranges->Remove(vaddr, mapped_size);
 }
 
-// The ABI entry points and batch operations hold g_memory_operation_mutex.
-static int ProtectMemory(const void* addr, size_t len, int prot) {
+// The callers hold g_memory_operation_mutex. KERNEL_ERROR_ENOMEM: the host refused, and a part may have its new rights already.
+static int TryProtectMemory(const void* addr, size_t len, int prot) {
 	KYTY_AMM_WIN_SCOPE();
 	auto vaddr = reinterpret_cast<uint64_t>(addr);
 
@@ -4974,9 +4977,7 @@ static int ProtectMemory(const void* addr, size_t len, int prot) {
 		for (const auto& range: ranges) {
 			if (!IsCommittedRangeType(range.type)) continue;
 			if (!g_guest_address_space->Protect(range.start, range.size, mode)) {
-				EXIT("host memory-protection update failed: addr=0x%016" PRIx64
-				     " size=0x%016" PRIx64 " prot=0x%08x\n",
-				     range.start, range.size, prot);
+				return KERNEL_ERROR_ENOMEM;
 			}
 			g_virtual_ranges->Protect(range.start, range.size, prot);
 		}
@@ -4987,10 +4988,26 @@ static int ProtectMemory(const void* addr, size_t len, int prot) {
 	return OK;
 }
 
+// For the title: one whose memory has other rights than it asked for is not to run on.
+static int ProtectMemory(const void* addr, size_t len, int prot) {
+	const int result = TryProtectMemory(addr, len, prot);
+	if (result == KERNEL_ERROR_ENOMEM) {
+		EXIT("host memory-protection update failed: addr=0x%016" PRIx64 " size=0x%016" PRIx64 " prot=0x%08x\n",
+		     reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(len), prot);
+	}
+	return result;
+}
+
 int KYTY_SYSV_ABI KernelMprotect(const void* addr, size_t len, int prot) {
 	PRINT_NAME();
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
 	return ProtectMemory(addr, len, prot);
+}
+
+int TryMprotect(const void* addr, size_t len, int prot) {
+	PRINT_NAME();
+	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
+	return TryProtectMemory(addr, len, prot);
 }
 
 // The direct memory of [vaddr, vaddr + size) takes `type`: its records and, for the GPU, its bytes (the MTYPE of its

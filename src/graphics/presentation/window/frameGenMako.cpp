@@ -43,6 +43,7 @@ public:
 	[[nodiscard]] bool Failed() const override { return generator_->Failed(); } // (it logs the cause itself)
 	[[nodiscard]] bool Ready() const override { return generator_->Ready(); }
 	[[nodiscard]] bool CanDynamic() const override { return generator_->CanDynamic(); }
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return generator_->NeedsGraphicsQueue(); }
 	void               Reset() override { generator_->Reset(); }
 	Between            Generate(Frame& real) override;
 
@@ -76,22 +77,25 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 	real.EnsureView(parts_.graphics);
 	generated.EnsureView(parts_.graphics);
 	auto&                   scheduler = parts_.scheduler;
-	const vk::CommandBuffer input     = scheduler.BeginCommand().Handle();
+	const bool              draws     = generator_->NeedsGraphicsQueue();
+	const vk::CommandBuffer input     = scheduler.BeginCommand(draws).Handle();
 	real.Transit(input, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	SubmitInfo     in_submit;
 	const bool     recorded = generator_->RecordInput(input, Real(real), &in_submit);
-	const uint64_t read     = scheduler.Submit(in_submit);
+	real.WhenMade(scheduler);
+	const uint64_t read = scheduler.Submit(in_submit);
 	generator_->Submitted(read);
 	real.present_tick = std::max(real.present_tick, read); // (the program and the output work on copies)
 	if (!recorded || !generator_->Schedule()) {
 		parts_.frames.Release(&generated);
 		return {.given = recorded && !generator_->Failed()}; // (the first frame of a history only fills it)
 	}
-	const vk::CommandBuffer output = scheduler.BeginCommand().Handle();
+	const vk::CommandBuffer output = scheduler.BeginCommand(draws).Handle();
 	generated.Transit(output, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
 	SubmitInfo out_submit;
 	generator_->RecordOutput(output, Output(generated), &out_submit);
 	generated.image.state  = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, vk::ImageLayout::eGeneral};
+	generated.WhenMade(scheduler); // (thrown away unshown as a real one, its copy can still be under way)
 	generated.present_tick = scheduler.Submit(out_submit);
 	generator_->Submitted(generated.present_tick);
 	return {.picture = &generated, .given = true};

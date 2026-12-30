@@ -165,6 +165,18 @@ FrameGenSwitches ReadFrameGen(const Variables& v) {
 	return s;
 }
 
+QssrSwitches ReadQssr(const Variables& v) {
+	QssrSwitches s;
+	s.on    = v.On("KYTY_QSSR");
+	s.store = v.NotOff("KYTY_QSSR_STORE");
+	if (const auto data = v.TextOr("XDG_DATA_HOME", ""); data.starts_with('/')) { // (one that is not absolute counts as not set: the XDG rule)
+		s.folder = data + "/KytyPS5-Native/qssr";
+	} else if (const auto home = v.TextOr("HOME", ""); !home.empty()) {
+		s.folder = home + "/.local/share/KytyPS5-Native/qssr";
+	}
+	return s;
+}
+
 Titles::DrsSwitches ReadDrs(const Variables& v) {
 	Titles::DrsSwitches s;
 	s.watch = v.Number("KYTY_NATIVE_UPSCALER_DRS_WATCH", 0);
@@ -219,6 +231,7 @@ Switches ReadSwitches(GetVariable get) {
 	s.taa                   = ReadTaa(v);
 	s.pssr                  = ReadPssr(v);
 	s.framegen              = ReadFrameGen(v);
+	s.qssr                  = ReadQssr(v);
 	s.drs                   = ReadDrs(v);
 	s.diagnostics           = ReadDiagnostics(v);
 	return s;
@@ -228,6 +241,7 @@ const char* OfThisProcess(const char* name) { return std::getenv(name); }
 } // namespace
 
 bool HlxVulkanAsked() { return OnVulkan(Variables(OfThisProcess)); }
+QssrSwitches QssrOfThisProcess() { return ReadQssr(Variables(OfThisProcess)); }
 
 Switches ReadSwitches() {
 	Switches s = ReadSwitches(OfThisProcess);

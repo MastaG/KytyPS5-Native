@@ -14,7 +14,7 @@ pictures over the home network to an app there, which showed them through OpenXR
   turns: whichever was pressed last. Vibration, and the haptic sound as vibration.
 - Sound in the headset, the TV silent meanwhile (a row in the menu keeps both).
 - Kyty's menu, messages, and a title's dialogs and keyboard in the headset, worked with its controllers. Menu and View
-  together open the menu (without View: Menu and a press of the left stick).
+  together open the menu (without View: Menu and a press of the left stick). Each of them alone is Options in a title that has the Sense controllers.
 
 ### What of it was seen, and where
 

@@ -2,6 +2,7 @@
 #include "common/appOverlay.h"
 #include "common/archive.h"
 #include "common/childLauncher.h"
+#include "common/gpuPriorityRight.h"
 #include "common/common.h"
 #include "common/file.h"
 #include "common/mallocTuning.h"
@@ -11,6 +12,7 @@
 #include "common/trophies.h"
 #include "emulator.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/run/start.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/progressScreen.h"
 #include "kytyGitVersion.h"
@@ -41,6 +43,7 @@ static void PrintUsage() {
 	::printf("  --list-activities <dir|elf|zar>       List activity IDs and exit.\n");
 	::printf("  --supports-vr <dir|elf|zar>          Say yes or no and exit.\n");
 	::printf("  --link-service                       KytyLink's service, until it is ended (docs/KYTYLINK.md).\n");
+	::printf("  --qssr-check                         Load Kyty's copy of the QSSR library, say what it needs, and exit.\n");
 	::printf("  --zar-cat <zar> <file>               Write a file from a ZArchive to stdout and exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf(
@@ -521,6 +524,9 @@ static int Main(int argc, char* argv[]) {
 		return 0;
 	}
 	InitializeThreads();
+	if (argc == 2 && std::string_view(argv[1]) == "--qssr-check") {
+		return CheckQssr();
+	}
 
 	RunOptions options;
 	bool       show_help = false;
@@ -550,6 +556,7 @@ static int Main(int argc, char* argv[]) {
 int main(int argc, char* argv[]) {
 	// Line by line: a run that stops by a signal or a fault must not lose what is still in the buffer.
 	std::setvbuf(stdout, nullptr, _IOLBF, 0);
+	Common::GpuPriorityRight::Hide();
 	// Before any thread: a CPU-time limit from whatever started us would otherwise end the run with SIGXCPU.
 	Common::Process::LiftCpuLimits();
 	// Before any thread: the opt-in fixed mmap threshold (KYTY_MALLOC_MMAP_THRESHOLD).
@@ -558,6 +565,9 @@ int main(int argc, char* argv[]) {
 	// the short calls, --zar-cat and the like.)
 	if (std::any_of(argv, argv + argc, [](const char* a) { return a != nullptr && std::string_view(a) == "--game"; })) {
 		Common::ChildLauncher::Start(argc, argv);
+		Common::GpuPriorityRight::Keep();
+	} else {
+		Common::GpuPriorityRight::Drop();
 	}
 
     return Main(argc, argv);

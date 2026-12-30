@@ -89,7 +89,7 @@ private:
 	std::atomic<bool> m_ready {false}, m_failed {false}, m_leaving {false};
 
 	Mako::VulkanFunctions                         m_vk;
-	Mako::CopyPass                                m_copy {m_vk, m_device, m_graphics.queue_family};
+	Mako::CopyPass                                m_copy {m_vk, m_device};
 	std::array<Mako::SharedImage, Wire::kImages>  m_images;
 	VkSemaphore                                   m_timeline = VK_NULL_HANDLE;
 	Kind                                          m_kind;

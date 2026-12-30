@@ -10,6 +10,7 @@
 #define KYTY_PROFILER_THREAD(...)
 #include "graphics/presentation/videoOut.cpp"
 
+#include <deque>
 #include <functional>
 #include <map>
 #include <random>
@@ -48,6 +49,8 @@ struct World {
 	std::map<int, double>            rest;       // before it begins that frame it does nothing for so many milliseconds, and no flip is pending
 	std::map<int, std::function<void()>> then;      // before its flip of that number
 	std::map<int, std::function<void()>> at;        // after so many milliseconds
+	int                              early = -1;    // that frame's flip is released while its copy is being recorded
+	std::function<int(int)>          copied;        // each frame is copied ahead of its flip, by a GPU that is done with that so many milliseconds after the flip's release
 
 	std::vector<Told>  told;
 	std::vector<Shown> shown;
@@ -64,6 +67,9 @@ std::atomic<bool>              g_sees {false}; // the title is told of VRR (Vrr:
 Libs::VideoOut::VideoOutDriver* g_driver = nullptr;
 const char*                    g_case   = "";
 alignas(64) std::byte          g_nothing[1 << 16]; // stands for the parts that are only passed on
+std::vector<Common::UniqueFunction<void>> g_deferred; // what waits for the GPU (CommandScheduler::DeferPresentationCompletion)
+int                            g_woken = 0;          // GuestGpu::Wake
+std::function<void()>          g_recording;          // while a frame is copied (Presenter::PrepareFrame)
 
 #define CHECK(x)                                                                                                                                                  \
 	do {                                                                                                                                                          \
@@ -92,6 +98,13 @@ struct Game {
 	int64_t  done  = -1; // when the frame it works on is ready; -1: it waits for a flip
 	uint64_t request = 0;
 	int64_t  rests   = 0; // until then
+	struct Copy {
+		int64_t                      at = 0; // the GPU is done with it then
+		int                          index = 0;
+		Common::UniqueFunction<void> done;
+	};
+	std::deque<Copy> copies; // of released flips
+	int              held = 0; // milliseconds in which the GPU waited for a buffer
 
 	static VideoOutConfig& Port() { return *g_driver->State().Get(1); }
 	static void Say(std::string what) { if (!g_end) g->told.push_back({g_now, std::move(what)}); }
@@ -108,20 +121,55 @@ struct Game {
 		if (const auto it = g->then.find(frame); it != g->then.end()) it->second();
 		CHECK(ReserveFlipRequest(g_driver->State(), 1, frame % 3, VIDEO_OUT_FLIP_MODE_VSYNC, frame, g->gpu ? FlipRequestSource::GpuEop : FlipRequestSource::Cpu, request) == 0);
 		g->asked.push_back(g_now);
+		if (g->copied) {
+			// The title's work for this frame is with the GPU, and the copy behind it. It holds nothing yet: that work may have to wait for the buffer itself.
+			const bool before = g_driver->IsSafeForRendering(1, frame % 3);
+			const bool early  = frame == g->early;
+			if (early) g_recording = [this] { Release(); };
+			CHECK(g_driver->PrepareFlipAhead(EopFlipContext(request), *reinterpret_cast<Graphics::CommandBuffer*>(g_nothing)) && g_deferred.size() == 1);
+			g_recording = nullptr;
+			CHECK(g_driver->IsSafeForRendering(1, frame % 3) == (before && !early));
+			if (early) {
+				Released();
+				return;
+			}
+		}
 		done = g_now + static_cast<int64_t>(g->cost(frame) * kMs);
 	}
+	void Release() {
+		uint64_t taken = 0;
+		CHECK(g_driver->State().GetFlipQueue().TakeEopFlip(EopFlipContext(request), taken) && taken == request);
+	}
+	void Released() {
+		CHECK(g_driver->PrepareFlip(request, *reinterpret_cast<Graphics::CommandBuffer*>(g_nothing)) == !g->copied);
+		if (g->copied) {
+			copies.push_back({g_now + g->copied(frame) * kMs, frame % 3, std::move(g_deferred.back())});
+			g_deferred.pop_back();
+		}
+		g_driver->CompleteFlip(request);
+		g->ready.push_back(g_now);
+		done = -1;
+		frame++;
+	}
 	void Work() {
+		while (!copies.empty() && copies.front().at <= g_now) {
+			const int index = copies.front().index;
+			CHECK(!g_driver->IsSafeForRendering(1, index));
+			g_woken = 0;
+			copies.front().done();
+			copies.pop_front();
+			CHECK(g_woken == 1);
+		}
+		for (const Copy& copy: copies) { // whatever is on the screen by now
+			CHECK(!g_driver->IsSafeForRendering(1, copy.index) && std::atomic_ref<uint64_t>(Port().labels[static_cast<size_t>(copy.index)]).load() == 1);
+		}
+		if (done >= 0 && g_now >= done && g->copied && std::atomic_ref<uint64_t>(Port().labels[static_cast<size_t>(frame % 3)]).load() != 0) {
+			CHECK(++held < 1000); // (the GPU waits for the label before it draws the frame)
+			done = g_now + kMs;
+		}
 		if (done >= 0 && g_now >= done) {
-			auto& buffer = *reinterpret_cast<Graphics::CommandBuffer*>(g_nothing);
-			if (g->gpu) {
-				uint64_t taken = 0;
-				CHECK(g_driver->State().GetFlipQueue().TakeEopFlip(EopFlipContext(request), taken) && taken == request);
-			}
-			(void)g_driver->PrepareFlip(request, buffer);
-			g_driver->CompleteFlip(request);
-			g->ready.push_back(g_now);
-			done = -1;
-			frame++;
+			if (g->gpu) Release();
+			Released();
 		}
 		Begin();
 	}
@@ -304,8 +352,11 @@ void ImageInfo::UpdateSize() {
 	tiling.block.block_size = 65536;
 	pitch                   = extent.width;
 }
-void GuestGpu::Wake() {}
+void GuestGpu::Wake() { g_woken++; }
+void CommandScheduler::DeferPresentationCompletion(Common::UniqueFunction<void>&& operation) { g_deferred.push_back(std::move(operation)); }
 GuestGpu& RenderContext::GetGpu() const { return *reinterpret_cast<GuestGpu*>(g_nothing); }
+int  g_graphics_asked = 0;
+void CommandScheduler::NeedGraphics() { g_graphics_asked++; }
 namespace FrameGen {
 bool   Enabled() { return g->framegen; }
 double g_held = 0;
@@ -321,7 +372,8 @@ bool TiledImportCarveWanted() { return false; }
 bool DccCompareCarveWanted() { return false; }
 bool ShadowDisplayPlain(uint64_t, uint32_t, uint64_t*) { return false; }
 void ShadowYieldGfxRing() {}
-bool ShadowShowsNativeFrames() { return false; }
+bool ShadowShowsNativeFrames() { return g->copied != nullptr; }
+int  ShadowDisplayPlainCarried(uint64_t, uint32_t, uint64_t*) { return 0; }
 bool ShadowDisplayWithoutDcc(uint64_t, uint64_t) { return false; }
 void ShadowNoteFlipContext(uint32_t, uint64_t) {}
 void ShadowOnFlip(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
@@ -347,8 +399,10 @@ struct Presenter::Impl {};
 Presenter::Presenter(WindowContext&): m_impl(std::make_unique<Impl>()) {}
 Presenter::~Presenter() = default;
 void Presenter::Mark(CommandBuffer&, Frame&) {} // (nothing is marked here)
+bool Presenter::SourceOnGpu(const ImageInfo&) const { return true; }
 HeadsetPicture    g_headset_frame = HeadsetPicture::None;
 Presenter::Frame& Presenter::PrepareFrame(CommandBuffer&, const ImageInfo&, uint64_t, HeadsetPicture picture) {
+	if (g_recording) g_recording();
 	if (picture != HeadsetPicture::None) { // (not one of the game's)
 		g_headset_frame = picture;
 		return *new Frame {-1};
@@ -887,6 +941,30 @@ void FlipMaster() {
 	CHECK(asked == 1);
 }
 
+// A flip queued ahead goes on the screen when it is due, and the GPU may not have read the buffer then: until it has, the title does not draw into it.
+void CopiesThatAreLate() {
+	g_case = "copies that are late";
+	const auto play = [](std::function<int(int)> copied, int early = -1) {
+		World w {.cost = Even(4), .frames = 60, .waiting = 3};
+		w.early  = early;
+		w.copied = std::move(copied);
+		return Play(w, PaceMode::Off);
+	};
+	const World swift = play([](int) { return 0; });
+	CHECK(swift.shown.size() == 60);
+	const int usual = std::exchange(g_game.held, 0);
+	const World late = play([](int frame) { return frame == 10 ? 300 : 0; });
+	const int  waited = g_game.held;
+	std::printf("copies that are late: the title's GPU waited %d ms for a buffer, and %d with one copy 300 ms late\n", usual, waited);
+	CHECK(late.shown.size() == 60 && waited > usual + 200);
+	for (size_t i = 0; i <= 12; i++) CHECK(late.shown[i].at == swift.shown[i].at); // no flip waits for a copy
+	CHECK(late.shown[13].at - late.shown[12].at > 200 * kMs);                      // the next frame in that buffer does
+	for (size_t i = 0; i < 60; i++) CHECK(late.shown[i].frame == static_cast<int>(i));
+	// Released before its copy was even listed: held all the same (the third frame, the first in its buffer: that is free then).
+	const World early = play([](int frame) { return frame == 2 ? 300 : 0; }, 2);
+	CHECK(early.shown.size() == 60 && early.shown[5].at - early.shown[4].at > 200 * kMs);
+}
+
 // A title that opens the headset's port while nobody has a headset does not end the TV's VRR.
 void HeadsetPort() {
 	g_case = "the headset's port";
@@ -1040,6 +1118,7 @@ void HeadsetFlips() {
 		Graphics::NativeGpu::g_copy_fails = "a test";
 		flip();
 		CHECK(Vr::g_black == 1 && Graphics::g_headset_frame == Graphics::HeadsetPicture::None);
+		CHECK(Graphics::g_graphics_asked == 1); // (black is drawn: not on a compute queue)
 		Graphics::NativeGpu::g_copy_fails = nullptr;
 		CHECK(g_driver->State().Close(port));
 		Vr::g_eye_size = {};
@@ -1225,6 +1304,7 @@ int main() {
 	Answers();
 	Stamps();
 	FlipMaster();
+	CopiesThatAreLate();
 	HeadsetPort();
 	PortsOfTwoRates();
 	HeldGame();

@@ -52,6 +52,7 @@ public:
 		m_link->End(m_last_tick);
 	}
 
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return false; } // (copies and compute passes)
 	[[nodiscard]] bool Failed() const override { return m_link->Failed(); }
 	[[nodiscard]] bool Ready() const override { return m_link->Ready(); }
 	void               Reset() override {
@@ -116,7 +117,7 @@ void Helix::Copy(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& r
 	CopyPlane(command, buffer, guides.depth, m_link->Image(Wire::kDepth));
 	CopyPlane(command, buffer, guides.motion, m_link->Image(Wire::kMotion));
 	if (no_hud) CopyPlane(command, buffer, guides.hudless, m_link->Image(Wire::kNoHud));
-	m_link->Copies().In(static_cast<VkCommandBuffer>(command), static_cast<VkImageView>(real.view), m_link->Image(Wire::kReal), real.extent, m_linear);
+	m_link->Copies().In(static_cast<VkCommandBuffer>(command), m_scheduler.RecordingFamily(), static_cast<VkImageView>(real.view), m_link->Image(Wire::kReal), real.extent, m_linear);
 	if (no_hud && real.marked.extent.width != 0) { // it belongs to the scene, though the picture without HUD does not have it: else it would stand still
 		vk::ImageCopy region {};
 		region.srcSubresource = region.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
@@ -221,7 +222,7 @@ bool Helix::Schedule() {
 }
 
 void Helix::Output(vk::CommandBuffer command, const FrameRef& output, float t, SubmitInfo* submit) {
-	m_link->Copies().Out(static_cast<VkCommandBuffer>(command), m_link->Image(Wire::kOutput), static_cast<VkImageView>(output.view), output.extent, m_linear);
+	m_link->Copies().Out(static_cast<VkCommandBuffer>(command), m_scheduler.RecordingFamily(), m_link->Image(Wire::kOutput), static_cast<VkImageView>(output.view), output.extent, m_linear);
 	if (m_frame.own_hud != 0 && m_hud.Takes(Shared(Wire::kReal), Shared(Wire::kNoHud), output.image)) {
 		Between(command, vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite, vk::PipelineStageFlagBits::eComputeShader,
 		        vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);

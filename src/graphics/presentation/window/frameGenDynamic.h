@@ -62,6 +62,7 @@ private:
 	void Show(Frame& frame);
 	void GiveBack(Frame* frame); // to the pool, unless it is on screen, in the queue or in the list
 	[[nodiscard]] bool Waits(const Frame* frame) const; // it is in the list: no frame is in it twice
+	[[nodiscard]] vk::CommandBuffer Begin(); // on a queue that the generator can work on
 	static Picture::FrameGen::PairFrame AsPair(const Waiting& w);
 	void GivePassed(size_t passed); // the pairs among the oldest that go, to a generator that wants them
 	void DropOldest(size_t n);

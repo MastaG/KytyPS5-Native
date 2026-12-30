@@ -5204,7 +5204,8 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 // there 2 s later opens a dialog with OK once per run, over the game or the menu page (not over another dialog), and
 // its row is set back to what runs (G66). A pause that ends by itself gets no dialog; one of frame generation that is worth it (IP::PauseIsNews) a short
 // notice, once a run for each cause, and its row and the performance overlay say it all the time. Nor does one
-// without a row in the menu ("hdr", "present_mode", "framegen_hud"): HDR refused by the display and a HUD that moves with the scene are short notices.
+// without a row in the menu ("hdr", "present_mode", "framegen_hud", "present_queue"): HDR refused by the display, a HUD that moves with the scene and a GPU queue of
+// Kyty's own that had to be left are short notices, once a run.
 void FallbackNoticeTick() {
 	static unsigned seen = 0;
 	if (const unsigned rev = IP::RunningFallbacks().Revision(); rev != seen) {
@@ -5255,6 +5256,7 @@ void FallbackNoticeTick() {
 			tell(key);
 			if (f.row == "hdr" && f.source == "kyty") NotifySystemMessage("HDR changed", IP::FallbackText(f)); // (the start's: the run script said it)
 			if (f.row == "framegen_hud") NotifySystemMessage("Frame generation", IP::FallbackText(f));
+			if (f.row == "present_queue") NotifySystemMessage("Frame pacing", IP::FallbackText(f));
 			continue;
 		}
 		still.emplace_back(key, since);

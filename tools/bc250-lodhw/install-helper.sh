@@ -21,6 +21,7 @@ firewall() {
 if [ "${1:-}" = "--remove" ]; then
 	systemctl disable --now kyty-lodhw.service 2>/dev/null || true
 	rm -f "$unit" "$bin/kyty-lodhw"
+	[ ! -f "$(dirname "$(readlink -f "$0")")/kyty-gpu-right.sh" ] || sh "$(dirname "$(readlink -f "$0")")/kyty-gpu-right.sh" remove
 	systemctl daemon-reload
 	firewall close
 	exit 0
@@ -28,6 +29,9 @@ fi
 # kyty-lodhw and its unit from KYTY_HELPER_FILES (the Decky plugin runs its own copy of this script).
 dir=${KYTY_HELPER_FILES:-$(dirname "$(readlink -f "$0")")}
 install -Dm755 "$dir/kyty-lodhw" "$bin/kyty-lodhw"
+# The starter with the right to a GPU queue of high priority: the one beside this script alone (kyty-gpu-right.sh).
+right=$(dirname "$(readlink -f "$0")")/kyty-gpu-right.sh
+[ ! -f "$right" ] || sh "$right" install "${SUDO_GID:-$(id -g "${PKEXEC_UID:-0}")}" || true
 sed "s|@GID@|${SUDO_GID:-$(id -g)}|; s|@BIN@|$bin|" "$dir/kyty-lodhw.service" > "$unit"
 systemctl daemon-reload
 # An update replaces the binary under a running helper: restart it, or the old one keeps serving until a reboot.

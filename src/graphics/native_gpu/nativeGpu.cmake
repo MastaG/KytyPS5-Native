@@ -256,6 +256,22 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_jobs_ahead_tests)
 endif()
 
+# KYTY_QSSR_MEASURE without the library (libraryMeasure.h), and where the translator puts its GPU clocks. Made-up packets, CPU only.
+add_executable(native_gpu_library_measure_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuLibraryMeasureTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
+)
+target_include_directories(native_gpu_library_measure_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_library_measure_tests PRIVATE Threads::Threads)
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_library_measure COMMAND $<TARGET_FILE:native_gpu_library_measure_tests>)
+	add_dependencies(kyty_tests native_gpu_library_measure_tests)
+endif()
+
 # The order between the ACB thread and Kyty's own submissions (nativeAcbNullGate.h): header-only and pure.
 add_executable(native_gpu_acb_null_gate_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuAcbNullGateTests.cpp"
@@ -275,6 +291,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	target_link_libraries(kyty-lodhw PRIVATE Threads::Threads)
 	cmake_language(DEFER CALL add_dependencies kyty_emulator kyty-lodhw)
 	install(TARGETS kyty-lodhw DESTINATION .)
+	# The starter with the right to a GPU queue of high priority: without a C library (kyty-gpu-right.c says why).
+	add_executable(kyty-gpu-right "${CMAKE_CURRENT_SOURCE_DIR}/tools/bc250-gpu-right/kyty-gpu-right.c")
+	set_target_properties(kyty-gpu-right PROPERTIES POSITION_INDEPENDENT_CODE OFF INTERPROCEDURAL_OPTIMIZATION OFF COMPILE_OPTIONS "" LINK_OPTIONS "")
+	target_compile_options(kyty-gpu-right PRIVATE -Os -ffreestanding -fno-stack-protector -fno-pie -fno-lto)
+	target_link_options(kyty-gpu-right PRIVATE -static -nostdlib -no-pie -fno-lto)
+	cmake_language(DEFER CALL add_dependencies kyty_emulator kyty-gpu-right)
+	install(TARGETS kyty-gpu-right DESTINATION .)
+	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/bc250-gpu-right/kyty-gpu-right.sh" DESTINATION .)
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/bc250-lodhw/install-helper.sh" DESTINATION .)
 	install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/bc250-lodhw/kyty-lodhw.service" DESTINATION .)
 	# What the Steam shortcuts (the Decky plugin adds them) start: unloads Steam, boot and exit videos.
@@ -397,6 +421,25 @@ if(LINUX)
 	if(BUILD_TESTING)
 		add_test(NAME fsr31_server COMMAND $<TARGET_FILE:fsr31_server_tests>)
 		add_dependencies(kyty_tests fsr31_server_tests)
+	endif()
+endif()
+
+# The QSSR library as a file (picture/upscale/qssr/library.h): what is taken for a known build, and the copy that Kyty keeps. Made-up files only.
+if(LINUX)
+	add_executable(picture_qssr_library_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/PictureQssrLibraryTests.cpp"
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/library.cpp"
+		"${KYTY_SOURCE_DIR}/loader/selfImage.cpp"
+	)
+	target_include_directories(picture_qssr_library_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+	target_link_libraries(picture_qssr_library_tests PRIVATE common ZArchive::zarchive nlohmann_json::nlohmann_json Threads::Threads)
+	target_compile_definitions(picture_qssr_library_tests PRIVATE KYTY_QSSR_KNOWN_BUILDS="${CMAKE_CURRENT_SOURCE_DIR}/beta/qssr/known-builds.json")
+
+	if(BUILD_TESTING)
+		add_test(NAME picture_qssr_library COMMAND $<TARGET_FILE:picture_qssr_library_tests>)
+		add_dependencies(kyty_tests picture_qssr_library_tests)
 	endif()
 endif()
 

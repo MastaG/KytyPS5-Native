@@ -3,6 +3,8 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -139,5 +141,7 @@ void ReadTitleFiles() {}
 void PreparePssr() {}
 void ShaderCreated(uint64_t) {}
 void CaptureHost(uint64_t, uint64_t, uint64_t) {}
+void TakeQssr(const std::filesystem::path&) {}
+int CheckQssr(const Loader::SymbolDatabase&) { return std::puts("Not available in this build."), 1; }
 
 } // namespace Picture::Run

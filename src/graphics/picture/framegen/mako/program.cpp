@@ -44,6 +44,7 @@ public:
 	}
 	~Program() override;
 
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return false; } // (two compute passes)
 	[[nodiscard]] bool Failed() const override { return m_link->Failed(); }
 	[[nodiscard]] bool Ready() const override { return m_link->Ready(); }
 	void               Reset() override { m_turns.Break(); }

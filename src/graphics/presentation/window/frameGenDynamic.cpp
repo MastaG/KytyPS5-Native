@@ -60,7 +60,7 @@ bool DynamicFrameGen::Vblank() {
 	vk::CommandBuffer command = nullptr;
 	bool              held    = pair == Pairing::Held;
 	if (MustBeGiven(pair)) {
-		command = m_common.host.scheduler.BeginCommand().Handle();
+		command = Begin();
 		held    = Give(command, a, *b, pair == Pairing::Follows);
 	}
 	if (due.between) {
@@ -75,7 +75,7 @@ bool DynamicFrameGen::Vblank() {
 			Submit(*a.frame, *b->frame, nullptr);
 			command = nullptr;
 		}
-		if (!command) command = m_common.host.scheduler.BeginCommand().Handle();
+		if (!command) command = Begin();
 		generated = &FrameGen::NewGenerated(m_common.host.graphics, m_common.host.frames, *b->frame);
 		made      = Generate(command, *b->frame, *generated, due.phase);
 		generated->mark = FkatMark::Between(a.frame->mark, b->frame->mark, due.phase);
@@ -89,6 +89,10 @@ bool DynamicFrameGen::Vblank() {
 	return ShowDue(due, generated);
 }
 
+vk::CommandBuffer DynamicFrameGen::Begin() {
+	return m_common.host.scheduler.BeginCommand(m_common.generators.Get()->NeedsGraphicsQueue()).Handle();
+}
+
 Picture::FrameGen::PairFrame DynamicFrameGen::AsPair(const Waiting& w) {
 	return {w.frame->serial, FrameGen::LookOf(*w.frame), w.has_guides};
 }
@@ -100,7 +104,7 @@ void DynamicFrameGen::GivePassed(size_t passed) {
 		const auto first = AsPair(a), second = AsPair(b);
 		const auto pair  = m_chain.Judge(true, first, &second);
 		if (!MustBeGiven(pair)) continue;
-		(void)Give(m_common.host.scheduler.BeginCommand().Handle(), a, b, pair == Pairing::Follows);
+		(void)Give(Begin(), a, b, pair == Pairing::Follows);
 		Submit(*a.frame, *b.frame, nullptr);
 	}
 }
@@ -190,6 +194,9 @@ bool DynamicFrameGen::Generate(vk::CommandBuffer command, Frame& b, Frame& gener
 }
 
 void DynamicFrameGen::Submit(Frame& a, Frame& b, Frame* generated) {
+	a.WhenMade(m_common.host.scheduler);
+	b.WhenMade(m_common.host.scheduler);
+	if (generated != nullptr) generated->WhenMade(m_common.host.scheduler);
 	SubmitInfo with;
 	m_common.generators.Get()->AddTo(&with);
 	const uint64_t tick = m_common.host.scheduler.Submit(with);

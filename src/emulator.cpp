@@ -19,6 +19,7 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window.h"
+#include "graphics/shader/shader.h"
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
@@ -30,6 +31,7 @@
 #include "libs/network.h"
 #include "loader/additionalContent.h"
 #include "loader/runtimeLinker.h"
+#include "loader/symbolDatabase.h"
 #include "loader/systemContent.h"
 #include "loader/vrSupport.h"
 #include "profileCounts.h"
@@ -247,6 +249,22 @@ static void Execute(const std::filesystem::path& game_patch) {
 	std::quick_exit(status);
 }
 
+int CheckQssr() {
+	Common::Subsystems subsystems;
+	subsystems.Initialize<Config::Lifecycle>();
+	Config::ConfigOptions silent; // (the answer is on stdout: no log of calls between its lines)
+	silent.printf_direction = Config::LogDirection::Silent;
+	Config::Load(silent);
+	subsystems.Initialize<Log::Lifecycle>();
+	// The processor alone, whatever the environment says (a game's has this switch on): a game may be running, and its GPU memory is none of this one's business.
+	setenv("KYTY_NATIVE_GPU_GEM", "0", 1);
+	subsystems.Initialize<Libs::LibKernel::Memory::Lifecycle>();
+	Libs::Graphics::ShaderInit(); // (a part of the start of Graphics: the library makes its shaders known when it starts)
+	Loader::SymbolDatabase functions;
+	Libs::InitAll(&functions);
+	return NativeUpscaler::CheckQssr(functions);
+}
+
 void Run(const RunOptions& options) {
 	if (options.app0_dir.empty()) {
 		EXIT("app0 directory is required\n");
@@ -270,6 +288,7 @@ void Run(const RunOptions& options) {
 		Loader::SystemContentSetIconPath(over.empty() ? sce_sys / "icon0.png" : over);
 	}
 
+	NativeUpscaler::TakeQssr(options.app0_dir);
 	PrintSystemInfo();
 	std::string title_id;
 	Loader::SystemContentParamSfoGetString("TITLE_ID", &title_id);

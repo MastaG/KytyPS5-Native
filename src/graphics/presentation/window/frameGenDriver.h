@@ -36,6 +36,8 @@ public:
 	[[nodiscard]] virtual bool Failed() const { return false; } // it has ended by itself, and makes no picture any more
 	[[nodiscard]] virtual bool Ready() const { return true; }   // false: it is not there yet, or has failed; it is given no frame then
 	[[nodiscard]] virtual bool CanDynamic() const { return true; }
+	// It records what a compute queue does not run (a blit). The same answer as long as it lives.
+	[[nodiscard]] virtual bool NeedsGraphicsQueue() const { return true; }
 	// The next frame begins a new history.
 	virtual void Reset() = 0;
 	// Every flip and vblank: guides whose copies the GPU has finished go back.
