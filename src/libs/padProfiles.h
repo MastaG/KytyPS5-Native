@@ -50,11 +50,12 @@
 //
 // Shipped defaults: the game's title-defaults/<title id>.json (beta/title-defaults in the source; looked for next to
 // the emulator binary, then in /usr/share/kytyps5-native, like the run script does; KYTY_TITLE_DEFAULTS_DIR overrides
-// the directory) can map sources for a kind of controller, and set its strengths by their keys, so the game needs no setup on it:
+// the directory) can map sources for a kind of controller, and set grip and hand_angle of a headset's, so the game needs no setup on it:
 //   "controllers": { "steam": { "LeftTrigger": "L2@128", "LeftPaddle1": "L2" }, "headset": { "grip": 1 } }
 // The file is never written. A source's mapping is, first found: the user's line for this game, the shipped line for
 // this game, the user's line for every game, the keymap.
-// The user's line for this game replaces a shipped one (Disabled turns it off); removing it brings the shipped one back. A strength likewise.
+// The user's line for this game replaces a shipped one (Disabled turns it off); removing it brings the shipped one back. grip and hand_angle likewise; no other strength
+// is looked for in the shipped file.
 //
 // A headset's controllers: each kind has a file of its own, "headset-" and what OpenXR calls it ("headset-touch_controller"). A kind without one begins with
 // the lines of the file "headset", as it was when all of them shared that; "headset" in a title's defaults is for all kinds that it does not name.

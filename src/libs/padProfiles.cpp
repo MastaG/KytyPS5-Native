@@ -169,8 +169,8 @@ void LoadShipped(const std::string& kind, Profile& p) {
 	}
 	int strengths = 0;
 	for (const auto& [source, target]: block->items()) {
-		if (const auto key = std::find(kStrengthKeys.begin(), kStrengthKeys.end(), source); key != kStrengthKeys.end()) {
-			const auto    i     = static_cast<size_t>(key - kStrengthKeys.begin());
+		const auto i = static_cast<size_t>(std::find(kStrengthKeys.begin(), kStrengthKeys.end(), source) - kStrengthKeys.begin());
+		if (i == static_cast<size_t>(Strength::Grip) || i == static_cast<size_t>(Strength::HandAngle)) { // no others: a pad's strengths are the player's alone
 			const int64_t value = target.is_number_integer() ? target.get<int64_t>() - FileOffset(i) : -1;
 			if (value >= kStrengthMin[i] && value <= kStrengthMax[i]) {
 				p.shipped_strength[i] = static_cast<int>(value);

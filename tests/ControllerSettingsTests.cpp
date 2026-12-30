@@ -1800,7 +1800,7 @@ void TestHeadsetProfiles() {
 	Check(Profiles::HandAngle(7) == 5 && Profiles::StrengthPercent(7, S::Vibration) == 60, "a kind's own file was not read again");
 	// The game's defaults: under this game's line, over the line for every game. The kind's own block, else the one for all of them.
 	setenv("KYTY_TITLE_DEFAULTS_DIR", folder.dir.c_str(), 1);
-	std::ofstream(folder.dir + "/PPSA07631.json") << R"({"controllers": {"headset": {"grip": 1, "hand_angle": -5, "trigger_start": 99, "South": "Cross"},
+	std::ofstream(folder.dir + "/PPSA07631.json") << R"({"controllers": {"headset": {"grip": 1, "hand_angle": -5, "trigger_start": 20, "South": "Cross"}, "dualsense": {"vibration": 10, "South": "Cross"},
 		"headset-frame_controller_valve": {"grip": 2, "hand_angle": "7"}}})";
 	std::ofstream(folder.dir + "/headset-touch_controller") << "grip=0\n";
 	std::ofstream(folder.dir + "/headset-frame_controller_valve") << "PPSA07631.grip=0\n";
@@ -1812,6 +1812,14 @@ void TestHeadsetProfiles() {
 	      "the game's defaults for all kinds");
 	Check(Profiles::StrengthPercent(8, S::Grip) == 0 && Profiles::ShippedStrength(8, S::Grip) == 2 && Profiles::HandAngle(8) == 0 && Profiles::ShippedTarget(8, "South").empty(),
 	      "the game's defaults for one kind, or the player's line under them");
+	unsetenv("KYTY_TITLE_DEFAULTS_DIR");
+	// (a pad's strengths are the player's: the game's defaults have no say in them)
+	Check(Profiles::ShippedStrength(7, S::TriggerStart) == -1, "the game's defaults set another strength");
+	setenv("KYTY_TITLE_DEFAULTS_DIR", folder.dir.c_str(), 1);
+	std::ofstream(folder.dir + "/dualsense") << "vibration=70\n";
+	Profiles::NotePad(12, 0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5);
+	Check(Profiles::StrengthPercent(12, S::Vibration) == 70 && Profiles::ShippedStrength(12, S::Vibration) == -1 && Profiles::ShippedTarget(12, "South") == "Cross",
+	      "a DualSense has not the strength its player set");
 	unsetenv("KYTY_TITLE_DEFAULTS_DIR");
 	// The same again is nothing new; another kind is, for whoever keeps a pad's mapping.
 	const auto revision = Profiles::Revision();
