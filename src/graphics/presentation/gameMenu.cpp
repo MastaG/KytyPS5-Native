@@ -1819,6 +1819,7 @@ void AnswerLeave(int answer) {
 // held one stops at the first and last row); Left / Right only where a value clamps (Post-processing), never on a row
 // whose step restarts or resizes something.
 std::atomic<int>      g_held {0}; // the SDL_GamepadButton held + 1, 0 none
+int                   g_held_on = 0; // the pad that holds it: another one's release is not its. Window thread
 std::atomic<uint64_t> g_held_since_ns {0};
 Uint32                g_repeat_event = 0; // window thread
 SDL_TimerID           g_repeat_timer = 0; // window thread
@@ -1835,7 +1836,7 @@ Uint32 RepeatTick(void* /*userdata*/, SDL_TimerID /*timer*/, Uint32 /*interval*/
 	return (SDL_GetTicksNS() - g_held_since_ns.load()) >= 1500000000ull ? 62 : 125;
 }
 
-void HoldStart(SDL_GamepadButton button) {
+void HoldStart(int pad, SDL_GamepadButton button) {
 	if (g_repeat_event == 0) {
 		g_repeat_event = SDL_RegisterEvents(1);
 		if (g_repeat_event == 0) {
@@ -1845,6 +1846,7 @@ void HoldStart(SDL_GamepadButton button) {
 	HoldStop();
 	g_held_since_ns.store(SDL_GetTicksNS());
 	g_held.store(static_cast<int>(button) + 1);
+	g_held_on      = pad;
 	g_repeat_timer = SDL_AddTimer(400, RepeatTick, nullptr);
 }
 
@@ -4295,7 +4297,9 @@ bool V2LeftRightRepeats(const MenuState& state) {
 // release before it bumps the token, so the tick does nothing.
 constexpr int         kResetTick    = -2;
 std::atomic<uint32_t> g_reset_token {0};
-SDL_TimerID           g_reset_timer = 0; // window thread
+SDL_TimerID           g_reset_timer = 0; // window thread, as the next
+constexpr int         kKeyboard     = -1;
+int                   g_reset_on    = kKeyboard; // the pad on which it is held
 constexpr uint64_t    kResetHoldNs  = 500000000ull;
 std::atomic<uint64_t> g_reset_since {0}; // SDL_GetTicksNS at the press while the hold runs, else 0 (the ring around Triangle)
 
@@ -4307,16 +4311,21 @@ Uint32 ResetTick(void* userdata, SDL_TimerID /*timer*/, Uint32 /*interval*/) {
 	SDL_PushEvent(&e);
 	return 0;
 }
-void V2ResetArm() {
+void V2ResetArm(int pad) {
 	if (g_repeat_event == 0) g_repeat_event = SDL_RegisterEvents(1);
 	if (g_repeat_event == 0) return;
 	if (g_reset_timer != 0) SDL_RemoveTimer(g_reset_timer);
+	g_reset_on           = pad;
 	const uint32_t token = g_reset_token.fetch_add(1) + 1;
 	g_reset_timer        = SDL_AddTimer(static_cast<Uint32>(kResetHoldNs / 1000000ull), ResetTick,
 	                                    reinterpret_cast<void*>(static_cast<uintptr_t>(token)));
 	g_reset_since.store(SDL_GetTicksNS(), std::memory_order_release);
 }
-void V2ResetCancel() {
+// It was let go on that pad before its time: no reset.
+void V2ResetCancel(int pad) {
+	if (pad != g_reset_on) {
+		return;
+	}
 	g_reset_token.fetch_add(1);
 	g_reset_since.store(0, std::memory_order_release);
 	if (g_reset_timer != 0) {
@@ -5076,11 +5085,11 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		const int  pad     = static_cast<int>(event.gbutton.which);
 		auto&      presses = g_presses[pad];
 		presses.held       = down ? presses.held | PadBit(button) : presses.held & ~PadBit(button);
-		if (!down && g_held.load() == static_cast<int>(button) + 1) {
+		if (!down && g_held.load() == static_cast<int>(button) + 1 && g_held_on == pad) {
 			HoldStop();
 		}
 		if (!down && button == SDL_GAMEPAD_BUTTON_NORTH) {
-			V2ResetCancel(); // (released before 0.5 s: no reset)
+			V2ResetCancel(pad);
 		}
 		if (!down) {
 			TellNoPlayer(pad, button, event.common.timestamp);
@@ -5129,14 +5138,14 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				return true;
 			}
 			if (button == SDL_GAMEPAD_BUTTON_NORTH) {
-				V2ResetArm();
+				V2ResetArm(pad);
 				return true;
 			}
 		}
 		if (GameMenuOpen() &&
 		    (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN ||
 		     ((button == SDL_GAMEPAD_BUTTON_DPAD_LEFT || button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) && V2LeftRightRepeats(GetState())))) {
-			HoldStart(button); // (before the step: the step may leave the page, the repeat then checks the page again)
+			HoldStart(pad, button); // (before the step: the step may leave the page, the repeat then checks the page again)
 		}
 		switch (button) {
 			case SDL_GAMEPAD_BUTTON_DPAD_UP: return V2Navigate(-1, 0, false, false);
@@ -5155,7 +5164,7 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 	// (Yotei opened its own pause menu from the Enter/arrow releases of a menu session).
 	static std::array<bool, SDL_SCANCODE_COUNT> taken {};
 	if (event.type == SDL_EVENT_KEY_UP && event.key.key == SDLK_R) {
-		V2ResetCancel();
+		V2ResetCancel(kKeyboard);
 	}
 	if (event.type == SDL_EVENT_KEY_UP && event.key.scancode < SDL_SCANCODE_COUNT && taken[event.key.scancode]) {
 		taken[event.key.scancode] = false;
@@ -5203,7 +5212,7 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				if (!repeat) V2TabStep(event.key.key == SDLK_Q ? -1 : 1);
 				return true;
 			case SDLK_R:
-				if (!repeat) V2ResetArm();
+				if (!repeat) V2ResetArm(kKeyboard);
 				return true;
 			default: return true;
 		}

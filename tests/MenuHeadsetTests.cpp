@@ -611,6 +611,29 @@ static void TheWatchersPad() {
 	Press(THERE, SDL_GAMEPAD_BUTTON_GUIDE, 613000);
 	CHECK(GetState().page == Page::ConfirmLeave);
 	SetState({});
+	// What another player holds down in it is let go on his pad alone: an arrow that repeats, and Triangle for a row's reset.
+	CHECK(SDL_Init(SDL_INIT_EVENTS));
+	SetState(V2SettingsState(static_cast<int>(V2Tab::Controllers)));
+	for (const bool watched: {false, true}) { // (also when he only watches from the middle of it on)
+		Controller::g_watches = watched ? 0 : THERE;
+		(void)Button(HERE, SDL_GAMEPAD_BUTTON_DPAD_DOWN, true, 614000);
+		(void)Button(HERE, SDL_GAMEPAD_BUTTON_NORTH, true, 614010);
+		CHECK(g_held.load() != 0 && g_reset_since.load() != 0);
+		if (watched) {
+			Controller::g_watches      = HERE;
+			Controller::g_player[HERE] = -1;
+		} else {
+			for (const auto button: {SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_NORTH}) Press(THERE, button, 614100);
+			CHECK(g_held.load() != 0 && g_reset_since.load() != 0);
+		}
+		(void)Button(HERE, SDL_GAMEPAD_BUTTON_DPAD_DOWN, false, 614200);
+		(void)Button(HERE, SDL_GAMEPAD_BUTTON_NORTH, false, 614210);
+		CHECK(g_held.load() == 0 && g_reset_since.load() == 0);
+	}
+	Controller::g_player  = was;
+	Controller::g_watches = THERE;
+	SetState({});
+	SDL_Quit();
 	// Nor the question of another pad, which any player can take away.
 	Controller::g_player[HERE] = -1;
 	(void)Button(HERE, SDL_GAMEPAD_BUTTON_BACK, true, 620000);
