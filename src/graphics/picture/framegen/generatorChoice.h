@@ -10,7 +10,7 @@ namespace Picture::FrameGen {
 struct Choice {
 	Maker    maker   = Maker::None;
 	bool     dynamic = false; // pictures only for the vblanks the game misses (DynamicCadence); else one between every two (DoubleCadence)
-	uint32_t variant = 0;     // MAKO FG: counts the player's changes of the variant row
+	uint32_t variant = 0;     // MAKO FG, HelixSR: counts the player's changes of the row that says which variant or size
 	friend bool operator==(const Choice&, const Choice&) = default;
 };
 

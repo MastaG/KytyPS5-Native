@@ -56,10 +56,13 @@ constexpr struct {
     {"upscale/qssr/", "loader/"},
     {"framegen/fsr3/", "graphics/host_gpu/"},
     {"framegen/fsr3/", "FidelityFX/"},
+    {"framegen/helix/", "graphics/host_gpu/"},
+    {"framegen/helix/", "common/childLauncher.h"},                  // starts the program that has HelixSR's library
     {"framegen/hud/", "graphics/host_gpu/"},
     {"framegen/mako/", "graphics/host_gpu/"},
     {"framegen/mako/", "FidelityFX/"},
     {"framegen/mako/", "common/childLauncher.h"},                   // starts MAKO FG's program
+    {"framegen/mako/", "common/standstill.h"},                      // whether the whole machine stood still while the program was waited for
     {"adapters/pssr/", "graphics/guest_gpu/pssr.h"},                // the packet as libPsml writes it
     {"titles/", "loader/renderResolution.h"},                       // the render levels are the loader's
     {"titles/", "loader/renderModeTable.h"},

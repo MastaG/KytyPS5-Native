@@ -14,16 +14,16 @@ std::vector<Fallback> ParseFallbacks(const char* v) {
 		if (end == std::string::npos) end = all.size();
 		const std::string e = all.substr(at, end - at);
 		at                  = end + 1;
-		std::string f[4];
+		std::string f[5];
 		size_t      n = 0, p = 0;
-		for (; n < 4; n++) {
+		for (; n < 5; n++) {
 			const size_t q = e.find('|', p);
 			f[n]           = e.substr(p, q == std::string::npos ? std::string::npos : q - p);
 			if (q == std::string::npos) break;
 			p = q + 1;
 		}
-		if (n != 3 || f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 400) continue; // (exactly 4 fields)
-		out.push_back({f[0], f[1], f[2], f[3], "start", false});
+		if ((n != 3 && (n != 4 || f[4] != "waits")) || f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 400) continue; // (exactly these fields)
+		out.push_back({f[0], f[1], f[2], f[3], "start", n == 4});
 	}
 	return out;
 }
@@ -131,6 +131,7 @@ RowKey FallbackRow(const std::string& row) {
 	if (row == "render") return RowKey::Render;
 	if (row == "output") return RowKey::Output;
 	if (row == "hlx_backend") return RowKey::HlxBackend;
+	if (row == "helix_size") return RowKey::HelixSize;
 	return RowKey::Count;
 }
 
@@ -146,6 +147,7 @@ std::pair<bool, std::string> FallbackRunningValue(const Fallback& f) {
 	switch (FallbackRow(f.row)) {
 		case RowKey::Source: return starts("Standard") ? std::pair<bool, std::string> {true, "standard"} : std::pair<bool, std::string> {};
 		case RowKey::Output: return starts("4K") ? std::pair<bool, std::string> {true, ""} : std::pair<bool, std::string> {};
+		case RowKey::HelixSize: return starts("Half") ? std::pair<bool, std::string> {true, "half"} : std::pair<bool, std::string> {};
 		case RowKey::HlxBackend: return starts("D3D12") ? std::pair<bool, std::string> {true, "d3d12"} : std::pair<bool, std::string> {};
 		case RowKey::FrameGen:
 			if (f.running == "Off") return {true, "off"};

@@ -31,8 +31,8 @@ import {
   updatePlugin,
 } from "./api";
 
-export const confirm = (title: string, text: string, ok: string, action: () => void) =>
-  showModal(<ConfirmModal strTitle={title} strDescription={text} strOKButtonText={ok} onOK={action} />);
+export const confirm = (title: string, text: string, ok: string, action: () => void, no?: string) =>
+  showModal(<ConfirmModal strTitle={title} strDescription={text} strOKButtonText={ok} strCancelButtonText={no} onOK={action} />);
 
 // A row with its action on a button at the right.
 export function Action(props: { label: string; description?: string; button: string; disabled?: boolean; onClick: () => void }) {
@@ -225,7 +225,9 @@ export function SetupRows({ view, state }: { view: PluginView; state: State }) {
 
 // HLX DLSS's set-up (gaps.md G65): built on this PC by HelixSR's setup from NVIDIA's DLSS DLL, which it downloads under
 // NVIDIA's licence; started only after that is shown and accepted, with no game running (Kyty's menu greys HLX DLSS
-// until then and names this tab). It runs in the background at nice 19, its progress read every second; Cancel stops it.
+// until then and names this tab). It runs in the background at nice 19, its progress read every second; Cancel asks, with the
+// words of the full-screen window before a game (noticeScreen.cpp), and stops it.
+const takes = (d: HlxDlss, before: string, after: string) => (d.takes ? before + d.takes + after : ""); // (how long it takes, where that is known)
 function HlxDlssRow() {
   const [d, setD] = useState<HlxDlss | null>(null);
   const [tick, setTick] = useState(0);
@@ -244,7 +246,7 @@ function HlxDlssRow() {
       "HLX DLSS runs DLSS's Model E network through HelixSR, by Lonewolf (github.com/lonewolf0622/HelixSR). Its files are built " +
         "on each PC and are not part of KytyPS5-Native. HelixSR's setup downloads NVIDIA's DLSS DLL (nvngx_dlss.dll) from " +
         "NVIDIA's DLSS repository on GitHub, under NVIDIA's licence, and builds the network from it: setting up means you " +
-        "accept that licence. About 5 minutes on a BC-250; start no game meanwhile. " +
+        `accept that licence. ${takes(d, "Takes ", ". ")}A game started meanwhile waits for it. ` +
         "Saved in ~/.local/share/KytyPS5-Native/hlx/dlls/hlx-dlss. If you don't, Kyty does it at the next game start.",
       "Accept and set up",
       async () => {
@@ -253,11 +255,12 @@ function HlxDlssRow() {
         setTick((n) => n + 1);
       },
     );
-  const cancel = async () => {
-    const r = await cancelHlxDlssSetup();
-    if (!r.ok) toast(r.log || "failed");
-    setTimeout(() => setTick((n) => n + 1), 3500);
-  };
+  const cancel = () =>
+    confirm("Stop setting up DLSS?", "It is tried again at the next game start.", "Stop", async () => {
+      const r = await cancelHlxDlssSetup();
+      if (!r.ok) toast(r.log || "failed");
+      setTimeout(() => setTick((n) => n + 1), 3500);
+    }, "Go on");
   if (d.running) {
     return (
       <>
@@ -266,7 +269,7 @@ function HlxDlssRow() {
             Cancel
           </DialogButton>
         </Field>
-        <ProgressBarWithInfo indeterminate={d.percent < 0} nProgress={Math.max(d.percent, 0)} sOperationText={d.text || "Starting..."} />
+        <ProgressBarWithInfo indeterminate={d.percent < 0} nProgress={Math.max(d.percent, 0)} sOperationText={[d.text || "Starting...", d.left].filter(Boolean).join(", ")} />
       </>
     );
   }
@@ -289,7 +292,7 @@ function HlxDlssRow() {
           ? `Cannot be set up from here: ${d.why}`
           : d.game_running
             ? "Not built on this PC yet: close the game first (building takes the CPU and memory it needs)"
-            : `Not set up yet. Kyty also does it by itself at the next game start: about 5 minutes, needs internet${last ? `. ${last}` : ""}`
+            : `Not set up yet. Kyty also does it by itself at the next game start: ${takes(d, "", ", ")}needs internet${last ? `. ${last}` : ""}`
       }
       button="Set up..."
       disabled={!d.available || d.game_running}

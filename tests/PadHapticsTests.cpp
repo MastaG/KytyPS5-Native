@@ -359,6 +359,9 @@ namespace Libs::LibKernel {
 uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
 	return now * 1000;
 }
+double KernelTitleClockRate() {
+	return 1.0;
+}
 } // namespace Libs::LibKernel
 
 namespace Loader::Timer {

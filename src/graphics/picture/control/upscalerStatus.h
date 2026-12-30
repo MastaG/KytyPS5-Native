@@ -35,6 +35,7 @@ std::string WhyNoGuides(NoGuides why);
 struct Shortfall {
 	std::string asked, running, why;
 	bool        waits = false; // it ends by itself, or at the next start
+	bool        keeps = false; // Fallback::keeps
 };
 
 // What the upscaler's state is made of.

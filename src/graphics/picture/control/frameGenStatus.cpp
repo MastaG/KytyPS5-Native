@@ -1,5 +1,7 @@
 #include "graphics/picture/control/frameGenStatus.h"
 
+#include "graphics/picture/framegen/unusableFrames.h"
+
 namespace Picture::Control {
 
 namespace {
@@ -34,16 +36,18 @@ const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 		case Why::Stuck: return "frame generation got stuck twice. Restart the game to use it again";
 		case Why::LastRun: return kLastRun;
 		case Why::Late: return kLateAnswer;
-		case Why::Frames: break; // (the generator's words)
+		case Why::Format: return Words(Picture::FrameGen::Unfit::Format);
+		case Why::Frames:
+		case Why::TooSlow: break; // (the generator's words)
 	}
 	return "";
 }
 
 FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std::string& asked, const std::string& trouble) {
 	FrameGenRows rows;
-	if (now.state == Picture::FrameGen::State::Failed) rows.failed = Shortfall {.asked = asked, .running = "Off", .why = trouble};
-	const bool frames = Picture::FrameGen::MayRun(now.state) && now.why == Picture::FrameGen::Why::Frames;
-	if (const std::string why = frames ? trouble : FrameGenWaitsFor(now); !why.empty()) rows.waits = Shortfall {.asked = asked, .running = "paused", .why = why, .waits = true};
+	if (now.state == Picture::FrameGen::State::Failed) rows.failed = Shortfall {.asked = asked, .running = "Off", .why = trouble, .keeps = now.why == Picture::FrameGen::Why::Frames};
+	const bool unfit = Picture::FrameGen::MayRun(now.state) && (now.why == Picture::FrameGen::Why::Frames || now.why == Picture::FrameGen::Why::TooSlow);
+	if (const std::string why = unfit ? trouble : FrameGenWaitsFor(now); !why.empty()) rows.waits = Shortfall {.asked = asked, .running = "paused", .why = why, .waits = true};
 	return rows;
 }
 

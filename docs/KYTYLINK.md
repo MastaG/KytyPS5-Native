@@ -56,16 +56,34 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 - Kyty's menu, messages, a title's dialogs and keyboard, over the picture.
 - When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on. The effects of the Picture tab are left out
   when there is none for them.
-- That the title has ended. When it is restarted from the menu or goes on with its next program, the app looks for it again for half a minute.
+- That the title has ended. When it is restarted from the menu or goes on with its next program, the app looks for it again for half a minute. By the service it also hears how: only when the player
+  left by the menu, or the title ended itself without an error after its first picture, does Kyty say that the player did it, and then the app is silent. A title that
+  ends itself before that has given up, and the app says that it ended. An older Kyty says it of some ends from outside as well: the app and Kyty belong to the same version
 
 ## Controllers
 
 Each controller of the app is one of Kyty's, as if it was plugged in here: with its own kind, name, buttons, touchpad, gyro and battery, a row in the
-menu's Controllers, and the settings and the mapping of its kind. The first one that is used is player 1 when nobody plays yet; else it joins with its PS button.
+menu's Controllers, and the settings and the mapping of its kind. Others than the first join with Share and Options together (View and Menu on a Steam Controller or an Xbox pad, Minus and Plus on a Switch pad), or their PS button:
+Kyty asks who plays with it, there as on the TV. Pressing anything else on one that has no player shows a line that says so.
+
+**Which player** the one at the app is, he says there, and his first controller has that place as soon as it comes, without a press:
+
+- **Play**, also with an app that knows no other choice: player 1. The controller at this machine that was player 1 is nobody's then and does nothing until Share and Options are pressed on it together, or its PS button: then the menu asks who plays with it. When the app goes, whichever of its controllers was player 1 last, it is player 1 again at once,
+  unless it was switched off or has joined as another player; then the place is free, and the first press takes it. One that was put on player 1 on the menu's Controllers page gives way too, and is there again afterwards. So does a keyboard that is player 1 (`--keyboard-player 1`):
+  while the app is there it is shared with player 1.
+  While one of the app's controllers is away, with an empty battery or because the hands in the headset are down, the place waits for it or for another one of the app; a press at the machine does not take it. When the connection is lost the app counts as gone as soon as that is noticed.
+  Whoever is at the machine gets the place at any time with Share and Options together on his controller, or its PS button; then the app's has to join in the same way.
+- **Play as Player 2**: player 1 notices nothing. When somebody is player 2 the app shows it ("Taken"), and one that comes too late is told and sent away. A player whose controller is off keeps his place on the console, but an app may have it. In VR there is no player 2 ("VR game").
+- He may change it while the game runs: the app's page Library, the game. After a lost connection it is as it was, also when somebody at the machine had taken the place back meanwhile.
+- With `KYTY_PAD_PLAYERS=all` it is the same, but whoever gives way gets the next free place.
+- What is held on a controller comes with it when it gets a place; what is held in the menu counts once it is pressed again.
+
+The log says each time that player 1's controller is another one ("pad: controller 3 is player 1 now (chosen at the app), in place of controller 1").
+
 Back to it go vibration, light and trigger effects, and, where the app says that the controller can play them, the haptics of a DualSense as they are and its
 speaker. Without that, haptics become vibration, and the speaker is heard with the game. Its microphone is off unless the game listens and the app allows it.
 
-After a lost connection each player has the controller back that it had. A headset's two controllers: [VR.md](VR.md).
+After a lost connection each player has the controller back that it had. A headset's two controllers are always player 1 in a game in VR ([VR.md](VR.md)); in another one, which hangs before the player as a screen, they are who was chosen.
 
 Not carried: the brightness of a DualSense's player lights. While another window than Kyty's has the BC-250's keyboard, presses do nothing, as with a
 controller that is plugged in.
@@ -86,6 +104,9 @@ at most, and go when KytyLink is switched off. A PNG with more than 3840x2160 pi
 
 **A start** is what the player would do at the TV: the title's Steam entry when Steam is up, else the run script, with the title shown as without Steam. Either runs in a systemd unit of its own. It waits until the title before
 is put away and Steam is back, a minute and a half at most, and the screen that tells of a crash gives way to it. "On the screen" and "In the headset" count for that one start, whatever the title's VR setting says.
+
+**HLX DLSS's one-time set-up**, which some starts do first for minutes: to the service it is the title, and loads (`src/graphics/presentation/link/setupThere.h`). So no app asks its player after two minutes whether to end it, and
+one that closes the title stops the set-up too. How far it is only the TV shows: the protocol has no words for it.
 
 **Closing** from another device: the TV says "Closing" with the device's name, and two seconds later the title ends as by the menu's Exit game. Nobody there has to agree. A title that does not
 answer can be ended from outside; then nothing is shown of it.
@@ -243,3 +264,4 @@ and Kyty is built without KytyLink, as with `-DKYTY_KYTYLINK=OFF`. It is otherwi
 says "Not running", "Not in this build", and the log as well.
 `link_off_tests` are for such a build.
 `link_tests` need no GPU, and pair a device without one; `link_service_tests` have a program in the place of the emulator, of Steam and of systemd, and the real run script; `menu_headset_tests <folder>` draws the menu's pages and the code there; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.
+`link_tests`, `link_service_tests` and `link_host_tests` run their cases side by side, each in a process of its own; with the name of a case they run that one, and `list` says the names.

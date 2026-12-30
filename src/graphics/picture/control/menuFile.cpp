@@ -23,7 +23,7 @@ RR::Choice RenderOfPreset(const std::string& preset, int ps5_h) {
 }
 } // namespace
 
-MenuLines FrameGenLines(const std::array<std::string, 4>& values) {
+MenuLines FrameGenLines(const std::array<std::string, 5>& values) {
 	MenuLines lines;
 	for (size_t i = 0; i < values.size(); i++) {
 		for (const char* key: {kFrameGenKeys[i], kFrameGenFormerKeys[i]}) {

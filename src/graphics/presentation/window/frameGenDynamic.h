@@ -58,10 +58,14 @@ private:
 		Frame* frame     = nullptr;
 		bool   generated = false;
 		double due       = 0;
+		bool   to_draw   = false; // ahead of its time, once it has come
 	};
 	void Show(Frame& frame);
 	void GiveBack(Frame* frame); // to the pool, unless it is on screen, in the queue or in the list
 	[[nodiscard]] bool Waits(const Frame* frame) const; // it is in the list: no frame is in it twice
+	[[nodiscard]] vk::CommandBuffer Begin(); // on a queue that the generator can work on
+	static Picture::FrameGen::PairFrame AsPair(const Waiting& w);
+	void GivePassed(size_t passed); // the pairs among the oldest that go, to a generator that wants them
 	void DropOldest(size_t n);
 	void LogShown(int kind);
 
@@ -72,7 +76,7 @@ private:
 	FrameGenSlots&                    m_slots;
 	std::deque<Later>                 m_later;     // the next one first
 	Picture::FrameGen::GpuLatency     m_latency;   // of the generated pictures
-	uint64_t                          m_tick = 0;  // the submission of the last one
+	FrameGenCommon::Made              m_made;      // the last one
 	double                            m_asked = 0; // its vblank; 0: it is done
 	int                               m_real_alone = 0; // real frames in a row
 	bool                              m_follows = false;

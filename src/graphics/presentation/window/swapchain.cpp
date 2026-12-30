@@ -325,7 +325,8 @@ struct Presenter::Impl {
 	                                 .pace       = Picture::Control::ReadPaceSettings(),
 	                                 .room       = TellRoom,
 	                                 .hold       = TellHold,
-	                                 .work       = FrameGen::GameWork}};
+	                                 .work       = FrameGen::GameWork,
+	                                 .menu       = GameMenuOpen}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };

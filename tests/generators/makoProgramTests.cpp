@@ -156,12 +156,24 @@ PICTURE_TEST(MakoProgramCanAlwaysBeLeft) {
 // ---- What takes long is done where the stage's thread does errands: PRESENT makes the generator, gives it frames and leaves it meanwhile.
 
 namespace {
-template <class Call>
-void AtOnce(Call call) {
-	const auto since = std::chrono::steady_clock::now();
-	call();
-	CHECK(std::chrono::steady_clock::now() - since < std::chrono::milliseconds(200)); // (some checkers make it slow)
+// How long the calling thread has been ready to run and was not let: a busy machine's doing, and not that of what it calls. 0 where the kernel does not say.
+double KeptWaiting() {
+	double running_ns = 0, waiting_ns = 0;
+	if (std::FILE* f = std::fopen("/proc/thread-self/schedstat", "r")) {
+		if (std::fscanf(f, "%lf %lf", &running_ns, &waiting_ns) != 2) waiting_ns = 0;
+		std::fclose(f);
+	}
+	return waiting_ns / 1e9;
 }
+double Took(const std::function<void()>& call, double* real = nullptr) { // seconds without that; `real`: with it
+	const double kept  = KeptWaiting();
+	const auto   since = std::chrono::steady_clock::now();
+	call();
+	const double all = std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+	if (real != nullptr) *real = all;
+	return all - (KeptWaiting() - kept);
+}
+void AtOnce(const std::function<void()>& call) { CHECK(Took(call) < 0.2); } // (some checkers make it slow)
 } // namespace
 
 PICTURE_TEST(MakoProgramStartsAsAnErrand) {
@@ -276,11 +288,6 @@ struct Gate { // the program stands before it until the test lets it through
 	std::condition_variable opened;
 	bool                    open = false;
 };
-double Took(const std::function<void()>& call) { // seconds
-	const auto since = std::chrono::steady_clock::now();
-	call();
-	return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
-}
 } // namespace
 
 PICTURE_TEST(MakoProgramAnswersLate) {
@@ -290,8 +297,9 @@ PICTURE_TEST(MakoProgramAnswersLate) {
 	MakoWorld w(MakoWorld::OwnProgram {});
 	CHECK(!w.Fixed() && w.Fixed());
 	w.at_once         = true;
-	const double once = Took([&] { CHECK(!w.Fixed()); });
-	CHECK(once > 0.09 && once < 0.6);
+	double       real = 0;
+	const double once = Took([&] { CHECK(!w.Fixed()); }, &real);
+	CHECK(real > 0.09 && once < 0.6);
 	const auto given = GeneratorTests::TheBooks().frame;
 	const auto alone = [&] { // the game's frames, and nobody waits
 		AtOnce([&] {
