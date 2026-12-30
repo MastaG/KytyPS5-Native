@@ -25,7 +25,9 @@ float Pq(float nits) {
 // Of SDR's 0 to 1, as the display has it. Of the stripe's colours the ends are 0 and 1, and what lies between is only to look different.
 float Level(uint32_t source_flags, float light) {
 	const bool pq = (source_flags & 4u) != 0, linear = (source_flags & 8u) != 0;
-	return !pq ? light : linear ? WHITE_NITS * light : light == 0 ? 0 : Pq(WHITE_NITS * light); // (linear HDR is in nits: gpu_video_out_overlay.frag)
+	if (!pq) return light;
+	if (linear) return WHITE_NITS * light; // (in nits: gpu_video_out_overlay.frag)
+	return light == 0 ? 0 : std::round(Pq(WHITE_NITS * light) * 1023.0f) / 1023.0f; // (a number that 10 bits have: what lies between two of them a draw and a compute pass round each in its own way)
 }
 
 } // namespace
