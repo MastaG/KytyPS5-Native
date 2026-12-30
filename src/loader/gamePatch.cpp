@@ -47,6 +47,7 @@ struct Write {
 	// write goes to where they are, plus mask_offset. source_address is set when the module is searched.
 	std::vector<int16_t> pattern;
 	int64_t              mask_offset = 0;
+	std::vector<uint8_t> expected; // XML, Expect: the bytes that must be there; empty: the file says nothing
 };
 
 struct CheatRecord {
@@ -56,6 +57,8 @@ struct CheatRecord {
     std::string refused;
     std::vector<Write> writes;
     std::string app_ver;     // XML: the game version the patch is for, "mask" = any (found by pattern)
+    std::string note;        // XML, Note: what it does, for the player
+    std::string switch_name; // XML, Switch: a variable of the environment; 0 leaves the patch out, whatever is chosen
 };
 struct LiveCheat {
     CheatInfo info;
@@ -95,8 +98,11 @@ constexpr const char* kOtherCode = "Not applied: the game's code is not what thi
 constexpr const char* kZeros     = "Not applied: the patch file gives zeros for code that is not zero in this game.";
 constexpr const char* kNothing   = "Not applied: the patch file does not say what code it replaces.";
 constexpr const char* kTwoPlaces = "Not applied: the patch fits more than one place in this game.";
+constexpr const char* kOwnFile   = "Not applied: your own patch file for this game is used in its place.";
+constexpr const char* kDeckyFile = "Not applied: the patches chosen in the Decky plugin are used in its place.";
 constexpr const char* kPreset    = "Not applied: with a Kyty upscaler the Render resolution row sets the size.";
 std::string g_live_status = kNoPatches;
+std::vector<CheatInfo> g_unused_cheats; // of a file that is not used (ListUnused): listed behind the others, and nothing else
 
 bool Fail(std::string* error, std::string message) {
 	*error = std::move(message);
@@ -122,6 +128,8 @@ bool ParseBytes(const std::string& text, std::vector<uint8_t>* bytes) {
 //       <Line Type="bytes" Address="0x0045ec831" Value="9090" />                  console address (image at 0x400000)
 //       <Line Type="mask" Address="8b 83 ?? 0e" Offset="0x10" Value="b83c00" />   found by pattern, written at +Offset
 //     </PatchList></Metadata> ...</Patch>
+// Two attributes are Kyty's own; other tools pass over them. <Line Expect="..">: the bytes the line replaces, as many as Value has; others there,
+// and the whole patch is left out. <Metadata Switch="KYTY_..">: with that variable at 0 the patch is left out of a start, also when it is on.
 // A patch with AppVer="mask" is for any version: all its lines are patterns. The file says nothing about which patches
 // are on; that is <file>.enabled, one patch Name per line ('#' starts a comment), so the downloaded file stays as it is.
 
@@ -293,9 +301,14 @@ bool LoadXmlPlan(const std::filesystem::path& path, Plan* plan, std::string* err
 		CheatRecord cheat;
 		cheat.name    = XmlAttribute(meta, "Name");
 		cheat.app_ver = XmlAttribute(meta, "AppVer");
+		cheat.note    = XmlAttribute(meta, "Note");
+		cheat.switch_name = XmlAttribute(meta, "Switch");
 		const auto elf = XmlAttribute(meta, "AppElf");
 		if (cheat.name.empty()) {
 			return Fail(error, "a patch in the file has no Name");
+		}
+		if (!cheat.switch_name.empty() && !cheat.switch_name.starts_with("KYTY_")) {
+			return Fail(error, "the Switch of patch '" + cheat.name + "' is not a KYTY_ variable");
 		}
 		if (plan->process.empty()) {
 			plan->process = elf.empty() ? std::string("eboot.bin") : elf;
@@ -330,6 +343,10 @@ bool LoadXmlPlan(const std::filesystem::path& path, Plan* plan, std::string* err
 			} else if (!ParseNumber(XmlAttribute(attrs, "Address"), &write.source_address) ||
 			           write.source_address < kConsoleBase) {
 				return Fail(error, "invalid address in patch '" + cheat.name + "'");
+			}
+			if (const auto expect = XmlAttribute(attrs, "Expect");
+			    !expect.empty() && (!XmlLineBytes("bytes", expect, &write.expected) || write.expected.size() != write.on.size())) {
+				return Fail(error, "the Expect of a line in patch '" + cheat.name + "' does not have the bytes of its Value");
 			}
 			write.off.assign(write.on.size(), 0);   // read from the module when it is matched
 			cheat.writes.push_back(std::move(write));
@@ -557,9 +574,9 @@ bool FindPattern(const Program& program, const std::vector<int16_t>& pattern, ui
 }
 
 // Not in this start: it stays chosen, and its row says why it does nothing.
-void LeaveOut(CheatRecord* cheat, const char* refused) {
+void LeaveOut(CheatRecord* cheat, std::string refused) {
 	cheat->suppressed = true;
-	cheat->refused    = refused;
+	cheat->refused    = std::move(refused);
 }
 
 // XML: the patches' executable by its name. Each line is placed (a pattern searched, an address taken as the console's)
@@ -592,11 +609,18 @@ bool MatchesXml(Plan* plan, const Program& program, uint64_t* source_base) {
 				problem = "an address is outside " + plan->process;
 				break;
 			}
+			if (!write.expected.empty() &&
+			    std::memcmp(reinterpret_cast<const void*>(write.target_address), write.expected.data(), write.expected.size()) != 0) {
+				char where[32];
+				std::snprintf(where, sizeof(where), "0x%llx", static_cast<unsigned long long>(write.source_address));
+				problem = plan->process + " has other bytes at " + where + " than it replaces";
+				break;
+			}
 			write.off.assign(reinterpret_cast<const uint8_t*>(write.target_address),
 			                 reinterpret_cast<const uint8_t*>(write.target_address) + write.on.size());
 		}
 		if (!problem.empty()) {
-			if (cheat.enabled) {
+			if (cheat.enabled && !cheat.suppressed) {
 				::printf("Game patch: '%s' left out: %s (another version of the game?)\n", cheat.name.c_str(),
 				         problem.c_str());
 				LeaveOut(&cheat, kOtherCode);
@@ -829,6 +853,7 @@ void PublishCheats(const Plan& plan, const Program* program, uint64_t source_bas
         c.info.enabled = entry.enabled;
         c.info.applied = entry.enabled && !entry.suppressed && program != nullptr;
         c.info.refused = entry.refused;
+        c.info.note = entry.note;
         if (program && !plan.restart_only && entry.writes.size() == 1) {
             const auto& w = entry.writes.front();
             uint64_t target = 0;
@@ -933,8 +958,9 @@ bool SaveSelection(size_t index, bool enabled, std::string* error, bool* changed
 std::vector<CheatInfo> ListCheats() {
     std::scoped_lock lock(g_live_mutex);
     std::vector<CheatInfo> result;
-    result.reserve(g_live_cheats.size());
+    result.reserve(g_live_cheats.size() + g_unused_cheats.size());
     for (const auto& c : g_live_cheats) result.push_back(c.info);
+    result.insert(result.end(), g_unused_cheats.begin(), g_unused_cheats.end());
     return result;
 }
 
@@ -945,8 +971,10 @@ std::string CheatStatus() {
 
 CheatToggleResult ToggleCheat(size_t index) {
     std::scoped_lock lock(g_live_mutex);
-    if (index >= g_live_cheats.size())
-        return {false, false, ""};
+    if (index >= g_live_cheats.size()) {
+        const size_t unused = index - g_live_cheats.size();
+        return {false, false, unused < g_unused_cheats.size() ? g_unused_cheats[unused].name + ": not changed. Its patch file is not used." : ""};
+    }
     auto& c = g_live_cheats[index];
     // (the menu shows the message on every row: the patch's name in front)
     const auto refused = [&c](const char* why) -> CheatToggleResult {
@@ -994,6 +1022,39 @@ CheatToggleResult ToggleCheat(size_t index) {
             c.info.name + (!changed_live ? ": saved." : next ? ": on now and at every start." : ": off now and at every start.")};
 }
 
+// The bytes and the version decide in Apply; here only whether the player should hear of the patch.
+void ListUnused(const std::filesystem::path& used) {
+	const char* shipped = std::getenv("KYTY_PATCH_UNUSED");
+	if (shipped == nullptr || *shipped == '\0') {
+		return;
+	}
+	Plan        plan;
+	std::string error;
+	if (!LoadPlan(Common::PathFromUtf8(shipped), &plan, &error)) {
+		::printf("Game patch: %s, not used, cannot be listed: %s\n", shipped, error.c_str());
+		return;
+	}
+	std::string version;
+	(void)SystemContentParamSfoGetString("APP_VER", &version);
+	const bool       own = Common::EqualNoCase(used.extension().string(), ".xml");
+	std::scoped_lock lock(g_live_mutex);
+	g_unused_cheats.clear();
+	for (const auto& cheat: plan.cheats) {
+		const bool fits  = cheat.app_ver.empty() || Common::EqualNoCase(cheat.app_ver, "mask") || cheat.app_ver == version;
+		const bool there = std::any_of(g_live_cheats.begin(), g_live_cheats.end(), [&](const LiveCheat& c) { return c.info.name == cheat.name; });
+		if (!cheat.enabled || !fits || there) {
+			continue;
+		}
+		CheatInfo info;
+		info.name    = cheat.name;
+		info.enabled = true;
+		info.refused = own ? kOwnFile : kDeckyFile;
+		info.note    = cheat.note;
+		::printf("Game patch: '%s' left out: another patch file is used in place of %s\n", cheat.name.c_str(), shipped);
+		g_unused_cheats.push_back(std::move(info));
+	}
+}
+
 bool Apply(const std::filesystem::path& plan_path, Program* main_program,
            const std::vector<Program*>& programs) {
     {
@@ -1036,6 +1097,10 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
 				}
 				if (cheat.enabled) LeaveOut(&cheat, kOtherCode);
 				cheat.writes.clear();
+			} else if (const char* value = cheat.switch_name.empty() ? nullptr : std::getenv(cheat.switch_name.c_str());
+			           cheat.enabled && value != nullptr && std::strcmp(value, "0") == 0) {
+				::printf("Game patch: '%s' left out: %s=0\n", cheat.name.c_str(), cheat.switch_name.c_str());
+				LeaveOut(&cheat, "Not applied: turned off by " + cheat.switch_name + "=0.");
 			}
 			enabled += cheat.enabled && !cheat.suppressed ? 1 : 0;
 		}
@@ -1112,6 +1177,7 @@ void Clear() {
     {
         std::scoped_lock lock(g_live_mutex);
         g_live_cheats.clear();
+        g_unused_cheats.clear();
         g_plan_path.clear();
         g_live_status = kNoPatches;
     }
