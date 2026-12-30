@@ -21,7 +21,9 @@
 //     _DUMP_TRIGGER=<file>              a dump is due when that file exists (it is deleted), in place of the seconds; looked for once a
 //                                       real frame. For lining dumps up with scripted input
 //   KYTY_MAKO_FG_HOLDOUT=1              each dump is a held-out frame
-//   KYTY_MAKO_FG_OWN_QUEUE=1            its commands go to the presenter's own queue (KYTY_PRESENT_QUEUE) and not behind the title's frame. Off by default
+//   KYTY_MAKO_FG_OWN_QUEUE=0            its commands go to the graphics queue, behind the title's frame, and not to the presenter's own (KYTY_PRESENT_QUEUE).
+//                                       On that one by default since 2026-12-30: PPSA26344, a picture ready 27.2 -> 12.3 ms after its flip, n=2+2; PPSA38500
+//                                       has 0 in its title defaults
 #pragma once
 #include "graphics/picture/framegen/mako/settings.h"
 
@@ -47,6 +49,7 @@ using Environment = const char* (*)(const char* name);
 [[nodiscard]] Picture::FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env);
 [[nodiscard]] Picture::FrameGen::Mako::HudSettings     HudSettingsFrom(Environment env);
 [[nodiscard]] Picture::FrameGen::Mako::DumpSettings    DumpSettingsFrom(Environment env);
+[[nodiscard]] bool                                     OwnQueueFrom(Environment env);
 // The directory with transport.spv and weights.bin: KYTY_MAKO_FG_PACKAGE, else the model directory beside mako-fg-host, else the folder the
 // Decky plugin downloads MAKO FG's model into when the user accepts its licence ($XDG_DATA_HOME or ~/.local/share, then
 // KytyPS5-Native/mako-fg/model); without a model there, the one in MAKO FG's downloaded program beside it, which holds the same two files.
