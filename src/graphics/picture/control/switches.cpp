@@ -116,6 +116,7 @@ HelperSwitches ReadHelper(const Variables& v) {
 	s.realtime      = v.On("KYTY_HLX_RT");
 	s.vulkan        = OnVulkan(v);
 	s.fit_images    = v.NotOff("KYTY_UPSCALER_FIT");
+	s.patient       = v.On("KYTY_HLX_PATIENCE");
 	s.room_guard    = v.NotOff("KYTY_HLX_MEMORY_GUARD");
 	return s;
 }

@@ -62,6 +62,8 @@ private:
 
 double MonoSec();             // CLOCK_MONOTONIC, in seconds
 void   MonoSetSource(double (*now)()); // tests: the time is what it says; null: the real one again
+constexpr uint64_t ToUs(double sec) { return static_cast<uint64_t>(sec * 1e6); } // (common/standstill.h)
+inline uint64_t MonoUs() { return ToUs(MonoSec()); }
 float  HalfToFloat(uint16_t); // IEEE half; every NaN becomes a quiet one
 
 } // namespace Picture

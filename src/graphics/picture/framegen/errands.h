@@ -46,6 +46,14 @@ public:
 		}
 	}
 
+	// The stage's thread, as the next. What a generator had to leave behind, for Kyty cannot end it: a program that hangs, with the memory it has. `there` says
+	// whether it still is. Only one: before it has gone no other is started that could leave one more (Stage::Ask).
+	void LeaveBehind(std::function<bool()> there) { left_ = std::move(there); }
+	[[nodiscard]] bool HasLeft() {
+		if (left_ && !left_()) left_ = nullptr;
+		return left_ != nullptr;
+	}
+
 private:
 	Step* First() {
 		std::lock_guard lock(mutex_);
@@ -56,6 +64,7 @@ private:
 	mutable std::mutex          mutex_;
 	std::condition_variable     over_;
 	std::deque<Step>            steps_;
+	std::function<bool()>       left_;
 };
 
 } // namespace Picture::FrameGen

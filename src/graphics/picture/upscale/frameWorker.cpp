@@ -14,7 +14,6 @@
 
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/memory/keptForGpu.h"
-#include "graphics/picture/memory/pressure.h"
 #include "graphics/picture/memory/systemMemory.h"
 
 namespace Picture::Upscale {
@@ -217,7 +216,7 @@ void FrameWorker::Complete(OwedFrame& frame) {
 // Has the server record the frame's commands while the GPU still renders up to its gate.
 void FrameWorker::Prerecord(uint64_t id, HelperLink& link) {
 	// (one at a time)
-	if (link.HasPrepared() || !link.TakesPrepared() || hooks_.way() != Way::Upscale || session_.Now().failed != FailedAt::None) return;
+	if (link.HasPrepared() || !link.TakesPrepared() || link.IsBehind() || hooks_.way() != Way::Upscale || session_.Now().failed != FailedAt::None) return;
 	std::shared_ptr<OwedFrame> frame;
 	{
 		std::lock_guard lock(owed_mutex_);
@@ -286,6 +285,12 @@ void FrameWorker::Serve(Owed& owed, HelperLink* link) {
 	if (link != nullptr) a = link->Render(frame.id, frame.numbers, [&](uint64_t noted) {
 		if (noted == frame.id) ReleaseEarly(owed);
 	});
+	if (a.end == FrameEnd::Behind) {
+		LogJson("{\"event\":\"fallback\",\"invocation\":%llu,\"why\":\"behind\"}", id);
+		Open(owed, false);
+		hooks_.served(frame, a);
+		return;
+	}
 	const bool ok = a.end == FrameEnd::Ok;
 	if (ok && a.first) {
 		LogJson("{\"event\":\"hlx_first_frame\",\"invocation\":%llu,\"backend\":%d,\"ms\":%.0f}", id,
@@ -295,12 +300,12 @@ void FrameWorker::Serve(Owed& owed, HelperLink* link) {
 	if (ok) {
 		session_.FrameOk();
 	} else {
-		const long available = Memory::AvailableMiB();
-		if (Memory::Pressure::BelowMargin(available)) session_.NoteShort();
-		LogJson("{\"event\":\"hlx_failed\",\"invocation\":%llu,\"available_mib\":%ld,\"why\":\"%s\",\"errno\":%d,\"status\":%d,\"reply_id\":%llu,"
-		        "\"waited_ms\":%.1f,\"limit_ms\":%d}",
-		        id, available, Name(a.end), a.err, a.status, Printed(a.reply_id), a.waited_ms, a.limit_ms);
-		session_.FrameFailed(a.NoRoom());
+		const auto memory = Memory::ReadSystemMemory(false);
+		session_.NoteMemory(memory);
+		LogJson("{\"event\":\"hlx_failed\",\"invocation\":%llu,\"available_mib\":%ld,\"stall_ms\":%.0f,\"late_ms\":%.0f,\"why\":\"%s\",\"errno\":%d,\"status\":%d,"
+		        "\"reply_id\":%llu,\"waited_ms\":%.1f,\"limit_ms\":%d}",
+		        id, memory.available, a.stood_still.full_stall_ms, a.stood_still.late_ms, Name(a.end), a.err, a.status, Printed(a.reply_id), a.waited_ms, a.limit_ms);
+		session_.FrameFailed(a);
 	}
 	if (owed.opened && !ok) early_.Failed(frame.id);
 	Open(owed, ok);

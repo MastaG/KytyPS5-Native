@@ -1,7 +1,9 @@
 # VR
 
-A title made for the PS VR2 is played in a headset. Tried with one title, PPSA01317, and one headset at another PC: Kyty sent the
-pictures over the home network to an app there, which showed them through OpenXR (SteamVR).
+A title made for the PS VR2 is played in a headset. Tried by one player in one headset, a Steam Frame: PPSA01317 for
+whole races, through another PC with the headset app before KytyLink; and PPSA01556 with KytyLink's app in the headset itself,
+once, for 157 s. Both apps show the pictures through OpenXR (SteamVR). A third title, PPSA12507, ran in VR with a made-up headset only.
+PPSA01556 crashes at some of its starts in VR, in its own code; start it again then. Not tried: a Quest, and a PS VR2 on a PC.
 
 ## What works
 
@@ -16,7 +18,7 @@ pictures over the home network to an app there, which showed them through OpenXR
 - Kyty's menu, messages, and a title's dialogs and keyboard in the headset, worked with its controllers. Menu and View
   together open the menu (without View: Menu and a press of the left stick). Each of them alone is Options in a title that has the Sense controllers.
 - Options held asks the title to reset the view. That a PS5 does so after a second, and for player 1's pad as well as for the right Sense controller, is taken
-  to be so from one title's code. Without View, Menu that was held for longer than that before the stick is pressed resets the view first and then opens Kyty's menu.
+  to be so from one title's code. When the title reads no controller for more than 250 ms meanwhile, the second starts again. Without View, Menu that was held for longer than that before the stick is pressed resets the view first and then opens Kyty's menu.
 
 ### What of it was seen, and where
 
@@ -41,8 +43,8 @@ the headset and its controllers, Automatic plugs them in again. With `--vr` in a
 
 | From | What it takes | State |
 | --- | --- | --- |
-| Another device, by KytyLink | the plugin's **KytyLink** on ([KYTYLINK.md](KYTYLINK.md)), and its app | the app has no headset's face yet |
-| Another PC, by the headset app before KytyLink | KytyLink off, and `KYTY_VR_LINK=1` in the title's env file ([below](#the-headset-app)) | what was tried |
+| Another device, by KytyLink | the plugin's **KytyLink** on ([KYTYLINK.md](KYTYLINK.md)), and its app | tried once on a Steam Frame; not on a Quest |
+| Another PC, by the headset app before KytyLink | KytyLink off, and `KYTY_VR_LINK=1` in the title's env file ([below](#the-headset-app)) | tried with PPSA01317 |
 | This machine, by its OpenXR runtime | `KYTY_OPENXR=1` in the title's env file, or `--vr` by hand | never tried here |
 
 The runtime on this machine is not looked for without that word: the question loads its library, and SteamVR's starts SteamVR, for a
@@ -75,7 +77,7 @@ Copied into the build folder before `cmake --install`, it goes into the package 
 
 ## The headset app
 
-The one before KytyLink, which goes when KytyLink's app has a headset's face: `tools/headset-app`, built on its own (its `CMakeLists.txt` says what it needs) and from the same commit as Kyty.
+The one before KytyLink's app, which can do the same in a headset now; this one goes in a later version: `tools/headset-app`, built on its own (its `CMakeLists.txt` says what it needs) and from the same commit as Kyty.
 With `KYTY_VR_LINK=1` and KytyLink off, Kyty waits for it; the menu's row "KytyLink" says what became of that. Kyty
 listens on 127.0.0.1 only, so the app comes through a tunnel, which also decides who may:
 

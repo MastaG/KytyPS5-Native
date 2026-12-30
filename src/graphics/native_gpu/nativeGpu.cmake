@@ -225,11 +225,12 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests frame_ledger_hooks_tests)
 endif()
 
-# Hang watchdog decisions (nativeWatch.h): header-only and pure, so it runs everywhere.
+# Hang watchdog decisions (nativeWatch.h, ringWatch.h, the stream's chain in nativeStreamFlush.h): pure, so it runs everywhere.
 add_executable(native_gpu_watch_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuWatchTests.cpp"
 )
 target_include_directories(native_gpu_watch_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_watch_tests PRIVATE Threads::Threads)
 
 if(BUILD_TESTING)
 	add_test(NAME native_gpu_watch COMMAND $<TARGET_FILE:native_gpu_watch_tests>)
@@ -308,6 +309,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-session.sh" DESTINATION .)
 	# HLX DLSS, once per PC (kytyps5-native / the AppImage --setup-helix-dlss)
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-setup-helix-dlss.sh" DESTINATION .)
+	# Called by it: its progress and the time left, for the screen and the Decky plugin.
+	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-setup-progress.py" DESTINATION .)
 	# Called by it for HelixSR's Vulkan kernels: builds the five its Linux DXC crashes on through spirv-opt.
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-dxc-vk" DESTINATION .)
 	# Called by it: turns the Decky plugins off while the game runs and back on after.
@@ -356,6 +359,7 @@ endif()
 file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_TESTS_DIR}/picture/*.cpp"
 	"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
+	"${KYTY_SOURCE_DIR}/common/standstill.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/base/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/memory/*.cpp"
@@ -406,6 +410,7 @@ if(LINUX)
 	add_executable(fsr31_server_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/Fsr31ServerTests.cpp"
 		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/common/standstill.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/helperLink.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/connection.cpp"
@@ -462,7 +467,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp")
 	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
-	list(APPEND picture_golden_src ${framegen_need_src} "${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp")
+	list(APPEND picture_golden_src ${framegen_need_src} "${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp" "${KYTY_SOURCE_DIR}/common/standstill.cpp")
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
 		${picture_golden_src}
@@ -548,6 +553,7 @@ if(LINUX)
 	# What the menu writes for the next start: the real gameMenu.cpp with the real rules of its rows, linked in the same way.
 	add_executable(menu_choices_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuChoicesTests.cpp" ${kyty_image_options_src}
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/helixSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/switches.cpp")
 	target_include_directories(menu_choices_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")

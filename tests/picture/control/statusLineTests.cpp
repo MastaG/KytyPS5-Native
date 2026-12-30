@@ -108,8 +108,9 @@ PICTURE_TEST(StatusLineHeaderIsOneLineWhileItWaits) {
 					Plan now      = Resolve(c, s, {}, {});
 					now.fallbacks = {{"upscaler", UpscalerName(s.upscaler), instead, kWaitsForMemory, "kyty", true}};
 					if (s.framegen != FrameGenMode::Off) now.fallbacks.push_back({"framegen_pause", FrameGenName(s.framegen), "paused", kWaitsForMemory, "kyty", true});
-					const auto lines = FallbackLines(now.fallbacks);
-					CHECK(lines.size() == now.fallbacks.size() && HeaderLine(now, c, s).find(instead) != std::string::npos);
+					const auto        lines = FallbackLines(now.fallbacks);
+					const std::string says  = instead == std::string(UpscalerName(UpscalerKind::Game)) ? "game's upscaler" : instead;
+					CHECK(lines.size() == now.fallbacks.size() && HeaderLine(now, c, s).find(says) != std::string::npos);
 					CHECK(width(HeaderLine(now, c, s)) <= kHeaderChars);
 					for (const auto& line: lines) CHECK(width(line) <= kHeaderChars);
 				}
@@ -144,7 +145,7 @@ PICTURE_TEST(StatusLinePictureOfTheOverlay) { // the sizes and what upscales, as
 	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + UpscalerName(UpscalerKind::Hlx) + to + std::to_string(now.output_h) + "p");
 	now.fallbacks = {{"upscaler", UpscalerName(UpscalerKind::Hlx), UpscalerName(UpscalerKind::Game), "why", "kyty", true}};
 	now.output_h  = 2160;
-	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + UpscalerName(UpscalerKind::Game) + to + "2160p");
+	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + "game's upscaler" + to + "2160p");
 	c.backend = Backend::Step;
 	CHECK(PictureLine(now, c, s).starts_with("Up to 1080p"));
 }

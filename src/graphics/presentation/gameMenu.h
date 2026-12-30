@@ -26,6 +26,8 @@ void ExitGame();
 // always go on to the game, so nothing stays held there while the menu is open.
 bool ProcessGameMenuInput(const SDL_Event& event);
 
+// Window thread. The menu does not get this pad's buttons for now: nothing counts as held on it any more, for its release would not be heard.
+void                   GameMenuMissesPad(int pad);
 [[nodiscard]] bool     GameMenuOpen() noexcept;
 // Window thread, after ProcessGameMenuInput: 1 the menu has just opened (the game is to see every pad at
 // rest), 2 it has just closed (the game is to see the sticks and triggers as they are now), 0 nothing to do. Once each.

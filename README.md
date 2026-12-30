@@ -121,7 +121,7 @@ Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, o
 - **A USB DualSense** gets speaker 50% and haptics 90% at every start (`KYTYPS5_DS_SPEAKER=…`,
   `KYTYPS5_DS_HAPTICS=…`, or `off`). While a game runs its touch pad is the game's, not the desktop's mouse, and the
   mouse cursor is hidden (`KYTYPS5_HIDE_CURSOR=0` in the env file keeps it).
-- **KytyLink** (off by default): a title on another device in the home network; not tried with a title yet: [docs/KYTYLINK.md](docs/KYTYLINK.md).
+- **KytyLink** (off by default): a title on another device in the home network. Played on a Windows PC and a Steam Frame so far: [docs/KYTYLINK.md](docs/KYTYLINK.md).
 - **VR**: titles made for the PS VR2 can be played in a headset: [docs/VR.md](docs/VR.md).
 - **`.zar` games read faster as KYL4** (LZ4 blocks instead of zstd, about 12% bigger, thanks to Cralant):
   `--kyl4conv <in.zar> <out.zar>` converts one; Kyty reads both kinds.
@@ -404,7 +404,7 @@ The [tested games](#tested-games) start with their tested choice.
 | Option | What it does | Needs |
 | --- | --- | --- |
 | **Upscaler → HLX FSR 4** | [HelixSR](https://github.com/lonewolf0622/HelixSR)'s FSR 4-class upscaler, run in place of the game's own FSR 3. | Nothing: included and set up automatically. |
-| **Upscaler → HLX DLSS** | HelixSR's DLSS Model E upscaler. | Built once on your PC: `--setup-helix-dlss` (below). Until then KytyPS5 uses HLX FSR 4. |
+| **Upscaler → HLX DLSS** | HelixSR's DLSS Model E upscaler. | Built once on your PC, before a game starts (below). Until then the upscaler you used before runs. |
 | **Upscaler → Auto** | HLX FSR 4 once KytyPS5 has verified the game's upscaler inputs; the game's own otherwise. | Nothing. |
 | **Upscaler → Game** | The game's own upscaler. | Nothing. |
 | **Render preset** | Render resolution the upscaler starts from: DLAA, Ultra Quality, **Quality** (2560×1440 for 4K), Balanced, Performance, or Dynamic (the game's own). | |
@@ -414,16 +414,22 @@ The [tested games](#tested-games) start with their tested choice.
 Only one game upscaler interface is replaced; titles KytyPS5 has no verified route for keep their own upscaler, and
 the options above have no effect there.
 
-**HLX DLSS (optional):**
+**HLX DLSS (optional):** HelixSR's own setup downloads NVIDIA's DLSS 310.7.0 DLL from NVIDIA (56 MB; the first time also
+the tools it builds with) and builds the network from it on your PC, once: about 5 minutes on a BC-250, about 25 with its Vulkan backend. The built files contain
+NVIDIA's work: they stay on your PC and must not be shared.
+
+- **Before a game starts:** KytyPS5 does it by itself, on a full screen with the time left. Circle, then Cross stops it; the
+  game starts without it. If it was stopped or failed, the next start tries again (a rebuild for Vulkan that failed by itself: a
+  day later). `KYTYPS5_HLX_DLSS_AUTO=0` in the environment file: only once you have chosen HLX DLSS.
+- **From a running game:** choose HLX DLSS in the Home menu. It offers to restart the game and set it up first. If that does not
+  come about, HLX DLSS stays your choice, the upscaler you used before runs, and the row says why.
+- **From the Decky plugin:** Setup tab, with no game running.
+- **In a terminal**, with HelixSR's questions; when it lists PC games at the end, press **Enter** on an empty line, for KytyPS5
+  does not need HelixSR in any PC game:
 
 ```sh
 ./KytyPS5-BC250-*-x86_64.AppImage --setup-helix-dlss
 ```
-
-This runs HelixSR's own setup. It asks before downloading NVIDIA's DLSS 310.7.0 DLL from NVIDIA, builds the network
-on your PC (a few minutes) and stores it with KytyPS5. When it lists PC games at the end, press **Enter** on an empty
-line: KytyPS5 does not need HelixSR in any PC game. The built files contain NVIDIA's work: they stay on your PC and must
-not be shared.
 
 **Lossless Scaling frame generation:** KytyPS5 finds `Lossless.dll` by itself when Lossless Scaling is installed
 through Steam (any Steam library, also on an SD card or second drive). Otherwise point it at your copy once:

@@ -1,13 +1,19 @@
 #include "graphics/presentation/progressScreen.h"
 
 #include "graphics/presentation/exitVideo.h"
+#include "graphics/presentation/link/setupThere.h"
 #include "graphics/presentation/noticeScreen.h"
+#include "graphics/presentation/setupPrompt.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unistd.h>
 #include <vulkan/vulkan_core.h>
 
@@ -46,11 +52,31 @@ std::string DriverName(SDL_Renderer* renderer) {
 	return std::string(driver.driverName) + " " + driver.driverInfo;
 }
 
+// The names of the buttons in the places of Cross and Circle, on this pad. The Home menu's row for them counts here too (KYTY_PAD_GLYPHS).
+NoticeKeys KeysOf(SDL_JoystickID pad) {
+	const char*            v     = std::getenv("KYTY_PAD_GLYPHS");
+	const std::string_view asked = v != nullptr ? v : "";
+	const auto             south = SDL_GetGamepadButtonLabel(SDL_GetGamepadFromID(pad), SDL_GAMEPAD_BUTTON_SOUTH);
+	const bool             any   = asked != "ps" && asked != "xbox" && asked != "steam" && asked != "switch";
+	if (asked == "xbox" || asked == "steam" || (any && south == SDL_GAMEPAD_BUTTON_LABEL_A)) return {"A", "B"};
+	if (asked == "switch" || (any && south == SDL_GAMEPAD_BUTTON_LABEL_B)) return {"B", "A"};
+	return {};
+}
+bool HasPad() {
+	int             n    = 0;
+	SDL_JoystickID* pads = SDL_GetGamepads(&n);
+	SDL_free(pads);
+	return n > 0;
+}
+
 } // namespace
 
 // A full-screen window that shows a one-time setup's progress before a game, so nobody looks at a black screen: the
 // launch wrapper writes the status file (NoticeStatus). It closes on done, a few seconds after failed (the game starts either
-// way), when the file goes away, or when the wrapper ends.
+// way) or cancelled, when the file goes away, or when the wrapper ends.
+// While a setup runs, Circle asks whether to stop it and Cross then does (setupPrompt.h): the file <status file>.stop tells the wrapper,
+// which ends the setup. Its last word is cancelled. To KytyLink's service it is the title that loads (setupThere.h, KYTY_SETUP_TITLE); one that is closed from
+// there ends the wrapper, and with it the setup.
 // state=ended is the reason a title ended for (NativeGpu::WriteEndNotice, or the wrapper's end_reason after a crash): it stays
 // for 60 seconds, long enough for a photo of its QR code. Circle (Escape, Backspace) closes it; Cross (Enter) too, with status
 // kNoticeStartAgain, on which the wrapper starts the game again.
@@ -79,9 +105,15 @@ int ShowProgressScreen(const char* status_path) {
 		const char*  base = SDL_GetBasePath();
 		NoticeScreen screen(renderer, std::string(base != nullptr ? base : "") + "assets", ShortBuild(), DriverName(renderer));
 		const pid_t  parent     = getppid();
-		uint64_t     missing_ns = 0, failed_ns = 0, ended_ns = 0, shown_ns = 0, last_read = 0;
+		const char*  detached   = std::getenv("KYTYPS5_DETACHED"); // (Steam is unloaded, kytyps5-run.sh)
+		SetupPrompt  prompt(detached == nullptr || *detached == '\0');
+		uint64_t     missing_ns = 0, failed_ns = 0, cancelled_ns = 0, ended_ns = 0, shown_ns = 0, last_read = 0;
 		bool         quit = false, pads_asked = false;
 		NoticeStatus status;
+		NoticeKeys   keys; // (Cross and Circle until it is known what is there)
+
+		const NoticeKeys                keyboard {"Enter", "Esc"};
+		std::optional<Link::SetupThere> there;
 		while (!quit) {
 			const uint64_t now = SDL_GetTicksNS();
 			for (SDL_Event event; SDL_PollEvent(&event);) {
@@ -89,13 +121,32 @@ int ShowProgressScreen(const char* status_path) {
 					quit = true;
 				} else if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
 					SDL_OpenGamepad(event.gdevice.which); // (closed by SDL_Quit)
+					prompt.PadCame(SDL_GetTicksNS(), event.gdevice.which);
+					keys     = KeysOf(event.gdevice.which); // (the last one that came or was pressed)
 					shown_ns = shown_ns != 0 && now - ended_ns < 5'000'000'000 ? SDL_GetTicksNS() : shown_ns; // (opening one can take its time)
+				} else if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+					prompt.PadWent(event.gdevice.which);
+					if (!HasPad()) keys = keyboard;
+				} else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+					prompt.Pressed(event.common.timestamp, event.gbutton.which, SetupPrompt::Press::Steam);
 				} else if (shown_ns != 0 && event.common.timestamp > shown_ns + 1'000'000'000) { // (a press before that was still meant for the game)
 					const bool pad = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, key = event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat;
+					if (pad) keys = KeysOf(event.gbutton.which);
+					if (key) keys = keyboard;
 					const bool yes = (pad && event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) || (key && (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER));
 					const bool no  = (pad && event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) || (key && (event.key.key == SDLK_ESCAPE || event.key.key == SDLK_BACKSPACE));
-					quit           = quit || yes || no;
-					result         = yes ? kNoticeStartAgain : result;
+					if (status.state == "ended") {
+						quit   = quit || yes || no;
+						result = yes ? kNoticeStartAgain : result;
+					} else if ((yes || no) && prompt.Pressed(event.common.timestamp, pad ? event.gbutton.which : SetupPrompt::kKeyboard,
+					                                         yes ? SetupPrompt::Press::Yes : SetupPrompt::Press::No)) {
+						std::ofstream stop(std::string(status_path) + ".stop");
+						stop << "stop\n";
+						if (!stop.flush()) {
+							std::fprintf(stderr, "progress screen: the stop could not be passed on\n");
+							prompt.Failed();
+						}
+					}
 				}
 			}
 			if (last_read == 0 || now - last_read > 100'000'000) {
@@ -118,6 +169,18 @@ int ShowProgressScreen(const char* status_path) {
 						break;
 					}
 				}
+				if (status.state == "cancelled") {
+					cancelled_ns = cancelled_ns == 0 ? now : cancelled_ns;
+					if (now - cancelled_ns > 4'000'000'000) {
+						break;
+					}
+				}
+				prompt.Runs(status.present && status.state == "running");
+				if (status.present && status.state == "running" && !there) there.emplace(std::getenv("KYTY_SETUP_TITLE"));
+				if (there && there->Asked()) {
+					(void)kill(parent, SIGTERM); // (kytyps5-run.sh ends the setup and starts no game)
+					break;
+				}
 				if (status.state == "ended") {
 					ended_ns = ended_ns == 0 ? now : ended_ns;
 					if (now - ended_ns > 60'000'000'000) {
@@ -125,9 +188,9 @@ int ShowProgressScreen(const char* status_path) {
 					}
 				}
 			}
-			screen.Draw(status, static_cast<double>(now) / 1e9);
+			screen.Draw(status, static_cast<double>(now) / 1e9, prompt.Shows(), keys);
 			SDL_RenderPresent(renderer);
-			if (status.state == "ended" && SDL_WasInit(SDL_INIT_GAMEPAD) == 0 && !pads_asked) {
+			if (status.present && (status.state == "ended" || status.state == "running") && SDL_WasInit(SDL_INIT_GAMEPAD) == 0 && !pads_asked) {
 				pads_asked = true; // (once the screen shows: opening a wireless pad can take seconds)
 				SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 				// As for the game's window (window.cpp): a USB device that comes and goes must not stall the events.
@@ -135,6 +198,8 @@ int ShowProgressScreen(const char* status_path) {
 				if (std::getenv("SDL_HIDAPI_LIBUSB") == nullptr) SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "0");
 				(void)SDL_InitSubSystem(SDL_INIT_GAMEPAD);
 				shown_ns = SDL_GetTicksNS();
+				prompt.Shown(shown_ns);
+				if (!HasPad() && SDL_HasKeyboard()) keys = keyboard;
 			}
 		}
 	}
