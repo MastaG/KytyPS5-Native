@@ -43,13 +43,13 @@ int HandOf(const Place& place, const std::array<uint32_t, 2>& has) {
 }
 
 // For an older app, which does not say it: the Steam Frame's right controller has A, B, X, Y and Menu, its left one the arrows and View. All others are taken for
-// Touch controllers: X, Y and Menu on the left, A and B on the right, no View, and the grips stand for the shoulder buttons.
+// Touch controllers: X, Y and Menu on the left, A and B on the right, no View and no bumpers: the grips press those without the controllers having them.
 bool HasAllButtons(std::string_view profile) {
 	return profile.find("/valve/frame_controller") != std::string_view::npos;
 }
 
 bool Has(const Place& place, bool all) {
-	return all || (place.button != PadButton::Back && (place.as < Vr::VR_BUTTON_UP || place.as > Vr::VR_BUTTON_RIGHT));
+	return all || (place.button != PadButton::Back && place.as != Vr::VR_BUTTON_BUMPER && (place.as < Vr::VR_BUTTON_UP || place.as > Vr::VR_BUTTON_RIGHT));
 }
 
 int HandOf(const Place& place, bool all) {

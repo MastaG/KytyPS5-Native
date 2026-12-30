@@ -20,6 +20,7 @@
 #include "session/hostSession.h"
 #include "session/linkService.h"
 #include "transport/sleeper.h"
+#include "libs/headsetPad.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -398,7 +399,8 @@ void Controllers() {
 	CHECK(out[1].connected && out[1].pose.valid && std::abs(out[1].pose.orientation[1] - 0.6f) < 0.001f && std::abs(out[1].pose.orientation[3] - 0.8f) < 0.001f && out[1].pose.position[2] == 3);
 	CHECK(out[1].buttons == (Libs::Vr::VR_BUTTON_A | Libs::Vr::VR_BUTTON_BUMPER) && out[1].squeeze == 1.0f && out[1].trigger == 1.0f && out[1].stick_x == 1.0f && out[1].stick_y == 1.0f);
 	CHECK(out[0].connected && out[0].buttons == Libs::Vr::VR_BUTTON_MENU && !out[0].pose.valid); // it is used, so it is there
-	CHECK(((out[0].has | out[1].has) & (Libs::Vr::VR_BUTTON_VIEW | Libs::Vr::VR_BUTTON_UP)) == 0 && (out[0].has & Libs::Vr::VR_BUTTON_X) != 0);
+	CHECK(((out[0].has | out[1].has) & (Libs::Vr::VR_BUTTON_VIEW | Libs::Vr::VR_BUTTON_UP | Libs::Vr::VR_BUTTON_BUMPER)) == 0 && (out[0].has & Libs::Vr::VR_BUTTON_X) != 0);
+	CHECK(!Libs::Controller::GripCan(out[1], Libs::Controller::GripUse::Off) && Libs::Controller::SenseHand {}.Shoulder(out[1], Libs::Controller::GripUse::Off)); // (no bumper: Off is Light)
 	pad.state = {.presses = pad.state.presses}; // all let go
 	headset.hands[1].reset();
 	CHECK(hands.Step(2000, pad, headset, out) && out[0].connected && out[1].connected && !out[1].pose.valid && out[0].buttons == 0 && out[1].buttons == 0);
@@ -422,6 +424,7 @@ void Controllers() {
 	profile(pad, "/interaction_profiles/valve/frame_controller_valve");
 	CHECK(hands.Step(9000, pad, headset, out) && hands.Step(9050, pad, headset, out));
 	CHECK((out[0].has & Libs::Vr::VR_BUTTON_VIEW) != 0 && (out[1].has & Libs::Vr::VR_BUTTON_X) != 0 && (out[0].has & Libs::Vr::VR_BUTTON_X) == 0);
+	CHECK((out[0].has & out[1].has & Libs::Vr::VR_BUTTON_BUMPER) != 0);
 	CHECK(!PoseOf({}).valid && PoseOf(KytyLink::Pose {}).valid && ProfileName(pad) == "frame_controller_valve");
 }
 
