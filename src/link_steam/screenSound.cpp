@@ -47,7 +47,7 @@ bool ScreenSound::Inside::Open() {
 	loop    = pw->thread_loop_new("KytyLinkSound", nullptr);
 	context = loop != nullptr ? pw->context_new(pw->thread_loop_get_loop(loop), nullptr, 0) : nullptr;
 	core    = context != nullptr ? pw->context_connect(context, nullptr, 0) : nullptr;
-	stream  = core != nullptr ? pw->stream_new(core, "KytyLink", pw->properties_new(PW_KEY_NODE_NAME, "KytyLink", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen",
+	stream  = core != nullptr ? pw->stream_new(core, "KytyLink sound", pw->properties_new(PW_KEY_NODE_NAME, "KytyLink sound", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen",
 	                                                                                 PW_KEY_STREAM_CAPTURE_SINK, "true", nullptr))
 	                          : nullptr;
 	if (stream == nullptr) {

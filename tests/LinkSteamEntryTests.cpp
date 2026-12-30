@@ -186,6 +186,7 @@ public:
 		m_joins = std::thread([this] { // what a session program does (WirePlumber): it joins who asks with the node, and puts the node to sleep when nothing has flowed for a while
 			for (uint64_t rests = 0; !m_over; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
 				(void)world.JoinIfThere();
+				(void)world.JoinSoundIfThere();
 				const auto log = Read(screen);
 				rests          = log.ends_with("rests\n") ? (rests != 0 ? rests : NowUs()) : 0;
 				if (rests != 0 && NowUs() - rests > 1000000) {
@@ -271,6 +272,53 @@ void ThereAndBack(World& world) {
 	scene.HasEndedWell();
 	CHECK(Within(3000, [&] { return !again.IsConnected(); }));
 	CHECK(Within(2000, [&] { const auto now = scene.service.Status().now; return now.step == RunStep::Nothing && now.last && now.last->why == RunEnd::Quit && now.last->text[0] == '\0'; }));
+}
+
+// The part of a tone in what was heard: 1 for a full one.
+double Part(const std::vector<int16_t>& heard, size_t side, double hz) {
+	double       re = 0, im = 0;
+	const size_t frames = heard.size() / 2;
+	for (size_t i = 0; i < frames; i++) {
+		const double s = 2 * M_PI * hz * static_cast<double>(i) / 48000.0, v = heard[i * 2 + side] / 32767.0;
+		re += v * std::cos(s);
+		im += v * std::sin(s);
+	}
+	return 2 * std::sqrt(re * re + im * im) / static_cast<double>(frames);
+}
+
+// What the machine plays is heard at the app, each side on its own, without gaps, and only as long as somebody looks.
+void Sound(World& world) {
+	Scene       scene(world, "sound");
+	const pid_t player = Start({world.self, "player"});
+	CHECK(!world.IsHeard());
+	{
+		Viewer                  viewer(scene.port);
+		std::vector<int16_t>    heard;
+		KytyLink::SoundToPlay   piece;
+		uint32_t                missing = 0;
+		CHECK(viewer.Next(8000));
+		CHECK(Within(8000, [&] { // a second of it, from where it is loud
+			while (viewer.session.Player().TakeSound(NowUs(), piece)) {
+				CHECK(piece.format.channels == 2 && piece.format.rate == 48000);
+				const auto* samples = reinterpret_cast<const int16_t*>(piece.bytes.data());
+				const auto  count   = piece.bytes.size() / 2;
+				if (heard.empty() && std::abs(static_cast<int>(samples[0])) + std::abs(static_cast<int>(samples[count / 2])) < 1000) {
+					continue;
+				}
+				missing += heard.empty() ? 0 : piece.missing;
+				heard.insert(heard.end(), samples, samples + count);
+			}
+			return heard.size() >= 48000 * 2;
+		}));
+		heard.resize(48000 * 2);
+		const double left = Part(heard, 0, LEFT_HZ), right = Part(heard, 1, RIGHT_HZ);
+		std::printf("  left %.3f, right %.3f, the other's %.4f and %.4f, %u pieces missing\n", left, right, Part(heard, 0, RIGHT_HZ), Part(heard, 1, LEFT_HZ), missing);
+		CHECK(std::fabs(left - 0.5) < 0.02 && std::fabs(right - 0.25) < 0.02 && Part(heard, 0, RIGHT_HZ) < 0.01 && Part(heard, 1, LEFT_HZ) < 0.01 && missing == 0);
+	}
+	CHECK(Within(1500, [&] { return !world.IsHeard(); }));
+	End(player);
+	kill(scene.entry, SIGTERM);
+	scene.HasEndedWell();
 }
 
 // The app's program is killed: no word, no end of a connection that anybody has sent.
@@ -369,6 +417,9 @@ int main(int count, char** words) {
 	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
 		return MadeUp(words[2], count > 3).Run();
 	}
+	if (count == 2 && std::strcmp(words[1], "player") == 0) {
+		return Player();
+	}
 	if (count == 5 && std::strcmp(words[1], "entry") == 0) {
 		return Entry(words + 2);
 	}
@@ -403,6 +454,7 @@ int main(int count, char** words) {
 		std::fflush(stdout);
 	};
 	run("there and back", ThereAndBack);
+	run("sound", Sound);
 	run("vanishes", AppVanishes);
 	run("service", ServiceEnds);
 	run("title", TitleComes);

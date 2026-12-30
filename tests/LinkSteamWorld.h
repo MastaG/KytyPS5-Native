@@ -3,11 +3,13 @@
 #define EMULATOR_TESTS_LINKSTEAMWORLD_H_
 
 #include <pipewire/pipewire.h>
+#include <spa/param/audio/format-utils.h>
 #include <spa/param/buffers.h>
 #include <spa/param/video/format-utils.h>
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -195,6 +197,45 @@ private:
 	pw_stream*    m_stream    = nullptr;
 };
 
+// ---- What the machine plays: 400 Hz on the left and 1000 Hz on the right, until it is ended. `player`
+
+constexpr double LEFT_HZ = 400, RIGHT_HZ = 1000;
+
+[[maybe_unused]] int Player() {
+	struct Tone {
+		pw_stream* stream = nullptr;
+		uint64_t   at     = 0;
+	} tone;
+	pw_init(nullptr, nullptr);
+	pw_main_loop*           loop = pw_main_loop_new(nullptr);
+	static pw_stream_events events {};
+	events.version = PW_VERSION_STREAM_EVENTS;
+	events.process = [](void* d) {
+		auto&      t      = *static_cast<Tone*>(d);
+		pw_buffer* buffer = pw_stream_dequeue_buffer(t.stream);
+		if (buffer == nullptr) {
+			return;
+		}
+		auto&          data   = buffer->buffer->datas[0];
+		auto* const    out    = static_cast<float*>(data.data);
+		const uint32_t frames = std::min<uint32_t>(data.maxsize / 8, buffer->requested != 0 ? static_cast<uint32_t>(buffer->requested) : 1024);
+		for (uint32_t i = 0; i < frames; i++, t.at++) {
+			const double s = 2 * M_PI * static_cast<double>(t.at) / 48000.0;
+			out[i * 2]     = static_cast<float>(0.5 * std::sin(s * LEFT_HZ));
+			out[i * 2 + 1] = static_cast<float>(0.25 * std::sin(s * RIGHT_HZ));
+		}
+		*data.chunk = {.offset = 0, .size = frames * 8, .stride = 8, .flags = 0};
+		(void)pw_stream_queue_buffer(t.stream, buffer);
+	};
+	tone.stream = pw_stream_new_simple(pw_main_loop_get_loop(loop), "player", pw_properties_new(PW_KEY_NODE_NAME, "player", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", nullptr), &events, &tone);
+	std::array<uint8_t, 1024> room {};
+	spa_pod_builder           b      = SPA_POD_BUILDER_INIT(room.data(), static_cast<uint32_t>(room.size()));
+	const spa_audio_info_raw  stereo = {.format = SPA_AUDIO_FORMAT_F32, .flags = 0, .rate = 48000, .channels = 2, .position = {SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR}};
+	const spa_pod*            format = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &stereo);
+	(void)pw_stream_connect(tone.stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), &format, 1);
+	return pw_main_loop_run(loop);
+}
+
 // ---- Programs around it
 
 pid_t Start(const std::vector<std::string>& words, const char* out = "/dev/null") {
@@ -283,19 +324,26 @@ public:
 	}
 	// gamescope's node is put to sleep: what is agreed on goes, and its buffers with it.
 	void Suspend() const {
-		const auto file = folder / "nodes";
-		(void)Wait(Start({"pw-cli", "ls", "Node"}, file.c_str()));
-		std::istringstream lines(Read(file));
-		std::string        id;
-		for (std::string line; std::getline(lines, line);) {
-			if (line.find("\tid ") != std::string::npos) {
-				id = line.substr(line.find("id ") + 3, line.find(',') - line.find("id ") - 3);
-			} else if (line.find("node.name = \"gamescope\"") != std::string::npos) {
-				(void)Wait(Start({"pw-cli", "send-command", id, "Suspend"}));
-				return;
-			}
+		if (const auto id = Node("gamescope"); !id.empty()) {
+			(void)Wait(Start({"pw-cli", "send-command", id, "Suspend"}));
 		}
 	}
+	// The same for the sound: left to left, right to right.
+	bool JoinSoundIfThere() const {
+		for (const auto& [name, way]: {std::pair {"player", "Output"}, {"KytyLink sound", "Input"}}) { // a session program gives a sound's node its ports, too
+			if (const auto id = Node(name); !id.empty() && Line(std::strcmp(way, "Input") == 0 ? "-i" : "-o", (std::string(name) + ":").c_str(), 1).empty()) {
+				(void)Wait(Start({"pw-cli", "set-param", id, "PortConfig",
+				                  std::string("{ \"direction\": \"") + way + "\", \"mode\": \"dsp\", \"format\": { \"mediaType\": \"audio\", \"mediaSubtype\": \"raw\", \"format\": \"F32P\", \"rate\": 48000, \"channels\": 2, \"position\": [ \"FL\", \"FR\" ] } }"}));
+			}
+		}
+		bool both = true;
+		for (const char* side: {"FL", "FR"}) {
+			const auto from = Line("-o", (std::string("player:output_") + side).c_str(), 1), to = Line("-i", (std::string("KytyLink sound:input_") + side).c_str(), 1);
+			both = !from.empty() && !to.empty() && Wait(Start({"pw-link", from, to})) == 0 && both;
+		}
+		return both;
+	}
+	[[nodiscard]] bool IsHeard() const { return !Line("-i", "KytyLink sound:", 1).empty(); }
 	[[nodiscard]] bool IsTaken() const { return !Line("-i", "KytyLink:input", 1).empty(); } // a consumer is there
 
 private:
@@ -306,6 +354,20 @@ private:
 	}
 	pid_t m_server = -1;
 	[[nodiscard]] int Nodes() const { return Count(Ask("-o"), "gamescope:"); }
+	[[nodiscard]] std::string Node(const std::string& name) const {
+		const auto file = folder / "nodes";
+		(void)Wait(Start({"pw-cli", "ls", "Node"}, file.c_str()));
+		std::istringstream lines(Read(file));
+		std::string        id;
+		for (std::string line; std::getline(lines, line);) {
+			if (line.find("\tid ") != std::string::npos) {
+				id = line.substr(line.find("id ") + 3, line.find(',') - line.find("id ") - 3);
+			} else if (line.find("node.name = \"" + name + "\"") != std::string::npos) {
+				return id;
+			}
+		}
+		return {};
+	}
 	bool Ports(std::string& from, std::string& to, int nth) const {
 		from = Line("-o", "gamescope:", nth);
 		to   = Line("-i", "KytyLink:input", 1);
