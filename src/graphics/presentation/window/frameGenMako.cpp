@@ -34,7 +34,7 @@ Mako::FrameRef Output(const Presenter::Frame& f) {
 
 class MakoDriver final: public Driver {
 public:
-	explicit MakoDriver(const DriverParts& parts): parts_(parts), generator_(NewGenerator(parts)) {}
+	explicit MakoDriver(const DriverParts& parts): Driver(parts.scheduler), parts_(parts), generator_(NewGenerator(parts)) {}
 
 	[[nodiscard]] bool Failed() const override { return generator_->Failed(); } // (it logs the cause itself)
 	[[nodiscard]] bool Ready() const override { return generator_->Ready(); }
@@ -45,7 +45,12 @@ public:
 	bool TakeGuides(Picture::FrameGen::GuideFrame* out, uint64_t boundary) override { return generator_->TakeGuides(out, boundary); }
 	bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) override;
 	bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) override;
-	void Submitted(uint64_t tick) override { generator_->Submitted(tick); }
+	[[nodiscard]] CommandScheduler::Behind Behind() const override { // (the program's images go from queue to queue with the pictures for the display)
+		return generator_->NeedsGraphicsQueue() ? CommandScheduler::Behind::Named : CommandScheduler::Behind::All;
+	}
+
+protected:
+	void Sent(uint64_t tick) override { generator_->Submitted(tick); }
 
 private:
 	const DriverParts                      parts_;
@@ -70,26 +75,26 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 	generated.EnsureView(parts_.graphics);
 	auto&                   scheduler = parts_.scheduler;
 	const bool              draws     = generator_->NeedsGraphicsQueue();
-	const vk::CommandBuffer input     = scheduler.BeginCommand(draws).Handle();
+	const vk::CommandBuffer input     = scheduler.BeginCommand(draws, Behind()).Handle();
+	Use(real); // (the program and the output work on copies)
 	real.Transit(input, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	SubmitInfo     in_submit;
 	const bool     recorded = generator_->RecordInput(input, Real(real), &in_submit);
 	real.WhenMade(scheduler);
 	const uint64_t read = scheduler.Submit(in_submit);
-	generator_->Submitted(read);
-	real.present_tick = std::max(real.present_tick, read); // (the program and the output work on copies)
+	Submitted(read);
 	if (!recorded || !generator_->Schedule()) {
 		parts_.frames.Release(&generated);
 		return {.given = recorded && !generator_->Failed()}; // (the first frame of a history only fills it)
 	}
-	const vk::CommandBuffer output = scheduler.BeginCommand(draws).Handle();
+	const vk::CommandBuffer output = scheduler.BeginCommand(draws, Behind()).Handle();
+	Use(generated);
 	generated.Transit(output, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
 	SubmitInfo out_submit;
 	generator_->RecordOutput(output, Output(generated), &out_submit);
 	generated.image.state  = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, vk::ImageLayout::eGeneral};
 	generated.WhenMade(scheduler); // (thrown away unshown as a real one, its copy can still be under way)
-	generated.present_tick = scheduler.Submit(out_submit);
-	generator_->Submitted(generated.present_tick);
+	Submitted(scheduler.Submit(out_submit));
 	return {.picture = &generated, .given = true};
 }
 
@@ -97,6 +102,7 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 bool MakoDriver::Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) {
 	const auto prepare = [&](Frame& f) {
 		f.EnsureView(parts_.graphics);
+		Use(f);
 		f.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	};
 	generator_->SetHudMoves(NativeUpscaler::FgHudMoves());

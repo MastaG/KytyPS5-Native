@@ -39,6 +39,7 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window/hostInput.h"
+#include "graphics/presentation/window/frameGenDriver.h"
 #include "graphics/presentation/window/markPass.h"
 #include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -3404,13 +3405,141 @@ void ByPass(Gpu& gpu) {
 	CHECK(ways.by_pass > 30 && ways.by_pass > ways.drawn && (gpu.own_queue || ways.refused == 0));
 	CHECK(CASE != Flat || ways.drawn > 0); // (with the title's second port over it)
 }
+// A generator that needs the graphics queue, as FSR 3 and Kyty's MAKO do, beside the presenter's passes on its own queue: each made picture is the frame before on the left and the new one on
+// the right. The passes put marks into both and read them, so the frame before has them by the time the generator reads it, in another layout than it was left in. With and without
+// KYTY_PRESENT_DETOUR_NEEDS. On the driver for the processor the right pictures alone say little: this is a case for Vulkan's validation layer, too, with checks between submissions.
+// KYTY_TEST_LEAVE_OUT_A_NEED=1: the generator does not say that it reads the frame before. The layer has to report that; if it does not, its silence means nothing.
+void ByTurns(Gpu& gpu) {
+	setenv("KYTY_FKAT_PASS", "1", 1);
+	constexpr uint32_t W = 640, H = 360, N = 4;
+	constexpr auto     FORMAT = vk::Format::eR8G8B8A8Unorm;
+	if (!gpu.writes_without_format || !MarkPass::Takes(gpu.graphics, FORMAT)) {
+		std::printf("no compute pass writes marks here\n");
+		return;
+	}
+	struct Halves final: FrameGen::Driver {
+		Halves(CommandScheduler& scheduler, bool all): Driver(scheduler), says_all(all) {}
+		const bool says_all;
+		void       Reset() override {}
+		Between    Generate(Frame&) override { return {}; }
+		bool       TakeGuides(Picture::FrameGen::GuideFrame*, uint64_t) override { return false; }
+		bool       Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame&, bool) override {
+			if (says_all) {
+				Use(a);
+			}
+			Use(b);
+			for (auto* f: {&a, &b}) {
+				f->Transit(command, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+			}
+			from = {&a, &b};
+			return true;
+		}
+		bool GenerateAt(vk::CommandBuffer command, Frame&, Frame& generated, float) override {
+			for (int32_t i = 0; i < 2; i++) {
+				vk::ImageCopy half {};
+				half.srcSubresource = half.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+				half.srcOffset = half.dstOffset = vk::Offset3D {i * static_cast<int32_t>(W / 2), 0, 0};
+				half.extent                     = vk::Extent3D {W / 2, H, 1};
+				command.copyImage(from[static_cast<size_t>(i)]->image.image, vk::ImageLayout::eTransferSrcOptimal, generated.image.image, vk::ImageLayout::eTransferDstOptimal, half);
+			}
+			return true;
+		}
+		[[nodiscard]] CommandScheduler::Behind Behind() const override { return CommandScheduler::Behind::Named; }
+		void                                   Sent(uint64_t) override {}
+		std::array<Frame*, 2>                  from {};
+	};
+	const MarkPass pass(gpu.graphics);
+	const Pixels   pixels(gpu, vk::DeviceSize {W} * H * 4, 2 * N);
+	const auto     colour = [](uint64_t n) { return std::array {static_cast<uint8_t>(n * 51 % 256), static_cast<uint8_t>(255 - n * 17 % 256), static_cast<uint8_t>(n % 5 * 51), uint8_t {255}}; };
+	const auto     at     = [&](uint32_t place, uint32_t x, uint32_t y) {
+        std::array<uint8_t, 4> is {};
+        std::memcpy(is.data(), pixels.Of(place) + (size_t {y} * W + x) * 4, 4);
+        return is;
+	};
+	for (const bool named: {false, true}) {
+		CommandScheduler presents(*gpu.renderer, gpu.graphics, CommandScheduler::Work::Presents), maker(*gpu.renderer, gpu.graphics);
+		presents.DetoursWaitForNamed(named);
+		const bool                      whole = std::getenv("KYTY_TEST_LEAVE_OUT_A_NEED") == nullptr;
+		Halves                          halves(presents, whole);
+		std::array<Presenter::Frame, N> reals, mades;
+		std::array<uint64_t, N>         filled {};
+		uint64_t                        shown = 0;
+		// (outside the marks: their strip is at the top, their bar at the left edge, the small bar of the title's own below the strip)
+		const auto look = [&](uint64_t n) {
+			const auto place = static_cast<uint32_t>(n % N);
+			CHECK(at(place, W / 2 - 9, H - 9) == colour(n - 1) && at(place, W - 9, H - 9) == colour(n));
+			CHECK(at(N + place, W / 2 - 9, H - 9) == colour(n) && at(N + place, W - 9, H - 9) == colour(n));
+		};
+		// By a pass: marks into it, and then it is read, as the display's pass and the app's do.
+		const auto show = [&](Presenter::Frame& f, uint32_t place, uint64_t made) {
+			auto&      command = presents.BeginCommand();
+			const auto cmd     = command.Handle();
+			f.EnsureView(gpu.graphics);
+			f.Transit(cmd, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
+			f.mark       = Fkat::OfTitle({W, H});
+			f.mark.shown = ++shown;
+			pass.Record(cmd, f.view, Fkat::FillsOf({{0, 0}, {W, H}}, 0, f.mark, Fkat::Part::Blocks));
+			f.Transit(cmd, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eTransferRead);
+			pixels.Take(cmd, f.image.image, vk::ImageLayout::eGeneral, W, H, place);
+			f.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+			presents.After(maker, made); // (as Frame::WhenMade, which knows the title's scheduler only)
+			f.present_tick = presents.Submit();
+		};
+		constexpr uint64_t PICTURES = 48;
+		for (uint64_t n = 1; n <= PICTURES; n++) {
+			const auto place = static_cast<uint32_t>(n % N);
+			auto &     real = reals[place], &made = mades[place];
+			// The pool's rule: what was in the frame before is over.
+			presents.Wait(std::max(real.present_tick, made.present_tick));
+			maker.Wait(filled[place]);
+			if (n > N + 1) {
+				look(n - N);
+			}
+			auto& fill = maker.BeginCommand();
+			real.Configure(gpu.graphics, {W, H}, FORMAT);
+			const auto c = colour(n);
+			real.Clear(fill, vk::ClearColorValue {std::array {static_cast<float>(c[0]) / 255, static_cast<float>(c[1]) / 255, static_cast<float>(c[2]) / 255, 1.0f}});
+			filled[place] = maker.Submit();
+			if (n == 1) {
+				show(real, N + place, filled[place]);
+				continue;
+			}
+			auto&      command = presents.BeginCommand(true, halves.Behind());
+			const auto cmd     = command.Handle();
+			made.Configure(gpu.graphics, {W, H}, FORMAT);
+			halves.Use(made);
+			made.Transit(cmd, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
+			auto& before = reals[(n - 1) % N];
+			CHECK(halves.Give(cmd, before, real, {}, true) && halves.GenerateAt(cmd, real, made, 0.5f));
+			halves.Submitted(presents.Submit());
+			CHECK(!whole || (made.present_tick == before.present_tick && before.present_tick == real.present_tick));
+			show(made, place, 0); // (by the generator, on this scheduler)
+			show(real, N + place, filled[place]);
+		}
+		presents.Wait(presents.CurrentTick() - 1);
+		maker.Wait(maker.CurrentTick() - 1);
+		look(PICTURES);
+		CHECK(presents.OwnQueue() == gpu.own_queue && presents.Detours() == (gpu.own_queue ? PICTURES - 1 : 0));
+		std::printf("by turns, %s: %llu pictures made on the graphics queue, %llu of them behind a pass%s\n", named ? "needs" : "all", static_cast<unsigned long long>(presents.Detours()),
+		            static_cast<unsigned long long>(presents.DetoursThatWaited()), gpu.own_queue ? "" : " (there is no other queue here)");
+		for (auto* frames: {&reals, &mades}) {
+			for (auto& f: *frames) {
+				gpu.graphics.device.destroyImageView(f.view, nullptr);
+				if (f.image.image != nullptr) {
+					gpu.graphics.DeleteImage(f.image);
+				}
+			}
+		}
+	}
+}
+
 constexpr auto FlatByPass = ByPass<Flat>, InHdrByPass = ByPass<InHdr>, InFullColourByPass = ByPass<InFullColour>;
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
 	CASE(NeverWorks), CASE(InFullColour), CASE(InFullColourByPass), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
 	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
-	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays)};
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays)};
 #undef CASE
 // NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
 // for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.

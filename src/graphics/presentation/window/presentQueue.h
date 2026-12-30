@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace Libs::Graphics {
 
@@ -81,6 +82,25 @@ struct PictureNeeds {
 	       : n.post_effects ? WhyDrawn::PostEffects : n.marks ? (n.marks_format ? WhyDrawn::MarksFormat : WhyDrawn::Marks) : n.taken ? WhyDrawn::Taken : WhyDrawn::Not;
 }
 [[nodiscard]] inline bool ByComputePass(const PictureNeeds& n) { return NeedsDraws(n) == WhyDrawn::Not; }
+
+// KYTY_PRESENT_DETOUR_NEEDS=1: what a generator runs on the graphics queue waits there for the pictures that it touches alone, and not for all that the presenter gave its own queue before it
+// (CommandScheduler::Behind). `alternate`, for a test: off and on in turn, kEach seconds each, so that both are seen in the same scene and state of the title. Off by default.
+class DetourNeeds {
+public:
+	explicit DetourNeeds(const char* value)
+	    : m_on(value != nullptr && std::string_view(value) == "1"), m_alternates(value != nullptr && std::string_view(value) == "alternate") {}
+	[[nodiscard]] bool Alternates() const { return m_alternates; }
+	[[nodiscard]] bool At(double now) {
+		if (!m_alternates) return m_on;
+		if (m_since < 0) m_since = now;
+		return static_cast<uint64_t>((now - m_since) / kEach) % 2 == 1;
+	}
+	static constexpr double kEach = 5;
+
+private:
+	const bool m_on, m_alternates;
+	double     m_since = -1;
+};
 
 // Where the picture for KytyLink's app is recorded when one for the display is. Drawn, in the same commands. By the compute pass, in a submission of its own behind the display's and behind the
 // call that shows it: what is in front of either on that queue is waited for, and the display is not to wait for the app's picture. `ahead`: the title's frame before the GPU has made it; the app

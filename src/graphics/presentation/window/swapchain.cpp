@@ -329,6 +329,9 @@ struct Presenter::Impl {
 		return v != nullptr && v[0] >= '0' && v[0] <= '9' ? std::strtod(v, nullptr) / 1e3 : 0.025;
 	}()};
 	void                       WatchOwnQueue();
+	DetourNeeds                detour_needs {std::getenv("KYTY_PRESENT_DETOUR_NEEDS")};
+	std::optional<bool>        detours_name; // as the scheduler has it
+	void                       ChooseDetourWaits(); // before frame generation submits anything
 	[[nodiscard]] PictureNeeds NeedsOf(const Frame* main) const;
 	const char*                queue_told = nullptr; // what the player was told of it: null while pictures go to the own queue
 	bool                       display_takes_pass = true;
@@ -2241,6 +2244,7 @@ void Presenter::Present(Frame& frame) {
 
 void Presenter::Present(std::span<const Layer> layers) {
 	Common::LockGuard lock(m_impl->present_mutex);
+	m_impl->ChooseDetourWaits();
 	if (m_impl->framegen.Flip(layers)) {
 		return;
 	}
@@ -2611,6 +2615,19 @@ void Presenter::Impl::WatchOwnQueue() {
 	}
 }
 
+void Presenter::Impl::ChooseDetourWaits() {
+	const bool on = detour_needs.At(Picture::MonoSec());
+	if (detours_name == on || !present_scheduler.OwnQueue()) return;
+	if (!detours_name && (on || detour_needs.Alternates())) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_DETOUR_NEEDS: frame generation on the graphics queue waits for the pictures it touches alone%s\n",
+		             detour_needs.Alternates() ? ", and for all before it, 5 s each in turn (a test)" : "");
+	}
+	detours_name = on;
+	if (detour_needs.Alternates()) std::fprintf(stderr, "presenter: KYTY_PRESENT_DETOUR_NEEDS: %d from now on\n", on ? 1 : 0);
+	present_scheduler.DetoursWaitForNamed(on);
+	Picture::Control::ThePaceLog().Words('A', "%d", on ? 1 : 0);
+}
+
 PictureNeeds Presenter::Impl::NeedsOf(const Frame* main) const {
 	return {.own_queue    = present_scheduler.OwnQueue() && !own_queue.Away(),
 	        .storage      = swapchain.TakesPass(),
@@ -2649,6 +2666,8 @@ void Presenter::Impl::TellWays(const char* when, const std::string& times) const
 	             slow_pictures.load(), times.c_str(), drawn_pictures.load(), picture_ways.Text().c_str());
 	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: copies of the game's display buffers: %" PRIu64 " on a compute queue, %" PRIu64 " on the graphics queue%s\n", copy_ways.None(),
 	             copy_ways.All(), copy_ways.Text().c_str());
+	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: submissions on the graphics queue: %" PRIu64 ", %" PRIu64 " of them behind something of the own queue\n", present_scheduler.Detours(),
+	             present_scheduler.DetoursThatWaited());
 	if (const auto app = Link::GetScreenWays(); app.by_pass + app.drawn + app.refused != 0) {
 		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures for KytyLink's app: %" PRIu64 " by the compute pass, %" PRIu64 " drawn, %" PRIu64 " refused\n", app.by_pass, app.drawn, app.refused);
 	}
@@ -2978,6 +2997,7 @@ double Presenter::PendingSlotIn() {
 
 bool Presenter::FrameGenTick() {
 	Common::LockGuard lock(m_impl->present_mutex);
+	m_impl->ChooseDetourWaits();
 	return m_impl->framegen.Vblank();
 }
 

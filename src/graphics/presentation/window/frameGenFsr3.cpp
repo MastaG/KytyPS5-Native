@@ -47,7 +47,7 @@ Fsr3::Target Output(const Presenter::Frame& f) {
 
 class Fsr3Driver final: public Driver {
 public:
-	explicit Fsr3Driver(const DriverParts& parts): parts_(parts), generator_(parts.graphics, NewSetup(parts)) {}
+	explicit Fsr3Driver(const DriverParts& parts): Driver(parts.scheduler), parts_(parts), generator_(parts.graphics, NewSetup(parts)) {}
 
 	void Reset() override { generator_.Reset(); }
 	void Retire() override {
@@ -58,7 +58,10 @@ public:
 	bool TakeGuides(Picture::FrameGen::GuideFrame* out, uint64_t boundary) override { return generator_.TakeGuides(out, boundary); }
 	bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) override;
 	bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) override;
-	void Submitted(uint64_t tick) override;
+	[[nodiscard]] CommandScheduler::Behind Behind() const override { return CommandScheduler::Behind::Named; } // (its own images never leave the graphics queue; no longer true once a part of it runs on another)
+
+protected:
+	void Sent(uint64_t tick) override;
 
 private:
 	const DriverParts parts_;
@@ -79,7 +82,8 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 	}
 	generator_.SetHdr(real.IsHdr());
 	generator_.SetHudMoves(NativeUpscaler::FgHudMoves());
-	const vk::CommandBuffer command = parts_.scheduler.BeginCommand(true).Handle();
+	const vk::CommandBuffer command = parts_.scheduler.BeginCommand(true, Behind()).Handle();
+	Use(real);
 	// (KYTY_PRESENT_GPU_TIMES) Frame generation's own GPU time: its inputs (Begin) and its interpolation (Record), the
 	// diagnostic dump's copies left out. A frame Begin refuses leaves its record incomplete: counted as skipped.
 	auto&          times  = PresentGpuTimes::Get();
@@ -91,6 +95,7 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 	if (generator_.Begin(command, source)) {
 		times.Mark(command, record, 1);
 		generated = &NewGenerated(parts_.graphics, parts_.frames, real);
+		Use(*generated);
 		real.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 		generated->Transit(command, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
 		const auto output = Output(*generated);
@@ -102,16 +107,15 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 	// (Submitted even when nothing was generated: the recorded transitions are the frames' tracked state.)
 	real.WhenMade(parts_.scheduler);
 	if (generated != nullptr) generated->WhenMade(parts_.scheduler); // (thrown away unshown as a real one, its copy can still be under way)
-	const uint64_t tick = parts_.scheduler.Submit();
-	Submitted(tick);
-	real.present_tick = std::max(real.present_tick, tick); // read by this submission
-	if (generated != nullptr) generated->present_tick = tick;
+	Submitted(parts_.scheduler.Submit());
 	if (made) return {.picture = generated, .given = true};
 	if (generated != nullptr) parts_.frames.Release(generated);
 	return {.given = true};
 }
 
 bool Fsr3Driver::Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) {
+	Use(a);
+	Use(b);
 	b.Transit(command, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
 	a.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	const auto previous = Real(a);
@@ -121,6 +125,7 @@ bool Fsr3Driver::Give(vk::CommandBuffer command, Frame& a, Frame& b, const Pictu
 }
 
 bool Fsr3Driver::GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) {
+	Use(b);
 	b.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	const auto real = Real(b), output = Output(generated);
 	const bool made = CanBeOutput(generated) && generator_.Generate(command, real, output, phase);
@@ -128,7 +133,7 @@ bool Fsr3Driver::GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generate
 	return made;
 }
 
-void Fsr3Driver::Submitted(uint64_t tick) {
+void Fsr3Driver::Sent(uint64_t tick) {
 	generator_.Submitted(tick);
 	if (!std::exchange(dumping_, false)) return;
 	parts_.scheduler.Wait(tick);
