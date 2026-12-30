@@ -633,6 +633,41 @@ void TestDmaData() {
 	Append(dcb, 0x50u, {0x0u, 0x1000u, 0x2u, 0x2000u, 0x2u, 256u}, false);
 	auto r = t.Translate(dcb);
 	Check(r.ok && r.stats.dma_data == 1, "memory DMA_DATA passed through");
+	{
+		// The final eight bytes cross a 16 MiB residency boundary on both sides.
+		constexpr uint32_t bytes = 0x00200008u;
+		std::vector<uint32_t> copy;
+		Append(copy, 0x50u, {1u << 31u, 0x01e00000u, 0u, 0x04e00000u, 0u, bytes}, false);
+		const auto full = t.Translate(copy);
+		Check(full.ok && full.refs == std::vector<GpuRef> {{0x01e00000u, bytes}, {0x04e00000u, bytes}} &&
+		          std::search(full.ib.begin(), full.ib.end(), copy.begin(), copy.end()) != full.ib.end(),
+		      "DMA_DATA keeps the packet and tracks the full 26-bit byte count");
+		t.SetCompactRefs(true);
+		const auto compact = t.Translate(copy);
+		Check(compact.ok && compact.ref_buckets == std::vector<uint32_t> {1, 2, 4, 5}, "DMA_DATA includes both tail buckets");
+		t.SetCompactRefs(false);
+
+		copy.back() = 0x82000008u;
+		const auto flagged = t.Translate(copy);
+		Check(flagged.ok && flagged.refs == std::vector<GpuRef> {{0x01e00000u, 0x02000008u}, {0x04e00000u, 0x02000008u}},
+		      "DMA_DATA counts bit 25 but not bit 31");
+
+		// Translate only: the indirect pair is either the last eight bytes written or just past the end.
+		const std::vector<uint32_t> pairs = {0x10u, 0x1111u};
+		for (bool overlaps: {true, false}) {
+			Pm4Translator fresh;
+			const uint64_t dst = reinterpret_cast<uint64_t>(pairs.data()) - bytes + (overlaps ? 8u : 0u);
+			std::vector<uint32_t> commands;
+			Append(commands, 0x50u, {1u << 31u, 0x01e00000u, 0u, static_cast<uint32_t>(dst), static_cast<uint32_t>(dst >> 32u), bytes}, false);
+			AppendIndirect(commands, IT_SET_CONTEXT_REG_INDIRECT, pairs);
+			const auto load = fresh.Translate(commands);
+			Check(load.ok && load.stats.loaded_cx_regs == 1 && load.stats.loads_verbatim == 0, "expand context pair after DMA_DATA");
+			const auto packets = Decode(load.ib);
+			const auto* set = FindFirst(packets, IT_SET_CONTEXT_REG);
+			Check(set != nullptr && set->body == pairs, "emit the indirect context pair");
+			Check(load.stats.load_gpu_written == (overlaps ? 1u : 0u), "DMA_DATA write includes the tail but excludes its end");
+		}
+	}
 	std::vector<uint32_t> prefetch;
 	Append(prefetch, 0x50u, {0xe6204000u, 0x1000u, 0x2u, 0x0u, 0x0u, 256u}, false);
 	auto rp = t.Translate(prefetch);
