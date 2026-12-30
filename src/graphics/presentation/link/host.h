@@ -123,6 +123,7 @@ private:
 	bool                    m_secret     = false; // one who has it gets in
 	uint32_t                m_connection = 0; // HostStatus::connection
 	KytyLink::AppInstance   m_instance   = {}; // of the last app
+	uint32_t                m_choice     = 0;  // and which of its player's choices the last one was (AppCan::choice)
 	bool                    m_left       = false; // it went because it or this end wanted that; else its connection was lost, and it is back soon
 	PlayerChoice            m_chosen;             // (any thread reads it)
 	std::string             m_app;            // its name

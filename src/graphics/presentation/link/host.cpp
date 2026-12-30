@@ -477,8 +477,9 @@ void Host::Choose(const KytyLink::HostStatus& status) {
 	}
 	const auto& app     = status.app;
 	const bool  another = status.connection != m_connection && (std::exchange(m_left, false) || app.instance == KytyLink::AppInstance {} || app.instance != m_instance);
+	const bool  again   = std::exchange(m_choice, app.choice) != app.choice; // the same one, perhaps, though a pad has joined or was made to leave since
 	m_instance          = app.instance;
-	m_chosen.Is(app.player != 0 ? app.player : Controller::FarPad::WATCHES, another, status.connection);
+	m_chosen.Is(app.player != 0 ? app.player : Controller::FarPad::WATCHES, another || again, status.connection);
 }
 
 void Host::SendAway(const char* why) {

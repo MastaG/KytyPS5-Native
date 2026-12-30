@@ -2546,12 +2546,23 @@ void TheChosenPlayer(Gpu& gpu) {
 	CHECK(Controller::PadJoin(id, 0) && Controller::PadPlayer(one) == -1);
 	lost();
 	CHECK(there(0) && !Controller::PadWatches(id) && Controller::PadPlayer(one) == -1);
-	// The app is told what he has become.
+	// The app is told what he has become, and he watches again by choosing that once more. With his pad off, too: then the place that it had is free at once.
 	const auto is    = [&](uint8_t player) { return until([&] { return app.session.Status().player == player; }); };
+	const auto watch = [&](uint32_t choice) { app.session.Wish({.width = app.can.width, .height = app.can.height, .player = 0, .choice = choice}); };
 	CHECK(is(1));
+	watch(1);
+	CHECK(there(-1) && Controller::PadPlayer(one) == 0 && is(0));
 	CHECK(Controller::PadJoin(id, 1) && is(2));
 	Controller::PlayerLeave(1);
 	CHECK(is(0) && Controller::PadJoin(id, 1) && is(2));
+	pads.Gone(1);
+	CHECK(until([&] { return Controller::PadList(nullptr, 0) == 1; }) && Controller::HasPlayerJoined(1) && is(2));
+	watch(2);
+	CHECK(until([] { return !Controller::HasPlayerJoined(1); }) && is(0) && Controller::PadPlayer(one) == 0);
+	pads.Describe(xbox);
+	pads.State(1, state);
+	id = -1;
+	CHECK(there(-1) && Controller::PadWatches(id));
 	gone();
 	// Player 1 takes his place back while the app is there, and keeps it when that goes. "Play" once more is the newer word.
 	come(1);
