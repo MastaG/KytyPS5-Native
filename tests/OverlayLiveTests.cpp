@@ -79,6 +79,10 @@ float                 UpscalerMs() { return 2.4F; }
 std::string           GameUpscalerLabel() { return "TAA (game)"; }
 bool                  PssrRoute() { return false; }
 } // namespace Picture::Run
+static bool g_fkat = false;
+namespace Libs::Graphics::Fkat {
+bool On() { return g_fkat; }
+} // namespace Libs::Graphics::Fkat
 namespace Libs::Graphics {
 std::optional<OverlayRules::Heat::Limits> AskGovernor() { return OverlayRules::Heat::Limits {90, 85, 1963}; }
 bool        GameMenuOpen() noexcept { return g_menu; }
@@ -167,6 +171,12 @@ int main() {
 	SetPerformanceOverlayPosition(OverlayRules::Position::BottomRight);
 	CHECK(draw().Above(1800) == 0 && draw().bottom == 0);
 	SetPerformanceOverlayPosition(OverlayRules::Position::TopLeft);
+	g_fkat = true; // (its marks are over the overlay)
+	SetPerformanceOverlayPosition(OverlayRules::Position::TopRight);
+	CHECK(draw().bottom == over.bottom + 60);
+	g_fkat = false;
+	SetPerformanceOverlayPosition(OverlayRules::Position::TopLeft);
+	CHECK(draw().bottom == over.bottom);
 	CHECK(OverlayRules::PositionOfKey(nullptr) == OverlayRules::Position::TopLeft && OverlayRules::PositionOfKey("middle") == OverlayRules::Position::TopLeft);
 	for (int i = 0; i < OverlayRules::POSITIONS; i++) {
 		const auto position = static_cast<OverlayRules::Position>(i);

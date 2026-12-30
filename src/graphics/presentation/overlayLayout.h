@@ -91,6 +91,7 @@ struct Place {
 	float    size = 1;
 	Position at   = Position::TopLeft;
 	float    width = 1920, height = 1080;
+	bool     marks = false; // FKAT's are on the picture (fkat.h)
 };
 
 struct Arranged {

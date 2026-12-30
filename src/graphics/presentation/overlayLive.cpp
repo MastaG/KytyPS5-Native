@@ -1,3 +1,4 @@
+#include "graphics/presentation/fkat.h"
 #include "graphics/presentation/overlayLive.h"
 
 #include "common/debugCounters.h"
@@ -346,7 +347,7 @@ Corner Draw(vk::Extent2D extent, Level level, int percent, Position position) {
 	auto&       fed   = TheFed();
 	ImFont*     font  = g_font != nullptr ? g_font : GameMenuFont() != nullptr ? GameMenuFont() : ImGui::GetFont();
 	const float whole = std::min(static_cast<float>(extent.width) / 1920, static_cast<float>(extent.height) / 1080);
-	const Place place {static_cast<float>(percent) / 100, position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole};
+	const Place place {static_cast<float>(percent) / 100, position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole, Fkat::On()};
 	const float scale = whole * place.size;
 	{
 		std::scoped_lock lock(fed.mutex);

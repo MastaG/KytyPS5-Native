@@ -15,7 +15,8 @@ constexpr float  DISPLAY_WIDTH = 1920, DISPLAY_HEIGHT = 1080;
 constexpr float  LINE_MOST = 672;                           // a third of the display: it stays left of what titles have in the middle
 constexpr float  BAR_MOST = 1640, BAR_MOST_HEADSET = 1440;  // KytyLink's sign begins at 1666. In a headset both sides stay free
 constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // the picture's edges are out of sight there
-constexpr float  SIGN_WIDTH = 270, UNDER_SIGN = 58;                           // KytyLink's sign is in the upper right corner, 16 to 50
+constexpr float  SIGN_WIDTH = 270, UNDER_SIGN = 58;       // KytyLink's sign is in the upper right corner, 16 to 50
+constexpr float  UNDER_STRIP = 60, BESIDE_BAR = 40;          // FKAT's strip is at the middle of the upper edge, its bar at the left one. They lie over the overlay
 constexpr float  PANEL_LEAST = 372, LABEL_LEAST = 84;
 constexpr double SHOWN_FOR = 10000;                            // the graph
 constexpr double STILL_AFTER = 30000, WANDERS = 180000;
@@ -477,6 +478,10 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	if (AtCenter(place.at)) {
 		a.x = Arranged::SHADOW; // (one on both sides)
 	}
+	if (place.marks && !(figures.link && figures.link->headset)) {
+		a.x = AtCenter(place.at) || AtRight(place.at) ? a.x : BESIDE_BAR / size;
+		a.y = AtBottom(place.at) ? a.y : UNDER_STRIP / size;
+	}
 	const auto put = [&] { // (until here `x` and `y` are how far it is from the edges)
 		const bool  right = AtRight(place.at), center = AtCenter(place.at), bottom = AtBottom(place.at);
 		const float room  = place.width / size - a.width;
@@ -484,7 +489,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 		a.right = right && a.x <= 0;
 		a.x     = right ? room - a.x : center ? room / 2 : a.x;
 		if (figures.link && !figures.link->headset && place.at == Position::TopCenter && a.x + a.width > (place.width - SIGN_WIDTH) / size) {
-			a.y = UNDER_SIGN / size;
+			a.y = std::max(a.y, UNDER_SIGN / size);
 		}
 		a.top    = !bottom && a.y <= 0;
 		a.bottom = bottom && a.y <= 0;
