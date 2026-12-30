@@ -2206,9 +2206,19 @@ void EndWithoutTheGpu(Gpu& gpu) {
 	CHECK(app.session.Status().problem == KytyLink::Problem::Ended);
 }
 
-int Serve(Gpu& gpu, int seconds) {
+// "link_host_tests serve SECONDS [eyes]": a made-up title for such an app, on the screen, or "eyes": drawn for both eyes with 10 bits a colour.
+int Serve(Gpu& gpu, int seconds, bool eyes) {
+	if (eyes) {
+		Config::SetVrEnabled(true);
+	}
 	Link::Start(gpu.graphics);
 	Title title(gpu);
+	if (eyes) {
+		title.width     = 960;
+		title.height    = 1000;
+		title.fine_eyes = true;
+		title.eyes      = true;
+	}
 	title.Begin();
 	for (int i = 0; seconds == 0 || i < seconds; i++) {
 		std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -2307,19 +2317,19 @@ void ReadKept(App& app, Kept& kept, KytyLink::FkatFile& marks, const std::string
 	std::printf("strips: %d read of %d pictures, bars at the edge: %d, torn: %d, in %.1f s\n", read, count, edges, torn, static_cast<double>(NowUs() - from) * 1e-6);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [fkat] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [fine] [full] [hdr] [fkat] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
-// straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
+// straight ahead; "eyes-without-gaze": one without an eye tracker. "fine": it can show more than 8 bits a colour. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
 // refreshes a second, 60 if it is not said; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
 // (session/fkatFile.h): the pictures are kept in FOLDER until the time is over, and their marks read then. Each line says what came.
 struct WatchWish {
-	bool     eyes = false, gaze = false, full = false, hdr = false, fkat = false;
+	bool     eyes = false, gaze = false, fine = false, full = false, hdr = false, fkat = false;
 	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
 };
 int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
 	const bool eyes = wish.eyes, gaze = wish.gaze;
 	App        app;
-	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
+	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .fine = wish.fine, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
 	const std::unique_ptr<std::FILE, int (*)(std::FILE*)> marks_to {wish.fkat ? std::fopen((folder + "/fkat.txt").c_str(), "wb") : nullptr, [](std::FILE* f) { return f != nullptr ? std::fclose(f) : 0; }};
 	KytyLink::FkatFile                                   marks(marks_to.get());
 	std::optional<Kept>                                   kept;
@@ -2510,11 +2520,11 @@ int main(int argc, char** argv) {
 	if (argc > 1 && std::strcmp(argv[1], "serve") == 0) {
 		setenv("KYTY_KYTYLINK", "1", 1);
 		static Gpu gpu; // (the emulator's own threads have no end here)
-		std::_Exit(Serve(gpu, argc > 2 ? std::atoi(argv[2]) : 0));
+		std::_Exit(Serve(gpu, argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 && std::strcmp(argv[3], "eyes") == 0));
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat")};
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .fine = has("fine"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat")};
 		for (int i = 5; i < argc; i++) {
 			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
 		}
