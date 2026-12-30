@@ -12,7 +12,6 @@
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/stageState.h"
-#include "graphics/picture/titles/ownUpscaler.h"
 
 namespace Picture::Run {
 

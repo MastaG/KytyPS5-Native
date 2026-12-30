@@ -31,6 +31,7 @@
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/run/written.h"
+#include "graphics/picture/titles/ownUpscaler.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
