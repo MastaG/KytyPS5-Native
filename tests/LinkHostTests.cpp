@@ -2614,6 +2614,33 @@ void AnotherPlays(Gpu& gpu) {
 		kind.product = 0x11ff;
 		CHECK(copy->plug.Plug(kind, copy) && until([] { return Controller::PadList(nullptr, 0) == 2; }));
 		CHECK(Controller::PadIsSteams(copy->plug.Id()) && !Controller::PadIsSteams(one) && !Controller::PadIsSteams(9999));
+		// Share and Options on a pad come from the one that Steam made of it as well, whichever is first: the menu opens once, closes once, and nobody is asked who plays.
+		uint64_t   at    = SDL_GetTicksNS() + 10000000000ull; // (the pads have settled)
+		const auto pairs = [&](int pad, bool down) {
+			for (const auto button: {SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START}) {
+				SDL_Event e {};
+				e.type             = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+				e.common.timestamp = at += 1000000;
+				e.gbutton.which    = static_cast<SDL_JoystickID>(pad);
+				e.gbutton.button   = button;
+				e.gbutton.down     = down;
+				(void)Graphics::ProcessGameMenuInput(e);
+			}
+		};
+		for (const auto& [first, second]: {std::pair {one, copy->plug.Id()}, std::pair {copy->plug.Id(), one}}) {
+			for (const bool opens: {true, false}) {
+				pairs(first, true);
+				CHECK(GameMenuOpen() == (first == one ? opens : !opens));
+				at += 80000000;
+				pairs(second, true);
+				CHECK(GameMenuOpen() == opens);
+				pairs(first, false);
+				pairs(second, false);
+				(void)until([] { return false; }, 200); // (the question would come after 100 ms)
+				CHECK(GameMenuOpen() == opens);
+				at += 1000000000;
+			}
+		}
 		copy->plug.Unplug();
 		CHECK(until([] { return Controller::PadList(nullptr, 0) == 1; }));
 	}
@@ -2729,15 +2756,10 @@ int Serve(Gpu& gpu, int seconds) {
 	return 0;
 }
 
-uint16_t FreePort() {
-	const int   fd = socket(AF_INET, SOCK_STREAM, 0);
-	sockaddr_in at {};
-	socklen_t   size = sizeof(at);
-	at.sin_family    = AF_INET;
-	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	CHECK(bind(fd, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0 && getsockname(fd, reinterpret_cast<sockaddr*>(&at), &size) == 0);
-	close(fd);
-	return ntohs(at.sin_port);
+// A port that no other case has: by this process's number, and below those that the system gives to whoever asks for any (from 32768 on). One that is free when it is looked for may be another
+// case's a moment later.
+uint16_t OwnPort(int which) {
+	return static_cast<uint16_t>(10000 + (getpid() * 2 + which) % 22000);
 }
 
 // Coded pictures on the disk until there is time to unpack them: beside a title that runs that would take the processor from it. At most so many bytes.
@@ -3103,8 +3125,8 @@ int main(int argc, char** argv) {
 	const char* const lines = std::getenv("LINK_HOST_TESTS_LINES");
 	setenv("KYTY_KYTYLINK", "1", 1);
 	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
-	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
-	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(FreePort())).c_str(), 1);
+	setenv("KYTY_KYTYLINK_PORT", std::to_string(OwnPort(0)).c_str(), 1);
+	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(OwnPort(1))).c_str(), 1);
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
 	setenv("KYTY_FKAT", "1", 1);
 	setenv("KYTY_FRAMEGEN_PACE_LOG", ((lines != nullptr ? std::filesystem::path(lines) / mine->name : config / "fkat").string() + ".txt").c_str(), 1);

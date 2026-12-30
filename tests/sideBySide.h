@@ -2,11 +2,14 @@
 #define EMULATOR_TESTS_SIDEBYSIDE_H_
 
 // The cases of a test that mostly wait (for a time limit, for another process, for a picture's turn): each in a process of its own, so that they wait side by side.
-//   without a word   all of them. What each has said comes in one piece, with its time, and the last line has their number
+//   without a word   all of them. Each is named when it starts, what it has said comes in one piece, with its time, and the last line has their number. One that takes too long has failed;
+//                    and whatever a case has started ends with it
 //   <name>           that one, in this process: for a debugger
 //   list             their names
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +17,7 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <thread>
+#include <time.h>
 #include <unistd.h>
 #include <vector>
 
@@ -27,6 +31,73 @@ struct Case {
 
 inline double Seconds() {
 	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// The longest case takes 20 s, and some 100 s on a host with much else to do; the build script gives the whole program 600 s, and then it is too late to say which one hung.
+inline constexpr double LIMIT_S   = 240;
+inline constexpr int    TOO_LONG = 124; // as `timeout` has it
+
+// Ends all that this process has started, and what comes to it when their parents go (PR_SET_CHILD_SUBREAPER), in whichever process group or session.
+inline void EndChildren() {
+	char list[64];
+	std::snprintf(list, sizeof(list), "/proc/self/task/%d/children", static_cast<int>(getpid()));
+	for (;;) {
+		std::FILE* const file = std::fopen(list, "r");
+		if (file == nullptr) {
+			return; // (a kernel without the list)
+		}
+		for (int child = 0; std::fscanf(file, "%d", &child) == 1;) {
+			(void)kill(child, SIGKILL);
+		}
+		std::fclose(file);
+		if (waitpid(-1, nullptr, 0) < 0 && errno == ECHILD) {
+			return;
+		}
+	}
+}
+
+// Between All and one case, in a process of its own: starts it by this program, waits for it at most for as long as it may take, and leaves nothing of it behind. What the case ended with, 128
+// and the signal that ended it, or TOO_LONG.
+[[noreturn]] inline void Keep(const char* name, pid_t all) {
+	sigset_t wakes, before;
+	sigemptyset(&wakes);
+	sigaddset(&wakes, SIGCHLD);
+	sigaddset(&wakes, SIGTERM);
+	(void)sigprocmask(SIG_BLOCK, &wakes, &before);
+	(void)prctl(PR_SET_CHILD_SUBREAPER, 1);
+	(void)prctl(PR_SET_PDEATHSIG, SIGTERM); // (the build script ends a test that takes too long)
+	if (getppid() != all) {
+		_exit(127);
+	}
+	const double from = Seconds();
+	const pid_t  self = getpid(), its = fork();
+	if (its == 0) {
+		(void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+		(void)sigprocmask(SIG_SETMASK, &before, nullptr);
+		if (getppid() == self) {
+			execl("/proc/self/exe", program_invocation_name, name, nullptr);
+		}
+		_exit(127);
+	}
+	int code = its < 0 ? 127 : -1;
+	while (code < 0) {
+		int status = 0;
+		for (pid_t gone = 0; (gone = waitpid(-1, &status, WNOHANG)) > 0;) { // (or one that came to it)
+			if (gone == its) {
+				code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+			}
+		}
+		const double left = LIMIT_S - (Seconds() - from);
+		if (code >= 0 || left <= 0) {
+			break;
+		}
+		const timespec wait {.tv_sec = static_cast<time_t>(left), .tv_nsec = static_cast<long>((left - static_cast<double>(static_cast<time_t>(left))) * 1e9)};
+		if (sigtimedwait(&wakes, nullptr, &wait) == SIGTERM) {
+			code = 128 + SIGTERM;
+		}
+	}
+	EndChildren();
+	_exit(code >= 0 ? code : TOO_LONG);
 }
 
 // All cases by this program once more for each, in their order: the longest go first. As many at a time as half of the processors that it may use, for some of them do not only wait, and
@@ -45,16 +116,17 @@ int All(std::span<const Case<Run>, N> cases) {
 	std::fflush(stdout);
 	while (over < cases.size()) {
 		for (; next < cases.size() && next - over < most; next++) {
-			auto& one   = ones[next];
+			std::printf("start %s\n", cases[next].name);
+			std::fflush(stdout);
+			const auto all = getpid();
+			auto&      one = ones[next];
 			one.said    = std::tmpfile();
 			one.from    = Seconds();
 			one.process = one.said != nullptr ? fork() : -1;
 			if (one.process == 0) {
-				(void)prctl(PR_SET_PDEATHSIG, SIGKILL); // (the build script ends a test that takes too long)
 				(void)dup2(fileno(one.said), STDOUT_FILENO);
 				(void)dup2(fileno(one.said), STDERR_FILENO);
-				execl("/proc/self/exe", program_invocation_name, cases[next].name, nullptr);
-				_exit(127);
+				Keep(cases[next].name, all);
 			}
 			if (one.process < 0) {
 				std::printf("%s: cannot be started\n", cases[next].name);
@@ -75,7 +147,7 @@ int All(std::span<const Case<Run>, N> cases) {
 			(void)std::fwrite(some, 1, got, stdout);
 		}
 		std::fclose(it->said);
-		std::printf("%s %s, %.1f s\n", its == 0 ? "ok  " : "FAIL", cases[static_cast<size_t>(it - ones.begin())].name, Seconds() - it->from);
+		std::printf("%s %s, %s%.1f s\n", its == 0 ? "ok  " : "FAIL", cases[static_cast<size_t>(it - ones.begin())].name, its == TOO_LONG ? "took too long: " : "", Seconds() - it->from);
 		std::fflush(stdout);
 		ok += its == 0 ? 1 : 0;
 		code = code != 0 ? code : its;
@@ -92,6 +164,7 @@ const Case<Run>* Mine(const char* word, std::span<const Case<Run>, N> cases, int
 		if (list) {
 			std::printf("%s\n", one.name);
 		} else if (std::strcmp(word, one.name) == 0) {
+			(void)std::setvbuf(stdout, nullptr, _IOLBF, 0); // (what it has said is there when it is ended)
 			return &one;
 		}
 	}

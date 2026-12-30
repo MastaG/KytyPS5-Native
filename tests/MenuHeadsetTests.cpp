@@ -726,6 +726,84 @@ static void NobodysPad() {
 	CHECK(g_presses.empty());
 }
 
+// A player with one controller, of which Steam has made another one: Share and Options, or PS, comes from both. The menu closes once, and nobody is asked who plays, whichever of
+// the two says it first; the question does not come up for a moment either. (That it opens once: link_host_tests.)
+static void CopyOfAPlayersPad() {
+	constexpr int  HERE = 5, THERE = 6; // as PadList; HERE plays
+	constexpr auto SHARE = SDL_GAMEPAD_BUTTON_BACK, OPTIONS = SDL_GAMEPAD_BUTTON_START, PS = SDL_GAMEPAD_BUTTON_GUIDE;
+	const auto     was = Controller::g_player;
+	CHECK(SDL_Init(SDL_INIT_EVENTS));
+	const auto down = [](int pad, bool pair, uint64_t at_ms) {
+		if (pair) (void)Button(pad, SHARE, true, at_ms);
+		CHECK(Button(pad, pair ? OPTIONS : PS, true, at_ms));
+	};
+	const auto up = [](int pad, uint64_t at_ms) {
+		for (const auto button: {SHARE, OPTIONS, PS}) (void)Button(pad, button, false, at_ms);
+	};
+	const auto waited = [] { // for as long as the other pad may take
+		SDL_Event e {};
+		CHECK(SDL_WaitEventTimeout(&e, 10000) && e.type == g_repeat_event && e.user.code == kCopyTick);
+		CHECK(ProcessGameMenuInput(e));
+	};
+	const auto no_question = [] {
+		SDL_Event e {};
+		CHECK(g_join_waits.pad == 0 && g_join_timer == 0 && !SDL_WaitEventTimeout(&e, 200));
+	};
+	g_presses.clear();
+	SetState({});
+	g_message.clear();
+	uint64_t at = 1000000;
+	for (const int copy: {THERE, HERE}) {
+		Controller::g_steams = copy;
+		for (const bool pair: {true, false}) {
+			for (const int first: {HERE, THERE}) {
+				const int second = first == HERE ? THERE : HERE;
+				(void)Button(second, SDL_GAMEPAD_BUTTON_LEFT_STICK, false, at); // (it is there)
+				SetState({Page::Main});
+				down(first, pair, at);
+				CHECK(GetState().page == (first == HERE ? Page::Closed : Page::Main));
+				down(second, pair, at + 90);
+				CHECK(!GameMenuOpen());
+				up(first, at + 95);
+				up(second, at + 99);
+				no_question();
+				CHECK(!GameMenuOpen() && g_message.empty());
+				at += 1000;
+			}
+		}
+		// Somebody else with that pad, for the other one says nothing: he is asked a moment later.
+		down(THERE, true, at);
+		up(THERE, at + 50);
+		CHECK(!GameMenuOpen() && g_message.empty());
+		waited();
+		CHECK(GetState().page == Page::PadJoin && GetState().pad == THERE);
+		Press(THERE, SDL_GAMEPAD_BUTTON_EAST, at + 1000);
+		// A second later than the player's, it is no copy of his press; and a pad that goes meanwhile is not asked.
+		SetState({Page::Main});
+		down(HERE, false, at + 2000);
+		up(HERE, at + 2060);
+		CHECK(!GameMenuOpen());
+		down(THERE, false, at + 3000);
+		Unplug(THERE);
+		waited();
+		CHECK(!GameMenuOpen());
+		at += 10000;
+	}
+	// Neither has a player: the question is the first one's, and the copy's PS does not close it.
+	Controller::g_player[HERE] = -1;
+	down(HERE, false, at);
+	CHECK(GetState().page == Page::PadJoin && GetState().pad == HERE);
+	down(THERE, false, at + 20);
+	CHECK(GetState().page == Page::PadJoin);
+	down(THERE, false, at + 2000); // (somebody else's does)
+	CHECK(!GameMenuOpen());
+	up(HERE, at + 2010);
+	Controller::g_steams = 0;
+	Controller::g_player = was;
+	for (int id: {HERE, THERE}) Unplug(id);
+	SDL_Quit();
+}
+
 // The pad of a device that may not end the title in this menu (FarPad::MayLeave) has no say in who else gets in either.
 static void PadWithoutTheRight() {
 	using May = Libs::Link::NewDevices::May;
@@ -992,6 +1070,7 @@ int main(int argc, char** argv) {
 	Libs::Graphics::ShareAndOptions();
 	Libs::Graphics::WhoPlays();
 	Libs::Graphics::NobodysPad();
+	Libs::Graphics::CopyOfAPlayersPad();
 	Libs::Graphics::PadWithoutTheRight();
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();
