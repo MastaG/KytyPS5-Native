@@ -101,8 +101,8 @@ inline constexpr Option kOptions_despeckle[] = {
 };
 inline constexpr Option kOptions_framegen[] = {
     {"off", "off", "Off", "Only the game's own frames.", ""},
-    {"fsr3", "fsr3", "FSR 3.1.6 FG (2x)", "One added frame between two of the game's.", ""},
-    {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.6 FG (dynamic 60)", "Fills up to 60 a second. Less even than 2x.", ""},
+    {"fsr3", "fsr3", "FSR 3.1.6 FG (2x)", "One added frame between two of the game's. AMD FSR 3.1.6.", ""},
+    {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.6 FG (dynamic 60)", "Fills up to 60 a second. Less even than 2x. AMD FSR 3.1.6.", ""},
     {"helixsr", "helixsr", "HelixSR FG (2x)", "One added frame between two of the game's: softer than FSR 3's, less GPU work. HelixSR by lonewolf0622.", "missing:helixsr"},
     {"helixsr_dynamic", "helixsr_dynamic", "HelixSR FG (dynamic 60)", "Fills up to 60 a second. Less even than 2x, softer than FSR 3's. HelixSR by lonewolf0622.", "missing:helixsr"},
     {"mako", "mako", "MAKO FG (2x)", "One added frame between two of the game's. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
@@ -130,7 +130,7 @@ inline constexpr Option kOptions_helix_size[] = {
     {"full", "full", "Full", "Nearly as sharp as FSR 3's frames. More GPU work.", "missing:helixsr"},
 };
 inline constexpr Option kOptions_mako_variant[] = {
-    {"flow", "flow", "Kyty + FSR 3 optical flow (default)", "Measured in the picture. Follows shadows and dust too.", ""},
+    {"flow", "flow", "Kyty + FSR 3 optical flow (default)", "Measured in the picture (AMD optical flow). Follows shadows and dust too.", ""},
     {"game", "game", "Kyty + game motion vectors", "The game's motion data. Shadows and dust can trail.", ""},
     {"program", "program", "Original MAKO FG program", "MAKO FG's own program. Uses more memory.", "missing:mako_program"},
 };

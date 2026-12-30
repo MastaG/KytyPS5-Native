@@ -124,8 +124,9 @@ std::vector<std::string> FallbackLines(const std::vector<Fallback>& all, const s
 }
 
 FallbackNews NewsOf(const Fallback& f) {
-	const RowKey k = FallbackRow(f.row);
-	return {(k == RowKey::Count ? f.row : std::string(RowLabel(k))) + ": " + Capital(f.running), "Not " + Said(f, f.asked) + "." + (f.why.empty() ? "" : " " + f.why + ".")};
+	const RowKey      k   = FallbackRow(f.row);
+	const std::string why = f.why.empty() ? std::string() : f.why + ".", asked = f.asked.empty() ? std::string() : "Not " + Said(f, f.asked) + ".";
+	return {(k == RowKey::Count ? f.row : std::string(RowLabel(k))) + ": " + Capital(f.running), asked + (asked.empty() || why.empty() ? "" : " ") + why};
 }
 
 bool FallbackLasting(const Fallback& f) {
@@ -167,7 +168,7 @@ const char* StateWord(FallbackState s) {
 }
 } // namespace
 RowState RowStateOf(const Fallback& f) {
-	return {.word = StateWord(f.state), .below = Capital(!f.brief.empty() ? f.brief : Nothing(f) ? std::string() : Said(f, f.running)), .why = f.why};
+	return {.word = f.asked.empty() ? "not confirmed" : StateWord(f.state), .below = Capital(!f.brief.empty() ? f.brief : Nothing(f) ? std::string() : Said(f, f.running)), .why = f.why};
 }
 
 std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all) {
@@ -182,7 +183,7 @@ std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all) {
 			marks.push_back({std::string("FG ") + StateWord(f->state) + (needed ? because(*f) : std::string()), needed, true});
 		}
 	}
-	if (const auto* f = FallbackOf(all, RowKey::Upscaler); f != nullptr) marks.push_back({Capital(Said(*f, f->asked)) + " " + StateWord(f->state) + because(*f)});
+	if (const auto* f = FallbackOf(all, RowKey::Upscaler); f != nullptr) marks.push_back({std::string("Upscaler ") + StateWord(f->state) + because(*f)});
 	return marks;
 }
 

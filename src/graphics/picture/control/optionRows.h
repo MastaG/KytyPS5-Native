@@ -59,8 +59,8 @@ const char* WhenKey(When w); // as in the plan file
 //   memory_waits:+<MiB>       it starts by itself once there is that much more
 //   memory_size:+<MiB>        so does the upscaler, at this size
 //   memory_fits:<row>=<height>[,<row>=<height>]   with these there would be room now
-//   memory_instead:<row>=<value>   what runs now does not run either until then
-// The hint for a code ("Works only with Upscaler: Game"); an unknown code is returned as it is.
+//   memory_instead:<row>=<value>   what runs now is off too until then
+// The hint for a code ("Needs Upscaler: Game"); an unknown code is returned as it is.
 std::string ReasonText(const std::string& code);
 // Whether the reason is another choice of the player's (needs, not_with, a size below the render size): the option comes back with a change there.
 bool        OfAnotherChoice(const std::string& code);

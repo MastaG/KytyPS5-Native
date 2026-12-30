@@ -248,13 +248,13 @@
           "key": "fsr3",
           "value": "fsr3",
           "label": "FSR 3.1.6 FG (2x)",
-          "description": "One added frame between two of the game's."
+          "description": "One added frame between two of the game's. AMD FSR 3.1.6."
         },
         {
           "key": "fsr3_dynamic",
           "value": "fsr3_dynamic",
           "label": "FSR 3.1.6 FG (dynamic 60)",
-          "description": "Fills up to 60 a second. Less even than 2x."
+          "description": "Fills up to 60 a second. Less even than 2x. AMD FSR 3.1.6."
         },
         {
           "key": "helixsr",
@@ -412,7 +412,7 @@
           "key": "flow",
           "value": "flow",
           "label": "Kyty + FSR 3 optical flow (default)",
-          "description": "Measured in the picture. Follows shadows and dust too."
+          "description": "Measured in the picture (AMD optical flow). Follows shadows and dust too."
         },
         {
           "key": "game",
@@ -655,18 +655,18 @@
     },
     {
       "code": "upscaler_stuck",
-      "short": "restart the game",
-      "text": "An upscaler got stuck twice. Restart the game to use one"
+      "short": "until a restart",
+      "text": "An upscaler got stuck twice. Restart the game, then choose it again"
     },
     {
       "code": "stopped",
       "short": "stopped",
-      "text": "It stopped by itself. Choose it again to retry"
+      "text": "It stopped by itself"
     },
     {
       "code": "no_start",
       "short": "didn't start",
-      "text": "It could not start. Choose it again to retry"
+      "text": "It could not start"
     },
     {
       "code": "files_missing",
@@ -691,7 +691,7 @@
     },
     {
       "code": "pssr_without_upscaler",
-      "short": "none with PSSR",
+      "short": "not with PSSR",
       "text": "With PSSR the game has no upscaler of its own. Choose another"
     },
     {
@@ -706,7 +706,7 @@
     },
     {
       "code": "too_slow",
-      "short": "too slow now",
+      "short": "too slow",
       "text": "It can't keep up with the game right now"
     },
     {
@@ -736,22 +736,22 @@
     },
     {
       "code": "old_profile",
-      "short": "old Kyty file",
+      "short": "old profile",
       "text": "Its profile is from an older Kyty. Update all of Kyty"
     },
     {
       "code": "size_moves",
-      "short": "size changes",
+      "short": "size not steady",
       "text": "It is built for one render size, and the game keeps changing it"
     },
     {
       "code": "new_size",
-      "short": "new size",
+      "short": "new render size",
       "text": "It is being rebuilt for the new render size"
     },
     {
       "code": "size_refused",
-      "short": "size {x}",
+      "short": "not at {x}",
       "text": "This scene is {x}. It can't take that size"
     },
     {
@@ -787,12 +787,12 @@
     },
     {
       "code": "last_run",
-      "short": "last run ending",
-      "text": "Its last run is still ending"
+      "short": "still closing",
+      "text": "Its earlier start is still closing"
     },
     {
       "code": "framegen_stuck",
-      "short": "restart the game",
+      "short": "until a restart",
       "text": "It got stuck twice. Restart the game to use it"
     },
     {
@@ -803,7 +803,7 @@
     {
       "code": "screen",
       "short": "{x} Hz screen",
-      "text": "The screen's {x} Hz leave no room for added frames"
+      "text": "At {x} Hz the screen leaves no room for added frames"
     },
     {
       "code": "limit_reached",
@@ -842,7 +842,7 @@
     },
     {
       "code": "picture_format",
-      "short": "picture format",
+      "short": "can't use format",
       "text": "It can't use this game's picture format"
     },
     {
@@ -877,7 +877,7 @@
     },
     {
       "code": "hud_unknown",
-      "short": "unknown to Kyty",
+      "short": "unknown HUD",
       "text": "Kyty doesn't know how this version of the game draws it"
     },
     {
@@ -908,7 +908,7 @@
     },
     {
       "code": "settings_file",
-      "short": "settings file",
+      "short": "by settings file",
       "text": "This game's settings file rules it out"
     },
     {
@@ -970,7 +970,7 @@
     {
       "code": "no_right",
       "short": "not permitted",
-      "text": "Kyty has no right to it"
+      "text": "Kyty is not allowed to use it"
     },
     {
       "code": "driver_refused",
@@ -1016,7 +1016,7 @@
     {
       "code": "plan_failed",
       "start": true,
-      "short": "size not ready",
+      "short": "couldn't prepare",
       "text": "The size could not be prepared"
     },
     {
@@ -1040,7 +1040,7 @@
     {
       "code": "needs_game",
       "start": true,
-      "short": "upscaler is on",
+      "short": "Kyty upscaler on",
       "text": "It works only with Upscaler: Game"
     },
     {

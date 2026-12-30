@@ -869,8 +869,8 @@ void FallbackBlock() {
 	CHECK(s[0].value == "game" && s[0].code == Because::NoProton && s[0].state == FallbackState::Off && s[1].row == "hdr" && s[1].code == Because::None); // (an unknown code: the text is all there is)
 	CHECK(ParseFallbacks(nullptr).empty() && ParseFallbacks("").empty() && ParseFallbacks("a|b|c|d").empty() && ParseFallbacks("a|b|c|d|off|f").empty() && ParseFallbacks("a|b|c|d|off|f|g|h").empty());
 	CHECK(ParseFallbacks("a|b|c|d|waits|f|g").empty() && ParseFallbacks("a|b|c|d|off|f|").size() == 1);
-	const auto waits = ParseFallbacks("upscaler|HLX DLSS (Model E)|FSR 3.1.6 (Kyty)|its set-up was stopped|paused|fsr3|set_up_stopped");
-	CHECK(waits.size() == 1 && waits[0].state == FallbackState::Paused && !FallbackLasting(waits[0]) && waits[0].code == Because::SetUpStopped && waits[0].value == "fsr3" && waits[0].brief == "set-up stopped" && waits[0].why == "its set-up was stopped");
+	const auto waits = ParseFallbacks("upscaler|HLX DLSS (Model E)|FSR 3.1.6 (Kyty)|Its set-up was stopped|paused|fsr3|set_up_stopped");
+	CHECK(waits.size() == 1 && waits[0].state == FallbackState::Paused && !FallbackLasting(waits[0]) && waits[0].code == Because::SetUpStopped && waits[0].value == "fsr3" && waits[0].brief == "set-up stopped" && waits[0].why == "Its set-up was stopped");
 	for (int i = 1; i < static_cast<int>(Because::Count); i++) CHECK(BecauseOf(Catalog::kFallbackReasons[i].code) == static_cast<Because>(i));
 	CHECK(WhyText({Because::Limit, "30"}) == "Frame limit 30 leaves no room for added frames" && BriefText({Because::Limit, "30"}) == "limit 30" && WhyText({}).empty() && BriefText({}).empty() && BecauseOf("") == Because::None);
 	std::string many;
@@ -948,8 +948,8 @@ void FallbackTextBlock() {
 	CHECK(FallbackText(Paused("framegen_pause", "MAKO FG (2x)", {}, {Because::UpscalerFirst})) == "MAKO FG (2x) paused: upscaler first");
 	CHECK(FallbackText(Starting("upscaler", "HLX FSR 4.1.2 Lite", kGame)) == "HLX FSR 4.1.2 Lite starting");
 	// A size, also where one is named in words
-	CHECK(FallbackText(Off("render", "the game's own size", {"fixed:1440", "1440p"}, {Because::NeedsFixed, "FSR 3.1.6 (Kyty)"})) == "1440p, not the game's own size: needs Fixed");
-	CHECK(FallbackText(Off("render", "1080p", {"game", "the game's own size"})) == "The game's own size, not 1080p");
+	CHECK(FallbackText(Off("render", "the game's size", {"fixed:1440", "1440p"}, {Because::NeedsFixed, "FSR 3.1.6 (Kyty)"})) == "1440p, not the game's size: needs Fixed");
+	CHECK(FallbackText(Off("render", "1080p", {"game", "the game's size"})) == "The game's size, not 1080p");
 	CHECK(FallbackText(Off("output", "1440p", {"2160", "4K"}, {Because::FlagOff})) == "4K, not 1440p: off by a flag");
 	// Nothing the player chose: one sentence, a notice of its own, and no row is set back for it.
 	const Fallback hud = Off("framegen_hud", "", {"", "The HUD moves"}, {Because::HudNoMemory});
@@ -975,9 +975,12 @@ void FallbackTextBlock() {
 	CHECK(FallbackLines({pause, inputs, failed}, no_row) == std::vector {FallbackText(failed)} && FallbackLines({pause, inputs}, no_row) == std::vector {FallbackText(pause)});
 	// The dialog of one that lasts: what runs, then what does not and why, with what the player can do.
 	const FallbackNews news = NewsOf(Off("upscaler", "HLX FSR 4.1.2 Lite", kGame, {Because::Stopped}));
-	CHECK(news.title == "Upscaler: Game" && news.why == "Not HLX FSR 4.1.2 Lite. It stopped by itself. Choose it again to retry.");
-	CHECK(NewsOf(failed).title == "Frame generation: Off" && NewsOf(Off("render", "1080p", {"game", "the game's own size"})).title == "Render resolution: The game's own size");
-	CHECK(NewsOf(Off("render", "1080p", {"game", "the game's own size"})).why == "Not 1080p.");
+	CHECK(news.title == "Upscaler: Game" && news.why == "Not HLX FSR 4.1.2 Lite. It stopped by itself.");
+	// What is not known to run is not said to be another one.
+	const Fallback unsure = Off("helix_size", "", {"", "Full size not confirmed"}, {Because::SizeUnknown});
+	CHECK(FallbackText(unsure) == "Full size not confirmed: not reported" && RowStateOf(unsure).word == std::string("not confirmed") && NewsOf(unsure).why == "HelixSR did not say which size it uses.");
+	CHECK(NewsOf(failed).title == "Frame generation: Off" && NewsOf(Off("render", "1080p", {"game", "the game's size"})).title == "Render resolution: The game's size");
+	CHECK(NewsOf(Off("render", "1080p", {"game", "the game's size"})).why == "Not 1080p.");
 	// The menu's "Now: ...": what runs, nothing while it waits; a failure counts before a pause.
 	CHECK(RunningName({}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite") == "HLX FSR 4.1.2 Lite");
 	CHECK(RunningName({Off("upscaler", "HLX FSR 4.1.2 Lite", kGame, {Because::Stopped})}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite") == "Game");
@@ -1289,13 +1292,13 @@ void FallbackRevert() {
 	const Fallback other = Off("framegen_cadence", "FSR 3.1.6 FG (2x)", RunsAs(FrameGenMode::Fsr3Dynamic), {Because::DynamicOnly});
 	const Fallback hud   = Off("framegen_hud", "", {"", "The HUD moves"}, {Because::HudUnknown});
 	CHECK(is(room, "paused", "Limit 30") && is(memory, "paused", "Needs memory") && is(off, "off", "Didn't start"));
-	CHECK(is(up, "paused", "No 3D scene") && is(starts, "starting", "The game's upscaler") && is(other, "off", "Only dynamic here") && RowStateOf(off).why == "It could not start. Choose it again to retry");
+	CHECK(is(up, "paused", "No 3D scene") && is(starts, "starting", "The game's upscaler") && is(other, "off", "Only dynamic here") && RowStateOf(off).why == "It could not start");
 	using Marks = std::vector<OverlayMark>;
 	const Fallback size = Off("output", "1440p", {"2160", "4K"});
 	CHECK(OverlayMarks({}).empty() && OverlayMarks({hud}).empty() && OverlayMarks({size}).empty());
 	CHECK(OverlayMarks({room}) == (Marks {{"FG paused: limit 30", true, true}}) && OverlayMarks({memory, off}) == (Marks {{"FG off: didn't start", true, true}}) && OverlayMarks({other}) == Marks {{"FG dynamic, not 2x"}});
-	CHECK(OverlayMarks({up, room}) == (Marks {{"FG paused: limit 30", true, true}, {"HLX FSR 4.1.2 Lite paused: no 3D scene"}}));
-	CHECK(OverlayMarks({Off("upscaler", "A", kNothing)}) == Marks {{"A off"}} && OverlayMarks({Starting("upscaler", "A", kPlainly)}) == Marks {{"A starting"}});
+	CHECK(OverlayMarks({up, room}) == (Marks {{"FG paused: limit 30", true, true}, {"Upscaler paused: no 3D scene"}}));
+	CHECK(OverlayMarks({Off("upscaler", "A", kNothing)}) == Marks {{"Upscaler off"}} && OverlayMarks({Starting("upscaler", "A", kPlainly)}) == Marks {{"Upscaler starting"}});
 	const Fallback idle = AsFallback("framegen_room", {.asked = "FSR 3.1.6 FG (2x)", .why = {Because::LimitReached, "60"}, .state = FallbackState::NotNeeded}); // no trouble: no dialog, no message
 	CHECK(is(idle, "not needed", "Limit 60 reached") && OverlayMarks({idle}) == (Marks {{"FG not needed", false, true}}) && !FallbackLasting(idle) && !PauseIsNews(idle));
 	CHECK(FallbackText(idle) == "FSR 3.1.6 FG (2x) not needed: limit 60 reached");

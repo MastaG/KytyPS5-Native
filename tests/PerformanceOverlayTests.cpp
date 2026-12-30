@@ -177,10 +177,10 @@ int main() {
 		room(FallbackState::Paused, Because::Limit);
 		ReportFallback("upscaler", {.asked = "HLX FSR 4.1.2 Lite", .runs = {"game", "Game"}, .why = {Because::Memory}, .state = FallbackState::Paused});
 		(void)p.Watch(5);
-		CHECK(g_text.ends_with(" ms| FG paused: limit 30| HLX FSR 4.1.2 Lite paused: needs memory|"));
+		CHECK(g_text.ends_with(" ms| FG paused: limit 30| Upscaler paused: needs memory|"));
 		Picture::Control::ClearFallback("framegen_room");
 		(void)p.Watch(5);
-		CHECK(g_text.find("shown (FG)| HLX FSR 4.1.2 Lite paused: needs memory|") != std::string::npos);
+		CHECK(g_text.find("shown (FG)| Upscaler paused: needs memory|") != std::string::npos);
 		Picture::Control::ClearFallback("upscaler");
 		(void)p.Watch(5);
 		CHECK(g_text.ends_with("shown (FG)|"));

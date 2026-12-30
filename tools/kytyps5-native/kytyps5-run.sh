@@ -787,11 +787,11 @@ FALLBACK_REASONS = {
     'no_set_up': ("not set up", "It is not set up, and this Kyty has no set-up for it"),
     'screen_not_hdr': ("screen not in HDR", "The screen is not in HDR. Turn HDR on in Steam, Settings, Display"),
     'no_proton': ("no Proton 11.0", "Proton 11.0 is missing. Install it from Steam"),
-    'plan_failed': ("size not ready", "The size could not be prepared"),
+    'plan_failed': ("couldn't prepare", "The size could not be prepared"),
     'needs_fixed': ("needs Fixed", "{x} needs one fixed size"),
     'own_size_only': ("only its own size", "This version of the game renders at its own size only"),
     'flag_off': ("off by a flag", "A flag switches it off: Decky, Flags"),
-    'needs_game': ("upscaler is on", "It works only with Upscaler: Game"),
+    'needs_game': ("Kyty upscaler on", "It works only with Upscaler: Game"),
     'not_this_game': ("not in this game", "It is not available for this game"),
 }
 # END image-options

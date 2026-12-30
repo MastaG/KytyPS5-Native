@@ -101,7 +101,7 @@ struct RowState {
 	std::string word, below, why;
 };
 RowState RowStateOf(const Fallback& f);
-// What the performance overlay's line ends in: "FG paused: limit 30", "HLX FSR 4.1.2 Lite off: files missing", or "FG not needed", which is no trouble.
+// What the performance overlay's line ends in: "FG paused: limit 30", "Upscaler off: files missing", or "FG not needed", which is no trouble.
 // What runs instead is in the picture line beside it. Empty: both run as asked.
 struct OverlayMark {
 	std::string text;

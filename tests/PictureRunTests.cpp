@@ -1158,7 +1158,7 @@ PICTURE_TEST(RunEndsWithALateServer) {
 	Owes(run, 1);
 	run.frames.InputsPassed(1, true);
 	CHECK(Opens(run, 1) && Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && !session.Now().no_room);
-	CHECK(RowOfUpscaler(run) == "Game: It stopped by itself. Choose it again to retry");
+	CHECK(RowOfUpscaler(run) == "Game: It stopped by itself");
 }
 
 // With it: the server lives, so once is no failure, and it goes on after a trial. The third time within a minute each it is stopped, and comes back by itself after a time,

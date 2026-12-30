@@ -366,7 +366,7 @@ check "(not chosen: not built)" '[ ! -e "$DLL" ] && [ ! -e "$T/runs" ] && [ -e "
 rm -rf "$T"
 with ':' game ok KYTYPS5_HLX_DLSS_AUTO=0 KYTY_UPSCALER=hlx_dlss_e
 ends
-check "(the env file's: not built, and no promise)" '[ ! -e "$T/runs" ] && envv KYTY_FALLBACKS | grep -qF "|it is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set|paused|"'
+check "(the env file's: not built, and no promise)" '[ ! -e "$T/runs" ] && envv KYTY_FALLBACKS | grep -qF "|It is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set|paused|"'
 rm -rf "$T"
 with "$MENU; printf 'KYTY_UPSCALER=hlx_fsr4\nKYTY_DLSS_SETUP_ASKED=1\n' > \"\$M\"" game ok KYTYPS5_HLX_DLSS_AUTO=0
 ends

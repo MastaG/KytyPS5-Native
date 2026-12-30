@@ -2647,7 +2647,9 @@ void V2SetupRow(V2Row& r, int what) {
 	if (waits != start.end()) {
 		auto s   = IP::RowStateOf(*waits);
 		r.detail = std::move(s.below);
-		if (const std::string why = s.why + ". "; !r.desc.starts_with(why)) r.desc = why + r.desc; // (the row says it itself while nothing has been staged since)
+		const std::string why = s.why + ". ";
+		if (const size_t said = r.desc.find(why); said != std::string::npos) r.desc.erase(said, why.size()); // (the row says it itself while nothing has been staged since)
+		r.desc = why + r.desc;
 	}
 	if (RestartExitCode() == 0) return;
 	r.desc     = "Cross: set it up now. " + r.desc;
@@ -5521,8 +5523,9 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 		out.push_back("Stays set to " + f.asked + ".");
 		return out;
 	}
-	bool       done = false;
-	const auto set  = [](std::string NextStart::*field, const std::string& value) {
+	const bool retry = f.code == IP::Because::Stopped || f.code == IP::Because::NoStart; // (it is tried again when it is chosen anew)
+	bool       done  = false;
+	const auto set   = [](std::string NextStart::*field, const std::string& value) {
 		std::scoped_lock lock(g_next_mutex);
 		g_next.*field  = value;
 		g_next0.*field = value;
@@ -5575,12 +5578,12 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	}
 	if (done) {
 		SaveMenuChoice();
-		out.push_back("Now set to " + f.running + ".");
+		out.push_back("Now set to " + f.running + "." + (retry ? " To retry, choose " + f.asked + " again." : ""));
 		std::fprintf(stderr, "game menu: fallback %s: row set back to what runs (%s)\n", f.row.c_str(), f.running.c_str());
 	} else if (k == IP::RowKey::Upscaler) { // (what runs is not one of the options; with the game's own chosen the reason says what to do)
-		if (const auto u = CurrentSettings().upscaler; u != UpscalerKind::Game) out.push_back(std::string("Stays set to ") + UpscalerName(u) + ".");
-	} else {
-		out.push_back("Stays set to " + f.asked + ".");
+		if (const auto u = CurrentSettings().upscaler; u != UpscalerKind::Game) out.push_back(std::string("Stays set to ") + UpscalerName(u) + "." + (retry ? " To retry, choose another first." : ""));
+	} else if (!f.asked.empty()) {
+		out.push_back("Stays set to " + f.asked + "." + (retry ? " To retry, choose another first." : ""));
 	}
 	if (k == IP::RowKey::Upscaler) ClearRefusal(); // (said: the row shows what is chosen again)
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
