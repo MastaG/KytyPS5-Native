@@ -670,8 +670,17 @@ int KYTY_SYSV_ABI SaveDataDirNameSearch(const SaveDataDirNameSearchCond* cond,
 		std::snprintf(result->dir_names[i].data, sizeof(result->dir_names[i].data), "%s",
 		              dir_list[i].name.c_str());
 		if (result->params != nullptr) {
-			const int status = load_save_param(root / dir_list[i].name, &result->params[i]);
-			if (status != OK) {
+			const auto directory = root / dir_list[i].name;
+			auto&      param     = result->params[i];
+			if (cond->key == SaveDataSortKey::Mtime) {
+				// Return the timestamp used for sorting without walking the save tree again.
+				param = {};
+				const int status = read_save_param(save_param_path(directory), &param);
+				if (status != OK) {
+					return status;
+				}
+				param.mtime = static_cast<int64_t>(dir_list[i].key);
+			} else if (const int status = load_save_param(directory, &param); status != OK) {
 				return status;
 			}
 		}
