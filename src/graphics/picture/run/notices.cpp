@@ -186,7 +186,9 @@ void Notices::Tick() {
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
 	LogIdle(!facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
-	SharpenWith(state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between); // (between: the next scene's picture is Kyty's at once)
+	const bool title_stands_in = state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between;
+	SharpenWith(title_stands_in); // (between: the next scene's picture is Kyty's at once)
+	emulator_.picture_by_kyty(up != UpscalerKind::Game && !title_stands_in);
 }
 
 } // namespace Picture::Run

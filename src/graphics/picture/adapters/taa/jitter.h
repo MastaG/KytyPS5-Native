@@ -14,7 +14,8 @@ struct Jitter {
 };
 
 // A game's jitter is a sequence that repeats, the same floats each time. Once two rounds have been seen, a value that is missing is the one
-// of a round before.
+// of a round before. The sequence can change in play (another render size, or loader/taaJitterOrder.h): with the first frame that does not go on as the round
+// did, all before it is forgotten. A jump back in the sequence would else look like a round of its own.
 class JitterSequence {
 public:
 	// `call`: the count of the TAA's runs, missed ones included.
@@ -31,9 +32,12 @@ private:
 
 	[[nodiscard]] const Sample* At(uint64_t call) const;
 	[[nodiscard]] bool          Repeats(uint64_t call, uint64_t period) const; // the round before `call` is the one before that
+	[[nodiscard]] uint64_t      RoundBefore(uint64_t call) const;              // its calls; 0: not known
 
 	std::mutex              mutex_;
 	std::array<Sample, 128> seen_ {};
+	uint64_t                first_ = 0; // of the present sequence, as far as is known
+	uint64_t                round_ = 0; // its calls; 0: not known yet
 };
 
 // A path to the jitter that leads elsewhere (a table laid out in another way) gives values of many pixels, frame after frame. The TAA then

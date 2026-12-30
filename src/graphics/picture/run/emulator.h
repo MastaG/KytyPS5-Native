@@ -38,6 +38,8 @@ struct Emulator {
 	// An engine whose bounds of its dynamic resolution the loader holds (loader/renderDrsBounds.h).
 	void (*want_upsampling)(bool on) = nullptr; // its own TAA writes at the output's size
 	bool (*writes_own_target)()      = nullptr; // it takes the height of "Upscale to" itself
+	// Whether one of Kyty's upscalers makes the picture, or is about to; else it is the game's own. The order of its TAA's jitters follows (loader/taaJitterOrder.h).
+	void (*picture_by_kyty)(bool on) = nullptr;
 
 	// ---- The presenter ----
 	int (*sharpen_step)()                              = nullptr; // the Sharpening row: -1 the game's, 0 off, 1 to 10

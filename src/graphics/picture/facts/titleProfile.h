@@ -9,6 +9,7 @@
 
 #include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/gpu/motionReconstruct.h"
+#include "loader/bytePatch.h"
 
 namespace Picture::Facts {
 using Gpu::Path;
@@ -79,6 +80,14 @@ struct DrawHistory { // of a TAA that is a draw: it writes its result and a copy
 	uint32_t first_register = 8; // where the descriptor of what it reads begins
 	uint32_t format         = 71;
 };
+// Another order of its jitters, for an upscaler (loader/taaJitterOrder.h): a change of its code that has the length of their round in it as a number.
+struct JitterOrder {
+	static constexpr uint32_t kLongest = 32; // frames in a round, as many as a jitter that could not be read is known from (adapters/taa/jitter.h)
+
+	Loader::BytePatch code;
+	uint8_t           number_at = 0; // in `code.to`: four bytes, aligned in memory; none is there yet
+	uint32_t          upscaler = 0, own = 0; // the lengths, with one of Kyty's and with the game's own
+};
 struct Taa {
 	uint64_t              shader = 0;
 	std::vector<uint64_t> upscaling_shaders; // the same pass where the engine's own TAA upscaling is on: the output alone is larger
@@ -92,6 +101,7 @@ struct Taa {
 	Path                         keep_flag;          // a word that is not 0 where the game needs its own TAA
 	bool                         view_depth = false; // its depth is a distance; Kyty makes reversed Z of it, with the camera's near plane
 	uint32_t                     creation_flags = 0; // FidelityFX's, for an upscaler fed by this pass; 0: not known
+	std::optional<JitterOrder>   jitter_order;
 
 	[[nodiscard]] bool IsDraw() const { return !readers.empty(); }
 	[[nodiscard]] bool IsUpscaling(uint64_t hash) const {

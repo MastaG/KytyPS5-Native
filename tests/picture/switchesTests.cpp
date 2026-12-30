@@ -50,6 +50,7 @@ const Switch kSwitches[] = {
     {"KYTY_UPSCALER_KEEP_TAA_HASHES", "1", "0", [](const Switches& s) { return s.taa.keep_by_pass; }, false},
     {"KYTY_UPSCALER_LIVE_FOLLOW", "0", "1", [](const Switches& s) { return s.taa.follow_size; }, true},
     {"KYTY_UPSCALER_EFFECTS_FROM_TAA", "0", "1", [](const Switches& s) { return s.taa.steady_effects; }, true},
+    {"KYTY_TAA_JITTER_ORDER", "0", "1", [](const Switches& s) { return s.taa.jitter_order; }, true},
     {"KYTY_UPSCALER_EXACT_INPUTS", "0", "1", [](const Switches& s) { return s.taa.exact_inputs; }, true},
     {"KYTY_PSSR_CB_SIL", "1", "0", [](const Switches& s) { return s.pssr.repair_shadows; }, false},
     {"KYTY_PSSR_TONEMAP_BRIDGE", "1", "0", [](const Switches& s) { return s.pssr.tonemap; }, false},
@@ -145,6 +146,22 @@ PICTURE_TEST(SwitchesOfTheTitleAndHelper) {
 	const bool asked = HlxVulkanAsked();
 	::unsetenv("KYTY_HLX_BACKEND");
 	CHECK(asked && !HlxVulkanAsked());
+}
+
+// What the loader asks before the game's code runs.
+PICTURE_TEST(SwitchesOfThisProcess) {
+	const auto with = [](const char* name, const char* value, const auto& ask) {
+		::setenv(name, value, 1);
+		const auto answer = ask();
+		::unsetenv(name);
+		return answer;
+	};
+	for (const char* name: {"KYTY_TAA_JITTER_ORDER", "KYTY_UPSCALER_PROFILE", "KYTY_UPSCALER"}) ::unsetenv(name);
+	const auto order = [] { return TaaOfThisProcess().jitter_order; };
+	CHECK(order() && !with("KYTY_TAA_JITTER_ORDER", "0", order) && with("KYTY_TAA_JITTER_ORDER", "1", order) && with("KYTY_TAA_JITTER_ORDER", "", order));
+	CHECK(ProfileOfThisProcess().empty() && with("KYTY_UPSCALER_PROFILE", "/p.json", ProfileOfThisProcess) == "/p.json");
+	CHECK(StartUpscalerOfThisProcess() == UpscalerKind::Game && with("KYTY_UPSCALER", "hlx_fsr4", StartUpscalerOfThisProcess) == UpscalerKind::Hlx);
+	CHECK(with("KYTY_UPSCALER", "auto", StartUpscalerOfThisProcess) == UpscalerKind::Game && with("KYTY_UPSCALER", "game", StartUpscalerOfThisProcess) == UpscalerKind::Game);
 }
 
 // A former name counts where the present one is not set, whoever starts Kyty: without the run script, or by one from before.

@@ -476,15 +476,15 @@ void TestPssrUnlockSaros() {
 	const auto& pt = t->patches[0];
 	Check(pt.rva == 0xc68a53 && pt.len == 5, "the call at the plugin's start");
 	const uint8_t call[8] = {0xe8, 0xcc, 0x05, 0x00, 0x00, 0x84, 0xc0, 0x75}; // call 0xc69024; test al, al; jne
-	Check(U::PatchMatches(call, pt), "the shipped call matches");
+	Check(Loader::PatchMatches(call, pt), "the shipped call matches");
 	const uint8_t mov[5] = {0xb0, 0x01, 0x0f, 0x1f, 0x00}; // mov al, 1; nop dword [rax]
-	Check(std::memcmp(pt.to, mov, 5) == 0 && !U::PatchMatches(mov, pt), "the patch's bytes; an already patched site does not match");
+	Check(std::memcmp(pt.to, mov, 5) == 0 && !Loader::PatchMatches(mov, pt), "the patch's bytes; an already patched site does not match");
 	uint8_t other[8];
 	std::memcpy(other, call, 8);
 	other[1] = 0xcd;
-	Check(!U::PatchMatches(other, pt), "a call elsewhere does not match");
+	Check(!Loader::PatchMatches(other, pt), "a call elsewhere does not match");
 	U::Title::Patch empty {};
-	Check(!U::PatchMatches(call, empty), "a zero-length patch never matches");
+	Check(!Loader::PatchMatches(call, empty), "a zero-length patch never matches");
 	// No renderer state: any state is ready (each dispatch's size is checked by the bridge)
 	Check(U::Ready(*t, U::Renderer {}, 0) && U::Ready(*t, U::Renderer {1, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 1080), "no renderer state");
 	// The dynamic resolution's sizes: 41.666 % .. 60 % of 4K, any floor or Fixed the rows allow, 16:9 within a pixel

@@ -67,6 +67,8 @@ constexpr struct {
     {"framegen/mako/", "common/childLauncher.h"},                   // starts MAKO FG's program
     {"framegen/mako/", "common/standstill.h"},                      // whether the whole machine stood still while the program was waited for
     {"adapters/pssr/", "graphics/guest_gpu/pssr.h"},                // the packet as libPsml writes it
+    {"facts/", "loader/bytePatch.h"},                               // a change of the executable, which the loader writes
+    {"titles/", "loader/bytePatch.h"},
     {"titles/", "loader/renderResolution.h"},                       // the render levels are the loader's
     {"titles/", "loader/renderModeTable.h"},
     {"control/", "loader/renderResolution.h"},

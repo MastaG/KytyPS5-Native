@@ -161,6 +161,7 @@ TaaSwitches ReadTaa(const Variables& v) {
 	s.follow_size  = !v.Is("KYTY_UPSCALER_LIVE_FOLLOW", "0");
 	s.exact_inputs = v.FirstOf("KYTY_UPSCALER_EXACT_INPUTS", "KYTY_PPSA38500_TEMPORAL") != "0";
 	s.steady_effects = v.NotOff("KYTY_UPSCALER_EFFECTS_FROM_TAA");
+	s.jitter_order = v.NotOff("KYTY_TAA_JITTER_ORDER");
 	s.glint_rank   = static_cast<uint32_t>(std::min<uint64_t>(4, v.Number("KYTY_HLX_GLINT_RANK").value_or(0)));
 	if (const auto text = v.Text("KYTY_HLX_JITTER_CAL_SIZE")) {
 		Size size;
@@ -263,6 +264,8 @@ const char* OfThisProcess(const char* name) { return std::getenv(name); }
 
 bool HlxVulkanAsked() { return OnVulkan(Variables(OfThisProcess)); }
 QssrSwitches QssrOfThisProcess() { return ReadQssr(Variables(OfThisProcess)); }
+TaaSwitches TaaOfThisProcess() { return ReadTaa(Variables(OfThisProcess)); }
+std::string ProfileOfThisProcess() { return ReadTitle(Variables(OfThisProcess)).profile; }
 UpscalerKind StartUpscalerOfThisProcess() { return ReadStart(Variables(OfThisProcess), Mode::Off).upscaler.value_or(UpscalerKind::Game); }
 
 Switches ReadSwitches() {

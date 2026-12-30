@@ -43,6 +43,7 @@
 #include "loader/renderModeTable.h"
 #include "loader/renderResolution.h"
 #include "loader/systemContent.h"
+#include "loader/taaJitterOrder.h"
 
 namespace Picture::Run {
 
@@ -124,6 +125,7 @@ constexpr Emulator kEmulator {
     .pssr_undecided     = Loader::PssrUnlock::Deciding,
     .want_upsampling    = Loader::RenderDrsBounds::WantUpsampling,
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },
+    .picture_by_kyty    = Loader::TaaJitterOrder::Follow,
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },

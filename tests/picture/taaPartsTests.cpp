@@ -36,13 +36,13 @@ bool Same(const std::optional<Jitter>& a, Jitter b) {
 
 // ---- The jitter ----
 PICTURE_TEST(TaaJitterOfARepeatingSequence) {
-	for (const uint64_t period: {2, 8, 16, 32}) {
+	for (const uint64_t period: {2, 8, 16, 19, 32}) {
 		JitterSequence s;
 		const uint64_t first = 100;
 		for (uint64_t c = first; c < first + 2 * period - 1; c++) s.Add(c, Round(c, period));
 		CHECK(!s.Predict(first + 2 * period - 1)); // two rounds are not complete
 	}
-	for (const uint64_t period: {2, 8, 16, 32}) {
+	for (const uint64_t period: {2, 8, 16, 19, 32}) {
 		JitterSequence s;
 		const uint64_t gap = 100 + 2 * period;
 		for (uint64_t c = 100; c < gap; c++) s.Add(c, Round(c, period));
