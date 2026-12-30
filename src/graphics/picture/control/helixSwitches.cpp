@@ -67,6 +67,7 @@ Picture::FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::stri
 		return s;
 	}
 	s.full                = full;
+	s.patient             = Value("KYTY_HLX_FG_PATIENCE") == "1";
 	const std::string pid = std::to_string(getpid()), run = Value("XDG_RUNTIME_DIR");
 	s.socket              = (run.empty() ? "/tmp" : run) + "/kyty-hlx-fg-" + pid + ".sock";
 	s.log                 = home + "/logs/hlx_framegen-" + pid + ".log";

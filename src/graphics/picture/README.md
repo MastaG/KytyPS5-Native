@@ -211,7 +211,7 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
   submission (FSR 3: for its whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
   FidelityFX's contexts, whose making compiles all their shaders, and what goes with them are an errand (`framegen/madeAside.h`).
 - The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
-  more (`mako/program.cpp`; with `KYTY_MAKO_FG_PATIENCE=1` another one is started after a while, `framegen/stage.cpp`, and PRESENT reads
+  more (`mako/program.cpp`; with `KYTY_MAKO_FG_PATIENCE=1` another one is started after a while, `framegen/stage.cpp`, as is HelixSR's with `KYTY_HLX_FG_PATIENCE=1`, and PRESENT reads
   `/proc/pressure/memory` before a question, 12 us, and after a late answer), nor when the waits, less one refresh of 60 Hz each, came to more than 0.4 s of the last ten (`mako/answerWaits.h`). A frame that the program has promised and never makes holds
   PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.

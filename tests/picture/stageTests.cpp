@@ -539,23 +539,23 @@ PICTURE_TEST(StageLateGenerator) { // it gave no answer in time: a pause, whatev
 }
 
 PICTURE_TEST(StageLeavesNoSecondProgram) { // the last one hangs, and has its memory still
-	for (const bool guard: {true, false}) {
+	for (const Choice program: {kProgram, Choice {Maker::Helix, false, 0}}) for (const bool guard: {true, false}) {
 		World       w(guard);
 		static bool there;
 		there = true;
-		w.Choose(kProgram);
+		w.Choose(program);
 		w.Look(3);
 		w.made.errands->LeaveBehind([] { return there; });
 		w.stage.Lost(w.made, true);
 		w.Look(100 * kLooksASecond);
 		CHECK(w.Is(State::Paused, Why::LastRun) && w.starts == 1 && w.told == "waits: the images of its last run are still in use");
-		w.Choose(kProgram); // nor by the player
+		w.Choose(program); // nor by the player
 		w.Look(100 * kLooksASecond);
 		CHECK(w.Is(State::Waiting, Why::LastRun) && w.starts == 1);
 		w.Choose(kFsr3); // but for one that is no program
 		w.Look(2);
 		CHECK(w.Is(State::Running) && w.starts == 2);
-		w.Choose(kProgram);
+		w.Choose(program);
 		w.Look(5);
 		CHECK(w.starts == 2);
 		there = false;

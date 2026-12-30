@@ -26,6 +26,7 @@ using namespace Picture::FrameGen::Mako::Protocol;
 
 constexpr int kPatienceMs = 5000;
 
+Launched*         g_other = nullptr;
 Behaviour         g_behaviour;
 int               g_end_fd = -1; // an eventfd: End was called
 std::thread       g_thread;
@@ -161,6 +162,10 @@ void Prepare(Behaviour behaviour) {
 	(void)!read(g_end_fd, &old, sizeof(old));
 }
 
+void Next(Launched* program) {
+	g_other = program;
+}
+
 void Work() {
 	FakeVulkan::Signal(g_on_gpu);
 }
@@ -199,6 +204,11 @@ std::vector<std::string> Environment() {
 
 int Spawn(const Request& request, Child* child) {
 	*child                = {};
+	if (StandInProgram::g_other != nullptr) {
+		child->pid = 7;
+		StandInProgram::g_other->Spawn();
+		return 0;
+	}
 	child->pid            = StandInProgram::g_behaviour.in_front ? 1 : 0;
 	const int          fd = dup(request.fd); // (the caller closes its own)
 	std::promise<bool> ended;
@@ -209,11 +219,16 @@ int Spawn(const Request& request, Child* child) {
 
 bool Exited(Child& child, int timeout_ms, int* /*wait_status*/) {
 	CHECK(timeout_ms == 0); // nobody waits for it
+	if (StandInProgram::g_other != nullptr && child.pid != 0) {
+		if (!StandInProgram::g_other->Exited()) return false;
+		child = {};
+	}
 	return child.pid == 0;  // (the first process of the real one ends at once)
 }
 
 bool Kill(Child& child, int /*timeout_ms*/) {
-	child                    = {};
+	child = {};
+	if (StandInProgram::g_other != nullptr) return StandInProgram::g_other->Kill();
 	StandInProgram::g_killed = true;
 	return true;
 }

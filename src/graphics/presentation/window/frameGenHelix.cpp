@@ -45,6 +45,7 @@ public:
 	}
 
 	[[nodiscard]] bool Failed() const override { return m_generator->Failed(); }
+	[[nodiscard]] bool OnlyLate() const override { return m_generator->OnlyLate(); }
 	[[nodiscard]] bool Ready() const override { return m_generator->Ready(); }
 	[[nodiscard]] bool NeedsGraphicsQueue() const override { return false; } // (copies and compute passes)
 	[[nodiscard]] bool WantsEveryPair() const override { return true; }      // (a history begins with a frame alone: no picture for the whole next pair)
