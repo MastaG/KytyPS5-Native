@@ -268,6 +268,8 @@ export interface HlxDlss {
   job: "" | "running" | "done" | "failed" | "cancelled" | "stopped";
   percent: number;
   text: string;
+  left: string; // "about 4 minutes left"; "": not known
+  takes: string; // "about 5 minutes", all of it; "": not known
   time: string;
   why: string;
 }
@@ -422,6 +424,8 @@ export interface Flags {
   supports?: Record<string, boolean>;
   // What the connected screen can do, for rows that need it; null: not known.
   screen?: Record<string, boolean | null>;
+  // Switches that need something of the system: why one that is on does nothing, or "" when it is off or works.
+  not_working?: Record<string, string>;
   // The page for every game: the title IDs each title gate of "supports" acts on (main.py FLAG_TITLES), for "Applies to".
   flag_titles?: Record<string, string[]>;
   // HLX FSR 4's skip list (HelixSR's HLX_FSR_skip.txt): the shader sets ("tiers") it leaves out, those written for

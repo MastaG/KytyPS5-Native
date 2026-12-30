@@ -196,7 +196,7 @@ void CatalogMatchesJson() {
 	CHECK(j["preset_heights"].size() == std::size(C::kPresetHeights));
 	// The resolver's rows are the catalog's, in its order; every option value of the upscaler row is one the engine reads.
 	const char* names[] = {"render", "render_value", "lowest", "upscaler", "source", "sharpen", "despeckle", "framegen",
-	                       "output", "fps_cap", "hlx_backend", "mako_variant", "real_draw_ahead", "mako_hud_mask",
+	                       "output", "fps_cap", "hlx_backend", "helix_size", "mako_variant", "real_draw_ahead", "mako_hud_mask",
 	                       "real_pace_lead", "pro_mode"};
 	CHECK(std::size(names) == static_cast<size_t>(kRowCount));
 	for (int k = 0; k < kRowCount; k++) CHECK(std::strcmp(RowName(static_cast<RowKey>(k)), names[k]) == 0);
@@ -205,15 +205,16 @@ void CatalogMatchesJson() {
 	}
 	// Decided labels (image-pipeline-design.md section 5).
 	CHECK(Eq(RowLabel(RowKey::Render), "Render resolution"));
-	CHECK(Eq(OptionLabel(RowKey::Upscaler, 0), "Game's own") && Eq(OptionLabel(RowKey::Upscaler, 1), "FSR 3.1.6 (Kyty)") &&
+	CHECK(Eq(OptionLabel(RowKey::Upscaler, 0), "Game") && Eq(OptionLabel(RowKey::Upscaler, 1), "FSR 3.1.6 (Kyty)") &&
 	      Eq(OptionLabel(RowKey::Upscaler, 2), "HLX FSR 4.1.2 Lite") && Eq(OptionLabel(RowKey::Upscaler, 3), "HLX FSR 4.1.2 Full") &&
 	      Eq(OptionLabel(RowKey::Upscaler, 4), "HLX DLSS (Model E)"));
 	CHECK(Eq(OptionLabel(RowKey::Source, 1), "PSSR (as on PS5 Pro)"));
 	CHECK(Eq(OptionLabel(RowKey::FrameGen, 1), "FSR 3.1.6 FG (2x)") && Eq(OptionLabel(RowKey::FrameGen, 2), "FSR 3.1.6 FG (dynamic 60)") &&
-	      Eq(OptionLabel(RowKey::FrameGen, 3), "MAKO FG (2x)"));
+	      Eq(OptionLabel(RowKey::FrameGen, 3), "HelixSR FG (2x)") &&
+	      Eq(OptionLabel(RowKey::FrameGen, 4), "HelixSR FG (dynamic 60)") && Eq(OptionLabel(RowKey::FrameGen, 5), "MAKO FG (2x)"));
 	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 2), "up to 60 frames") != nullptr);
-	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 3), "MAKO FG by Eugenio Segala") != nullptr);
-	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 3), "https://creativecommons.org/licenses/by-nc/4.0/") != nullptr);
+	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 5), "MAKO FG by Eugenio Segala") != nullptr);
+	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 5), "https://creativecommons.org/licenses/by-nc/4.0/") != nullptr);
 	CHECK(OptionCount(RowKey::Sharpen) == 12 && Eq(OptionLabel(RowKey::Sharpen, 0), "Game") && Eq(OptionLabel(RowKey::Sharpen, 1), "Off"));
 	CHECK(Eq(OptionLabel(RowKey::Despeckle, 2), "Specks and glints"));
 }
@@ -543,7 +544,7 @@ void Gt7AndPlainBlock() {
 	CHECK(StatusLine(p, Plain(), s, DisplayState {false, 120}).find("cap 60 fps") != std::string::npos);
 	s.fps_cap = -1;
 	CHECK(StatusLine(p, Plain(), s, DisplayState {false, 60}) ==
-	      "Renders the game's size \xe2\x86\x92 Game's own \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: Game's own");
+	      "Renders the game's size \xe2\x86\x92 game's upscaler \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: Game");
 }
 
 void MemoryBlock() {
@@ -861,10 +862,12 @@ void ProModeBlock() {
 // Fallbacks (G47): the run script's list, Kyty's store (one per row, bounded), the status line and the plan file.
 void FallbackBlock() {
 	using namespace Picture::Control;
-	auto s = ParseFallbacks("upscaler|HLX FSR 4.1.2 Lite|Game's own|no Proton 11.0;bad;render|a||x;hdr|HDR|SDR|gamescope is not HDR");
-	CHECK(s.size() == 2 && s[0].row == "upscaler" && s[0].running == "Game's own" && s[0].why == "no Proton 11.0" && s[0].source == "start");
+	auto s = ParseFallbacks("upscaler|HLX FSR 4.1.2 Lite|Game|no Proton 11.0;bad;render|a||x;hdr|HDR|SDR|gamescope is not HDR");
+	CHECK(s.size() == 2 && s[0].row == "upscaler" && s[0].running == "Game" && s[0].why == "no Proton 11.0" && s[0].source == "start");
 	CHECK(s[1].row == "hdr");
 	CHECK(ParseFallbacks(nullptr).empty() && ParseFallbacks("").empty() && ParseFallbacks("a|b|c").empty() && ParseFallbacks("a|b|c|d|e").empty());
+	const auto waits = ParseFallbacks("upscaler|HLX DLSS (Model E)|FSR 3.1.6 (Kyty)|its set-up was stopped|waits;upscaler|a|b|c|waits|x;upscaler|a|b|c");
+	CHECK(waits.size() == 2 && waits[0].waits && !FallbackLasting(waits[0]) && waits[0].why == "its set-up was stopped" && !waits[1].waits);
 	std::string many;
 	for (int i = 0; i < 40; i++) many += "r" + std::to_string(i) + "|a|b|c;";
 	CHECK(ParseFallbacks(many.c_str()).size() == kMaxFallbacks);
@@ -872,17 +875,17 @@ void FallbackBlock() {
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Full", "HLX FSR 4.1.2 Lite", "not in this HelixSR release");
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Full", "HLX FSR 4.1.2 Lite", "not in this HelixSR release"); // (no news)
 	CHECK(RunningFallbacks().Revision() == r0 + 1 && RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].source == "kyty");
-	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself"); // replaces the row's
-	CHECK(RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].running == "Game's own" && !RunningFallbacks().All()[0].waits);
-	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself", true); // (only `waits` differs: news)
+	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game", "it stopped by itself"); // replaces the row's
+	CHECK(RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].running == "Game" && !RunningFallbacks().All()[0].waits);
+	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game", "it stopped by itself", true); // (only `waits` differs: news)
 	CHECK(RunningFallbacks().Revision() == r0 + 3 && RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].waits && !FallbackLasting(RunningFallbacks().All()[0]));
-	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself", true);
+	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game", "it stopped by itself", true);
 	CHECK(RunningFallbacks().Revision() == r0 + 3);
 	for (int i = 0; i < 40; i++) ReportFallback("x" + std::to_string(i), "a", "b", "c");
 	CHECK(RunningFallbacks().All().size() == kMaxFallbacks);
 	for (int i = 0; i < 40; i++) ClearFallback("x" + std::to_string(i));
 	CHECK(RunningFallbacks().All().size() == 0); // (the upscaler one went as the oldest)
-	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself");
+	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game", "it stopped by itself");
 	const auto m = MergeFallbacks(s, RunningFallbacks().All());
 	CHECK(m.size() == 2 && m[0].row == "hdr" && m[1].row == "upscaler" && m[1].source == "kyty"); // (Kyty's wins for its row)
 	TitleCaps c;
@@ -894,13 +897,13 @@ void FallbackBlock() {
 	ImageSettings lite;
 	lite.upscaler          = UpscalerKind::Hlx;
 	const std::string line = StatusLine(p, c, lite, DisplayState {});
-	CHECK(line == "Renders the game's size \xe2\x86\x92 Game's own \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: Game's own");
+	CHECK(line == "Renders the game's size \xe2\x86\x92 game's upscaler \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: Game");
 	auto lines = FallbackLines(p.fallbacks);
 	CHECK(lines.size() == 2 && lines[0] == "HDR isn't running. Using SDR instead: gamescope is not HDR." &&
-	      lines[1] == "HLX FSR 4.1.2 Lite isn't running. Using Game's own instead: it stopped by itself.");
+	      lines[1] == "HLX FSR 4.1.2 Lite isn't running. Using the game's upscaler instead: it stopped by itself.");
 	p.fallbacks[1].waits = true;
 	const auto j         = nlohmann::json::parse(PlanJson(p, c, lite, DisplayState {}, 0), nullptr, false);
-	CHECK(!j.is_discarded() && j["fallbacks"].size() == 2 && j["fallbacks"][1]["running"] == "Game's own" && j["status"] == line);
+	CHECK(!j.is_discarded() && j["fallbacks"].size() == 2 && j["fallbacks"][1]["running"] == "Game" && j["status"] == line);
 	CHECK(!j.is_discarded() && j["version"] == 1 && j["fallbacks"][0]["waits"] == false && j["fallbacks"][1]["waits"] == true &&
 	      j["fallbacks"][1]["text"] == "HLX FSR 4.1.2 Lite is waiting: it stopped by itself." && j["memory"]["line"] == "");
 	const std::string given = "what ran";
@@ -932,7 +935,7 @@ void FallbackTextBlock() {
 	CHECK(FallbackText({"framegen", "MAKO FG (2x)", "Off", "", "kyty"}) == "MAKO FG (2x) isn't running.");
 	CHECK(FallbackText({"framegen_pause", "MAKO FG (2x)", "paused", "the upscaler starts first", "kyty", true}) ==
 	      "MAKO FG (2x) is paused: the upscaler starts first.");
-	CHECK(FallbackText({"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "", "kyty", true}) == "HLX FSR 4.1.2 Lite is starting.");
+	CHECK(FallbackText({"upscaler", "HLX FSR 4.1.2 Lite", "Game", "", "kyty", true}) == "HLX FSR 4.1.2 Lite is starting.");
 	// A size: "is used", also where the running one is named in words
 	CHECK(FallbackText({"render", "the game's own size", "1440p", "why", "start"}) == "1440p is used instead of the game's own size: why.");
 	CHECK(FallbackText({"render", "1080p", "the game's own size", "", "start"}) == "The game's own size is used instead of 1080p.");
@@ -946,6 +949,13 @@ void FallbackTextBlock() {
 		const Fallback queue {"present_queue", "", running, "", "kyty"};
 		CHECK(FallbackText(queue) == text && FallbackLasting(queue) && FallbackRow(queue.row) == RowKey::Count && OverlayMarks({queue}).empty());
 	}
+	const Fallback priority {"present_priority", "High GPU priority", "normal priority", "Kyty has no right to it", "kyty"};
+	CHECK(FallbackText(priority) == "High GPU priority isn't running. Using normal priority instead: Kyty has no right to it.");
+	CHECK(FallbackLasting(priority) && FallbackRow(priority.row) == RowKey::Count && OverlayMarks({priority}).empty());
+	// Those without a row that get a notice.
+	const auto notice = [](const char* row, const char* source) { const char* t = NoticeTitle({row, "", "", "", source}); return std::string(t != nullptr ? t : "none"); };
+	CHECK(notice("present_priority", "kyty") == "Frame pacing" && notice("present_queue", "kyty") == "Frame pacing" && notice("framegen_hud", "kyty") == "Frame generation");
+	CHECK(notice("hdr", "kyty") == "HDR changed" && notice("hdr", "start") == "none" && notice("present_mode", "kyty") == "none" && notice("upscaler", "kyty") == "none");
 	// A frame generation that failed is not also listed as waiting.
 	const Fallback failed {"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"};
 	const Fallback pause {"framegen_pause", "MAKO FG (2x)", "paused", "the upscaler starts first", "kyty", true};
@@ -954,11 +964,11 @@ void FallbackTextBlock() {
 	CHECK(FallbackLines({pause, inputs}).size() == 2);
 	// The menu's "Now: ...": what runs, nothing while it waits; a failure counts before a pause.
 	CHECK(RunningName({}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite") == "HLX FSR 4.1.2 Lite");
-	CHECK(RunningName({{"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "why", "kyty"}}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite") == "Game's own");
-	CHECK(RunningName({{"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "why", "kyty", true}}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite").empty());
+	CHECK(RunningName({{"upscaler", "HLX FSR 4.1.2 Lite", "Game", "why", "kyty"}}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite") == "Game");
+	CHECK(RunningName({{"upscaler", "HLX FSR 4.1.2 Lite", "Game", "why", "kyty", true}}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite").empty());
 	CHECK(RunningName({{"upscaler", "HLX FSR 4.1.2 Lite", "Off", "why", "kyty"}}, RowKey::Upscaler, "HLX FSR 4.1.2 Lite") == "no upscaler");
 	CHECK(RunningName({pause}, RowKey::FrameGen, "MAKO FG (2x)").empty() && RunningName({pause, failed}, RowKey::FrameGen, "MAKO FG (2x)") == "Off");
-	CHECK(RunningName({failed}, RowKey::Upscaler, "Game's own") == "Game's own");
+	CHECK(RunningName({failed}, RowKey::Upscaler, "Game") == "Game");
 	// The status line: the running upscaler's name, the frame generation's state, the running output size.
 	TitleCaps c;
 	c.title_id  = "TEST00001";
@@ -1044,7 +1054,7 @@ void GreyBeforehandBlock() {
 		const Plan  pd = Resolve(c, s, DisplayState {}, MemBudget {});
 		const auto& d  = pd.Row(RowKey::Upscaler).options;
 		CHECK(d[2].ok && d[3].ok && !d[4].ok && d[4].reason == "missing:hlx_dlss");
-		CHECK(ReasonText("missing:hlx_dlss").find("at the next game start") != std::string::npos);
+		CHECK(ReasonText("missing:hlx_dlss").find("from Steam") != std::string::npos);
 	}
 	dlss          = false;
 	c.hlx_missing = "missing:proton";
@@ -1122,25 +1132,66 @@ void MakoDynamicBlock() {
 	MakoPackage(c) = true;
 	ImageSettings s;
 	Plan p = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(!p.Row(RowKey::FrameGen).options[4].ok && p.Row(RowKey::FrameGen).options[4].reason == "missing:mako_dynamic");
+	CHECK(!O(p, RowKey::FrameGen, "mako_dynamic").ok && O(p, RowKey::FrameGen, "mako_dynamic").reason == "missing:mako_dynamic");
 	CHECK(ReasonText("missing:mako_dynamic") == "Not part of this version of Kyty");
 	c.mako_dynamic = true;
 	p              = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(p.Row(RowKey::FrameGen).options[4].ok && p.Row(RowKey::FrameGen).options[4].when == When::NextStart);
+	CHECK(O(p, RowKey::FrameGen, "mako_dynamic").ok && O(p, RowKey::FrameGen, "mako_dynamic").when == When::NextStart);
 	c.mako_at_start = true;
 	s.framegen      = FrameGenMode::MakoDynamic;
 	p               = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(p.Row(RowKey::FrameGen).selected == 4 && p.Row(RowKey::FrameGen).options[4].when == When::Apply);
+	CHECK(p.Row(RowKey::FrameGen).selected == OptionIndex(RowKey::FrameGen, "mako_dynamic") && O(p, RowKey::FrameGen, "mako_dynamic").when == When::Apply);
 	CHECK(p.Row(RowKey::MakoVariant).visible && p.Row(RowKey::MakoHudMask).visible);
 	CHECK(!p.Row(RowKey::RealDrawAhead).visible && !p.Row(RowKey::RealPaceLead).visible);
 	CHECK(!p.Row(RowKey::MakoVariant).options[2].ok);
 	s.mako_kyty = false;
 	p           = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(!p.Row(RowKey::FrameGen).options[4].ok && p.Row(RowKey::FrameGen).options[4].reason == "not_with_mako_program");
+	CHECK(!O(p, RowKey::FrameGen, "mako_dynamic").ok && O(p, RowKey::FrameGen, "mako_dynamic").reason == "not_with_mako_program");
 	c.fg_guides = false;
 	s.mako_kyty = true;
 	p           = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(!p.Row(RowKey::FrameGen).options[4].ok);
+	CHECK(!O(p, RowKey::FrameGen, "mako_dynamic").ok);
+}
+
+// HelixSR's frame generation, with files that do not come with Kyty and the profile's guides.
+void HelixBlock() {
+	using namespace Picture::Control;
+	CHECK(FrameGenOfKey("helixsr") == FrameGenMode::Helix && Eq(FrameGenKey(FrameGenMode::Helix), "helixsr") && IsDouble(FrameGenMode::Helix));
+	TitleCaps c;
+	c.title_id  = "TEST00001";
+	c.profile   = true;
+	c.fg_guides = true;
+	ImageSettings s;
+	Plan p = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "missing:helixsr" && ReasonText("missing:helixsr") == "Its files are missing on this PC" && Ok(p, RowKey::FrameGen, "fsr3"));
+	c.hlx_missing = "missing:proton"; // (what the helper lacks is said, not that a file is missing)
+	p             = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "missing:proton" && Why(p, RowKey::FrameGen, "helixsr_dynamic") == "missing:proton");
+	c.hlx_missing.clear();
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Helix)] = true;
+	p = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Ok(p, RowKey::FrameGen, "helixsr") && O(p, RowKey::FrameGen, "helixsr").when == When::Apply);
+	// The size of its pictures: a row of HelixSR's alone, live, and greyed without the folder that Full needs.
+	CHECK(!Shown(p, RowKey::HelixSize));
+	s.framegen = FrameGenMode::HelixDynamic;
+	p          = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Shown(p, RowKey::HelixSize) && p.Row(RowKey::HelixSize).selected == 0 && Why(p, RowKey::HelixSize, "full") == "missing:helixsr");
+	c.helix_full_there = true;
+	s.helix_full       = true;
+	p                  = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Ok(p, RowKey::HelixSize, "full") && p.Row(RowKey::HelixSize).selected == 1 && O(p, RowKey::HelixSize, "full").when == When::Live);
+	CHECK(FallbackRunningValue({"helix_size", "Full size", "Half size", "x", "kyty"}).second == "half");
+	CHECK((FallbackRow("helix_size") == RowKey::HelixSize && FrameGenLines({"", "", "", "", "full"}) == MenuLines {{"KYTY_HELIXSR_FG_SIZE", "full"}}));
+	c.fg_dynamic_only = true;
+	p                 = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "dynamic_only" && Ok(p, RowKey::FrameGen, "helixsr_dynamic") && AtTitleCadence(FrameGenMode::Helix, true) == FrameGenMode::HelixDynamic);
+	c.fg_dynamic_only = false;
+	c.fg_guides       = false;
+	p                 = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "no_hook");
+	c.files_there.fill(false); // (nobody looked for them on such a title: it is not what is missing)
+	p = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "no_hook");
 }
 
 // A profile shipped for a title ID it was not checked on (game.untested_title_ids: gaps.md G18, G29): usable, marked.
@@ -1209,7 +1260,7 @@ void MakoStatusLines() {
 // G66: which fallbacks get the dialog, and the value their row is set back to.
 void FallbackRevert() {
 	const auto fb = [](const char* row, const char* running) { return Fallback {row, "asked", running, "why", "kyty"}; };
-	CHECK(!FallbackLasting(fb("framegen", "paused")) && FallbackLasting(fb("framegen", "Off")) && FallbackLasting(fb("upscaler", "Game's own")));
+	CHECK(!FallbackLasting(fb("framegen", "paused")) && FallbackLasting(fb("framegen", "Off")) && FallbackLasting(fb("upscaler", "Game")));
 	CHECK(FallbackRow("framegen_pause") == RowKey::FrameGen && FallbackRow("framegen_inputs") == RowKey::FrameGen && FallbackRow("framegen_room") == RowKey::FrameGen);
 	const Fallback room {"framegen_room", "FSR 3.1.6 FG (2x)", "paused", "Frame limit 30", "kyty", true};
 	CHECK(FallbackText(room) == "FSR 3.1.6 FG (2x) is paused: Frame limit 30.");
@@ -1218,15 +1269,15 @@ void FallbackRevert() {
 		const auto s = RowStateOf(f);
 		return s.word == word && s.below == below;
 	};
-	const Fallback up {"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it finds no 3D scene", "kyty", true}, starts {"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "", "kyty", true};
+	const Fallback up {"upscaler", "HLX FSR 4.1.2 Lite", "Game", "it finds no 3D scene", "kyty", true}, starts {"upscaler", "HLX FSR 4.1.2 Lite", "Game", "", "kyty", true};
 	const Fallback off {"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"}, memory {"framegen_pause", "MAKO FG (2x)", "paused", "too little memory", "kyty", true};
 	const Fallback other {"framegen_cadence", "FSR 3.1.6 FG (2x)", "FSR 3.1.6 FG (dynamic 60)", "why", "kyty"}, hud {"framegen_hud", "", "The HUD moves", "why", "kyty"};
 	CHECK(is(room, "paused", "Frame limit 30") && is(memory, "paused", "Too little memory") && is(off, "not running", "It could not start"));
-	CHECK(is(up, "paused", "Game's own") && is(starts, "starting", "Game's own") && is(other, "not running", "FSR 3.1.6 FG (dynamic 60)"));
+	CHECK(is(up, "paused", "The game's upscaler") && is(starts, "starting", "The game's upscaler") && is(other, "not running", "FSR 3.1.6 FG (dynamic 60)"));
 	using Marks = std::vector<OverlayMark>;
 	CHECK(OverlayMarks({}).empty() && OverlayMarks({hud}).empty() && OverlayMarks({{"output", "1440p", "4K", "why", "kyty"}}).empty());
 	CHECK(OverlayMarks({room}) == Marks {{"FG paused"}} && OverlayMarks({memory, off}) == Marks {{"FG off"}} && OverlayMarks({other}) == Marks {{"FSR 3.1.6 FG (dynamic 60)"}});
-	CHECK(OverlayMarks({up, room}) == (Marks {{"FG paused"}, {"Game's own upscaler"}}));
+	CHECK(OverlayMarks({up, room}) == (Marks {{"FG paused"}, {"Game's upscaler"}}));
 	CHECK(OverlayMarks({{"upscaler", "A", "Off", "why", "kyty"}}) == Marks {{"No upscaler"}} && OverlayMarks({{"upscaler", "A", "Plain scaling (softer)", "", "kyty", true}}) == Marks {{"Plain scaling (softer)"}});
 	const Fallback idle {"framegen_room", "FSR 3.1.6 FG (2x)", kFrameGenIdle, "Frame limit 60 reached", "kyty", true}; // no trouble: no dialog, no message
 	CHECK(is(idle, "idle", "Frame limit 60 reached") && OverlayMarks({idle}) == (Marks {{"FG idle", false}}) && !FallbackLasting(idle) && !PauseIsNews(idle));
@@ -1247,7 +1298,7 @@ void FallbackRevert() {
 	CHECK(FallbackRunningValue(fb("render", "the game's own size")) == V(true, "game"));
 	CHECK(FallbackRunningValue(fb("render", "720p")) == V(true, "fixed:720"));
 	CHECK(!FallbackRunningValue(fb("render", "Quality")).first && !FallbackRunningValue(fb("render", "the upscaler's own size")).first);
-	CHECK(!FallbackRunningValue(fb("upscaler", "Game's own")).first && !FallbackRunningValue(fb("hdr", "SDR")).first);
+	CHECK(!FallbackRunningValue(fb("upscaler", "Game")).first && !FallbackRunningValue(fb("hdr", "SDR")).first);
 }
 
 int main() {
@@ -1255,6 +1306,7 @@ int main() {
 	CatalogMatchesJson();
 	DynamicFgBlock();
 	MakoDynamicBlock();
+	HelixBlock();
 	PssrOnlyTitle();
 	GreyBeforehandBlock();
 	Ppsa38500Block();

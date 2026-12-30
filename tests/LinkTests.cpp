@@ -19,6 +19,7 @@
 #include "session/calendar.h"
 #include "session/hostSession.h"
 #include "session/linkService.h"
+#include "sideBySide.h"
 #include "transport/sleeper.h"
 
 #include <SDL3/SDL.h>
@@ -27,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -1153,15 +1155,23 @@ void NoRoomOnTheDisk() {
 	namespace fs = std::filesystem;
 	Paired     p(Alone("disk"));
 	const auto list = fs::path(p.settings.folder) / "devices", aside = fs::path(p.settings.folder) / "aside";
+	// A folder in the list's place, and the old list there again. Each in one step: Kyty may save as soon as there is room, and that must not be undone here.
+	const auto change = [&] {
+		if (fs::exists(list)) {
+			CHECK(renameat2(AT_FDCWD, aside.c_str(), AT_FDCWD, list.c_str(), RENAME_EXCHANGE) == 0);
+		} else {
+			fs::rename(aside, list); // (there is none at first)
+		}
+	};
 	const auto full = [&](bool on) {
 		if (on) {
-			std::error_code none;
-			fs::rename(list, aside, none);
-			fs::create_directories(list / "full");
+			fs::create_directories(aside / "full");
+			change();
+		} else if (fs::exists(aside)) {
+			change();
+			fs::remove_all(aside);
 		} else {
 			fs::remove_all(list);
-			std::error_code none;
-			fs::rename(aside, list, none);
 		}
 	};
 	const auto pair = [&] {
@@ -1585,39 +1595,23 @@ void ATitleAtTheService() {
 	std::filesystem::remove_all(std::filesystem::path(settings.folder).parent_path());
 }
 
+#define CASE(name) {#name, name}
+constexpr SideBySide::Case<void (*)()> CASES[] = {
+	CASE(PadThatGoes), CASE(PadOfTheApp), CASE(WhoeverListensLast), CASE(NoRoomOnTheDisk), CASE(ATitleAtTheService), CASE(Locked), CASE(Watched),
+	CASE(PairedByACode), CASE(ThePluginAsks), CASE(WhoMayStart), CASE(TooManyWrong), CASE(KeepsCount), CASE(PadKinds), CASE(Pieces), CASE(Mixed),
+	CASE(WhoIsPaired), CASE(AllowedOrBlocked), CASE(TurnedAway), CASE(WhoseFiles), CASE(Switches), CASE(HowLarge), CASE(HowOften), CASE(InTurn),
+	CASE(AskedAgain), CASE(Where), CASE(Secret), CASE(WhoIsToBlame), CASE(Controllers), CASE(WhatIsHeard), CASE(Menu)};
+#undef CASE
+
 } // namespace
 
-int main() {
-	WhoMayStart();
-	TooManyWrong();
-	KeepsCount();
-	Watched();
-	ATitleAtTheService();
-	PadKinds();
-	Pieces();
-	Mixed();
-	WhoIsPaired();
-	PairedByACode();
-	AllowedOrBlocked();
-	TurnedAway();
-	Locked();
-	NoRoomOnTheDisk();
-	WhoseFiles();
-	ThePluginAsks();
-	Switches();
-	HowLarge();
-	HowOften();
-	InTurn();
-	AskedAgain();
-	Where();
-	Secret();
-	WhoIsToBlame();
-	Controllers();
-	WhatIsHeard();
-	Menu();
-	PadOfTheApp();
-	PadThatGoes();
-	WhoeverListensLast();
-	std::printf("LinkTests: ok\n");
-	return 0;
+int main(int argc, char** argv) {
+	int         code = 0;
+	const auto* mine = argc < 2 ? nullptr : SideBySide::Mine(argv[1], std::span(CASES), code);
+	if (mine != nullptr) {
+		mine->run();
+	} else if (argc < 2 && (code = SideBySide::All(std::span(CASES))) == 0) {
+		std::printf("LinkTests: ok\n");
+	}
+	return code;
 }

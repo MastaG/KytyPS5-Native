@@ -35,6 +35,8 @@ public:
 	bool                 MayStart(const KytyLink::PublicKey& device) override { return m_settings.may_start(device); }
 	void                 Log(const char* line) override;
 
+	[[nodiscard]] std::optional<std::string> AfterQuit(const std::string& id) const { return m_run.AfterQuit(id); }
+
 private:
 	bool                             Look(); // reads the list when it is another one
 	[[nodiscard]] const ListedTitle* Find(const KytyLink::TitleId& title) const;

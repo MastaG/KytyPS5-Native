@@ -96,6 +96,8 @@ void Disconnect(int id);
 void CycleKeyboardPlayer();
 void SetButton(int id, uint32_t button, bool down);
 void SetAxis(int id, Axis axis, int value);
+// How long ago somebody pressed a button that went to the title: on a pad that a player has, the keyboard in place of one, or a headset's controllers. Not what Kyty's menu took. -1: nobody did.
+int64_t SincePressMs();
 void SetRightStick(int id, int x, int y);
 // A host input controller touch also presses the touch pad button unless click is false.
 void SetTouchPad(int id, int finger, bool down, float x, float y, bool click = true);

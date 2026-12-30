@@ -65,6 +65,19 @@ std::string AddressName(const KytyLink::Address& address) {
 	return KytyLink::AddressText(address).data();
 }
 
+// For the service.
+KytyLink::Ending EndingOf(Ends how) {
+	using KytyLink::RunEnd;
+	switch (how) {
+		case Ends::NotKnown: break;
+		case Ends::GoesOn: return {.goes_on = true};
+		case Ends::Quit: return {.why = RunEnd::Quit};
+		case Ends::Outside: return {.why = RunEnd::Stopped};
+		case Ends::Failed: return {.why = RunEnd::Crashed};
+	}
+	return {.why = RunEnd::Unknown};
+}
+
 } // namespace
 
 Host::Host(Graphics::GraphicContext& graphics, Settings settings)
@@ -99,7 +112,7 @@ Host::~Host() {
 	}
 }
 
-void Host::End(bool goes_on) {
+void Host::End(Ends how) {
 	VideoOut::Vrr::g_app_hz = 0;
 	{
 		std::lock_guard lock(m_mutex);
@@ -111,7 +124,7 @@ void Host::End(bool goes_on) {
 	m_pictures.Wake();
 	if (std::lock_guard doors(m_door_mutex); std::exchange(m_begun, false)) { // first of all, for the worker may have to wait for the GPU
 		KytyLink::Close word {.reason = KytyLink::CloseReason::TitleEnded};
-		if (goes_on) { // (the protocol has no word for it. After this one an app tries again, as after a lost connection, but at once)
+		if (how == Ends::GoesOn) { // (the protocol has no word for it. After this one an app tries again, as after a lost connection, but at once)
 			word.reason = KytyLink::CloseReason::Broken;
 			std::string_view("The title goes on").copy(word.text.data(), word.text.size() - 1);
 		}
@@ -125,7 +138,7 @@ void Host::End(bool goes_on) {
 		std::lock_guard doors(m_door_mutex);
 		DropPairing();
 	}
-	m_at.End({.why = goes_on ? KytyLink::RunEnd::Unknown : KytyLink::RunEnd::Quit, .goes_on = goes_on});
+	m_at.End(EndingOf(how));
 	m_pictures.End();
 }
 
@@ -389,6 +402,7 @@ std::optional<Figures> Host::Seen() {
 	f.spare_in_all   = status.in_all.spare;
 	f.width          = status.agreed.width;
 	f.height         = status.agreed.height;
+	f.slow_for_full  = status.half_colour == KytyLink::HalfColour::Network;
 	if (const auto& says = status.app_says) {
 		f.app_says       = true;
 		f.display        = times(says->display);

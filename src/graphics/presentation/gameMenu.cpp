@@ -27,6 +27,7 @@
 #include "graphics/presentation/tvOnly.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/deckyBundle.h"
+#include "graphics/presentation/dlssSetup.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/exitVideo.h"
 #include "loader/gamePatch.h"
@@ -52,6 +53,7 @@
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/vrr.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "common/emulatorConfig.h"
@@ -107,6 +109,7 @@ enum class Page : uint8_t { Closed, Main, Pad, PadMapping, ConfirmExit, ConfirmR
                             Trophies,                  // menu V2: the Trophies page (V2TrophyRows)
                             PadPick,                   // menu V2: the button picker of a mapping row (V2PickRows)
                             DeckyAsk,                  // menu V2: install / restore the Decky plugin, now or after the game
+                            DlssAsk,                   // menu V2: "Set up HLX DLSS?" (V2SetupAsk)
                             MakoAsk,                   // menu V2: MAKO FG's model: its licence, then the download (V2MakoAsk)
                             MakoProgramAsk,            // menu V2: MAKO FG's own program: its terms, then the download
                             FallbackAsk,               // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
@@ -149,7 +152,7 @@ struct MenuState {
 	int  tab       = 0;     // menu V2: the Settings page's tab (V2Tab), kept on its Pad and PadMapping pages
 	int  source    = -1;    // PadPick: the mapping row's index into Profiles::kSources
 	int  ret       = 0;     // PadPick: the mapping page's focused row to go back to
-	int  what      = 0;     // DeckyAsk: 0 install the shipped plugin, 1 restore the backup
+	int  what      = 0;     // DeckyAsk: 0 install the shipped plugin, 1 restore the backup. DlssAsk: 0 HLX DLSS, 1 its Vulkan kernels
 	std::string device = {}; // UnpairAsk: LinkedDevice::id
 	bool from_list     = false; // TurnAwayAsk: from the page LinkedDevices, which comes back after it
 };
@@ -169,6 +172,7 @@ struct PadPresses {
 	uint32_t alone = 0; // those meant for the game while no player had the pad (NotePress)
 	// SDL's time, in ns; 0: not known, never.
 	uint64_t came = 0, pressed = 0, told = 0;
+	uint64_t opens = 0; // Share and Options, or the PS button
 	uint64_t deaf_until = 0; // its question has closed by itself (JoinClose): what is pressed was meant for that
 	uint64_t unanswered = 0; // its last question was closed otherwise than on it, at that time
 };
@@ -219,6 +223,8 @@ void SetState(MenuState state) {
 constexpr const char* kPresetKeys[] = {"dynamic", "dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"};
 static_assert(std::size(kPresetKeys) == static_cast<size_t>(NativeUpscaler::Preset::Custom));
 
+using Picture::Control::kFrameGenFormerKeys;
+using Picture::Control::kFrameGenKeys;
 struct NextStart {
 	bool        loaded = false;
 	std::string preset; // KYTY_UPSCALE_PRESET line ("" none: the game's own size)
@@ -230,17 +236,20 @@ struct NextStart {
 	// The image pipeline's next-start rows (menu V2, picture/control/imageOptions.h); "" none: the env file's or Kyty's default.
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
 	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it; or a line that this start left alone)
-	std::array<std::string, 4> framegen_rows; // kFrameGenKeys: MAKO FG's variant and HUD mask, the pacing's two
-	std::string upscaler;   // KYTY_UPSCALER where the row is a next-start one (a PSSR route alone); not read from the file
+	std::array<std::string, kFrameGenKeys.size()> framegen_rows; // MAKO FG's variant and HUD mask, the pacing's two, HelixSR's size
+	std::string upscaler;   // KYTY_UPSCALER where the choice is for the next start (a PSSR route alone; HLX DLSS that is not built yet). Read from the file for the latter only
 };
-using Picture::Control::kFrameGenFormerKeys;
-using Picture::Control::kFrameGenKeys;
 // This start's value; null without one.
 const char* FrameGenStart(int i) {
 	for (const char* name: {kFrameGenKeys[i], kFrameGenFormerKeys[i]}) {
 		if (const char* e = name[0] != '\0' ? std::getenv(name) : nullptr; e != nullptr && e[0] != '\0') return e;
 	}
 	return nullptr;
+}
+// What this start runs other than asked, as the run script says it (KYTY_FALLBACKS), read once.
+std::vector<Picture::Control::Fallback>& StartFallbacks() {
+	static std::vector<Picture::Control::Fallback> start = Picture::Control::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
+	return start;
 }
 std::mutex g_next_mutex;
 NextStart  g_next;
@@ -272,8 +281,8 @@ NextStart NextStartChoice() {
 		const char* path = std::getenv("KYTY_MENU_SETTINGS");
 		if (FILE* f = path != nullptr && path[0] != '\0' ? std::fopen(path, "r") : nullptr) {
 			char                       line[256];
-			std::array<std::string, 4> former;
-			std::string                framegen;
+			std::array<std::string, kFrameGenKeys.size()> former;
+			std::string                framegen, upscaler;
 			while (std::fgets(line, sizeof(line), f) != nullptr) {
 				std::string l(line);
 				while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
@@ -283,11 +292,12 @@ NextStart NextStartChoice() {
 				if (l.rfind("KYTY_RENDER_RESOLUTION=", 0) == 0) g_next.render = l.substr(23);
 				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) g_next.source = l.substr(18);
 				if (l.rfind("KYTY_FRAMEGEN=", 0) == 0) framegen = l.substr(14);
-				for (int i = 0; i < 4; i++) {
+				if (l.rfind("KYTY_UPSCALER=", 0) == 0) upscaler = l.substr(14);
+				for (size_t i = 0; i < kFrameGenKeys.size(); i++) {
 					const std::string k = std::string(kFrameGenKeys[i]) + "=";
 					if (l.rfind(k, 0) == 0) g_next.framegen_rows[i] = l.substr(k.size());
 					const std::string f = std::string(kFrameGenFormerKeys[i]) + "=";
-					if (f.size() > 1 && l.rfind(f, 0) == 0) former[static_cast<size_t>(i)] = l.substr(f.size());
+					if (f.size() > 1 && l.rfind(f, 0) == 0) former[i] = l.substr(f.size());
 				}
 				// (a menu file from before the variant row: its runtime line; the next save writes the variant instead)
 				if (l == "KYTY_MAKO_FG_MOTION=game" && g_next.framegen_rows[0].empty()) g_next.framegen_rows[0] = "game";
@@ -300,6 +310,11 @@ NextStart NextStartChoice() {
 			// Another choice rules the line out, and this start runs without it (the run script): it stays the one for the next.
 			const char* started = std::getenv("KYTY_FRAMEGEN");
 			const bool  pinned  = (Picture::Control::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(Picture::Control::RowKey::FrameGen))) != 0;
+			// HLX DLSS, whose set-up before this start did not come about: the run script starts another one in its place and says that it waits. The same.
+			if (upscaler == Picture::Control::UpscalerKey(Picture::Control::UpscalerKind::HlxDlss) &&
+			    std::any_of(StartFallbacks().begin(), StartFallbacks().end(), [](const auto& f) { return f.waits && f.row == "upscaler"; })) {
+				g_next.upscaler = upscaler;
+			}
 			if (!framegen.empty() && framegen != "off" && started != nullptr && std::strcmp(started, "off") == 0 && !pinned) g_next.framegen = framegen;
 		}
 		g_next.output_line = !g_next.output.empty();
@@ -799,6 +814,23 @@ std::string HlxBackendNext() { // "vulkan", or anything else (D3D12)
 	return !next.hlx_backend.empty() ? next.hlx_backend : v != nullptr ? v : "";
 }
 
+// HLX DLSS's one-time set-up (dlssSetup.h).
+DlssSetup::Offer DlssOffer() {
+	return DlssSetup::Parse(std::getenv("KYTY_MENU_DLSS_SETUP"));
+}
+DlssSetup::Facts DlssFacts() {
+	const std::string next   = NextStartChoice().upscaler;
+	const char*       vulkan = std::getenv("KYTY_MENU_HLX_VULKAN");
+	return {.library_missing = NativeUpscaler::UpscalerLibraryMissing(NativeUpscaler::UpscalerKind::HlxDlss),
+	        .dlss_wanted     = (next.empty() ? NativeUpscaler::CurrentSettings().upscaler : Picture::Control::UpscalerOfKey(next)) == NativeUpscaler::UpscalerKind::HlxDlss,
+	        .vulkan_wanted   = HlxBackendOffered() && HlxBackendNext() == "vulkan",
+	        .vulkan_built    = vulkan != nullptr && std::strcmp(vulkan, "built") == 0};
+}
+std::atomic<bool> g_setup_asked {false}; // the player was asked for it and has chosen it: an order for the next start, whatever became of an earlier one
+bool              g_setup_told[2] {};    // the question has come by itself in this run, for HLX DLSS and for Vulkan: then only by Cross on the row. Window thread
+int               g_setup_counts = 0;    // the changes for the next start that the question was about (V2SetupLater). Window thread
+void V2SetupAsk(int what, int counts);
+
 // ---- menu V2: the image options of this title (graphics/picture/control/imageOptions.h) ----
 // The Graphics tab's rows, their greyed options with reasons, the memory and status lines come from
 // Picture::Control::Resolve over what Kyty knows of the title now. The engine still applies its own rules.
@@ -855,10 +887,6 @@ std::string V2Strip(std::string v); // (below)
 bool OutputApplies() {
 	return (NativeUpscaler::TitleSupported() || (NativeUpscaler::PssrRoute() && NativeUpscaler::UpscalerCanChange())) && !ScreenOf1080() && !Loader::RenderDrsBounds::State().target;
 }
-const std::vector<IP::Fallback>& StartFallbacks() {
-	static const std::vector<IP::Fallback> start = IP::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
-	return start;
-}
 unsigned FallbackBit(IP::RowKey k) {
 	return k < IP::RowKey::Count ? 1u << static_cast<unsigned>(k) : 0u;
 }
@@ -904,6 +932,8 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	c.fg_guides           = c.profile; // (the menu offers FSR 3 on every title with a profile)
 	c.hudless             = FgHasHudless();
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = MakoPackage();
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Helix)] = Picture::Control::HelixFrameGenThere();
+	c.helix_full_there = Picture::Control::HelixFullSizeThere();
 	c.mako_program        = !MakoModel::HostPath().empty();
 	c.mako_at_start       = Picture::Control::Mako::Selected();
 	c.mako_live           = Picture::Control::Mako::LocalSelected() && c.profile; // (SetFrameGen's rule: G67)
@@ -913,6 +943,12 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	c.fg_dynamic_only     = FgDynamicOnly();
 	for (size_t i = 0; i < c.framegen_mib.size(); i++) c.framegen_mib[i] = FrameGenCostMiB(static_cast<FrameGenMode>(i));
 	for (size_t i = 0; i < c.library_missing.size(); i++) c.library_missing[i] = UpscalerLibraryMissing(static_cast<UpscalerKind>(i));
+	if (const auto offer = DlssOffer(); offer.here) {
+		c.built_at_start = true;
+	} else {
+		c.not_built_why = offer.why;
+	}
+	c.vulkan_built        = DlssFacts().vulkan_built;
 	if (const char* m = std::getenv("KYTY_HLX_MISSING")) c.hlx_missing = m; // (run script: HLX not set up; G47)
 	c.own_stretches       = GameStretches();
 	c.sdr_composite_only  = CompositeSdrOnly();
@@ -967,6 +1003,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	n.real_draw_ahead = FrameGenRowOn(next, 1);
 	n.mako_hud_mask   = FrameGenRowOn(next, 2);
 	n.real_pace_lead  = FrameGenRowOn(next, 3);
+	n.helix_full      = Picture::Control::HelixFullSize();
 	n.mako_flow       = MakoKind(next) != MakoVariant::Kind::Game;
 	im.want           = n;
 	if (st.rr) {
@@ -1375,6 +1412,9 @@ bool g_flip_rate_title = [] {
 	const char* v = std::getenv("KYTY_FLIP_RATE");
 	return v != nullptr && std::string(v) == "title";
 }();
+// The player changed the Frame rate cap during this start. Until then the line of a title without an upscaler profile stays in the menu file as it is, or
+// stays out of it: the rate that runs may be the title's default or its env file's.
+std::atomic<bool> g_flip_rate_set {false};
 
 // The Controller prompts row (Controllers tab; loader/padGlyphs.h): once it changed the choice, the menu file gets a
 // KYTY_PAD_GLYPHS line (the run script passes it at the next start; a value the title's env file pins wins over it).
@@ -1393,12 +1433,13 @@ void SaveMenuChoiceNow() {
 	using namespace NativeUpscaler;
 	// The render (KYTY_UPSCALE_PRESET, KYTY_RENDER_RESOLUTION) and output (KYTY_UPSCALE_OUTPUT) lines come from the
 	// rows' choice. Other
-	// lines are kept as they are; so are the upscaler, frame generation and flip rate lines of a title without an
-	// upscaler profile, whose page has no rows for them.
+	// lines are kept as they are; so are the upscaler and frame generation lines of a title without an upscaler
+	// profile, whose page has no rows for them, and its flip rate line while nobody changed that row.
 	// (a title with a PSSR route and no upscaler profile, PPSA07631: its Upscaler row is saved too; the route takes it)
 	const auto&            running   = RunningTitle();
 	const bool             supported = TitleSupported() ||
 	                       Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(running.id.c_str()), running.version.c_str()) != nullptr;
+	const bool             flip_line = supported || g_flip_rate_set.load(); // written here, not kept (the row is there for every title: I136)
 	NextStart              next      = NextStartChoice();
 	// Menu V2: a next-start choice that cannot be used here (a missing package, nothing for this title) is not written: the line
 	// keeps its default (Picture::Control::Resolve, the rows' reasons). One that only another choice of the player's is in the
@@ -1421,7 +1462,11 @@ void SaveMenuChoiceNow() {
 			if (const int i = IP::OptionIndex(IP::RowKey::Output, now); i >= 0 && V2Opt(im.plan, IP::RowKey::Output, i).ok) next.output = now;
 		}
 	}
-	if (blocked(IP::RowKey::Upscaler, next.upscaler)) next.upscaler.clear();
+	const bool waited = [&next] { // (one that this start began with stays: what is in its way now, a full drive for instance, may pass)
+		std::scoped_lock lock(g_next_mutex);
+		return next.upscaler == g_next0.upscaler;
+	}();
+	if (!waited && blocked(IP::RowKey::Upscaler, next.upscaler)) next.upscaler.clear();
 	if (blocked(IP::RowKey::Source, next.source)) next.source.clear();
 	if (blocked(IP::RowKey::FrameGen, next.framegen)) next.framegen.clear();
 	if (blocked(IP::RowKey::MakoVariant, next.framegen_rows[0])) next.framegen_rows[0].clear();
@@ -1453,13 +1498,15 @@ void SaveMenuChoiceNow() {
 			had_upscaler = had_upscaler || key == "KYTY_UPSCALER";
 			had_framegen = had_framegen || key == "KYTY_FRAMEGEN";
 			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT" || key == "KYTY_HLX_BACKEND" || key == "KYTY_RENDER_RESOLUTION") continue;
-			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" || key == "KYTY_HLX_DESPECKLE")) continue;
+			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_HLX_DESPECKLE")) continue;
+			if (flip_line && key == "KYTY_FLIP_RATE") continue;
 			if (!supported && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
+			if (key == "KYTY_DLSS_SETUP_ASKED" || key == "KYTY_UPSCALER_BEFORE") continue; // (below)
 			if (key == "KYTY_UPSCALER_FIT") continue; // (from when it was a row; nobody reads it here)
-			if ((key == "KYTY_IMAGE_SOURCE" || key == kFrameGenKeys[0] || key == kFrameGenKeys[1] ||
-			                 key == kFrameGenKeys[2] || key == kFrameGenKeys[3] || key == kFrameGenFormerKeys[1] || key == kFrameGenFormerKeys[3] ||
-			                 key == "KYTY_MAKO_FG_RUNTIME" || key == "KYTY_MAKO_FG_MOTION")) {
+			const auto one_of = [&key](const auto& keys) { return std::find(keys.begin(), keys.end(), key) != keys.end(); };
+			if (key == "KYTY_IMAGE_SOURCE" || one_of(kFrameGenKeys) || (!key.empty() && one_of(kFrameGenFormerKeys)) || key == "KYTY_MAKO_FG_RUNTIME" ||
+			    key == "KYTY_MAKO_FG_MOTION") {
 				continue; // (the next-start rows' lines, below, from NextStartChoice)
 			}
 			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") { // (PostFx::SaveLines writes them)
@@ -1496,6 +1543,8 @@ void SaveMenuChoiceNow() {
 			if (const int d = NativeUpscaler::Despeckle(); d != 1) { // (the composite route's clean-up; without the line: 1)
 				std::fprintf(f, "KYTY_HLX_DESPECKLE=%d\n", d);
 			}
+		}
+		if (flip_line) {
 			if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
 				std::fprintf(f, "KYTY_FLIP_RATE=%s\n", IP::OptionValue(IP::RowKey::FpsCap, IP::CapOption(flip)));
 			} else if (g_flip_rate_title) {
@@ -1515,6 +1564,11 @@ void SaveMenuChoiceNow() {
 		if (!next.hlx_backend.empty()) {
 			std::fprintf(f, "KYTY_HLX_BACKEND=%s\n", next.hlx_backend.c_str());
 		}
+		// HLX DLSS that the next start has to build (kytyps5-run.sh): what runs in its place for as long as that does not come about, and that it was asked for just now.
+		if (const auto now = CurrentSettings().upscaler; next.upscaler == IP::UpscalerKey(UpscalerKind::HlxDlss) && now != UpscalerKind::HlxDlss && DlssFacts().library_missing) {
+			std::fprintf(f, "KYTY_UPSCALER_BEFORE=%s\n", IP::UpscalerKey(now));
+		}
+		if (g_setup_asked.load() && DlssSetup::Ordered(DlssOffer(), DlssFacts()) != DlssSetup::Due::Nothing) std::fputs("KYTY_DLSS_SETUP_ASKED=1\n", f);
 		if (!next.render.empty()) {
 			std::fprintf(f, "KYTY_RENDER_RESOLUTION=%s\n", next.render.c_str());
 		}
@@ -1574,6 +1628,7 @@ bool g_declined_model   = false;
 bool g_declined_program = false;
 void V2MakoAsk();
 void V2MakoProgramAsk();
+int  NextStartChanges();
 
 // The Frame generation row's choice: staged (Square applies) where it can change now, else the next start's.
 void V2SetFrameGen(const V2Image& im, int to) {
@@ -1610,6 +1665,7 @@ void V2StepImage(IP::RowKey k, int step) {
 	const auto toggle = [](std::string& v, const char* a, const char* b, bool now_a) { v = now_a ? b : a; }; // (a -> b -> a)
 	const V2Image im = V2ImageNow();
 	NextStartChoice(); // (loaded before a change)
+	int setup_counts = -1; // HLX DLSS chosen, and not built yet: how many changes there were before
 	// A choice whose files are not on this PC: its licence dialog first; the choice is made once the download is done
 	// (V2AfterDownloads). Without the helper the option is chosen greyed, as any other blocked one.
 	if (MakoModel::Available() && MakoModel::Get(MakoModel::What::Model).job != MakoModel::Job::Running &&
@@ -1632,10 +1688,24 @@ void V2StepImage(IP::RowKey k, int step) {
 		}
 	}
 	switch (k) {
+		case IP::RowKey::HelixSize: { // (at once: the presenter makes the generator anew, helixSwitches.h)
+			const bool full = !Picture::Control::HelixFullSize();
+			if (!V2Opt(im.plan, k, full ? 1 : 0).ok) break;
+			{
+				std::scoped_lock lock(g_next_mutex);
+				g_next.framegen_rows[4] = IP::OptionValue(k, full ? 1 : 0);
+			}
+			Picture::Control::ClearFallback("helix_size");
+			Picture::Control::SetHelixFullSize(full);
+			break;
+		}
 		case IP::RowKey::Upscaler: {
 			const int  to   = cyc(static_cast<int>(im.want.upscaler), IP::OptionCount(k));
 			const auto kind = static_cast<IP::UpscalerKind>(to);
-			const bool next = V2Opt(im.plan, k, to).when == IP::When::NextStart; // (a PSSR route alone: chosen for the next start)
+			const bool next = V2Opt(im.plan, k, to).when == IP::When::NextStart; // (a PSSR route alone: chosen for the next start; or HLX DLSS, which that start builds)
+			if (kind == UpscalerKind::HlxDlss && to != static_cast<int>(im.now.upscaler) && im.caps.library_missing[static_cast<size_t>(to)] && im.caps.built_at_start && !g_setup_told[0]) {
+				setup_counts = NextStartChanges();
+			}
 			{
 				std::scoped_lock lock(g_next_mutex);
 				g_next.upscaler = next && to != static_cast<int>(im.now.upscaler) ? IP::OptionValue(k, to) : "";
@@ -1652,6 +1722,7 @@ void V2StepImage(IP::RowKey k, int step) {
 		case IP::RowKey::FpsCap: {
 			const int to      = IP::StepCap(im.now.fps_cap, step, im.disp);
 			g_flip_rate_title = to < 0;
+			g_flip_rate_set   = true;
 			VideoOut::VideoOutSetFlipRateOverride(to);
 			break;
 		}
@@ -1687,6 +1758,7 @@ void V2StepImage(IP::RowKey k, int step) {
 	}
 	SaveMenuChoice();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
+	if (setup_counts >= 0) V2SetupAsk(0, NextStartChanges() - setup_counts);
 }
 
 void StepUpscaling(UpscalingItem item, int step) {
@@ -1696,13 +1768,15 @@ void StepUpscaling(UpscalingItem item, int step) {
 		return;
 	}
 	if (item == UpItemHlxBackend) { // D3D12 <-> Vulkan for the next start, written to the menu file now
-		const std::string next = HlxBackendNext() == "vulkan" ? "d3d12" : "vulkan";
+		const std::string next   = HlxBackendNext() == "vulkan" ? "d3d12" : "vulkan";
+		const int         before = NextStartChanges();
 		{
 			std::scoped_lock lock(g_next_mutex); // (HlxBackendNext loaded the menu file)
 			g_next.hlx_backend = next;
 		}
 		SaveMenuChoice();
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
+		if (DlssOffer().here && DlssFacts().VulkanDue() && !g_setup_told[1]) V2SetupAsk(1, NextStartChanges() - before);
 		return;
 	}
 }
@@ -1772,6 +1846,7 @@ void KeepResolve(bool keep);
 bool LeavePrompt(const MenuState& from, MenuState to);
 bool V2AskRestart(MenuState then);
 void V2MenuOpened();
+MenuState V2SetupLater();
 
 // Graphics settings row `row` (GraphicsRowAt): Cross or Left / Right on a setting stages the next value; Cross on an
 // action runs it.
@@ -1954,7 +2029,7 @@ void ApplyStaged(MenuState after) {
 		    SetFrameGen(to);
 		    g_user_set.fetch_or(kUserFrameGen);
 		    g_fb_over.fetch_or(FallbackBit(IP::RowKey::FrameGen));
-		    again.push_back(std::string("framegen|") + FrameGenName(to) + "|");
+		    for (const char* row: {"framegen|", "framegen_pause|", "framegen_room|"}) again.push_back(std::string(row) + FrameGenName(to) + "|");
 	    },
 	    .variant = [&k](MakoVariant::Kind to) { // the presenter frees the running generator and makes the new one at its next frame (makoVariant.h)
 		    k.before.variant = MakoVariant::Current();
@@ -2128,16 +2203,19 @@ constexpr uint64_t kPadSettles = 1000000000ull;  // what is held or said while a
 constexpr uint64_t kCopyComes  = 100000000ull;   // Steam's pad says what the real one does so much later at most, or the other way round
 constexpr uint64_t kTellAgain  = 60000000000ull;
 
+// One of the two is the pad that Steam makes of a real one, perhaps of the other; and both were pressed at the same time.
+bool MayBeCopy(int pad, int other) { return pad != other && Libs::Controller::PadIsSteams(pad) != Libs::Controller::PadIsSteams(other); }
+bool Together(uint64_t one, uint64_t other) { return one != 0 && other != 0 && (one > other ? one - other : other - one) <= kCopyComes; }
+
 // At each press, before the menu takes it. Started from Steam, Kyty may see a pad twice: itself, and the one that Steam makes of it. Then one of the two has no player, or
-// neither has, but nobody is left out: one line at most, by the name of whichever said the press first. (For Share and Options, too, either of the two may ask first, and the question is that one's.)
+// neither has, but nobody is left out: one line at most, by the name of whichever said the press first. (For Share and Options, too, either of the two may ask first when neither has a player, and the question is that one's.)
 void NotePress(int pad, SDL_GamepadButton button, uint64_t now) {
 	auto& mine       = g_presses[pad];
 	mine.pressed     = now;
 	const bool plays = Libs::Controller::PadPlayer(pad) >= 0;
 	bool       copy  = false;
 	for (auto& [id, other]: g_presses) {
-		const uint64_t apart = now > other.pressed ? now - other.pressed : other.pressed - now;
-		if (id == pad || other.pressed == 0 || apart > kCopyComes || Libs::Controller::PadIsSteams(id) == Libs::Controller::PadIsSteams(pad)) {
+		if (!MayBeCopy(pad, id) || !Together(now, other.pressed)) {
 			continue;
 		}
 		copy = true;
@@ -2204,6 +2282,66 @@ void JoinAsk(int pad, uint64_t now) {
 	SetState(s);
 }
 
+// Share and Options, or PS, on a pad without a player, while another one plays that it may be a copy of: then that one has opened or closed the menu by the same press, or does in a moment,
+// and nobody is asked. So long the question waits.
+constexpr int kCopyTick = -4; // user.code, beside kKeepTick
+struct {
+	int         pad   = 0; // 0: none waits
+	uint64_t    at    = 0;
+	SDL_TimerID timer = 0;
+} g_join_waits; // window thread
+
+void JoinWaitStop() {
+	if (g_join_waits.timer != 0) {
+		SDL_RemoveTimer(g_join_waits.timer);
+	}
+	g_join_waits = {};
+}
+
+Uint32 CopyTick(void* /*userdata*/, SDL_TimerID /*timer*/, Uint32 interval) {
+	SDL_Event e {};
+	e.type      = g_repeat_event;
+	e.user.code = kCopyTick;
+	return SDL_PushEvent(&e) ? 0 : interval;
+}
+
+// A pad without a player that can get one by the question: any where pads join, and that of somebody who only watches everywhere.
+bool CanJoin(int pad) { return (Libs::Controller::PadsJoin() || Libs::Controller::PadWatches(pad)) && Libs::Controller::PadPlayer(pad) < 0; }
+
+// Whether the question may come now: not over one that is open, or a page of its own.
+bool JoinMayAsk(int pad) {
+	const Page page = GetState().page;
+	return (page == Page::Closed || page == Page::Main || page == Page::Settings) && CanJoin(pad);
+}
+
+void JoinPress(int pad, uint64_t now) {
+	if (!JoinMayAsk(pad)) {
+		return;
+	}
+	bool waits = false;
+	for (const auto& [id, other]: g_presses) {
+		if (MayBeCopy(pad, id) && Libs::Controller::PadPlayer(id) >= 0) {
+			if (Together(now, other.opens)) {
+				return;
+			}
+			waits = true;
+		}
+	}
+	JoinWaitStop();
+	if (g_repeat_event == 0) {
+		g_repeat_event = SDL_RegisterEvents(1);
+	}
+	if (waits && g_repeat_event != 0) {
+		g_join_waits = {pad, now, SDL_AddTimer(static_cast<Uint32>(kCopyComes / 1000000), CopyTick, nullptr)};
+	}
+	if (g_join_waits.timer == 0) {
+		JoinWaitStop();
+		JoinAsk(pad, now);
+		return;
+	}
+	g_presses[pad].alone = 0; // (the question says it, or it is a copy)
+}
+
 void CloseMenu() {
 	const MenuState state = GetState();
 	if (state.page == Page::PadJoin) {
@@ -2228,6 +2366,11 @@ void CloseMenu() {
 	}
 	if (state.page == Page::AskRestart) {
 		SetState({}); // (PS on the question: Later, and close)
+		return;
+	}
+	if (state.page == Page::DlssAsk) { // (the same)
+		const MenuState back = V2SetupLater();
+		if (!LeavePrompt(back, {})) SetState({});
 		return;
 	}
 	if (LeavePrompt(state, {})) {
@@ -2496,6 +2639,47 @@ struct FallbackShown {
 FallbackShown g_fb_shown;
 MenuState     g_fb_back;
 
+// "Set up HLX DLSS?": what was chosen is built at the next start (dlssSetup.h). Cross: that start now. Circle: Later; the choice stays for the next start and
+// the upscaler that runs goes on. It comes by itself once in a run for each of the two, then with Cross on the row. `counts`: the changes for the next start that it is about.
+void V2SetupAsk(int what, int counts) {
+	g_setup_told[what] = true;
+	g_setup_counts     = counts;
+	g_setup_asked.store(true);
+	SaveMenuChoice(); // (with the order)
+	MenuState s;
+	s.page = Page::DlssAsk;
+	s.tab  = static_cast<int>(V2Tab::Graphics);
+	s.what = what;
+	SetState(s);
+}
+// Later. Returns where that goes. "Restart now to apply?" does not ask for the same changes again.
+MenuState V2SetupLater() {
+	g_restart_seen += g_setup_counts;
+	g_setup_counts = 0;
+	return V2SettingsState(static_cast<int>(V2Tab::Graphics));
+}
+// What a restart does first, for the questions about one; "": nothing.
+std::string V2SetupFirst() {
+	const auto offer = DlssOffer();
+	const auto facts = DlssFacts();
+	return DlssSetup::Builds(offer, facts) ? "HLX DLSS is set up first. " + DlssSetup::Takes(offer, facts) : std::string();
+}
+// The row of a choice that is not built yet. When its set-up did not come about before this start: "Its set-up failed"; the page's head has the whole of it, with the reason.
+void V2SetupRow(V2Row& r, int what) {
+	const auto& start = StartFallbacks(); // (not Kyty's own of this row: that is about the one that runs)
+	const auto  waits = std::find_if(start.begin(), start.end(), [what](const auto& f) {
+        return f.waits && IP::FallbackRow(f.row) == (what == 1 ? IP::RowKey::HlxBackend : IP::RowKey::Upscaler) && !StartFallbackOver(f);
+    });
+	if (r.detail = waits != start.end() ? waits->why.substr(0, waits->why.find_first_of(".:")) : std::string(); !r.detail.empty()) {
+		r.detail[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(r.detail[0])));
+	} else {
+		r.detail = IP::ReasonText("setup_at_start");
+	}
+	if (RestartExitCode() == 0) return;
+	r.desc     = "Cross: set it up now. " + r.desc;
+	r.activate = [what] { V2SetupAsk(what, 0); };
+}
+
 // MAKO FG's model: its licence dialog (Cross: accept and download, Circle: cancel). Nothing is downloaded before that.
 void V2MakoAsk() {
 	MenuState s;
@@ -2615,7 +2799,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			r.desc   = IP::ReasonText(o.reason) + ". ";
 		} else {
 			for (const auto& code: o.memory) r.desc += IP::ReasonText(code) + ". "; // (what will happen: before all the rest)
-			if (!o.note.empty()) r.desc += IP::ReasonText(o.note) + ". "; // (usable, marked: untested)
+			if (!o.note.empty() && o.note != "setup_at_start") r.desc += IP::ReasonText(o.note) + ". "; // (usable, marked: untested; that one stands under the row, V2SetupRow)
 		}
 		std::string       text = k == RowKey::FpsCap ? IP::CapDescription(im.now, im.disp) : IP::OptionDescription(k, sel);
 		const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id, im.plan.output_h, cost_mib(k, sel), im.run.hlx_vulkan);
@@ -2765,6 +2949,10 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		r.staged = st.up;
 		if (st.up) r.desc = staged_text(RowKey::Upscaler, running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)), static_cast<int>(im.want.upscaler)) + r.desc;
 		state_of(r, RowKey::Upscaler);
+		if (!st.up && im.want.upscaler == UpscalerKind::HlxDlss && im.caps.library_missing[static_cast<size_t>(UpscalerKind::HlxDlss)] && im.caps.built_at_start) {
+			if (im.now.upscaler != im.want.upscaler) r.desc = now_text(IP::RunningName(IP::RunningFallbacks().All(), RowKey::Upscaler, IP::OptionLabel(RowKey::Upscaler, static_cast<int>(im.now.upscaler)))) + r.desc;
+			V2SetupRow(r, 0);
+		}
 		push(std::move(r));
 	}
 	// A next-start row whose choice is not the one that runs says what runs.
@@ -2826,6 +3014,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		V2Row r = cat_row(RowKey::FpsCap, IP::CapOption(im.now.fps_cap));
 		r.reset = [] {
 			g_flip_rate_title = true;
+			g_flip_rate_set   = true;
 			VideoOut::VideoOutSetFlipRateOverride(-1);
 			SaveMenuChoice();
 		};
@@ -2834,7 +3023,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 
 	// -- Advanced --
 	bool advanced = false;
-	for (const RowKey k: {RowKey::HlxBackend, RowKey::MakoVariant, RowKey::RealDrawAhead, RowKey::MakoHudMask, RowKey::RealPaceLead,
+	for (const RowKey k: {RowKey::HlxBackend, RowKey::HelixSize, RowKey::MakoVariant, RowKey::RealDrawAhead, RowKey::MakoHudMask, RowKey::RealPaceLead,
 	                      RowKey::ProMode}) {
 		if (!shown(k)) continue;
 		if (!advanced) heading("advanced");
@@ -2842,15 +3031,20 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		if (k == RowKey::HlxBackend) {
 			V2Row r = cat_row(k, im.want.hlx_vulkan ? 1 : 0);
 			r.step  = [](int d) { StepUpscaling(UpItemHlxBackend, d); };
+			if (im.want.hlx_vulkan && !im.caps.vulkan_built && im.caps.built_at_start) V2SetupRow(r, 1);
 			push(std::move(r));
 			continue;
 		}
 		const int sel = k == RowKey::MakoVariant     ? (!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1)
 		                : k == RowKey::RealDrawAhead ? (im.want.real_draw_ahead ? 0 : 1)
 		                : k == RowKey::MakoHudMask   ? (im.want.mako_hud_mask ? 0 : 1)
+		                : k == RowKey::HelixSize     ? (im.want.helix_full ? 1 : 0)
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)
 		                                             : (im.want.real_pace_lead ? 0 : 1);
 		V2Row r = cat_row(k, sel);
+		if (const auto& full = V2Opt(im.plan, RowKey::HelixSize, 1); k == RowKey::HelixSize && sel == 0 && !full.ok) {
+			r.desc = std::string(IP::OptionLabel(k, 1)) + ": " + IP::ReasonText(full.reason) + ". " + r.desc;
+		}
 		if (k == RowKey::MakoVariant && st.mv) {
 			const auto now = MakoVariant::Current();
 			const int  fg  = static_cast<int>(im.now.framegen);
@@ -3979,6 +4173,7 @@ V2Page V2Build(const MenuState& state) {
 				if (const int n = NextStartChanges(); n > 0) {
 					p.header.push_back("The restart applies " + std::to_string(n) + (n == 1 ? " change." : " changes."));
 				}
+				if (auto first = V2SetupFirst(); !first.empty()) p.header.push_back(std::move(first));
 			}
 			p.prompts   = {{V2Icon::Cross, restart ? "Restart game" : "Exit game"}, {V2Icon::Circle, "Cancel"}};
 			p.on_accept = [restart] {
@@ -4027,6 +4222,33 @@ V2Page V2Build(const MenuState& state) {
 				};
 				p.rows.push_back(std::move(r));
 			}
+			break;
+		}
+		case Page::DlssAsk: {
+			const std::string takes = DlssSetup::Takes(DlssOffer(), DlssFacts());
+			p.title                 = state.what == 1 ? "Set up HLX DLSS for Vulkan?" : "Set up HLX DLSS?";
+			if (RestartExitCode() == 0) {
+				p.header.push_back("Kyty can't restart the game here. It is set up at the next game start. " + takes);
+				p.prompts   = {{V2Icon::Circle, "Later"}};
+				p.on_accept = [] {};
+				break;
+			}
+			p.header.push_back("The game restarts. " + takes);
+			const auto linked = Libs::Link::LinkedDevices();
+			if (std::any_of(linked.begin(), linked.end(), [](const auto& d) { return d.connected; })) p.header.emplace_back("Meanwhile only the TV shows how far it is."); // (link/setupThere.h)
+			p.header.emplace_back("Progress the game has not saved is lost.");
+			if (StagedNow().Count() > 0) p.header.emplace_back("Changes that are not applied yet are dropped.");
+			p.prompts   = {{V2Icon::Cross, "Restart and set up"}, {V2Icon::Circle, "Later"}};
+			p.on_accept = [] {
+				if (!g_may_leave) return;
+				{
+					std::scoped_lock lock(g_stage_mutex);
+					g_staged = {};
+				}
+				SetState({});
+				MarkUserRestart();
+				LeaveGame();
+			};
 			break;
 		}
 		case Page::MakoAsk: {
@@ -4114,6 +4336,7 @@ V2Page V2Build(const MenuState& state) {
 			const int n = NextStartChanges();
 			p.title     = "Restart now to apply?";
 			p.header.push_back(std::to_string(n) + (n == 1 ? " change takes" : " changes take") + " effect when the game restarts.");
+			if (auto first = V2SetupFirst(); !first.empty()) p.header.push_back(std::move(first));
 			p.header.emplace_back("Progress the game has not saved is lost.");
 			p.prompts   = {{V2Icon::Cross, "Restart game"}, {V2Icon::Circle, "Later"}};
 			p.on_accept = [] {
@@ -4195,6 +4418,7 @@ void V2Back(const MenuState& state) {
 		}
 		case Page::PadPick: SetState({Page::PadMapping, state.ret, state.pad, state.all_games, state.tab}); break;
 		case Page::DeckyAsk: SetState(V2SettingsState(static_cast<int>(V2Tab::System))); break;
+		case Page::DlssAsk: SetState(V2SetupLater()); break;
 		case Page::MakoAsk: // (closed without accepting: the choice it was offered for is dropped)
 			g_after_model.clear();
 			g_declined_model = true;
@@ -5051,6 +5275,14 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		}
 		return true;
 	}
+	if (g_repeat_event != 0 && event.type == g_repeat_event && event.user.code == kCopyTick) { // no other pad has said the same
+		const auto waits = g_join_waits;
+		JoinWaitStop();
+		if (g_presses.contains(waits.pad) && JoinMayAsk(waits.pad)) {
+			JoinAsk(waits.pad, waits.at);
+		}
+		return true;
+	}
 	if (g_repeat_event != 0 && event.type == g_repeat_event && event.user.code == kResetTick) { // Triangle held 0.5 s
 		V2ResetFire(event);
 		return true;
@@ -5080,10 +5312,13 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			return false;
 		}
 		if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && static_cast<int>(event.gbutton.which) != st.pad) {
-			if (Libs::Controller::PadWatches(static_cast<int>(event.gbutton.which))) {
+			const int pad = static_cast<int>(event.gbutton.which);
+			if (Libs::Controller::PadWatches(pad)) {
 				return true;
 			}
-			if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+			const bool guide  = event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE;
+			const bool copies = guide && MayBeCopy(st.pad, pad) && Together(event.common.timestamp, g_presses[st.pad].opens); // of the press that has asked
+			if (!copies && (guide || event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)) {
 				JoinUnanswered(st.pad, event.common.timestamp);
 				JoinClose();
 			}
@@ -5131,13 +5366,13 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		const bool  combination = (PadBit(button) & kShareOptions) != 0 && (presses.held & kShareOptions) == kShareOptions;
 		const bool  watches     = Libs::Controller::PadWatches(pad);
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
-			const MenuState now = GetState();
-			if (now.page != Page::PadJoin && (Libs::Controller::PadsJoin() || watches) && Libs::Controller::PadPlayer(pad) < 0) {
-				if (now.page != Page::Closed && now.page != Page::Main && now.page != Page::Settings) {
-					return true; // (a question or a page of its own is open: not this pad's to close)
-				}
-				JoinAsk(pad, event.common.timestamp);
+			presses.opens = event.common.timestamp;
+			if (GetState().page != Page::PadJoin && CanJoin(pad)) {
+				JoinPress(pad, event.common.timestamp);
 				return true;
+			}
+			if (MayBeCopy(g_join_waits.pad, pad) && Together(presses.opens, g_join_waits.at)) {
+				JoinWaitStop();
 			}
 			if (GameMenuOpen()) {
 				CloseMenu();
@@ -5308,7 +5543,7 @@ std::string PlanPath(const std::string& id) {
 	return id.empty() ? "" : dir + "/KytyPS5-Native/plan/" + id + ".json";
 }
 // A lasting fallback (gaps.md G66): its row set back to what runs, so the menu and the next start show what runs.
-// Not a row the env file sets (it wins at every start: left as it is, the dialog says so). What runs is also what the
+// Not a row the env file sets (it wins at every start: left as it is, the dialog says so), nor one whose choice is right (Fallback::keeps). What runs is also what the
 // restart count starts from (g_next0).
 std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	using namespace NativeUpscaler;
@@ -5318,6 +5553,10 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	if (k == IP::RowKey::Count) return out;
 	if ((IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(k))) != 0) {
 		out.push_back(name + " is fixed for this game in its settings file and stays as it is.");
+		return out;
+	}
+	if (f.keeps) {
+		out.push_back(name + " stays set to " + f.asked + ".");
 		return out;
 	}
 	bool       done = false;
@@ -5364,6 +5603,11 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 			if (k == IP::RowKey::Output) set(&NextStart::output, v.second);
 			if (k == IP::RowKey::HlxBackend) set(&NextStart::hlx_backend, v.second);
 			if (k == IP::RowKey::Render) set(&NextStart::render, v.second);
+			if (k == IP::RowKey::HelixSize) {
+				std::scoped_lock lock(g_next_mutex);
+				g_next.framegen_rows[4] = g_next0.framegen_rows[4] = v.second;
+				Picture::Control::SetHelixFullSize(v.second == "full");
+			}
 			done = true;
 		}
 	}
@@ -5385,8 +5629,8 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 // there 2 s later opens a dialog with OK once per run, over the game or the menu page (not over another dialog), and
 // its row is set back to what runs (G66). A pause that ends by itself gets no dialog; one of frame generation that is worth it (IP::PauseIsNews) a short
 // notice, once a run for each cause, and its row and the performance overlay say it all the time. Nor does one
-// without a row in the menu ("hdr", "present_mode", "framegen_hud", "present_queue"): HDR refused by the display, a HUD that moves with the scene and a GPU queue of
-// Kyty's own that had to be left are short notices, once a run.
+// without a row in the menu ("hdr", "present_mode", "framegen_hud", "present_queue", "present_priority"): HDR refused by the display, a HUD that moves with the scene, a GPU
+// queue of Kyty's own that had to be left and one that did not get the priority asked for are short notices, once a run.
 void FallbackNoticeTick() {
 	static unsigned seen = 0;
 	if (const unsigned rev = IP::RunningFallbacks().Revision(); rev != seen) {
@@ -5435,9 +5679,7 @@ void FallbackNoticeTick() {
 		}
 		if (IP::FallbackRow(f.row) == IP::RowKey::Count && now - since >= 2000000000ull) {
 			tell(key);
-			if (f.row == "hdr" && f.source == "kyty") NotifySystemMessage("HDR changed", IP::FallbackText(f)); // (the start's: the run script said it)
-			if (f.row == "framegen_hud") NotifySystemMessage("Frame generation", IP::FallbackText(f));
-			if (f.row == "present_queue") NotifySystemMessage("Frame pacing", IP::FallbackText(f));
+			if (const char* title = IP::NoticeTitle(f); title != nullptr) NotifySystemMessage(title, IP::FallbackText(f));
 			continue;
 		}
 		still.emplace_back(key, since);

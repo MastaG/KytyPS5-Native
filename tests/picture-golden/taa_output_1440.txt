@@ -6,7 +6,7 @@ title PPSA01341 01.007.000
 
 [the menu looks]
   the menu's line: 
-  upscaler: FSR 3.1.6 (Kyty), runs Game's own: it starts with the game's first 3D scene
+  upscaler: FSR 3.1.6 (Kyty), runs Game: it starts with the game's first 3D scene
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0

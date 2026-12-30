@@ -24,6 +24,15 @@ struct HelperPaths {
 	std::optional<std::string> external_socket; // KYTY_HLX_SOCKET: a helper somebody else has started; none is started then
 };
 
+// The helper is one program with two modes (beta/hlx-helper), each a process of its own: the upscalers', and frame generation (framegen/helix).
+// Its file, and how Wine names one of this system.
+std::string HelperProgram(const std::string& home);
+std::string WinePath(const std::string& path);
+// Its environment: Kyty's own (`environment`), with what it needs of Wine and `more`, which wins.
+std::vector<std::string> HelperEnvironment(const std::string& home, const std::vector<std::string>& environment, std::vector<std::string> more);
+// How it is started: through a shell that marks itself, and so the helper, as what the kernel ends first should memory run out. The library's arguments follow.
+std::vector<std::string> HelperCommand(const std::string& home, const std::string& proton);
+
 // Whether there is a helper to start, or one that runs already.
 bool HelperSetUp(const HelperPaths& paths);
 // Whether the library of this one is missing, where it does not come with the helper. Without a home one that is built here is not: to the player that

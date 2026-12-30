@@ -10,7 +10,7 @@ namespace Picture::Run {
 
 inline void Report(const char* row, const std::optional<Control::Shortfall>& s) {
 	if (s) {
-		Control::ReportFallback(row, s->asked, s->running, s->why, s->waits);
+		Control::ReportFallback(row, s->asked, s->running, s->why, s->waits, s->keeps);
 	} else {
 		Control::ClearFallback(row);
 	}

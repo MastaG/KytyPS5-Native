@@ -75,9 +75,9 @@ setup hlx_fsr4 0
 run
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
 check "no preset, no output, no patch" '[ -z "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)$(envv KYTY_RENDER_PRESET_PATCH)" ]'
-check "fallback reported (G47)" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|its files are missing on this PC" ]'
-check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*HLX FSR 4.1.2 Lite isn.t running. Using Game.s own instead: its files are missing on this PC\.$" "$T/emu-env"'
-check "fallback logged, with the cause" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running Game.s own: its files are missing on this PC (no HLX helper (hlx/hlx_server.exe.so))" "$T/out" "$T/share" 2> /dev/null'
+check "fallback reported (G47)" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game|its files are missing on this PC" ]'
+check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*HLX FSR 4.1.2 Lite isn.t running. Using the game.s upscaler instead: its files are missing on this PC\.$" "$T/emu-env"'
+check "fallback logged, with the cause" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running Game: its files are missing on this PC (no HLX helper (hlx/hlx_server.exe.so))" "$T/out" "$T/share" 2> /dev/null'
 check "the menu greys HLX: KYTY_HLX_MISSING" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
 rm -rf "$T"
 
@@ -85,7 +85,7 @@ echo "== a profile and no title-defaults file: the HLX set-up runs all the same 
 setup hlx_fsr4 0 KYTY_UPSCALER=hlx_fsr4
 rm -f "$T/bin/title-defaults/$ID.json"
 run
-check "set-up tried, its failure said" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|its files are missing on this PC" ]'
+check "set-up tried, its failure said" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game|its files are missing on this PC" ]'
 rm -rf "$T"
 echo "== a PSSR route, no profile and no title-defaults file: set up too"
 ID=PPSA07631
@@ -202,7 +202,7 @@ setup fsr3 1
 run
 check "HDR run" 'grep -q -- "--hdr" "$T/emu-env" 2> /dev/null || grep -q "no HDR composite" "$T/share/KytyPS5-Native/logs/$ID.log" 2> /dev/null'
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
-check "said" 'envv KYTY_FALLBACKS | grep -q "^upscaler|FSR 3.1.6 (Kyty)|Game.s own|Kyty.s upscalers work only without HDR in this game$"'
+check "said" 'envv KYTY_FALLBACKS | grep -q "^upscaler|FSR 3.1.6 (Kyty)|Game|Kyty.s upscalers work only without HDR in this game$"'
 check "the cause in the log" 'grep -q "no HDR composite" "$T/share/KytyPS5-Native/logs/$ID.log"'
 rm -rf "$T"
 
@@ -516,7 +516,7 @@ run
 check "kept, 4K" '[ -z "$(envv KYTY_UPSCALE_OUTPUT)$(envv KYTY_VIDEO_OUT_RESOLUTION)$(envv KYTY_FALLBACKS)" ]'
 mv "$C/menu/$ID" "$C/env/$ID"
 run
-check "the env file's: said" 'envv KYTY_FALLBACKS | grep -q "^output|1080p|4K|it works only with Upscaler: Game.s own$"'
+check "the env file's: said" 'envv KYTY_FALLBACKS | grep -q "^output|1080p|4K|it works only with Upscaler: Game$"'
 rm -rf "$T"
 
 echo "fails: $FAILS"

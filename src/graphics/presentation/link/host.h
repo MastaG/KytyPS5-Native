@@ -36,8 +36,8 @@ public:
 	KYTY_CLASS_NO_COPY(Host);
 
 	// Tells the app that the title has ended, and gives back all there is: before the device goes. The other calls do nothing any more, whoever still makes them.
-	// `goes_on`: with its next program, or once more, so that the app is to come again.
-	void End(bool goes_on = false);
+	// GoesOn: the app is to come again.
+	void End(Ends how = Ends::NotKnown);
 
 	[[nodiscard]] Vr::LinkStatus                      Status();
 	[[nodiscard]] std::optional<Figures>              Seen(); // GetFigures

@@ -736,6 +736,11 @@ struct WaitCond {
 	// its segment (TrackerPoint::Kind::Passed; -1: none), `passed` that point's number once the segment is on its ring.
 	int32_t  point    = -1;
 	uint64_t passed   = 0;
+	// Where the GPU runs it: `next_point` is the first point behind it, an index in its segment's points; `from` and `to`
+	// the numbers of the ring's points around it once the segment is on its ring (0: none). For StandsAt (ringWatch.h).
+	uint32_t next_point = 0;
+	uint64_t from       = 0;
+	uint64_t to         = 0;
 
 	[[nodiscard]] bool Met(uint64_t value) const;
 };
@@ -801,6 +806,7 @@ struct TrackerPoint {
 	uint64_t              addr     = 0;
 	uint32_t              size     = 0;
 	bool                  one_addr = false;
+	bool                  silent   = false; // nobody waits for it: its packet raises no interrupt (SetPointsBeforeWaits)
 	bool                  mirror   = false; // also stored by the GPU; publish on the CPU only if the guest has not replaced it
 	                                        // (SetTrackerWrites only)
 	std::vector<uint32_t> data;
@@ -1601,6 +1607,9 @@ public:
 	// ring: the guest DISPATCH_INDIRECT is kept, and RELEASE_MEM / WAIT_REG_MEM carry the compute
 	// shader bit. Graphics-only packets are refused.
 	void SetComputeRing(bool compute_ring) { m_compute_ring = compute_ring; }
+	// On a compute ring: work in front of a wait that the GPU runs gets a tracker point of its own (TrackerPoint::silent), so
+	// that a dispatch that never ends is not taken for the wait behind it (ringWatch.h, StandsAt). One release each.
+	void SetPointsBeforeWaits(bool on) { m_points_before_waits = on; }
 	// A compute ring whose queue runs IBs from its own ring (a KFD queue): SetDirectSpans works there too, each span a
 	// guest IB stand-in (kGuestIbTag) the submitter makes an IB of the ring. For the next buffer only, as SetDirectSpans.
 	void SetRingIbSpans(bool on) { m_ring_ib_spans = on; }
@@ -1986,6 +1995,7 @@ private:
 	uint32_t                     m_target_mask = 0xffffffffu;
 	bool                         m_compute_queue  = false;
 	bool                         m_compute_ring   = false;
+	bool                         m_points_before_waits = false; // SetPointsBeforeWaits
 	bool                         m_ring_ib_spans  = false; // SetRingIbSpans
 	bool                         m_preamble_from_start = false; // SetPreambleFromStart
 	bool                         m_no_preamble         = false; // SetNoPreamble

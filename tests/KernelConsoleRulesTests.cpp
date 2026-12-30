@@ -13,12 +13,16 @@
 #include "kernel/pthread.h"
 #include "kernel/semaphore.h"
 #include "kernel/syncOnAddress.h"
+#include "kernel/titleClock.h"
 #include "libs/errno.h"
 #include "loader/runtimeLinker.h"
 #include "loader/symbolDatabase.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +48,10 @@ namespace FileSystem = Libs::LibKernel::FileSystem;
 namespace Memory     = Libs::LibKernel::Memory;
 
 constexpr uint32_t kFifo = 1;
+
+// The races count their rounds here. A case that takes long because the machine is busy goes on, one that stands still is ended.
+std::atomic<int> g_rounds {0};
+void             Round() { g_rounds.fetch_add(1, std::memory_order_relaxed); }
 
 void Fail(const char* text, long long got) {
 	std::fprintf(stderr, "    failed: %s (got 0x%llx)\n", text, static_cast<unsigned long long>(got));
@@ -172,6 +180,7 @@ void SignalAgainstDelete(int rounds, Make make, Signal signal, WaitDelete wait_d
 		wait_delete(handle);
 		while (done.load(std::memory_order_acquire) != i) {
 		}
+		Round();
 	}
 	signaler.join();
 }
@@ -232,6 +241,7 @@ void HandleChurn() {
 				Equal(Semaphore::KernelDeleteSema(told), OK, "delete");
 				Equal(Semaphore::KernelPollSema(untold, 1), KERNEL_ERROR_EBUSY, "nobody signaled the one nobody knows");
 				Equal(Semaphore::KernelDeleteSema(untold), OK, "delete");
+				Round();
 			}
 		});
 	}
@@ -573,6 +583,26 @@ void ClockReads() {
 	Check(!scaled || want == 1.6e9, "1.6 GHz with --guest-tsc");
 }
 
+// How the title's clock stands against the host's: measured here once more, by the same two clocks. (It shows that the rate is the one of the number the
+// title is told, with --guest-tsc too; not that the kernel's raw clock is the right one to measure by.)
+void TitleClockAgainstTheHosts() {
+	const auto read = [] {
+		return ReadClocks([] { return KernelReadTsc(); },
+		                  [] {
+			                  timespec t {};
+			                  ::clock_gettime(CLOCK_MONOTONIC_RAW, &t);
+			                  return static_cast<uint64_t>(t.tv_sec) * 1000000000 + static_cast<uint64_t>(t.tv_nsec);
+		                  });
+	};
+	(void)KernelTitleClockRate(); // (measures at its first call)
+	const auto a = read();
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	const auto   measured = MeasureTsc(a, read());
+	const double rate     = measured.hz / static_cast<double>(KernelGetTscFrequency());
+	std::printf("title clock %.7f, measured again %.7f (good to %.2f ppm)\n", KernelTitleClockRate(), rate, measured.error * 1e6);
+	Check(std::fabs(rate - KernelTitleClockRate()) < 2e-6 + measured.error, "the title clock's rate");
+}
+
 // ---- Calls on unused, destroyed or bad pthread objects ----
 
 void CondUnusedDestroy() {
@@ -730,6 +760,9 @@ void CondBroadcastThenDestroy() {
 				t.round   = i;
 			}
 			Equal(PthreadMutexUnlock(&t.mutex), OK, "unlock");
+			if (!all) {
+				PthreadYield(); // (on a busy machine the waiters may be waiting for this processor)
+			}
 		}
 		Equal(PthreadCondBroadcast(&t.cond), OK, "broadcast");
 		Equal(PthreadCondDestroy(&t.cond), OK, "destroy at once");
@@ -737,6 +770,7 @@ void CondBroadcastThenDestroy() {
 		while (t.out.load() != i * Broadcasts::WAITERS) {
 			PthreadYield();
 		}
+		Round();
 	}
 	for (auto& thread: threads) {
 		thread.Join();
@@ -788,6 +822,7 @@ void MutexUnlockThenDestroy() {
 		LastOneOut::Leave(&s);
 		while (t.done.load() != i) {
 		}
+		Round();
 	}
 	thread.Join();
 }
@@ -852,6 +887,7 @@ void DestroyedByTwoThreads() {
 		}
 		Equal(destroyed.exchange(0), 2, "each lock is destroyed once");
 		Equal(PthreadMutexDestroy(&second), OK, "destroy the other");
+		Round();
 	}
 	other.join();
 }
@@ -1175,6 +1211,8 @@ const Case kCases[] = {
     {"umtx_wake_counts", UmtxWakeCounts, nullptr},
     {"clock_reads", ClockReads, nullptr},
     {"clock_reads_guest_tsc", ClockReads, "KYTY_TEST_GUEST_TSC=1"},
+    {"title_clock", TitleClockAgainstTheHosts, nullptr},
+    {"title_clock_guest_tsc", TitleClockAgainstTheHosts, "KYTY_TEST_GUEST_TSC=1"},
     {"cond_unused_destroy", CondUnusedDestroy, nullptr},
     {"rwlock_first_use_trywrlock", RwlockFirstUseTrywrlock, nullptr},
     {"mutexattr_bad", MutexattrBad, nullptr},
@@ -1209,6 +1247,22 @@ const Case kCases[] = {
     {"rules_user_event_order", UserEventOrder, nullptr},
 };
 
+// The alarm of a case: 30 seconds without a round, or the end of the time that all of them have.
+time_t g_end = 0;
+void   OnAlarm(int) {
+	static int seen = 0;
+	const int  now  = g_rounds.load(std::memory_order_relaxed);
+	timespec   at {};
+	clock_gettime(CLOCK_MONOTONIC, &at);
+	if (now == seen || at.tv_sec >= g_end) {
+		(void)signal(SIGALRM, SIG_DFL);
+		(void)raise(SIGALRM);
+		return;
+	}
+	seen = now;
+	alarm(static_cast<unsigned>(std::min<time_t>(30, g_end - at.tv_sec)));
+}
+
 int RunChild(const Case& c) {
 	Common::InitializeThreads();
 	Common::Subsystems subsystems;
@@ -1237,7 +1291,7 @@ int main(int argc, char** argv) {
 		}
 		ran++;
 		std::fflush(stdout);
-		// A case that hangs costs 30 seconds, all of them together four minutes.
+		// A case that hangs costs 30 seconds (one of the races up to 60, if it has done some rounds), all of them together four minutes.
 		const auto left = 240 - std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count();
 		if (left < 1) {
 			failed++;
@@ -1246,6 +1300,10 @@ int main(int argc, char** argv) {
 		}
 		const pid_t child = fork();
 		if (child == 0) {
+			timespec now {};
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			g_end = now.tv_sec + left;
+			(void)signal(SIGALRM, OnAlarm);
 			alarm(left < 30 ? static_cast<unsigned>(left) : 30u);
 			if (c.env != nullptr) {
 				putenv(const_cast<char*>(c.env));

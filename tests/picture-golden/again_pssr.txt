@@ -333,8 +333,8 @@ title PPSA38500 01.002.001, Pro mode
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
   frames waiting:; in flight: 2 3 4; gates open for:
   PSSR: upscaled 3, plain 1, unwritten 0; plain since 0 ms, last reason starting; unwritten for 0 ms; output still read by: 2 3 4, plain by:
-  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"Game's own","cas":0}
-  log: {"event":"settings","upscaler":"Game's own","preset":"Dynamic (game)","level":-1,"output_h":0,"sharpness":-1}
+  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"Game","cas":0}
+  log: {"event":"settings","upscaler":"Game","preset":"Dynamic (game)","level":-1,"output_h":0,"sharpness":-1}
 
 [frame 6: translated, and the translation is refused]
   control page:
