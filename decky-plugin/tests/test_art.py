@@ -162,10 +162,10 @@ const load = (name) => {
 RULE = LOAD + """
 const { cutLogo } = await load("logo");
 const W = 960, H = 540;
-const layer = (paint) => {
-  const data = new Uint8ClampedArray(W * H * 4);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) data.set(paint(x, y), (y * W + x) * 4);
-  return cutLogo({ width: W, height: H, data });
+const layer = (paint, width = W, height = H) => {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) data.set(paint(x, y), (y * width + x) * 4);
+  return cutLogo({ width, height, data });
 };
 const none = [0, 0, 0, 0], white = [255, 255, 255, 255];
 const box = (x0, y0, x1, y1, colour, other = none) => layer((x, y) => (x >= x0 && x < x1 && y >= y0 && y < y1 ? colour : other));
@@ -185,7 +185,10 @@ said.haze = [size(haze), at(haze, 125, 50), at(haze, 5, 50)[3] < 90, at(haze, 0,
 said.dark = size(box(100, 300, 340, 380, [30, 30, 30, 255]));
 said.little_light = size(layer((x, y) => (x >= 100 && x < 340 && y >= 300 && y < 380 ? (x < 130 ? white : [30, 30, 30, 255]) : none)));
 said.part_light = size(layer((x, y) => (x >= 100 && x < 340 && y >= 300 && y < 380 ? (x < 170 ? white : [30, 30, 30, 255]) : none)));
-said.small = size(box(100, 300, 107, 380, white));
+said.flat = size(box(100, 300, 200, 307, white));
+said.speck = [47, 48].map((w) => size(box(100, 300, 100 + w, 320, white)));
+said.lying = [321, 320].map((w) => size(box(100, 300, 100 + w, 320, white)));
+said.standing = [321, 320].map((h) => size(layer((x, y) => (x >= 40 && x < 60 && y >= 100 && y < 100 + h ? white : none), 200, 700)));
 console.log(JSON.stringify(said));
 """
 
@@ -238,8 +241,10 @@ class FrontEnd(unittest.TestCase):
         said = self.node(RULE)
         self.assertEqual(said["logo"], [[260, 100], [255] * 4, [0] * 4, [255] * 4, [0] * 4])
         self.assertEqual((said["wide"], said["edge"], said["part_light"]), ([930, 150], [250, 90], [260, 100]))
-        for none in ("empty", "whole", "figure", "haze_alone", "dark", "little_light", "small"):
+        for none in ("empty", "whole", "figure", "haze_alone", "dark", "little_light", "flat"):
             self.assertIsNone(said[none], none)
+        # At both borders: a twentieth of the layer's width, and 16 times as long as thick.
+        self.assertEqual((said["speck"], said["lying"], said["standing"]), ([None, [56, 28]], [None, [346, 46]], [None, [100, 400]]))
         # A logo in haze: the haze ends softly where it is cut.
         self.assertEqual(said["haze"], [[260, 100], [255] * 4, True, 0, 0, 0, 0])
 

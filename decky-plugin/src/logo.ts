@@ -11,6 +11,8 @@ export interface Pixels {
 
 const THERE = 24; // alpha from which on a pixel can be seen,
 const SOLID = 200; // and from which on it is of a logo: haze and soft shadows are none, however wide they lie
+const LEAST_WIDE = 0.05; // of the layer's width: less is a speck,
+const MOST_SHAPE = 16; // and what is more than so many times as long as it is thick is a line
 const MOST_OF_BOTH = 0.6; // of the layer's width and of its height: with more of both it is no logo
 const LIGHT = 0.19; // luminance that can be read over dark key art,
 const LEAST_LIGHT = 4; // and one in so many has to have it
@@ -55,7 +57,8 @@ export function cutLogo(layer: Pixels): Pixels | null {
       }
     }
   const w = x1 - x0, h = y1 - y0;
-  if (w < 8 || h < 8 || (w / width > MOST_OF_BOTH && h / height > MOST_OF_BOTH) || light === 0 || light * LEAST_LIGHT < there) return null;
+  if (w < 8 || h < 8 || w / width < LEAST_WIDE || Math.max(w, h) > MOST_SHAPE * Math.min(w, h)) return null;
+  if ((w / width > MOST_OF_BOTH && h / height > MOST_OF_BOTH) || light === 0 || light * LEAST_LIGHT < there) return null;
   const around = Math.max(Math.trunc(w / 24), Math.trunc(h / 8), 4);
   const left = Math.max(x0 - around, 0), top = Math.max(y0 - around, 0);
   const wide = Math.min(x1 + around, width) - left, high = Math.min(y1 + around, height) - top;
