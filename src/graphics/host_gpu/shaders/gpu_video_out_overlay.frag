@@ -50,6 +50,8 @@ void main() {
 #ifdef PRESENT_PASS
 layout(binding = 1) uniform writeonly image2D target;
 layout(binding = 2) uniform sampler2D panel; // laid over it: premultiplied, in the target's encoding
+#elif defined(LINK_PICTURE)
+vec2 uv;
 #else
 layout(location = 0) in vec2 uv;
 #endif
@@ -121,6 +123,9 @@ vec4 Sampled() {
 void Colour() {
 #else
 void main() {
+#endif
+#ifdef LINK_PICTURE
+	uv = gl_FragCoord.xy * vec2(step_x, step_y); // the picture lies in the upper left corner. What the rasteriser gives is a ten-thousandth of a pixel beside it
 #endif
 	const uint HDR_TARGET = 2u;
 	const uint PQ_SOURCE = 4u;
