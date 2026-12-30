@@ -18,6 +18,7 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 		return false;
 	}
 	const double now = MonoSec();
+	m_flips++;
 	m_pace.Flip(now, m_follows ? 0 : m_slots.Vblank());
 	m_common.log.Line('F', now);
 	const bool room = Room(); // (first: how fast the game is by itself is seen while the generator is made)
@@ -27,7 +28,7 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 		m_common.counts.Break();
 		return false;
 	}
-	if (m_follows && m_common.host.pace.On() && m_common.generators.Get()->PicturesCome() && m_pace.TooSlow(WouldStand())) return LeftBehind(real);
+	if (m_follows && m_common.host.pace.On() && m_common.generators.Get()->PicturesCome() && (m_pace.TooSlow(WouldStand()) || m_held_try.Waits(now))) return LeftBehind(real);
 	Frame* generated = Generate(real);
 	if (generated != nullptr && !m_common.host.pace.On() && generated->coming != 0) { // (it has no time of its own: this flip waits for it)
 		(void)m_common.Bring(true);
@@ -36,7 +37,7 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	if (generated == nullptr) return Unpaired();
 	m_hold.Made();
 	TellHold();
-	m_held_try.Over();
+	m_held_try.Back(now);
 	if (InSlots()) {
 		m_slots.Pair(*generated, real);
 		return true;
@@ -78,7 +79,7 @@ bool FixedFrameGen::Unpaired() {
 // then it gets a few more, with the game held (heldTry.h).
 bool FixedFrameGen::LeftBehind(Frame& real) {
 	const double now  = m_pace.LastFlip();
-	const bool   held = m_held_try.Flip(now, WouldStand() > 0.98 * m_pace.Interval());
+	const bool   held = m_held_try.Flip(now, m_flips, WouldStand() > 0.98 * m_pace.Interval());
 	if (held) {
 		m_hold.Made();
 	} else {
@@ -98,6 +99,8 @@ bool FixedFrameGen::LeftBehind(Frame& real) {
 	if (m_not_taken >= 4) { // (a loading screen: it is not the program now, and how fast it is will be seen anew)
 		m_not_taken = 0;
 		m_pace.Another();
+		m_held_try.Back(now);
+		m_hold.LetGo();
 	} else {
 		m_common.TellTooSlow();
 	}
@@ -168,7 +171,7 @@ void FixedFrameGen::Rest() {
 	m_room   = {};
 	m_hold   = {};
 	m_makes  = true;
-	m_held_try.Over();
+	m_held_try = {};
 	TellHold();
 }
 

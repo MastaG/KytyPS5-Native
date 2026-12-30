@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <utility>
 
 namespace Picture::FrameGen {
 
@@ -16,22 +17,34 @@ public:
 	static constexpr int    kAgree  = 2;  // pictures in a row that say the same
 	static constexpr int    kLongest = 20; // flips, if they never do
 	static constexpr double kWait = 2, kLongestWait = 160; // seconds to the next one, twice as long each time
+	// Pictures that were in time for so long are back for good. Too slow again before that, the program is at the limit: the game is let go at once, and the waits go on growing,
+	// or it would be held and let go every few seconds.
+	static constexpr double kGood = 10;
 
-	// Once a flip while it is too slow; the first comes at once, for the game is held then. `helps`: held, the game's frames would stand longer than now. Whether it is held for this.
-	bool Flip(double now, bool helps) {
-		if (!begun_) {
-			begun_ = true;
-			at_    = now;
-			wait_  = kWait;
+	// Once a flip while it is too slow, the `count`-th of the game's; the first comes at once, for the game is held then. `helps`: held, the game's frames would stand longer than
+	// now. Whether it is held for this.
+	bool Flip(double now, uint64_t count, bool helps) {
+		if (!within_) {
+			within_ = true;
+			again_  = back_ != 0 && now - back_ < kGood;
+			if (again_) {
+				End(now);
+			} else {
+				at_   = now;
+				wait_ = kWait;
+			}
 		}
-		if (on_) {
-			if (!helps || ++flips_ >= kLongest) End(now);
-		} else if (helps && now >= at_) {
-			on_    = true;
-			flips_ = slow_ = fast_ = 0;
-			from_  = std::numeric_limits<double>::infinity();
+		const bool next = count == std::exchange(count_, count) + 1;
+		if (on_ && (!helps || ++held_ >= kLongest)) End(now);
+		if (!on_ && helps && now >= at_) {
+			on_   = true;
+			held_ = 0;
+			Begin();
+		} else if (on_ && !next) { // (GameHold has looked meanwhile, and the game was let go)
+			Begin();
+		} else if (on_ && ++flips_ == kSettle) {
+			from_ = now;
 		}
-		if (on_ && flips_ == kSettle) from_ = now;
 		return on_;
 	}
 	// The picture for the flip at `flip` came, or will be later than it may (`fits`).
@@ -39,24 +52,41 @@ public:
 		if (!on_ || flip < from_) return Says::Nothing;
 		slow_ = fits ? 0 : slow_ + 1;
 		fast_ = fits ? fast_ + 1 : 0;
-		if (fast_ >= kAgree) return Says::Fast;
+		if (fast_ >= kAgree) {
+			Back(now);
+			return Says::Fast;
+		}
 		if (slow_ < kAgree) return Says::Nothing;
 		End(now);
 		return Says::Slow;
 	}
-	void Over() { begun_ = on_ = false; } // its pictures are shown again
+	// At the limit pictures come back with a try alone, not with one that nobody was held for.
+	[[nodiscard]] bool Waits(double now) const { return within_ && again_ && now < at_; }
+	// Pictures are made to be shown again, or there is nothing to try.
+	void Back(double now) {
+		if (!within_) return;
+		within_ = on_ = false;
+		back_   = now;
+	}
 
 private:
+	void Begin() {
+		flips_ = slow_ = fast_ = 0;
+		from_  = std::numeric_limits<double>::infinity();
+	}
 	void End(double now) {
 		on_   = false;
 		at_   = now + wait_;
 		wait_ = std::min(2 * wait_, kLongestWait);
 	}
 
-	bool   begun_ = false, on_ = false;
-	double at_ = 0, wait_ = kWait;
-	int    flips_ = 0, slow_ = 0, fast_ = 0;
-	double from_ = 0; // frames from here on count
+	bool     within_ = false; // it is too slow, from the first Flip to Back
+	bool     again_  = false; // ... and was not long ago
+	bool     on_     = false;
+	double   back_ = 0, at_ = 0, wait_ = kWait;
+	uint64_t count_ = 0;
+	int      held_ = 0, flips_ = 0, slow_ = 0, fast_ = 0; // flips of this try, and since it began (anew)
+	double   from_ = 0; // frames from here on count
 };
 
 } // namespace Picture::FrameGen

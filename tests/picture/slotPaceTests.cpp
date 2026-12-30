@@ -1,5 +1,6 @@
 // Fixed 2x at a fixed refresh rate: which refresh each picture gets (slotPace.h).
 #include "graphics/picture/framegen/gameHold.h"
+#include "graphics/picture/framegen/heldTry.h"
 #include "graphics/picture/framegen/slotPace.h"
 #include "graphics/presentation/heldFlips.h"
 #include "picture/check.h"
@@ -265,4 +266,32 @@ PICTURE_TEST(HeldFlipsKeepTheirMean) {
 	CHECK(flips(h, at, 2, 600) == 300);
 	CHECK(flips(h, at, 1, 600) == 600);
 	CHECK(std::abs(flips(h, at, 3, 600) - 200) <= 1);
+}
+
+// 2x tries a slow program with the game held (heldTry.h). When the game was let go in between, frames from before are not asked.
+PICTURE_TEST(HeldTryInterrupted) {
+	using Picture::FrameGen::HeldTry;
+	HeldTry  t;
+	double   now   = 100;
+	uint64_t count = 0;
+	const auto flip = [&](int after = 1) { return now += 0.033, count += static_cast<uint64_t>(after), t.Flip(now, count, true); };
+	CHECK(flip() && t.Took(now, true, now) == HeldTry::Says::Nothing); // (it settles)
+	CHECK(flip() && t.Took(now, true, now) == HeldTry::Says::Nothing);
+	CHECK(flip(30) && t.Took(now, true, now) == HeldTry::Says::Nothing); // the hold's own look was between: it settles anew
+	CHECK(flip() && t.Took(now, true, now) == HeldTry::Says::Nothing);
+	const double early = now;
+	CHECK(flip() && t.Took(early, true, now) == HeldTry::Says::Nothing);
+	CHECK(t.Took(now, true, now) == HeldTry::Says::Nothing && flip() && t.Took(now, true, now) == HeldTry::Says::Fast);
+	CHECK(!flip() && t.Waits(now)); // too slow again at once: not held, and no pictures before the next try
+	now += HeldTry::kWait;
+	CHECK(!t.Waits(now) && flip());
+	flip(), flip();
+	CHECK(t.Took(now, false, now) == HeldTry::Says::Nothing && t.Took(now, false, now) == HeldTry::Says::Slow && !flip());
+	now += 2 * HeldTry::kWait - 0.2;
+	CHECK(!flip()); // (twice as long)
+	now += 0.2;
+	CHECK(flip());
+	t.Back(now);
+	now += HeldTry::kGood;
+	CHECK(flip() && !t.Waits(now)); // in time for long: as the first time
 }
