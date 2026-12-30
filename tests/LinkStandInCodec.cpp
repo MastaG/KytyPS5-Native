@@ -71,6 +71,8 @@ EXPORTED std::atomic<int> pyrowave_stand_in_opened {-1}; // then: a file that ha
 EXPORTED std::atomic<bool> pyrowave_stand_in_fails_full {false};
 // The same with 10 bits a colour in SDR.
 EXPORTED std::atomic<bool> pyrowave_stand_in_fails_fine {false};
+// So many encoders were made.
+EXPORTED std::atomic<int> pyrowave_stand_in_encoders {0};
 // And takes so long for each picture, as when the GPU does not get on.
 EXPORTED std::atomic<uint32_t> pyrowave_stand_in_takes_ms {0};
 
@@ -198,6 +200,7 @@ EXPORTED pyrowave_result pyrowave_encoder_create(const pyrowave_encoder_create_i
 	(void)v->d.vkMapMemory(v->device, e->memory, 0, VK_WHOLE_SIZE, 0, &mapped);
 	e->pixels = static_cast<const uint8_t*>(mapped);
 	v->users++;
+	pyrowave_stand_in_encoders++;
 	*out = e;
 	return PYROWAVE_SUCCESS;
 }

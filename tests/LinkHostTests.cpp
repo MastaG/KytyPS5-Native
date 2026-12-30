@@ -198,6 +198,7 @@ public:
 	explicit Title(Gpu& gpu): m_gpu(gpu) {}
 
 	std::atomic_bool generates {false}; // two pictures for each frame of the title's
+	std::atomic_bool fine_screen {false}; // the picture for a screen is, too
 	std::atomic_bool fine_eyes {false}; // drawn with 10 bits a colour: four dark greys that 8 bits cannot tell apart
 	std::atomic_bool screen {true}, eyes {false}, flat_eyes {false}, over {false}, hdr {false}, still {false}; // still: the last frame is only drawn when it is asked for
 	std::atomic<const std::array<Colour, 4>*> fields {nullptr}; // others, for HDR
@@ -370,7 +371,7 @@ private:
 			}
 			f.source_flags = hdr ? 4u : 0u;
 			f.mark         = {.frame = static_cast<uint32_t>(serial), .shown = serial};
-			const auto format = hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
+			const auto format = hdr || fine_screen ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
 			uint64_t   took   = 0;
 			if (eyes) { // by the commands that copy the title's pictures
 				auto& scheduler = m_gpu.renderer->GetCommandScheduler();
@@ -527,7 +528,8 @@ public:
 			opened   = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_opened"));
 			fails_full = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_full"));
 			fails_fine = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_fine"));
-			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr && fails_fine != nullptr);
+			encoders = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_encoders"));
+			CHECK(encoders != nullptr && room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr && fails_fine != nullptr);
 			return;
 		}
 #define FIND(name)                                                                                                     \
@@ -565,6 +567,7 @@ public:
 	std::atomic<int>*      opened   = nullptr;
 	std::atomic<bool>*     fails_full = nullptr;
 	std::atomic<bool>*     fails_fine = nullptr;
+	std::atomic<int>*      encoders = nullptr;
 	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 	KytyLink::PictureFacts facts; // of the last one
@@ -1131,6 +1134,13 @@ void Flat(Gpu& gpu) {
 	}));
 	title.hdr = false;
 	CHECK(app.Until([&] { return FourColours(app); }));
+	const int coders = app.encoders != nullptr ? app.encoders->load() : 0;
+	title.fine_screen = true; // an SDR picture with 10 bits a colour: a screen gets it with 8, as ever, and by the same coder
+	for (int i = 0; i < 60; i++) {
+		CHECK(app.Next() && app.facts.bits == 8 && app.facts.colour == KytyLink::Colour::Sdr709 && FourColours(app));
+	}
+	CHECK(app.encoders == nullptr || *app.encoders == coders);
+	title.fine_screen = false;
 
 	// The title stands still: an app that comes then is shown the picture that is there.
 	title.still = true;
@@ -1777,14 +1787,38 @@ void InTheHeadset(Gpu& gpu) {
 		}
 		return all;
 	};
-	CHECK(app.facts.bits == 8);
+	// But for an app that has not said that it can take them, which gets 8, and for a screen.
+	const auto dark = [&] { return app.facts.eye_width == 960 && std::abs(app.At(0)[1] - 25 / 255.0f) < 1e-3f && std::abs(app.At(3)[1] - 26 / 255.0f) < 1e-3f; };
+	const int  made = app.encoders != nullptr ? app.encoders->load() : 0;
 	title.fine_eyes = true;
+	CHECK(app.Until(dark));
+	for (int i = 0; i < 30; i++) {
+		CHECK(app.Next() && app.facts.bits == 8 && dark());
+	}
+	CHECK(app.encoders == nullptr || *app.encoders == made);
+	app.can.fine = true;
+	app.session.Wish(app.can);
 	CHECK(app.Until(greys));
 	title.flat_eyes = true;
 	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.bits == 10; }));
 	title.flat_eyes = false;
-	title.fine_eyes = false;
-	CHECK(app.Until([&] { return app.facts.eye_width == 960 && app.facts.bits == 8 && FourColours(app); }));
+	CHECK(app.Until(greys));
+	// It goes and comes again, with 10 bits and with 8: a coder is made for what is agreed on first, a screen's picture, and one for the eyes. 10 bits cost no third one.
+	for (const bool fine: {true, false}) {
+		title.fine_eyes = fine;
+		CHECK(app.Until([&] { return fine ? greys() : app.facts.eye_width == 960 && app.facts.bits == 8 && FourColours(app); }));
+		if (app.encoders == nullptr) {
+			continue;
+		}
+		app.session.Disconnect();
+		CHECK(Within(5000, [&] { return !app.IsConnected() && !Vr::HeadsetThere(); }));
+		const int before = *app.encoders;
+		app.Connect();
+		CHECK(app.Until([&] { return fine ? greys() : app.facts.eye_width == 960 && app.facts.bits == 8 && FourColours(app); }));
+		std::printf("%d coders made for a connection of a title with %d bits\n", *app.encoders - before, fine ? 10 : 8);
+		CHECK(*app.encoders - before == 2);
+		app.session.Pads().Describe(about); // (an app tells it with each connection)
+	}
 	if (app.fails_fine != nullptr) {
 		*app.fails_fine = true;
 		title.fine_eyes = true;

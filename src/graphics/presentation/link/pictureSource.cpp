@@ -102,7 +102,7 @@ bool PictureSource::AsksForScreen() const {
 KytyLink::HostOffer PictureSource::Offer() {
 	std::lock_guard     lock(m_offer_mutex);
 	const auto          screen = RoundedUp(m_most.Of(m_screen, false), false), eyes = RoundedUp(m_most.Of(m_eyes, true), true);
-	// (the pictures for a headset are made with 8 bits, in SDR: docs/VR.md)
+	// (the pictures for a headset are SDR, whatever bits a colour they have: docs/VR.md)
 	const bool          title_hdr = m_screen_hdr && m_eyes == Size {}, hdr = m_settings.hdr && title_hdr;
 	KytyLink::HostOffer offer {.width = screen.width, .height = screen.height, .eyes_width = eyes.width, .eyes_height = eyes.height,
 	                           .colour = hdr ? KytyLink::Colour::Hdr10 : KytyLink::Colour::Sdr709, .title_hdr = title_hdr,
@@ -337,7 +337,7 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 	}
 	auto& scheduler = command.GetContext().GetCommandScheduler();
 	// A title draws the eyes with more than 8 bits a colour. (Black has none of its own: what is there stays.)
-	const bool fine = m_settings.fine && (frame != nullptr ? HasFineColour(frame->image.format) : m_made.fine);
+	const bool fine = m_settings.fine && wanted.fine && (frame != nullptr ? HasFineColour(frame->image.format) : m_made.fine);
 	Slot*      slot = Take(wanted, fine, scheduler.GetMasterSemaphore());
 	if (slot == nullptr) {
 		return;
