@@ -95,7 +95,7 @@ const ANGLE: Setting = {
   label: "Angle",
   desc: "Where the hands point in VR games: more is higher",
   unset: "Default (0)",
-  opts: degrees(-30, -25, -20, -15, -10, -5, 5, 10, 15, 20, 25, 30),
+  opts: degrees(-30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30),
 };
 const isHeadset = (kind: string) => kind === "headset" || kind.startsWith("headset-");
 // The rows of the Home menu's controller page, by kind, with its names.

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <string_view>
@@ -68,8 +69,10 @@ std::vector<Fallback> ParseFallbacks(const char* v) {
 			if (n == kFields) n++; // (one more)
 		}
 		const bool paused = f[4] == StateKey(FallbackState::Paused);
-		if (n != kFields || !(paused || f[4] == StateKey(FallbackState::Off))) continue; // (exactly these fields)
-		if (f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 600) continue;
+		if (n != kFields || !(paused || f[4] == StateKey(FallbackState::Off)) || f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 600) { // (exactly these fields)
+			std::fprintf(stderr, "KYTY_FALLBACKS: not understood, so not shown (a run script of another version?): %.200s\n", e.c_str());
+			continue;
+		}
 		const Because code = BecauseOf(f[6]); // (none of a start's has a detail in its few words)
 		out.push_back({.row = f[0], .asked = f[1], .running = f[2], .why = f[3], .brief = code != Because::None ? BriefText({code}) : f[3], .source = "start", .state = paused ? FallbackState::Paused : FallbackState::Off,
 		               .code = code, .value = f[5]});

@@ -957,7 +957,7 @@ elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
 if E.get('KYTY_MAKO_FG_VARIANT') == 'program':
     fg = start_of('KYTY_FRAMEGEN', 'framegen')
     if fg == 'mako' and on_route and _route:
-        if 'KYTY_FRAMEGEN' in menu_set: unused('KYTY_FRAMEGEN', 'off', "MAKO FG's own program goes with the game's own upscaler here")
+        if 'KYTY_FRAMEGEN' in menu_set: unused('KYTY_FRAMEGEN', 'off', "MAKO FG's own program goes with the game's upscaler here")
     elif 'KYTY_MAKO_FG_VARIANT' in menu_set and (fg == 'mako_dynamic' or (fg == 'mako' and on_route)):
         unused('KYTY_MAKO_FG_VARIANT', 'flow', 'the program has no dynamic cadence' if fg == 'mako_dynamic' else 'the program does not go with PSSR')
 _exe = []
@@ -1580,7 +1580,7 @@ elif out_h == '1080' and '1080' in out_game and not hlx_run:
         print('kytyps5-run: output 1080p (the player\'s, the game\'s own upscaler)', file=sys.stderr)
 elif out_h == '1080' and out_h not in out_kyty:  # (else it is Kyty's upscaler's, or waits for one)
     if '1080' in out_game and 'KYTY_UPSCALE_OUTPUT' in menu_set:
-        unused('KYTY_UPSCALE_OUTPUT', '', "it goes with the game's own upscaler")
+        unused('KYTY_UPSCALE_OUTPUT', '', "it goes with the game's upscaler")
     else:
         fallback('output', '1080p', ('2160', '4K'), 'needs_game' if '1080' in out_game else 'not_this_game')
         export('KYTY_UPSCALE_OUTPUT', '', force=True)

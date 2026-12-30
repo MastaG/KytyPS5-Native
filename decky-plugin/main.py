@@ -2126,7 +2126,7 @@ def _sce_sys(path, name):
             return _zar_files[key]
     try:
         p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/" + name],
-                           capture_output=True, timeout=60)
+                           capture_output=True, timeout=60, **_player())
     except (OSError, subprocess.TimeoutExpired) as e:
         decky.logger.error("%s %s: %s", path, name, e)
         return None
@@ -2155,7 +2155,7 @@ def _picture(path, name, size):
     if not path.endswith(".zar") and not os.path.isfile(_overlaid(path, dds)):
         return None
     try:
-        p = subprocess.run([_emulator(), "--zar-cat", path, dds, size], capture_output=True, timeout=60)
+        p = subprocess.run([_emulator(), "--zar-cat", path, dds, size], capture_output=True, timeout=60, **_player())
     except (OSError, subprocess.TimeoutExpired) as e:
         decky.logger.error("%s %s: %s", path, dds, e)
         return None
@@ -2244,7 +2244,7 @@ def _executable_pieces(path):
                 yield piece
         return
     pipe = subprocess.Popen([_emulator(), "--zar-cat", path, "eboot.bin"],
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_player())
     try:
         while piece := pipe.stdout.read(8 << 20):
             yield piece
@@ -2274,7 +2274,7 @@ def _executable_labels(path):
 def _supports_vr(path):
     """Whether the game supports VR, which Kyty says (loader/vrSupport.h); None when it cannot."""
     try:
-        p = subprocess.run([_emulator(), "--supports-vr", path], capture_output=True, text=True, errors="replace", timeout=120)
+        p = subprocess.run([_emulator(), "--supports-vr", path], capture_output=True, text=True, errors="replace", timeout=120, **_player())
     except (OSError, subprocess.SubprocessError) as e:
         decky.logger.error("VR of %s: %s", path, e)
         return None
@@ -2949,15 +2949,19 @@ def _user_env():
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=%s/bus" % run, "LANG": os.environ.get("LANG", "C.UTF-8")}
 
 
-def _as_user(*cmd, text="", timeout=None):
-    """Runs a program as the player, with his groups: (exit status, the last line that it said)."""
-    who = {}
+def _player():
+    """For subprocess: as the player, with his groups, and not as root. So too for Kyty where it reads a game's files."""
+    who = {"cwd": "/", "env": _user_env()}
     if os.geteuid() == 0:
         uid, gid = _ids()
-        who = {"user": uid, "group": gid, "extra_groups": os.getgrouplist(USER, gid)}
+        who.update(user=uid, group=gid, extra_groups=os.getgrouplist(USER, gid))
+    return who
+
+
+def _as_user(*cmd, text="", timeout=None):
+    """Runs a program as the player: (exit status, the last line that it said)."""
     try:
-        p = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout, cwd="/",
-                           env=_user_env(), **who)
+        p = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout, **_player())
     except (OSError, subprocess.TimeoutExpired) as e:
         decky.logger.error("%s: %s", " ".join(cmd), e)
         return 1, str(e)
@@ -3918,6 +3922,9 @@ def _patch_read(tid, version, again=False):
     return None, {"state": "none", "others": others, "error": why}
 
 
+_no_icon = {}  # title id: the state of the file that no icon could be made of
+
+
 def _icon(path, tid):
     """The shortcut's icon file: the folder's own, or one taken out of the archive or made of the icon0.dds."""
     if not path.endswith(".zar"):
@@ -3926,7 +3933,14 @@ def _icon(path, tid):
             return own
     icon = os.path.join(ART_CACHE, f"{tid}-icon0.png")
     if not os.path.exists(icon):
+        try:
+            stamp = [(p, os.stat(p).st_mtime_ns) for p in (_emulator(), path if path.endswith(".zar") else _overlaid(path, "sce_sys/icon0.dds"))]
+        except OSError:
+            stamp = None
+        if stamp and _no_icon.get(tid) == stamp:
+            return icon  # (it failed before: not again at each list of the games, beside a running one)
         data = _picture(path, "icon0", "512x512")
+        _no_icon[tid] = None if data else stamp
         if data:
             os.makedirs(ART_CACHE, exist_ok=True)
             with open(icon, "wb") as f:
@@ -4107,7 +4121,7 @@ def _ucp_reader(path):
         return read, total
     try:
         p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/trophy2/trophy00.ucp"],
-                           capture_output=True, timeout=120)
+                           capture_output=True, timeout=120, **_player())
     except (OSError, subprocess.TimeoutExpired) as e:
         decky.logger.error("trophies of %s: %s", path, e)
         return None

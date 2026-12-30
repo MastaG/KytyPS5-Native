@@ -32,18 +32,19 @@ esac
 class Backend(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(dir=TMP)
-        self.saved = (main._emulator, main.ART_CACHE, main.HOME)
+        self.saved = (main._emulator, main.ART_CACHE, main.HOME, main._ids)
         self.emulator = os.path.join(self.dir, "bin", "kyty_emulator")
         main._emulator = lambda: self.emulator
         main.ART_CACHE = os.path.join(self.dir, "art")
         main.HOME = os.path.join(self.dir, "home")
+        main._ids = lambda: (os.getuid(), os.getgid())
         self.game = os.path.join(self.dir, "games", "one")
         self.kyty("# " + main.PICTURE_MARK.decode())
         self.put(self.game, "param.json", '{"titleId": "MADE00001"}')
         self.put(self.game, "icon0.png", "an icon")
 
     def tearDown(self):
-        (main._emulator, main.ART_CACHE, main.HOME) = self.saved
+        (main._emulator, main.ART_CACHE, main.HOME, main._ids) = self.saved
 
     def put(self, root, name, text):
         path = os.path.join(root, "sce_sys", name)
@@ -114,6 +115,27 @@ class Backend(unittest.TestCase):
         self.assertEqual(self.art()["over"], "")
         os.remove(self.emulator)
         self.assertEqual(self.art()["over"], "")
+
+    def test_an_icon_that_cannot_be_made_is_asked_for_once(self):
+        os.remove(os.path.join(self.game, "sce_sys", "icon0.png"))
+        self.put(self.game, "icon0.dds", "")
+        for _ in range(3):
+            self.assertFalse(os.path.exists(main._icon(self.game, "MADE00009")))
+        self.assertEqual(len(self.asked()), 1)
+        self.put(self.game, "icon0.dds", "whole now")  # (another file: again)
+        os.utime(os.path.join(self.game, "sce_sys", "icon0.dds"), (1, 1))
+        with open(main._icon(self.game, "MADE00009")) as f:
+            self.assertEqual(f.read(), "made of whole now 512x512\n")
+
+    def test_kyty_reads_a_game_as_the_player(self):
+        self.put(self.game, "pic2.dds", "pic2.dds")
+        saved, seen = main._player, []
+        main._player = lambda: seen.append(1) or saved()
+        try:
+            self.art()
+        finally:
+            main._player = saved
+        self.assertEqual(len(seen), 1)
 
     def test_the_mark_is_in_kytys_help(self):
         with open(os.path.join(SRC, "..", "..", "src", "main.cpp"), encoding="utf-8") as f:
