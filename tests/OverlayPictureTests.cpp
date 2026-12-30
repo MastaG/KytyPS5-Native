@@ -169,6 +169,7 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	CHECK(center ? std::abs(static_cast<float>(width) - corner.x - a.x * scale) <= 1.5f : std::abs((right ? static_cast<float>(width) - corner.x : a.x * scale) - in_x) <= (in_x > 0 ? 1.5f : 0.5f), of);
 	CHECK(std::abs((bottom ? static_cast<float>(height) - corner.y : a.y * scale) - in_y) <= (in_y > 0 ? 1.5f : 0.5f), of);
 	CHECK(a.left == (!right && !center && in_x == 0) && a.right == (right && !headset) && a.top == (!bottom && in_y == 0) && a.bottom == (bottom && !headset), of);
+	CHECK(a.round == (headset ? 14.0f : 6.0f), of);
 	CHECK(corner.x <= static_cast<float>(width) && corner.y <= static_cast<float>(height), of);
 	CHECK(high.x <= corner.x + Arranged::SHADOW * scale + 1.5f && high.y <= corner.y + (Arranged::SHADOW + Arranged::SHADOW_DOWN) * scale + 1.5f, of);
 	CHECK(w * h * static_cast<float>(LargestPart(larger)) <= static_cast<float>(width) * static_cast<float>(height), of);

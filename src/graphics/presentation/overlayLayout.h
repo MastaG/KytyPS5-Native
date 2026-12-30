@@ -106,6 +106,7 @@ struct Arranged {
 	bool               still = false;
 	float              x = 0, y = 0, width = 0, height = 0;
 	bool               left = true, top = true, right = false, bottom = false; // the edges of the display that it touches
+	float              round  = 6;  // of the corners that touch no edge
 	float              pitch  = 33; // from one row to the next
 	float              values = 0;  // from the left of the text to the rows' values
 

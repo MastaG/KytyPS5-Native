@@ -12,7 +12,6 @@ namespace {
 // ImGui sizes a font by its ascent and descent together, the layout by its em. DejaVu's: 1901 and 483 of 2048.
 constexpr float OF_EM = 2384.0f / 2048.0f;
 constexpr float BASELINE_HEAD = 26, BASELINE_ROW = 22;
-constexpr float ROUND = 6;
 
 constexpr ImU32 PANEL = IM_COL32(22, 25, 33, 230), HAIR = IM_COL32(174, 179, 187, 77), TRACK = IM_COL32(174, 179, 187, 66);
 
@@ -69,9 +68,9 @@ public:
 		ImDrawFlags       round = (a.top || a.left ? 0 : ImDrawFlags_RoundCornersTopLeft) | (a.top || a.right ? 0 : ImDrawFlags_RoundCornersTopRight) |
 		                    (a.bottom || a.left ? 0 : ImDrawFlags_RoundCornersBottomLeft) | (a.bottom || a.right ? 0 : ImDrawFlags_RoundCornersBottomRight);
 		for (const float out: {Arranged::SHADOW, 4.0f, 2.0f}) { // (soft enough: three steps on a tenth of the light each)
-			m_draw->AddRectFilled({low.x - Px(out), low.y - Px(out - Arranged::SHADOW_DOWN)}, {high.x + Px(out), high.y + Px(out + Arranged::SHADOW_DOWN)}, IM_COL32(0, 0, 0, 24), Px(ROUND + out), round);
+			m_draw->AddRectFilled({low.x - Px(out), low.y - Px(out - Arranged::SHADOW_DOWN)}, {high.x + Px(out), high.y + Px(out + Arranged::SHADOW_DOWN)}, IM_COL32(0, 0, 0, 24), Px(a.round + out), round);
 		}
-		m_draw->AddRectFilled(low, high, PANEL, Px(ROUND), round);
+		m_draw->AddRectFilled(low, high, PANEL, Px(a.round), round);
 	}
 	void Marks(const Graph& graph, float x, float y, float width, float height) const {
 		Box(x, y + height, width, 1, HAIR);

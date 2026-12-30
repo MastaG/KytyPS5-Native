@@ -15,6 +15,7 @@ constexpr float  DISPLAY_WIDTH = 1920, DISPLAY_HEIGHT = 1080;
 constexpr float  LINE_MOST = 672;                           // a third of the display: it stays left of what titles have in the middle
 constexpr float  BAR_MOST = 1640, BAR_MOST_HEADSET = 1440;  // KytyLink's sign begins at 1666. In a headset both sides stay free
 constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // the picture's edges are out of sight there
+constexpr float  HEADSET_ROUND = 14;                        // it hangs free there, and a screen's corners are a fifth of a degree: nobody would see them
 constexpr float  SIGN_WIDTH = 270, UNDER_SIGN = 58;       // KytyLink's sign is in the upper right corner, 16 to 50
 constexpr float  UNDER_STRIP = 60, BESIDE_BAR = 40;          // FKAT's strip is at the middle of the upper edge, its bar at the left one. They lie over the overlay
 constexpr float  PANEL_LEAST = 372, LABEL_LEAST = 84;
@@ -470,8 +471,9 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	a.width          = std::ceil(head);
 	a.height         = Arranged::HEAD_HEIGHT;
 	if (figures.link && figures.link->headset) {
-		a.x = HEADSET_X / size;
-		a.y = HEADSET_Y / size;
+		a.x     = HEADSET_X / size;
+		a.y     = HEADSET_Y / size;
+		a.round = HEADSET_ROUND;
 	} else if (figures.link && place.at == Position::TopRight) {
 		a.y = UNDER_SIGN / size;
 	}
