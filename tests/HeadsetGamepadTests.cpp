@@ -56,6 +56,12 @@ bool HeadsetMayLeave() {
 Libs::Controller::FarPad::Choice HeadsetChosen() {
 	return chosen;
 }
+std::string presses; // that reached the title, as what
+void        TitleGotPresses(const char* as, uint32_t buttons) {
+	if (buttons != 0) {
+		presses = as;
+	}
+}
 void HeadsetNoPlace() {
 	refused++;
 }
@@ -63,6 +69,10 @@ void HeadsetNoPlace() {
 namespace Libs::Controller {
 bool HeadsetPadsHeld() {
 	return held;
+}
+bool sense = false; // the title has them as Sense controllers
+bool PadVrPortsOpen() {
+	return sense;
 }
 } // namespace Libs::Controller
 

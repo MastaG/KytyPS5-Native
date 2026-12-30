@@ -249,6 +249,10 @@ void PictureHead(const std::optional<HeadReading>& head, const std::optional<Fie
 // using the keyboard or gamepad.
 [[nodiscard]] VrControllerInput ReadController(int hand);
 
+// A title has read these presses of the headset's controllers, as which kind of controller. The first of each time that a headset is there is logged: with it
+// a player's log tells controllers that do not reach the title from a title that does nothing with them.
+void TitleGotPresses(const char* as, uint32_t buttons);
+
 // Whether the headset's controllers can be made to shake. Else the machine's pad keeps it.
 [[nodiscard]] bool HeadsetVibrates();
 // Shakes the headset's controllers (0 to 1, left and right). Motors: as a title set them, until it sets them again. Sound: what

@@ -389,6 +389,14 @@ VrPose OriginInStage() {
 	return g.origin_in_stage;
 }
 
+void TitleGotPresses(const char* as, uint32_t buttons) {
+	static std::atomic<uint64_t> told {0};
+	const uint64_t               now = g_headset_revision.load(std::memory_order_relaxed) + 1;
+	if (buttons != 0 && told.load(std::memory_order_relaxed) != now && told.exchange(now) != now) {
+		Log::WriteToConsoleAndLog(fmt::format("headset: the first press of its controllers has reached the title, as {} ({:#x})\n", as, buttons));
+	}
+}
+
 VrControllerInput ReadController(int hand) {
 	if (!g.running) {
 		return {};

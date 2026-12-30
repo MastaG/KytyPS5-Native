@@ -156,6 +156,12 @@ void VibrateHand(int hand, float strength) {
 	headset_shake[hand] = strength;
 }
 bool headset_vibrates = false;
+std::string first_press; // as which kind of controller the title got one
+void        TitleGotPresses(const char* as, uint32_t buttons) {
+	if (buttons != 0) {
+		first_press = as;
+	}
+}
 bool HeadsetVibrates() {
 	return headset_vibrates;
 }
@@ -1706,6 +1712,10 @@ void TestSenseFingers() {
 	g_vr_fingers = false;
 	Check(read() == Got {}, "KYTY_VR_FINGERS=0 tells fingers");
 	g_vr_fingers = true;
+	Vr::first_press.clear();
+	r.primary = true;
+	(void)read();
+	Check(Vr::first_press == "Sense controllers", "the first press was not noted");
 	Disconnect(5);
 	FarPads::Remove(5);
 	Check(PadClose(left) == OK && PadClose(right) == OK, "the ports did not close");

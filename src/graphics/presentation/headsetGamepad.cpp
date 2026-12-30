@@ -22,7 +22,11 @@ class HeadsetGamepad final: public Controller::FarPad {
 public:
 	Controller::FarPadState Look() override {
 		VrControllerInput hands[2] {ReadController(0), ReadController(1)};
-		return m_hands.Step(HeadsetNowMs(), hands, Controller::HeadsetPadsHeld(), HeadsetHasMenu());
+		const auto        state = m_hands.Step(HeadsetNowMs(), hands, Controller::HeadsetPadsHeld(), HeadsetHasMenu());
+		if (!Controller::HeadsetPadsHeld() && !Controller::PadVrPortsOpen()) {
+			TitleGotPresses("a pad", state.held);
+		}
+		return state;
 	}
 	void Motors(uint16_t low, uint16_t high) override {
 		VibrateHand(0, static_cast<float>(low) / 65535.0f);

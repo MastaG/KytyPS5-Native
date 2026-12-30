@@ -45,7 +45,13 @@ void Headset::Look() {
 		m_hands.Gone();
 	} else if (pad.described != m_described) {
 		m_described = pad.described;
-		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the headset's controllers: {} ({})\n", pad.about.name.data(), ProfileName(pad)));
+		const auto& about = pad.about;
+		const auto  grips = [&about](size_t hand) {
+			using enum KytyLink::GripKind;
+			return about.hand_grips[hand] == TwoStages ? "two stages" : about.hand_grips[hand] == Value ? "a pull" : about.hand_grips[hand] == Click ? "a press" : "not said";
+		};
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the headset's controllers: {} ({}), buttons {:#x} and {:#x}, feel fingers at {:#x} and {:#x}, grips: {}, {}\n", about.name.data(), ProfileName(pad),
+		                                      about.hand_buttons[0], about.hand_buttons[1], about.hand_feels[0], about.hand_feels[1], grips(0), grips(1)));
 	}
 	auto&    g       = Vr::Shared();
 	uint32_t read    = 0;

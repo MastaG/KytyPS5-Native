@@ -189,6 +189,7 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 		data->finger_touch                  = fingers.touch;
 		data->analog_finger_touch[hand]     = fingers.grip;
 		data->analog_finger_touch[2 + hand] = fingers.trigger;
+		Vr::TitleGotPresses("Sense controllers", data->buttons);
 		data->connected = true;
 		data->timestamp = LibKernel::KernelGetProcessTime();
 	}
