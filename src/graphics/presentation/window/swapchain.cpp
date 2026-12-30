@@ -10,6 +10,7 @@
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/gpu_video_out_overlay_spv.h"
 #include "graphics/presentation/window/copyRoute.h"
+#include "graphics/presentation/window/detours.h"
 #include "graphics/presentation/window/ownQueueWatch.h"
 #include "graphics/presentation/window/passTimes.h"
 #include "graphics/presentation/window/presentQueue.h"
@@ -286,6 +287,11 @@ struct Presenter::Impl {
 	uint64_t marks = 0; // so many were
 	std::unique_ptr<OverlayPanel> panel; // KYTY_PRESENT_QUEUE: the performance overlay
 	uint64_t pass_pictures = 0, drawn_pictures = 0; // pictures by the compute pass (KYTY_PRESENT_QUEUE), and drawn
+	// Which way each went, with a queue of the presenter's own, and why not by it: the pictures for the display, those for KytyLink's app that go ahead of the display's (Stream), and
+	// the copies of the title's display buffers.
+	Detours<WhyDrawn>     picture_ways, stream_ways;
+	Detours<WhyCopyDrawn> copy_ways;
+	void                  TellWays(const std::string& times) const;
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
@@ -1994,8 +2000,10 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	const bool by_import = !headset && same_bits && PresentDccImport() != 0 && NativeGpu::ShadowShowsNativeFrames();
 	NativeGpu::NativeDisplayDcc title_dcc;
 	const bool has_dcc = (by_import || PresentDccCompareEvery() != 0) && NativeGpu::ShadowDisplayDccOf(info.data.address, &title_dcc);
-	if (CopyOnGraphics({.headset = headset, .other_bits = !same_bits, .marks = Fkat::On(), .follows = with_draws}, has_dcc ? &title_dcc : nullptr)) {
-		maker.NeedGraphics();
+	if (const auto why = CopyNeedsGraphics({.headset = headset, .other_bits = !same_bits, .marks = Fkat::On(), .follows = with_draws}, has_dcc ? &title_dcc : nullptr);
+	    maker.OwnQueue()) {
+		if (m_impl->copy_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a copy of the game's display buffer goes over the graphics queue: %s\n", Name(why));
+		if (why != WhyCopyDrawn::Not) maker.NeedGraphics();
 	}
 	frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
 	// Then no picture waits for the title's frame, and it need not be cut. Not measured: a copy that is itself on the graphics queue, for a buffer of another format (10 bits
@@ -2584,6 +2592,17 @@ PictureNeeds Presenter::Impl::NeedsOf(const Frame* main) const {
 	        .taken        = Link::TakesScreen()};
 }
 
+void Presenter::Impl::TellWays(const std::string& times) const {
+	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %" PRIu64 " pictures by the compute pass (%" PRIu64 " slow%s), %" PRIu64 " drawn on the graphics queue%s\n", pass_pictures,
+	             own_queue.Slow(), times.c_str(), drawn_pictures, picture_ways.Text().c_str());
+	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: copies of the game's display buffers: %" PRIu64 " on a compute queue, %" PRIu64 " on the graphics queue%s\n", copy_ways.None(),
+	             copy_ways.All(), copy_ways.Text().c_str());
+	if (stream_ways.None() + stream_ways.All() != 0) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures for KytyLink's app ahead of the display: %" PRIu64 " by the compute pass, %" PRIu64 " drawn on the graphics queue%s\n",
+		             stream_ways.None(), stream_ways.All(), stream_ways.Text().c_str());
+	}
+}
+
 uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what) {
 	WatchOwnQueue();
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
@@ -2593,11 +2612,13 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
 	// On the presenter's own queue a picture alone is a compute pass. What is drawn over it or from it takes the way over the graphics queue.
-	bool pass = ByComputePass(NeedsOf(main));
+	WhyDrawn why  = NeedsDraws(NeedsOf(main));
+	bool     pass = why == WhyDrawn::Not;
 	std::optional<OverlayPanel::Shown> shown;
 	if (!draw_system_overlay && panel != nullptr) panel->Forget();
 	if (pass && draw_system_overlay) { // (the performance overlay alone; a menu, a notice or a headset's overlay is drawn)
-		pass = !GetSystemOverlayVisualState().active && Vr::OverlayElsewhere() == nullptr;
+		why  = GetSystemOverlayVisualState().active ? WhyDrawn::Menu : Vr::OverlayElsewhere() != nullptr ? WhyDrawn::Headset : WhyDrawn::Not;
+		pass = why == WhyDrawn::Not;
 		if (pass) {
 			if (panel == nullptr) panel = std::make_unique<OverlayPanel>(renderer, window.graphic_ctx);
 			pass = panel->Draw(*swapchain.Overlay(), present_scheduler, swapchain.Extent(), swapchain.HdrActive());
@@ -2607,17 +2628,18 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 			if (!pass) panel->Forget();
 			pass = false;
 		}
+		if (!pass && why == WhyDrawn::Not) why = WhyDrawn::Panel;
 	}
 	overlay_behind.store(pass && draw_system_overlay && panel->Behind(), std::memory_order_release);
 	// While pictures are drawn a generator works on the graphics queue too: what is drawn waits for it, and nobody would notice if it starved on the own one.
 	present_scheduler.AllOverGraphics(!pass);
 	auto&      command = present_scheduler.BeginCommand(!pass);
 	(pass ? pass_pictures : drawn_pictures)++;
+	if (present_scheduler.OwnQueue() && picture_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a picture is drawn, on the graphics queue: %s\n", Name(why));
 	if (present_scheduler.OwnQueue() && (pass_pictures + drawn_pictures) % 3600 == 0) {
 		const auto took  = own_queue.TakeTimes();
 		const auto times = took.passes == 0 ? std::string() : fmt::format("; the last {} took {:.2f} ms of the GPU in the middle, {:.2f} at most", took.passes, took.middle * 1e3, took.longest * 1e3);
-		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %" PRIu64 " pictures by the compute pass (%" PRIu64 " slow%s), %" PRIu64 " drawn on the graphics queue\n", pass_pictures,
-		             own_queue.Slow(), times.c_str(), drawn_pictures);
+		TellWays(times);
 	}
 	const uint32_t ts = PresentGpuTimes::On() ? PresentGpuTimes::Get().Begin(window.graphic_ctx, command.Handle(), 1)
 	                                          : PresentGpuTimes::kNone;
@@ -2723,6 +2745,7 @@ void Presenter::Stream(Frame& frame) {
 	Common::LockGuard lock(m_impl->present_mutex);
 	if (m_impl->framegen.HoldsReal() || frame.streamed == frame.serial) return;
 	frame.streamed = frame.serial;
+	if (m_impl->present_scheduler.OwnQueue()) m_impl->stream_ways.Count(WhyDrawn::Taken);
 	auto& command = m_impl->present_scheduler.BeginCommand(true);
 	m_impl->PutMark(command, frame);
 	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);

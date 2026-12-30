@@ -24,6 +24,7 @@
 #include "graphics/presentation/window/ownQueueWatch.h"
 #include "graphics/presentation/window/passTimes.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/presentation/window/detours.h"
 #include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
@@ -65,6 +66,7 @@
 #include <numeric>
 #include <ranges>
 #include <semaphore>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -944,6 +946,18 @@ public:
     Require(name, "what is drawn", drawn(&PictureNeeds::own_queue, false) && drawn(&PictureNeeds::storage, false) && drawn(&PictureNeeds::picture, false) &&
             drawn(&PictureNeeds::second_bus, true) && drawn(&PictureNeeds::post_effects, true) && drawn(&PictureNeeds::marks, true) && drawn(&PictureNeeds::taken, true),
             "a picture that needs draws goes by the compute pass");
+    // Why, and how often: each reason has words of its own, is told the first time, and stands in the line with its number.
+    PictureNeeds two = alone;
+    two.marks = two.taken = true;
+    Require(name, "why it is drawn", NeedsDraws(alone) == WhyDrawn::Not && NeedsDraws(two) == WhyDrawn::Marks && NeedsDraws({}) == WhyDrawn::OwnQueue &&
+            CopyNeedsGraphics({}, nullptr) == WhyCopyDrawn::Not && CopyNeedsGraphics({.follows = true}, nullptr) == WhyCopyDrawn::Follows, "another reason than there is");
+    std::set<std::string> words;
+    for (int i = 1; i < static_cast<int>(WhyDrawn::Count); i++) words.insert(Name(static_cast<WhyDrawn>(i)));
+    Require(name, "words for each", words.size() == static_cast<size_t>(WhyDrawn::Count) - 1 && !words.contains(""), "a reason without words, or two with the same");
+    Detours<WhyDrawn> ways;
+    Require(name, "nothing counted", ways.Text().empty() && ways.All() == 0, "a reason that was not there");
+    Require(name, "told once", !ways.Count(WhyDrawn::Not) && ways.Count(WhyDrawn::Menu) && !ways.Count(WhyDrawn::Menu) && ways.Count(WhyDrawn::Marks), "a reason is told twice, or not at all, or no reason is told");
+    Require(name, "counted", ways.None() == 1 && ways.All() == 3 && ways.Text() == " (KYTY_FKAT's marks are drawn 1, a menu or a notice 2)", "the numbers in the line");
 
     // KYTY_PRESENT_QUEUE_HIGH: asked for with the switch on alone, as kytyps5-run.sh reads it (decky-plugin/tests/test_gpu_right.py), and why it is not had.
     Require(name, "priority", !HighPriorityAsked(nullptr) && !HighPriorityAsked("") && !HighPriorityAsked("0") && HighPriorityAsked("1"), "high priority is asked for with the switch off, or not with it on");

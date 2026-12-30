@@ -44,6 +44,26 @@ struct HighPriority {
 	return h.made == vk::Result::eSuccess ? nullptr : "the driver refused it";
 }
 
+// Why a picture is drawn, on the graphics queue, and does not go by the compute pass.
+enum class WhyDrawn : uint8_t { Not, OwnQueue, Display, NoPicture, SecondBus, PostEffects, Marks, Taken, Menu, Headset, Panel, Count };
+[[nodiscard]] inline const char* Name(WhyDrawn why) {
+	switch (why) {
+		case WhyDrawn::OwnQueue: return "the own queue is left for now";
+		case WhyDrawn::Display: return "the display's images take no compute pass";
+		case WhyDrawn::NoPicture: return "there is no picture";
+		case WhyDrawn::SecondBus: return "the title lays a second picture over it";
+		case WhyDrawn::PostEffects: return "effects of the Picture tab";
+		case WhyDrawn::Marks: return "KYTY_FKAT's marks are drawn";
+		case WhyDrawn::Taken: return "KytyLink's app gets it by draws";
+		case WhyDrawn::Menu: return "a menu or a notice";
+		case WhyDrawn::Headset: return "a headset gets Kyty's overlay";
+		case WhyDrawn::Panel: return "the performance overlay has no image of its own";
+		case WhyDrawn::Not:
+		case WhyDrawn::Count: break;
+	}
+	return "";
+}
+
 // What one picture needs. By the compute pass goes a picture alone, with the performance overlay's panel at most; the rest is drawn, on the graphics queue.
 struct PictureNeeds {
 	bool own_queue  = false; // the presenter has one, and has not left it (OwnQueueWatch)
@@ -52,9 +72,12 @@ struct PictureNeeds {
 	bool second_bus = false, post_effects = false, marks = false; // drawn over it, or into it
 	bool taken      = false; // KytyLink's app gets it too, by draws
 };
-[[nodiscard]] inline bool ByComputePass(const PictureNeeds& n) {
-	return n.own_queue && n.storage && n.picture && !n.second_bus && !n.post_effects && !n.marks && !n.taken;
+// The first reason there is.
+[[nodiscard]] inline WhyDrawn NeedsDraws(const PictureNeeds& n) {
+	return !n.own_queue ? WhyDrawn::OwnQueue : !n.storage ? WhyDrawn::Display : !n.picture ? WhyDrawn::NoPicture : n.second_bus ? WhyDrawn::SecondBus
+	       : n.post_effects ? WhyDrawn::PostEffects : n.marks ? WhyDrawn::Marks : n.taken ? WhyDrawn::Taken : WhyDrawn::Not;
 }
+[[nodiscard]] inline bool ByComputePass(const PictureNeeds& n) { return NeedsDraws(n) == WhyDrawn::Not; }
 
 // What the copy of the title's display buffer into a frame needs. A copy of the same bits goes by any queue.
 struct CopyNeeds {
@@ -63,10 +86,25 @@ struct CopyNeeds {
 	bool marks      = false; // drawn into it
 	bool follows    = false; // the presenter draws: the copy stays on its queue (CopyRoute)
 };
+enum class WhyCopyDrawn : uint8_t { Not, Headset, OtherBits, Marks, Follows, Compression, Count };
+[[nodiscard]] inline const char* Name(WhyCopyDrawn why) {
+	switch (why) {
+		case WhyCopyDrawn::Headset: return "a headset's picture";
+		case WhyCopyDrawn::OtherBits: return "another format";
+		case WhyCopyDrawn::Marks: return "KYTY_FKAT's marks are drawn";
+		case WhyCopyDrawn::Follows: return "the presenter draws";
+		case WhyCopyDrawn::Compression: return "compression that only that queue undoes";
+		case WhyCopyDrawn::Not:
+		case WhyCopyDrawn::Count: break;
+	}
+	return "";
+}
 // `dcc`: the title's colour compression that the buffer is read with, null: none. In a layout that the texture unit cannot read the driver has the colour block undo it first,
 // and it leaves that step out without a word on a queue that does not draw (RADV with patch 0009, ac_bc250_kyty_dcc_texture_readable).
-[[nodiscard]] inline bool CopyOnGraphics(const CopyNeeds& n, const NativeGpu::NativeDisplayDcc* dcc) {
-	return n.headset || n.other_bits || n.marks || n.follows || (dcc != nullptr && NativeGpu::DisplayDccNeedsColourBlock(*dcc));
+[[nodiscard]] inline WhyCopyDrawn CopyNeedsGraphics(const CopyNeeds& n, const NativeGpu::NativeDisplayDcc* dcc) {
+	return n.headset ? WhyCopyDrawn::Headset : n.other_bits ? WhyCopyDrawn::OtherBits : n.marks ? WhyCopyDrawn::Marks : n.follows ? WhyCopyDrawn::Follows
+	       : dcc != nullptr && NativeGpu::DisplayDccNeedsColourBlock(*dcc) ? WhyCopyDrawn::Compression : WhyCopyDrawn::Not;
 }
+[[nodiscard]] inline bool CopyOnGraphics(const CopyNeeds& n, const NativeGpu::NativeDisplayDcc* dcc) { return CopyNeedsGraphics(n, dcc) != WhyCopyDrawn::Not; }
 
 } // namespace Libs::Graphics
