@@ -90,7 +90,7 @@ FrameGen::Stage::Plan Guides::PlanFor(const FrameGen::Choice& choice, Size seen)
 	p.generator.without_hud = hud;
 	if (choice.maker == Maker::Fsr3) p.generator.fsr3 = Control::ReadFsr3Settings(); // (as the presenter will for the generator)
 	if (choice.maker == Maker::Mako && !p.generator.program) p.generator.mako = Control::Mako::ReadRuntimeSettings();
-	p.generator.hud_moves = p.generator.fsr3.hud_moves = p.generator.mako.hud_moves = emulator_.hud_moves(); // (turned on later, it is 2 MiB more than was asked for)
+	p.generator.hud_moves = p.generator.fsr3.hud_moves = p.generator.mako.hud_moves = emulator_.hud_moves() != FrameGen::Hud::Wish::Off; // (turned on later, it is 2 MiB more than was asked for)
 	if (hud && Hud::WaysFor(title, {.upscaler_draws = choices_.UpscalesAtLastPass(), .hdr = title_.LastPassIsHdr(), .display_copies = true}).hdr) {
 		p.more = Hud::BufferBytes(output); // (HdrHud's copy)
 	}

@@ -34,7 +34,9 @@ void Step::Free() {
 	m_moves.Free();
 }
 
-void Step::Want(bool on) {
+void Step::Want(Wish wish) {
+	const bool on = wish != Wish::Off, skip = wish == Wish::OnSkip;
+	if (std::exchange(m_skip, skip) != skip && on) Say(skip ? "looked for and put on only where there is any (KYTY_FRAMEGEN_HUD_SKIP=1)" : "looked for and put on over the whole picture (KYTY_FRAMEGEN_HUD_SKIP=0)");
 	if (std::exchange(m_on, on) != on && !on) {
 		if (m_moves.Now() != nullptr && m_generated != 0) Tell();
 		m_failed = false; // (on again tries again)
@@ -83,7 +85,7 @@ void Step::Look(vk::CommandBuffer command, const Frame& frame, bool follows) {
 	const auto pair = m_pair.Looked(follows);
 	m_constants.turn = pair.turn;
 	m_recorded = true;
-	m_moves.Now()->Look(command, m_constants, pair.follows, real, without_hud, frame.guides);
+	m_moves.Now()->Look(command, m_constants, pair.follows, m_skip, real, without_hud, frame.guides);
 }
 
 bool Step::Takes(const Image& real, const Image& without_hud, vk::Image out) {
@@ -99,7 +101,7 @@ bool Step::Takes(const Image& real, const Image& without_hud, vk::Image out) {
 void Step::Put(vk::CommandBuffer command, float t) {
 	m_constants.t = t;
 	m_recorded = true;
-	m_moves.Now()->Put(command, m_constants, m_format == kHdr10, m_real, m_without_hud, m_out.view);
+	m_moves.Now()->Put(command, m_constants, m_format == kHdr10, m_skip, m_real, m_without_hud, m_out.view);
 	if (++m_generated % 1800 == 0) Tell();
 }
 

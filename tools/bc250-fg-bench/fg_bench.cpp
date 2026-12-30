@@ -9,6 +9,7 @@
 //   --bare-b: side b gets the frame without HUD alone, so its pictures have none.
 //   --hud-b still|moves: that, and the emulator's own HUD step (hud_put.h) puts the HUD on, as with KYTY_FRAMEGEN_HUD_MOVES=1; still: as if every frame were the
 //   first. Its time is in that of the whole picture. (hud_paste.py)
+//   --hud-skip: ... with KYTY_FRAMEGEN_HUD_SKIP=1.
 //   --scene: the scene change value of each frame (not with --out). After one FSR shows copies of the real frame for four frames.
 //   --same: both sides alike (how far two equal sides differ: the noise).
 #include "bench.h"
@@ -157,7 +158,7 @@ int main(int argc, char** argv) {
 	bool              hdr = true, scene = false;
 	std::string       of[2] = {"32-bit", "half"}; // what each side runs
 	float             local[2] = {15.0f, 15.0f};
-	bool              bare_b   = false;
+	bool              bare_b   = false, hud_skip = false;
 	std::string       hud_b;
 	uint32_t          depth = 3, divisor = 2;
 	std::string       out;
@@ -169,6 +170,7 @@ int main(int argc, char** argv) {
 		else if (i + 1 < argc && (a == "--local-a" || a == "--local-b")) local[a == "--local-b"] = std::strtof(argv[++i], nullptr);
 		else if (a == "--bare-b") bare_b = true;
 		else if (i + 1 < argc && a == "--hud-b") hud_b = argv[++i], bare_b = true;
+		else if (a == "--hud-skip") hud_skip = true;
 		else if (a == "--stats") stats = true;
 		else if (i + 1 < argc && a == "--code") code_dir = argv[++i];
 		else if (i + 1 < argc && a == "--loops") loops = std::atoi(argv[++i]);
@@ -262,7 +264,7 @@ int main(int argc, char** argv) {
 	for (int s = 0; s < 2; s++) side[s].Make(half(s), reads(s), fill(s), w, h, gw, gh, divisor, format, hdr, depth), side[s].local = local[s], side[s].bare = s == 1 && bare_b;
 	const char* label[2] = {of[0].c_str(), of[1].c_str()};
 	std::unique_ptr<HudPut> hud;
-	if (!hud_b.empty()) hud = std::make_unique<HudPut>(instance, phys, dev, w, h, format, hdr);
+	if (!hud_b.empty()) hud = std::make_unique<HudPut>(instance, phys, dev, w, h, format, hdr, hud_skip);
 
 	// In turns: a run through the frames alone (whole time) and one pass by pass, of each side. The history goes on over the seam between the last
 	// frame and the first; that frame is not counted. The first four runs warm up (FSR leaves optical flow out of its first ten frames).

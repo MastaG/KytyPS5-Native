@@ -8,6 +8,9 @@
 //   Look  once a real frame: hudMap (cells with HUD), hudCells (elements), hudSeek and hudMatch (each one's way), hudClaim (which of them move)
 //   Put   once a generated picture: hudPut. In place of the generator's own way to put the HUD on
 //
+// With KYTY_FRAMEGEN_HUD_SKIP (live, off) only hudMap goes over the whole picture: it tells whether there is any HUD, the elements are counted, and hudPut lists the
+// places that have something to put on. The GPU runs the other passes for as many as that is, for none where there is no HUD (indirect dispatches).
+//
 // Bounds: one buffer of four words a cell with the lists of 512 elements a frame, 2.1 MiB at 4K and at 1080p; it is there only while the switch is on, for a
 // title with pictures without HUD. Every loop of the shaders is bounded; a pair that comes to a bound is left as before, and counted.
 #pragma once
@@ -37,7 +40,7 @@ public:
 	Step& operator=(const Step&) = delete;
 
 	// Before each real frame: whether the player wants it now. Off gives all it has back, once the GPU is through it.
-	void               Want(bool on);
+	void               Want(Wish wish);
 	[[nodiscard]] bool Wanted() const { return m_on; }
 	void               Cannot(const char* why); // wanted, and there is nothing for it to do: said once
 
@@ -79,7 +82,7 @@ private:
 	const std::shared_ptr<std::atomic<const char*>> m_why; // the last one could not be made
 	MadeAside<Moves>                                m_moves;
 
-	bool                     m_on = false, m_failed = false;
+	bool                     m_on = false, m_skip = false, m_failed = false;
 	std::vector<const char*> m_said; // by Cannot
 	Pair                     m_pair;
 	vk::Format               m_format = vk::Format::eUndefined; // of the frame looked at last, and what the shaders are told of it

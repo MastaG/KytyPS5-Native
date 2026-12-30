@@ -1,6 +1,7 @@
 #version 450
 // For each element of the newest real frame, one group an element (step 1), which ones of the frame before may be it: those of about its size, the nearest to the
-// scene's way first. The title's motion vectors say what that way is; step 0 finds it over the whole picture. hudMatch.comp then looks at the pixels.
+// scene's way first. The title's motion vectors say what that way is; step 0 finds it over the whole picture, and counts the pair, for it runs for each one, with
+// or without HUD. hudMatch.comp then looks at the pixels.
 // Kyty's code, GPL-2.
 //
 //   glslangValidator -V --target-env vulkan1.2 --vn kHudSeekSpv -o hudSeek.spv.h hudSeek.comp
@@ -58,7 +59,10 @@ void main() {
 		barrier();
 		Middle();
 		barrier();
-		if (me == 0) scene_way = s_middle;
+		if (me != 0) return;
+		scene_way = s_middle;
+		atomicAdd(counts[kPairs], 1);
+		if (broken[pc.turn] != 0 || count[pc.turn] > kElements) atomicAdd(counts[kBroken], 1);
 		return;
 	}
 	const uint e = gl_WorkGroupID.x;

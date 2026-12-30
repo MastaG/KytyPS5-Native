@@ -195,7 +195,7 @@ bool MakoWorld::Flip() {
 	const vk::CommandBuffer    command(reinterpret_cast<VkCommandBuffer>(0x77));
 	Libs::Graphics::SubmitInfo input, output;
 	g_books.frame++;
-	m_generator->SetHudMoves(hud_moves);
+	m_generator->SetHudMoves(Picture::FrameGen::Hud::WishFor(hud_moves, hud_skip));
 	const bool recorded = m_generator->RecordInput(command, Frame(), &input);
 	Submit(input);
 	if (after_input) std::exchange(after_input, nullptr)();
@@ -211,7 +211,7 @@ bool MakoWorld::Dynamic(float phase) {
 	const vk::CommandBuffer         command(reinterpret_cast<VkCommandBuffer>(0x78));
 	Picture::FrameGen::GuideFrame f;
 	g_books.frame++;
-	m_generator->SetHudMoves(hud_moves);
+	m_generator->SetHudMoves(Picture::FrameGen::Hud::WishFor(hud_moves, hud_skip));
 	const bool guided = m_generator->TakeGuides(&f, g_books.frame);
 	const bool ready  = m_generator->RecordInputDynamic(command, Frame(), guided ? &f : nullptr) && m_generator->Schedule();
 	if (ready) m_generator->RecordOutputAt(command, Frame(true), phase);

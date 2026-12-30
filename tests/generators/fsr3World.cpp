@@ -106,7 +106,7 @@ bool Fsr3World::Fixed() {
 	const Fsr3::Target      real {FakeVulkan::PresenterImage(size, format, L::eTransferSrcOptimal), format, size, kUsage, ++g_boundary};
 	const Fsr3::Target      made {FakeVulkan::PresenterImage(size, format, L::eGeneral), format, size, kUsage};
 	bool                    shown = false, dumping = false;
-	m_generator->SetHudMoves(hud_moves);
+	m_generator->SetHudMoves(Picture::FrameGen::Hud::WishFor(hud_moves, hud_skip));
 	if (m_generator->Begin(command, real)) {
 		FakeVulkan::MoveTo(real.image, L::eShaderReadOnlyOptimal);
 		shown   = m_generator->Record(command, real, made);
@@ -125,7 +125,7 @@ bool Fsr3World::Dynamic(float phase) {
 	Fsr3::Guides            f;
 	const bool              guided = m_generator->TakeGuides(&f, g_boundary);
 	bool                    shown = false, dumping = false;
-	m_generator->SetHudMoves(hud_moves);
+	m_generator->SetHudMoves(Picture::FrameGen::Hud::WishFor(hud_moves, hud_skip));
 	if (guided && m_generator->Advance(command, m_paused ? nullptr : &before, real, f, m_paused)) {
 		FakeVulkan::MoveTo(real.image, L::eShaderReadOnlyOptimal);
 		shown    = m_generator->Generate(command, real, made, phase);

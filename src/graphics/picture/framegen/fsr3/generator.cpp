@@ -316,8 +316,8 @@ void Generator::SetHdr(bool pq) {
 	m_impl->pq_wanted = pq;
 }
 
-void Generator::SetHudMoves(bool on) {
-	m_impl->hud.Want(on && !m_impl->health.Failed());
+void Generator::SetHudMoves(Hud::Wish wish) {
+	m_impl->hud.Want(m_impl->health.Failed() ? Hud::Wish::Off : wish);
 }
 
 bool Generator::Begin(vk::CommandBuffer command, const Target& real) {

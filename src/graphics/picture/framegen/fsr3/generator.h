@@ -14,6 +14,7 @@
 #pragma once
 #include "graphics/picture/framegen/fsr3/front.h"
 #include "graphics/picture/framegen/fsr3/images.h"
+#include "graphics/picture/framegen/hud/rules.h"
 
 #include <cstdint>
 #include <functional>
@@ -32,7 +33,7 @@ public:
 	// contexts anew (and so drops the history) at the next frame.
 	void SetHdr(bool pq);
 	// Before each real frame: whether HUD elements go with the scene in the generated ones (hud/step.h).
-	void SetHudMoves(bool on);
+	void SetHudMoves(Hud::Wish wish);
 
 	// ---- Fixed 2x
 	// Step 1, with `real` in TRANSFER_SRC_OPTIMAL: takes this flip's guides and copies what the interpolation reads. False when there is

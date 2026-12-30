@@ -5,8 +5,11 @@
 #include "graphics/picture/base/base.h"
 #include "picture/check.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <vector>
 
@@ -28,6 +31,7 @@ struct Device {
 	vk::CommandPool   pool;
 	vk::CommandBuffer command;
 	vk::QueryPool     queries;
+	vk::QueryPool     invocations; // one: of compute shaders; null: this queue does not count them
 	float             tick_ns = 1;
 
 	Device();
@@ -77,12 +81,21 @@ inline Device::Device() {
 	tick_ns            = props.limits.timestampPeriod;
 	std::printf("on %s\n", props.deviceName.data());
 	g.physical_device_memory_properties = g.physical_device.getMemoryProperties();
-	const float                          first = 1.0f;
-	const vk::DeviceQueueCreateInfo      queue {.queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &first}; // (the first family has compute on every driver there is)
+	const float                          first  = 1.0f;
+	uint32_t                             family = 0; // (it has compute on every driver there is)
+	if (const char* v = std::getenv("KYTY_TESTS_QUEUE"); v != nullptr && std::strcmp(v, "compute") == 0) { // for a GPU: on a queue with nothing but compute
+		const auto families = g.physical_device.getQueueFamilyProperties();
+		const auto alone    = [](const vk::QueueFamilyProperties& f) { return (f.queueFlags & vk::QueueFlagBits::eCompute) && !(f.queueFlags & vk::QueueFlagBits::eGraphics); };
+		family              = static_cast<uint32_t>(std::find_if(families.begin(), families.end(), alone) - families.begin());
+		CHECK(family < families.size());
+		std::printf("on its compute queue (family %u)\n", family);
+	}
+	const vk::DeviceQueueCreateInfo      queue {.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &first};
 	const char*                          push = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
 	vk::PhysicalDeviceFeatures           features {};
 	features.shaderStorageImageExtendedFormats    = VK_TRUE; // rgb10_a2
 	features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+	features.pipelineStatisticsQuery              = family == 0 ? g.physical_device.getFeatures().pipelineStatisticsQuery : VK_FALSE;
 	vk::PhysicalDeviceVulkan13Features more {};
 	more.synchronization2 = VK_TRUE;
 	vk::DeviceCreateInfo device {};
@@ -96,10 +109,13 @@ inline Device::Device() {
 	CHECK(new_device.result == vk::Result::eSuccess);
 	g.device = new_device.value;
 	d.init(g.device);
-	g.queue           = g.device.getQueue(0, 0);
-	pool              = g.device.createCommandPool(vk::CommandPoolCreateInfo {.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer}).value;
+	g.queue           = g.device.getQueue(family, 0);
+	pool              = g.device.createCommandPool(vk::CommandPoolCreateInfo {.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer, .queueFamilyIndex = family}).value;
 	command           = g.device.allocateCommandBuffers(vk::CommandBufferAllocateInfo {.commandPool = pool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1}).value.front();
 	queries           = g.device.createQueryPool(vk::QueryPoolCreateInfo {.queryType = vk::QueryType::eTimestamp, .queryCount = 16}).value;
+	if (features.pipelineStatisticsQuery != VK_FALSE) {
+		invocations = g.device.createQueryPool(vk::QueryPoolCreateInfo {.queryType = vk::QueryType::ePipelineStatistics, .queryCount = 1, .pipelineStatistics = vk::QueryPipelineStatisticFlagBits::eComputeShaderInvocations}).value;
+	}
 }
 
 // ---- Pictures

@@ -27,6 +27,7 @@ struct Fsr3World {
 	bool         title_hudless = true;
 	uint32_t     output_h      = 2160;
 	bool         hud_moves     = false; // the player's switch: HUD elements go with the scene
+	bool         hud_skip      = false; // the other: the work only where there is HUD
 
 	bool Fixed();                         // one real frame at fixed 2x, as FixedFrameGen::FlipFsr3 drives it. True: a generated one to show
 	bool Dynamic(float phase = 0.5f);     // one at the dynamic cadence, with one picture between it and the one before
