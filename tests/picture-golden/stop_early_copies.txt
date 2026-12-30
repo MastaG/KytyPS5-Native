@@ -87,8 +87,8 @@ title PPSA38500 01.002.001
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
   composite: last pass 0, frame without its TAA 61, early depth and motion of 61, early mask of 61, scene resolved 1, refused size 0x0
-  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"Game's own","cas":0}
-  log: {"event":"settings","upscaler":"Game's own","preset":"Quality","level":10,"output_h":0,"sharpness":-1}
+  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"Game","cas":0}
+  log: {"event":"settings","upscaler":"Game","preset":"Quality","level":10,"output_h":0,"sharpness":-1}
 
 [the worker looks: half a second after the copies]
   the helper is gone: yes

@@ -197,7 +197,7 @@ void KeepLenses() {
 		std::lock_guard lock(g.input_mutex);
 		now = g.optics;
 	}
-	static LensFile file(LensesPath()); // (the link's thread only)
+	static auto& file = *new LensFile(LensesPath()); // (the link's thread only, which may still run while exit destroys what is static)
 	file.Keep(now, NowMs());
 }
 

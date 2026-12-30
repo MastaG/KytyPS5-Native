@@ -1997,6 +1997,32 @@ void TestSparePadIsNoPlayer() {
 	Check(!HasPlayerJoined(-1) && !HasPlayerJoined(Config::MAX_PLAYERS), "a player out of range takes part");
 }
 
+// Whether the title's own way out can have been somebody's: by a press that it got, and not one that went to the menu or was nobody's.
+void TestSincePress() {
+	Controller controller; // pad 1 on player 1
+	Connect(2);
+	g_title_pressed = 0;
+	const auto pressed = [] { return g_title_pressed.exchange(0) != 0; };
+	Check(SincePressMs() == -1, "a press before any");
+	SetButton(1, PAD_BUTTON_CROSS, true);
+	now += 30000;
+	Check(SincePressMs() == 30000, "a press was not 30 seconds ago");
+	SetButton(1, PAD_BUTTON_CROSS, false);
+	Check(SincePressMs() == 30000 && pressed(), "a button that is let go was a press");
+	PadUsed(1); // (what the menu takes)
+	SetButton(2, PAD_BUTTON_CROSS, true);
+	SetAxis(1, Axis::LeftX, 255);
+	SetAxis(1, Axis::TriggerRight, 40);
+	SetTouchPad(1, 0, true, 0.5f, 0.5f);
+	Check(!pressed(), "the menu's press, one of a pad without a player, a stick or a touch went for a button of the title's");
+	SetAxis(1, Axis::TriggerRight, 255);
+	Check(pressed(), "R2 is no button");
+	SetButton(HOST_INPUT_CONTROLLER_ID, PAD_BUTTON_CROSS, true);
+	Check(pressed(), "a key that stands for a button is none");
+	SetTouchPad(HOST_INPUT_CONTROLLER_ID, 0, true, 0.25f, 0.5f);
+	Check(pressed(), "the key for the touch pad's click is no button");
+}
+
 void TestJoinAndLeave() {
 	Controller controller;
 	Check(OpenPort2() == 2, "player 2's port did not open");
@@ -3196,7 +3222,12 @@ static void HeadsetTakesTurns() {
 		Vr::headset_hands[0].connected = Vr::headset_hands[1].connected = true;
 		Check(PadOpen(user, 3, 0, nullptr) == PAD_HANDLE_VR_LEFT && PadOpen(user, 4, 0, nullptr) == PAD_HANDLE_VR_LEFT + 1, "the Sense controllers' ports did not open");
 		Check(GetActiveControllerId() == 1, "the pad that lay beside them did not get its place back");
+		g_title_pressed = 0;
 		SetButton(5, PAD_BUTTON_CROSS, true);
+		Check(g_title_pressed.exchange(0) != 0, "a Sense controller's press is none of the title's");
+		SetAxis(5, Axis::TriggerLeft, 255);
+		Check(g_title_pressed != 0, "a Sense controller's trigger is no button");
+		SetAxis(5, Axis::TriggerLeft, 0);
 		SetAxis(5, Axis::LeftX, 128);
 		SetAxis(5, Axis::LeftX, 255);
 		Check(GetActiveControllerId() == 1 && Buttons(1) == 0 && PadPlayer(5) == 0 && !PadAssign(5, 1), "a Sense controller's press is player 1's pad's as well");
@@ -3244,6 +3275,7 @@ int main() {
 	setenv("KYTY_PAD_TRACKPADS", "single", 1);
 	Config::Initialize();
 	TestSparePadIsNoPlayer();
+	TestSincePress();
 	TestJoinAndLeave();
 	TestMenuButtonNames();
 	TestTakingPlayerOne();

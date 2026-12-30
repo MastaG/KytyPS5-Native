@@ -25,8 +25,6 @@ class CommandScheduler;
 
 namespace Picture::FrameGen::Mako {
 
-constexpr uint64_t ToUs(double sec) { return static_cast<uint64_t>(sec * 1e6); } // (common/standstill.h)
-
 class ProgramLink final: public std::enable_shared_from_this<ProgramLink> {
 public:
 	ProgramLink(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, ProgramSettings settings);

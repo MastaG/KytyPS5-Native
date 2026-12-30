@@ -76,7 +76,7 @@ PICTURE_TEST(StatusAsAsked) {
 	f.own_lent = true; // it is on its way back
 	CHECK(UpscalerState(f).AsAsked());
 	f.own_waits = true;
-	CHECK(Is(f, "Plain scaling (softer)", kWaitsForMemory, Lasts::Waits) && UpscalerState(f).asked == "Game's own");
+	CHECK(Is(f, "Plain scaling (softer)", kWaitsForMemory, Lasts::Waits) && UpscalerState(f).asked == "Game");
 	f          = Runs();
 	f.own_lent = f.start_failed = true; // what runs instead is not the game's either
 	CHECK(Is(f, "Plain scaling (softer)", "could not start"));
@@ -93,7 +93,7 @@ PICTURE_TEST(StatusAsAsked) {
 
 PICTURE_TEST(StatusOfTheRun) {
 	for (const bool pssr: {false, true}) {
-		const std::string instead = pssr ? "Plain scaling (softer)" : "Game's own";
+		const std::string instead = pssr ? "Plain scaling (softer)" : "Game";
 		const auto        with    = [pssr](auto set) {
             auto f = pssr ? RunsWithPssr() : Runs();
             f.runs = false;
@@ -113,6 +113,13 @@ PICTURE_TEST(StatusOfTheRun) {
 			CHECK(!FallbackLasting(told) && !BetweenScenes(told));
 			CHECK(FallbackText(told) == "HLX FSR 4.1.2 Lite is waiting: too little memory. It starts by itself.");
 		}
+		// The same for a server that was late: what is known of that is told, and the choice stays.
+		for (const bool at_start: {false, true}) {
+			const auto a = with([at_start](auto& f) { (at_start ? f.start_failed : f.frame_failed) = f.waits_for_room = true; });
+			CHECK(Is(a, instead, kNoAnswer, Lasts::Waits));
+			const auto row = UpscalerRow(UpscalerState(a), std::nullopt, a);
+			CHECK(!FallbackLasting({"upscaler", row->asked, row->running, row->why, "kyty", row->waits}));
+		}
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = f.waits_for_room = f.files_missing = true; }), instead, "files are missing"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = f.waits_for_room = f.gpu_stuck = true; }), instead, "Restart the game"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = true; }), instead, "not enough memory"));
@@ -126,11 +133,11 @@ PICTURE_TEST(StatusOfTheRun) {
 PICTURE_TEST(StatusOfTheInput) {
 	auto f         = Runs();
 	f.input_proven = false;
-	CHECK(Is(f, "Game's own", "first 3D scene", Lasts::Starts));
+	CHECK(Is(f, "Game", "first 3D scene", Lasts::Starts));
 	f.start_failed = true; // (from an earlier try: what the input lacks comes first)
-	CHECK(Is(f, "Game's own", "first 3D scene", Lasts::Starts));
+	CHECK(Is(f, "Game", "first 3D scene", Lasts::Starts));
 	f.input_unreadable = true;
-	CHECK(Is(f, "Game's own", "can't read this game's picture"));
+	CHECK(Is(f, "Game", "can't read this game's picture"));
 	f.packets_refused = true; // Pro mode: there is nothing of the game's to go back to
 	CHECK(Is(f, "Off", kPacketsUnknown));
 	f.old_profile = true;
@@ -141,21 +148,21 @@ PICTURE_TEST(StatusOfTheInput) {
 
 	f = Runs();
 	f.runs = false;
-	CHECK(Is(f, "Game's own", "", Lasts::Starts));
+	CHECK(Is(f, "Game", "", Lasts::Starts));
 	// Each reason goes before the ones set so far; that the TAA is still measured goes behind all others.
 	f.calibrating = true;
-	CHECK(Is(f, "Game's own", "learning", Lasts::Waits));
+	CHECK(Is(f, "Game", "learning", Lasts::Waits));
 	f.calibration_waits = true; // (a minute of play would change nothing)
-	CHECK(Is(f, "Game's own", kWaitsForMemory, Lasts::Waits));
+	CHECK(Is(f, "Game", kWaitsForMemory, Lasts::Waits));
 	f.images_refused = true;
-	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
+	CHECK(Is(f, "Game", kUnusable, Lasts::Waits));
 	f.images_refused = false;
 	f.jitter_refused = true;
-	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
+	CHECK(Is(f, "Game", kUnusable, Lasts::Waits));
 	f.refused_size = {1600, 900};
-	CHECK(Is(f, "Game's own", "1600x900", Lasts::Waits));
+	CHECK(Is(f, "Game", "1600x900", Lasts::Waits));
 	f.hdr_refused = true;
-	CHECK(Is(f, "Game's own", "without HDR"));
+	CHECK(Is(f, "Game", "without HDR"));
 }
 
 // The server is up, and no frame comes to it.
@@ -165,11 +172,11 @@ PICTURE_TEST(StatusOfAnIdleUpscaler) {
 	f.idle_refused = true;
 	CHECK(UpscalerState(f).AsAsked());
 	f.idle_seconds = 5;
-	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
+	CHECK(Is(f, "Game", kUnusable, Lasts::Waits));
 	f                = Runs();
 	f.idle_seconds   = 60;
 	f.images_refused = true; // what is known more closely goes first
-	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
+	CHECK(Is(f, "Game", kUnusable, Lasts::Waits));
 	f              = RunsWithPssr(); // packets have a time of their own
 	f.idle_seconds = 60;
 	CHECK(UpscalerState(f).AsAsked());
@@ -179,7 +186,7 @@ PICTURE_TEST(StatusOfAnIdleUpscaler) {
 PICTURE_TEST(StatusOfTheNetworksSize) {
 	for (const bool pssr: {false, true}) {
 		auto        f    = pssr ? Plain("layout", 0.2) : Runs();
-		const char* runs = pssr ? kPlainScaling : "Game's own";
+		const char* runs = pssr ? kPlainScaling : "Game";
 		f.build_seconds  = 0.4;
 		CHECK(UpscalerState(f).AsAsked());
 		f.build_seconds = 5;
@@ -198,17 +205,17 @@ PICTURE_TEST(StatusWithoutAScene) {
 		auto f     = Runs();
 		f.runs     = runs;
 		f.idle_seconds = 5;
-		CHECK(Is(f, "Game's own", kNoSceneNow, Lasts::Waits) && UpscalerState(f).between);
+		CHECK(Is(f, "Game", kNoSceneNow, Lasts::Waits) && UpscalerState(f).between);
 		const auto a = UpscalerState(f);
 		CHECK(FallbackText({"upscaler", a.asked, a.running, a.why, "kyty", a.waits}) == "HLX FSR 4.1.2 Lite is waiting: it finds no 3D scene in the game's picture now.");
 		CHECK(BetweenScenes({"upscaler", a.asked, a.running, a.why, "kyty", a.waits}) && !BetweenScenes({"upscaler", a.asked, a.running, kFirstScene, "kyty", true}));
 		// Whatever keeps it from running is said before that, and that it learns the picture.
 		f.calibrating = true;
-		CHECK(Is(f, "Game's own", kLearnsPicture, Lasts::Waits) && !UpscalerState(f).between);
+		CHECK(Is(f, "Game", kLearnsPicture, Lasts::Waits) && !UpscalerState(f).between);
 		f.images_refused = true;
-		CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits) && !UpscalerState(f).between);
+		CHECK(Is(f, "Game", kUnusable, Lasts::Waits) && !UpscalerState(f).between);
 		f.frame_failed = true;
-		CHECK(Is(f, "Game's own", "stopped by itself"));
+		CHECK(Is(f, "Game", "stopped by itself"));
 	}
 }
 
@@ -217,7 +224,7 @@ PICTURE_TEST(StatusOfFactsNobodyFilledIn) { // plain data: every one of them has
 	UpscalerFacts f;
 	f.upscaler        = UpscalerKind::Hlx;
 	f.title_supported = f.input_proven = true;
-	CHECK(Is(f, "Game's own", "", Lasts::Starts)); // (nothing is said to be measured)
+	CHECK(Is(f, "Game", "", Lasts::Starts)); // (nothing is said to be measured)
 }
 
 PICTURE_TEST(StatusOfTheBackend) { // of the one upscaler that has two
@@ -266,7 +273,7 @@ PICTURE_TEST(StatusRefusal) {
 	auto    f     = Runs();
 	f.runs        = false;
 	auto       at = UpscalerRow(UpscalerState(f), refusal.Get(), f);
-	CHECK(at && at->running == "Game's own" && at->waits);
+	CHECK(at && at->running == "Game" && at->waits);
 	refusal.Set(UpscalerKind::HlxDlss, kNotInTheFiles);
 	at = UpscalerRow(UpscalerState(f), refusal.Get(), f);
 	CHECK(at && at->asked == "HLX DLSS (Model E)" && at->running == "HLX FSR 4.1.2 Lite" && at->why == kNotInTheFiles && !at->waits);
@@ -274,7 +281,7 @@ PICTURE_TEST(StatusRefusal) {
 	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == "HLX FSR 4.1.2 Lite");
 	f.pssr     = false;
 	f.upscaler = UpscalerKind::Game;
-	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == "Game's own");
+	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == "Game");
 	f.pssr = true;
 	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == kPlainScaling);
 	refusal.Forget();

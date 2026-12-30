@@ -40,17 +40,27 @@ std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const s
 	return out;
 }
 
+namespace {
+// A name within a sentence: the option "Game" is "the game's upscaler" there.
+std::string Said(const Fallback& f, const std::string& name) {
+	return f.row == "upscaler" && name == OptionLabel(RowKey::Upscaler, 0) ? "the game's upscaler" : name;
+}
+std::string Capital(std::string text) {
+	if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A');
+	return text;
+}
+} // namespace
+
 std::string FallbackText(const Fallback& f) {
-	if (!FallbackLasting(f)) return f.asked + (f.why.empty() ? std::string(" is starting.") : (f.running == "paused" ? " is paused: " : f.running == kFrameGenIdle ? " is idle: " : " is waiting: ") + f.why + ".");
+	const std::string asked = f.row == "upscaler" ? Capital(Said(f, f.asked)) : f.asked;
+	if (!FallbackLasting(f)) return asked + (f.why.empty() ? std::string(" is starting.") : (f.running == "paused" ? " is paused: " : f.running == kFrameGenIdle ? " is idle: " : " is waiting: ") + f.why + ".");
 	const std::string why = f.why.empty() ? std::string(".") : ": " + f.why + ".";
 	if (f.row == "render" || f.row == "output") { // (a size does not "run")
-		std::string text = f.running + " is used instead of " + f.asked + why;
-		if (text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A'); // ("the game's own size")
-		return text;
+		return Capital(f.running + " is used instead of " + f.asked + why); // ("the game's own size")
 	}
 	if (f.asked.empty()) return f.running + why;
-	if (f.running == "Off") return f.asked + " isn't running" + why;
-	return f.asked + " isn't running. Using " + f.running + " instead" + why;
+	if (f.running == "Off") return asked + " isn't running" + why;
+	return asked + " isn't running. Using " + Said(f, f.running) + " instead" + why;
 }
 
 std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
@@ -100,8 +110,7 @@ RowState RowStateOf(const Fallback& f) {
 	const bool instead = f.running != "paused" && f.running != "Off" && f.running != kFrameGenIdle;
 	RowState   s;
 	s.word  = FallbackLasting(f) ? "not running" : f.why.empty() ? "starting" : f.running == kFrameGenIdle ? kFrameGenIdle : "paused";
-	s.below = instead ? f.running : f.why; // (the page's head has the whole sentence)
-	if (!s.below.empty() && s.below[0] >= 'a' && s.below[0] <= 'z') s.below[0] = static_cast<char>(s.below[0] - 'a' + 'A');
+	s.below = Capital(instead ? Said(f, f.running) : f.why); // (the page's head has the whole sentence)
 	return s;
 }
 
@@ -118,8 +127,7 @@ std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all) {
 		}
 	}
 	if (const auto* f = FallbackOf(all, RowKey::Upscaler); f != nullptr) {
-		const std::string games = OptionLabel(RowKey::Upscaler, 0);
-		marks.push_back({f->running == "Off" ? "No upscaler" : f->running == games ? games + " upscaler" : f->running});
+		marks.push_back({f->running == "Off" ? "No upscaler" : f->running == OptionLabel(RowKey::Upscaler, 0) ? "Game's upscaler" : f->running});
 	}
 	return marks;
 }

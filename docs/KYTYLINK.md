@@ -4,8 +4,16 @@ Shows a running title on another device in the home network and plays it from th
 title is in VR, with its sound and Kyty's menu. It is one of the ways a title gets a headset, and VR does not need it ([VR.md](VR.md)). The TV goes on. The app and the way the two talk are a project of their own,
 [KytyLink](https://git.positron.app/Etisare/KytyLink) (MIT); Kyty has the host's end of it for every title, with or without VR.
 
-**Not tried with a title, an app in a window or a second machine yet.** Made-up frames were shown to the library's own app on one machine, by the test
-`link_host_tests`, which also pairs it by a code. The app's controllers were made up there, too: none in a hand has played through it.
+**What was tried**, by one player, with the BC-250 on a cable, 28 and 29 December 2026:
+
+- A Windows PC, the app in a window: PPSA38500, five sessions of 4 to 13 minutes with keyboard, mouse and DualSense, at 2560x1440, in SDR and on an HDR screen, with and without frame
+  generation. Paired by the code on the TV. 13 to 16 ms from Kyty to the screen by the app's own count, hardly a picture lost.
+- A Steam Frame on Wi-Fi: PPSA01556 in VR, once, 157 s: 55 to 66 pictures a second of 4000x2040 for both eyes, 18 to 21 ms. PPSA36082 flat, 4 minutes on the app's screen in the headset and
+  8 minutes in a window started from Steam. In the first evening the title's own pace, the text and the angle of the controllers were not good; what was changed since has not been in a headset yet.
+- PPSA01317 in VR with the headset app before this one ([VR.md](VR.md#the-headset-app)).
+
+**Not tried**: a Quest, a Mac, a PS VR2 on a PC, HDR in a headset, and two players through the app. The sign "Weak network" compares
+the rate with the one that was asked for. On the Steam Frame that is close to what its Wi-Fi carries, so the sign can show while the picture runs well (0.1 to 0.8 of a hundred pictures were lost). Everything else here was run with made-up frames and controllers by the tests, `link_host_tests` above all, on the BC-250's GPU as well.
 
 ## Turning it on
 
@@ -33,7 +41,7 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 - **HDR**: an app whose screen shows HDR gets an HDR title's picture as it is, 10 bits in PQ, with the effects of the Picture tab as on an HDR TV. When the title changes between HDR and
   SDR, or the app's window its screen, the pictures follow without a new connection. It takes a quarter more bits. Made smaller, it is the light that is averaged, so that glints stay
   as bright. All other apps get SDR: made as for an SDR TV (white at 203 nits, levels for gamma 2.2) unless the player sets it otherwise at the app, without the effects of the
-  Picture tab. Both eyes of a title in VR are SDR. **Not looked at on an HDR screen yet**, and not run on the BC-250's GPU.
+  Picture tab. Both eyes of a title in VR are SDR. Tried on one HDR screen, at a Windows PC; not in a headset.
 - **Full colour** (4:4:4), on by default at the app: colour at every pixel, so that coloured text and thin lines are sharp. Without it pictures are coded in
   4:2:0, with colour at half the size each way. It takes half as many bits again, 1.5 a pixel in SDR and 1.875 in HDR: with that brightness is as good as before (measured with made-up
   pictures, in the library's `tests/full-colour.cpp`), and more of the graphics card's time and memory. With too few bits it looks worse than 4:2:0, so that goes out instead when the
@@ -57,8 +65,8 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 - When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on. The effects of the Picture tab are left out
   when there is none for them.
 - That the title has ended. When it is restarted from the menu or goes on with its next program, the app looks for it again for half a minute. By the service it also hears how: only when the player
-  left by the menu, or the title ended itself without an error after its first picture, does Kyty say that the player did it, and then the app is silent. A title that
-  ends itself before that has given up, and the app says that it ended. An older Kyty says it of some ends from outside as well: the app and Kyty belong to the same version
+  left by the menu, or the title ended itself without an error, a minute after its first picture or later and at most half a minute after somebody pressed
+  something in it, does Kyty say that the player did it, and then the app is silent. A title that ends itself otherwise may have given up, and the app says that it ended. An older Kyty says it of some ends from outside as well: the app and Kyty belong to the same version
 
 ## Controllers
 

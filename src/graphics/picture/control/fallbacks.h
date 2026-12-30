@@ -12,7 +12,7 @@ namespace Picture::Control {
 
 struct Fallback {
 	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud", "present_queue", "present_priority"
-	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game's own"); `asked` empty: `running` says all of it, as a sentence
+	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game"); `asked` empty: `running` says all of it, as a sentence
 	std::string why;            // as text for the player, without a final full stop
 	std::string source;         // "start" (found by the run script) or "kyty" (reported while running)
 	bool        waits = false;  // it ends by itself or at the next start
@@ -51,7 +51,7 @@ struct RowState {
 	std::string word, below;
 };
 RowState RowStateOf(const Fallback& f);
-// What the performance overlay's line ends in: "FG paused", "Game's own upscaler", or "FG idle", which is no trouble. Empty: both run as asked.
+// What the performance overlay's line ends in: "FG paused", "Game's upscaler", or "FG idle", which is no trouble. Empty: both run as asked.
 struct OverlayMark {
 	std::string text;
 	bool        trouble = true;

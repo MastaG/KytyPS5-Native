@@ -172,6 +172,7 @@ struct PadPresses {
 	uint32_t alone = 0; // those meant for the game while no player had the pad (NotePress)
 	// SDL's time, in ns; 0: not known, never.
 	uint64_t came = 0, pressed = 0, told = 0;
+	uint64_t opens = 0; // Share and Options, or the PS button
 	uint64_t deaf_until = 0; // its question has closed by itself (JoinClose): what is pressed was meant for that
 };
 std::map<int, PadPresses> g_presses;
@@ -2189,16 +2190,19 @@ constexpr uint64_t kPadSettles = 1000000000ull;  // what is held or said while a
 constexpr uint64_t kCopyComes  = 100000000ull;   // Steam's pad says what the real one does so much later at most, or the other way round
 constexpr uint64_t kTellAgain  = 60000000000ull;
 
+// One of the two is the pad that Steam makes of a real one, perhaps of the other; and both were pressed at the same time.
+bool MayBeCopy(int pad, int other) { return pad != other && Libs::Controller::PadIsSteams(pad) != Libs::Controller::PadIsSteams(other); }
+bool Together(uint64_t one, uint64_t other) { return one != 0 && other != 0 && (one > other ? one - other : other - one) <= kCopyComes; }
+
 // At each press, before the menu takes it. Started from Steam, Kyty may see a pad twice: itself, and the one that Steam makes of it. Then one of the two has no player, or
-// neither has, but nobody is left out: one line at most, by the name of whichever said the press first. (For Share and Options, too, either of the two may ask first, and the question is that one's.)
+// neither has, but nobody is left out: one line at most, by the name of whichever said the press first. (For Share and Options, too, either of the two may ask first when neither has a player, and the question is that one's.)
 void NotePress(int pad, SDL_GamepadButton button, uint64_t now) {
 	auto& mine       = g_presses[pad];
 	mine.pressed     = now;
 	const bool plays = Libs::Controller::PadPlayer(pad) >= 0;
 	bool       copy  = false;
 	for (auto& [id, other]: g_presses) {
-		const uint64_t apart = now > other.pressed ? now - other.pressed : other.pressed - now;
-		if (id == pad || other.pressed == 0 || apart > kCopyComes || Libs::Controller::PadIsSteams(id) == Libs::Controller::PadIsSteams(pad)) {
+		if (!MayBeCopy(pad, id) || !Together(now, other.pressed)) {
 			continue;
 		}
 		copy = true;
@@ -2253,6 +2257,63 @@ void JoinAsk(int pad, uint64_t now) {
 	s.page = Page::PadJoin;
 	s.pad  = pad;
 	SetState(s);
+}
+
+// Share and Options, or PS, on a pad without a player, while another one plays that it may be a copy of: then that one has opened or closed the menu by the same press, or does in a moment,
+// and nobody is asked. So long the question waits.
+constexpr int kCopyTick = -4; // user.code, beside kKeepTick
+struct {
+	int         pad   = 0; // 0: none waits
+	uint64_t    at    = 0;
+	SDL_TimerID timer = 0;
+} g_join_waits; // window thread
+
+void JoinWaitStop() {
+	if (g_join_waits.timer != 0) {
+		SDL_RemoveTimer(g_join_waits.timer);
+	}
+	g_join_waits = {};
+}
+
+Uint32 CopyTick(void* /*userdata*/, SDL_TimerID /*timer*/, Uint32 interval) {
+	SDL_Event e {};
+	e.type      = g_repeat_event;
+	e.user.code = kCopyTick;
+	return SDL_PushEvent(&e) ? 0 : interval;
+}
+
+// Whether the question may come now: not over one that is open, or a page of its own.
+bool JoinMayAsk(int pad) {
+	const Page page = GetState().page;
+	return (page == Page::Closed || page == Page::Main || page == Page::Settings) && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0;
+}
+
+void JoinPress(int pad, uint64_t now) {
+	if (!JoinMayAsk(pad)) {
+		return;
+	}
+	bool waits = false;
+	for (const auto& [id, other]: g_presses) {
+		if (MayBeCopy(pad, id) && Libs::Controller::PadPlayer(id) >= 0) {
+			if (Together(now, other.opens)) {
+				return;
+			}
+			waits = true;
+		}
+	}
+	JoinWaitStop();
+	if (g_repeat_event == 0) {
+		g_repeat_event = SDL_RegisterEvents(1);
+	}
+	if (waits && g_repeat_event != 0) {
+		g_join_waits = {pad, now, SDL_AddTimer(static_cast<Uint32>(kCopyComes / 1000000), CopyTick, nullptr)};
+	}
+	if (g_join_waits.timer == 0) {
+		JoinWaitStop();
+		JoinAsk(pad, now);
+		return;
+	}
+	g_presses[pad].alone = 0; // (the question says it, or it is a copy)
 }
 
 void CloseMenu() {
@@ -5181,6 +5242,14 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		}
 		return true;
 	}
+	if (g_repeat_event != 0 && event.type == g_repeat_event && event.user.code == kCopyTick) { // no other pad has said the same
+		const auto waits = g_join_waits;
+		JoinWaitStop();
+		if (g_presses.contains(waits.pad) && JoinMayAsk(waits.pad)) {
+			JoinAsk(waits.pad, waits.at);
+		}
+		return true;
+	}
 	if (g_repeat_event != 0 && event.type == g_repeat_event && event.user.code == kResetTick) { // Triangle held 0.5 s
 		V2ResetFire(event);
 		return true;
@@ -5210,7 +5279,10 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			return false;
 		}
 		if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && static_cast<int>(event.gbutton.which) != st.pad) {
-			if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+			const int  pad    = static_cast<int>(event.gbutton.which);
+			const bool guide  = event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE;
+			const bool copies = guide && MayBeCopy(st.pad, pad) && Together(event.common.timestamp, g_presses[st.pad].opens); // of the press that has asked
+			if (!copies && (guide || event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)) {
 				JoinClose();
 			}
 			return true;
@@ -5253,13 +5325,13 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		const AsPad as(pad);
 		const bool  combination = (PadBit(button) & kShareOptions) != 0 && (presses.held & kShareOptions) == kShareOptions;
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
-			const MenuState now = GetState();
-			if (now.page != Page::PadJoin && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0) {
-				if (now.page != Page::Closed && now.page != Page::Main && now.page != Page::Settings) {
-					return true; // (a question or a page of its own is open: not this pad's to close)
-				}
-				JoinAsk(pad, event.common.timestamp);
+			presses.opens = event.common.timestamp;
+			if (GetState().page != Page::PadJoin && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0) {
+				JoinPress(pad, event.common.timestamp);
 				return true;
+			}
+			if (MayBeCopy(g_join_waits.pad, pad) && Together(presses.opens, g_join_waits.at)) {
+				JoinWaitStop();
 			}
 			if (GameMenuOpen()) {
 				CloseMenu();

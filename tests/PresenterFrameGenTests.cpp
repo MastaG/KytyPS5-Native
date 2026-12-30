@@ -934,7 +934,7 @@ void GeneratorThatEnds() {
 				const Ended how = !flips ? Ended::ForGood : at_start ? Ended::Refused : Ended::Late;
 				g.ends          = how;
 				step(flips || at_start);
-				CHECK(g.lost == (choice.maker == Maker::Mako ? how : Ended::ForGood));
+				CHECK(g.lost == (choice.maker == Maker::Mako ? how : Ended::ForGood)); // (HelixSR FG's program that gives no answer is off for good and says no more)
 				CHECK(g.losses == 1 && g.generators == 0 && !g.held && g.spare_frames == 0 && g.sets.empty());
 				for (int i = 0; i < 8; i++) step(true);
 				CHECK(g.losses == 1 && g.made == 1);

@@ -42,7 +42,8 @@ const std::function<void(uint64_t)> kNoNote = [](uint64_t) { CHECK(false); };
 
 // A link whose server has laid out; what it takes from Kyty until then is checked in its own test.
 struct Connected {
-	explicit Connected(Kind kind = Kind::Hlx, const Pipelining& asks = {}): fd(server.kyty.Get()), link(std::move(server.kyty), kind) {
+	explicit Connected(Kind kind = Kind::Hlx, const Pipelining& asks = {}, std::function<std::optional<uint64_t>()> read_full_us = {})
+	    : link(std::move(server.kyty), kind, std::move(read_full_us)) {
 		server.Reply(FakeServer::Accepts());
 		CHECK(link.Layout(SomeLayout(), 0, asks, 1000).end == LayoutEnd::Ok);
 		(void)server.Take<Wire::WireLayout>();
@@ -54,14 +55,7 @@ struct Connected {
 		CHECK(link.Trial({}, 1000).end == FrameEnd::Ok);
 		(void)server.Take<Wire::WireFrame>();
 	}
-	[[nodiscard]] int LimitMs() const {
-		timeval   tv {};
-		socklen_t size = sizeof(tv);
-		CHECK(getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, &size) == 0);
-		return static_cast<int>(tv.tv_sec * 1000 + tv.tv_usec / 1000);
-	}
 	FakeServer server;
-	int        fd;
 	HelperLink link;
 };
 } // namespace
@@ -139,16 +133,12 @@ PICTURE_TEST(LinkLayoutRefused) {
 
 PICTURE_TEST(LinkFrameLimits) {
 	Connected c;
-	int       during = 0;
 	for (const uint64_t id: {1u, 2u}) {
 		c.server.Note(id);
 		c.server.Done(id, 0, 3.0f);
-		const auto a = c.link.Render(id, SomeNumbers(), [&](uint64_t noted) {
-			CHECK(noted == id);
-			during = c.LimitMs();
-		});
+		const auto a = c.link.Render(id, SomeNumbers(), [&](uint64_t noted) { CHECK(noted == id); });
 		CHECK(a.end == FrameEnd::Ok && a.gpu_ms == 3.0f && a.gpu_ms_total == 4.0f && a.reply_id == id && a.status == 0 && a.err == 0);
-		CHECK(a.first == (id == 1) && a.limit_ms == 500 && during <= 500 && during > 100);
+		CHECK(a.first == (id == 1) && a.limit_ms == 500);
 		CHECK(c.link.TakesPrepared() && !c.link.TakesFence());
 		CHECK(c.server.Take<Wire::WireFrame>().magic == Wire::kFrameMagic);
 	}
@@ -278,23 +268,102 @@ PICTURE_TEST(LinkFrameSignals) {
 // The trial is a frame as any other to the server, but has the time that building the network takes. The game's first is still to come after it.
 PICTURE_TEST(LinkTrial) {
 	Connected   c;
-	int         during = 0;
 	std::thread server([&] {
 		const auto f = c.server.Take<Wire::WireFrame>(nullptr, 0);
 		CHECK(f.magic == Wire::kFrameMagic && f.id == 0 && f.rw == 1280 && f.oh == 1440 && f.reset == 1);
-		during = c.LimitMs();
+		std::this_thread::sleep_for(std::chrono::milliseconds(700)); // (longer than a frame of the game's has)
 		c.server.Note(0, 2);
 		c.server.Done(0, 0, 7.0f);
 	});
 	const FrameAnswer t = c.link.Trial(SomeNumbers(), HelperLink::kTrialMs);
 	server.join();
-	CHECK(t.end == FrameEnd::Ok && t.gpu_ms == 7.0f && t.limit_ms == 15000 && during > 10000 && c.link.TakesPrepared() && c.link.TakesFence());
+	CHECK(t.end == FrameEnd::Ok && t.gpu_ms == 7.0f && t.limit_ms == 15000 && t.waited_ms >= 700 && c.link.TakesPrepared() && c.link.TakesFence());
 	c.server.Done(1, 1);
 	CHECK(c.link.Render(1, {}, kNoNote).first); // (it has failed: the next one is a first one too)
 	c.server.Done(2);
 	CHECK(c.link.Render(2, {}, kNoNote).first);
 	c.server.Done(3);
 	CHECK(!c.link.Render(3, {}, kNoNote).first);
+}
+
+// A frame was given up. Until its answer is in the server gets no other, for it would hold the game's GPU as long again; then it goes on.
+PICTURE_TEST(LinkIsBehind) {
+	Connected c;
+	c.TryOut();
+	CHECK(c.link.Render(5, {}, kNoNote).end == FrameEnd::Timeout && c.link.IsBehind());
+	(void)c.server.Take<Wire::WireFrame>();
+	const double began = MonoSec();
+	CHECK(c.link.Prepare(6, {}));
+	(void)c.server.Take<Wire::WireFrame>();
+	for (const uint64_t id: {6, 7}) {
+		const FrameAnswer a = c.link.Render(id, {}, kNoNote);
+		CHECK(a.end == FrameEnd::Behind && std::string(Name(a.end)) == "behind" && !c.link.HasPrepared());
+	}
+	CHECK(MonoSec() - began < 0.3 && c.server.Take<Wire::WireGo>().cancel == 1 && c.server.Nothing());
+	c.server.Note(5); // (the answer lies behind a note)
+	c.server.Done(5);
+	c.server.Done(8);
+	CHECK(c.link.Render(8, {}, [](uint64_t noted) { CHECK(noted == 5); }).end == FrameEnd::Ok && !c.link.IsBehind() && c.server.Take<Wire::WireFrame>().id == 8);
+
+	// It is the trial that follows: the answer to the frame before it is not taken for its own, unless the server has failed at that.
+	for (const int32_t status: {int32_t {Wire::kStatusOk}, int32_t {Wire::kStatusFailed}}) {
+		Connected again;
+		again.TryOut();
+		CHECK(again.link.Render(5, {}, kNoNote).end == FrameEnd::Timeout);
+		again.server.Done(5, status);
+		again.server.Done(0);
+		const FrameAnswer a = again.link.Trial({}, 1000);
+		CHECK(a.end == (status == Wire::kStatusOk ? FrameEnd::Ok : FrameEnd::Refused) && a.reply_id == (status == Wire::kStatusOk ? 0 : 5) && !again.link.IsBehind());
+	}
+	Connected skips; // a server that says nothing of it, but answers the trial, has it behind it
+	skips.TryOut();
+	CHECK(skips.link.Render(5, {}, kNoNote).end == FrameEnd::Timeout);
+	skips.server.Done(0);
+	CHECK(skips.link.Trial({}, 1000).end == FrameEnd::Ok && !skips.link.IsBehind());
+	Connected gone; // and one that has ended is not behind
+	gone.TryOut();
+	CHECK(gone.link.Render(5, {}, kNoNote).end == FrameEnd::Timeout);
+	shutdown(gone.server.own.Get(), SHUT_WR);
+	CHECK(gone.link.Render(6, {}, kNoNote).end == FrameEnd::Closed);
+}
+
+// What the answer says of the wait: nothing where the machine ran, and that Kyty itself stood still where it did. A second wait for the same trial counts from its begin.
+PICTURE_TEST(LinkSaysWhatStoodStill) {
+	Connected c;
+	c.TryOut();
+	const FrameAnswer ran = c.link.Render(5, {}, kNoNote);
+	CHECK(ran.end == FrameEnd::Timeout && ran.stood_still.late_ms < 250 && !Common::Standstill {.late_ms = ran.stood_still.late_ms}.Explains(ran.waited_ms));
+
+	static std::atomic<double> now {100};
+	MonoSetSource([] { return now.load(); });
+	Connected   stops;
+	std::thread freezes([] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(150)); // (in the second piece of the wait)
+		now = 130;
+	});
+	const FrameAnswer stood = stops.link.Trial({}, 1000);
+	freezes.join();
+	CHECK(stood.end == FrameEnd::Timeout && stood.waited_ms == 30000 && stood.stood_still.late_ms > 29000 && stood.stood_still.Explains(stood.waited_ms));
+	(void)stops.server.Take<Wire::WireFrame>();
+	stops.server.Done(0);
+	now = 131;
+	const FrameAnswer after = stops.link.AwaitTrial(1000);
+	CHECK(after.end == FrameEnd::Ok && after.waited_ms == 31000 && stops.server.Nothing());
+	MonoSetSource(nullptr);
+
+	// Memory, through the wait itself: the kernel's sum rises by 350 ms while a frame is waited for its 500; and what it rose by before is not of this frame.
+	static std::atomic<uint64_t> full {7'000'000};
+	Connected                    waits(Kind::Hlx, {}, [] { return std::optional<uint64_t>(full); });
+	waits.TryOut();
+	full += 9'000'000;
+	std::this_thread::sleep_for(std::chrono::milliseconds(30)); // (a wait reads it anew after 20)
+	std::thread       stalls([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        full += 350'000;
+	});
+	const FrameAnswer swaps = waits.link.Render(5, {}, kNoNote);
+	stalls.join();
+	CHECK(swaps.end == FrameEnd::Timeout && swaps.stood_still.full_stall_ms == 350);
 }
 
 // No frame of the game's has more than half a second, whatever its size: what builds a network is a trial (Session::AskBuild).
