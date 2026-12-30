@@ -173,6 +173,34 @@ void SideBySide() {
 	g_app_link = Libs::Link::g_link_missing = false;
 }
 
+// The log's line for a player: the first press that the title gets, once for each time that a headset is there.
+void FirstPress() {
+	const auto lines = [](const auto& what) { // so many it writes; the log goes to stdout here
+		std::fflush(stdout);
+		FILE*     file = std::tmpfile();
+		const int out  = ::dup(1);
+		CHECK(file != nullptr && ::dup2(::fileno(file), 1) == 1);
+		what();
+		std::fflush(stdout);
+		CHECK(::dup2(out, 1) == 1 && ::close(out) == 0);
+		std::rewind(file);
+		int  count = 0;
+		char line[256];
+		while (std::fgets(line, sizeof(line), file) != nullptr) {
+			count += std::strstr(line, "as a pad (0x4)") != nullptr ? 1 : 0;
+		}
+		std::fclose(file);
+		return count;
+	};
+	const auto press = [](uint32_t buttons) { return [buttons] { Vr::TitleGotPresses("a pad", buttons); }; };
+	Made       app;
+	for (int i = 0; i < 2; i++) { // it comes, and comes back
+		CHECK(Vr::HeadsetCame(app, {.name = "one", .eye = {}}));
+		CHECK(lines(press(0)) == 0 && lines(press(4)) == 1 && lines(press(4)) == 0 && lines(press(8)) == 0);
+		Vr::HeadsetGone(app);
+	}
+}
+
 int Threads() {
 	int count = 0;
 	for ([[maybe_unused]] const auto& one: std::filesystem::directory_iterator("/proc/self/task")) {
@@ -240,6 +268,7 @@ int main(int argc, char** argv) {
 		return Start(argv[1]);
 	}
 	SideBySide();
+	FirstPress();
 	ARuntimeHere(std::filesystem::read_symlink("/proc/self/exe"));
 	std::puts("headset tests passed");
 	std::fflush(stdout);

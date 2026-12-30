@@ -500,12 +500,38 @@ void HandsOfANewerApp() {
 	Vr::VrPose want = aim;
 	std::copy(std::begin(grip.position), std::end(grip.position), want.position); // the aim's direction at the grip's place
 	CHECK(near_to(step(on), want));
-	want.orientation[0] = 0.0f; // worked out by hand: level, and 5 degrees higher than the aim
-	grip                = {.valid = true};
-	aim                 = below;
-	headset.hands[1]    = pose(grip);
-	headset.aims[1]     = pose(aim);
-	const auto higher   = Vr::GazeOf(step(on, 5.0f)); // -z of a hand that points 35 degrees down
+	// Either hand, turned, with an aim that is also to the side and over, and the setting: so many degrees from where the aim points towards what is up for it.
+	const auto axis = [](const Vr::VrPose& of, int which, float sign) { // one of a pose's own directions, in the room
+		Vr::VrPose turned = of, one {.valid = true};
+		std::fill(std::begin(turned.position), std::end(turned.position), 0.0f);
+		one.position[which] = sign;
+		return std::to_array(Vr::Compose(turned, one).position);
+	};
+	for (const int i: {0, 1}) {
+		const float side = i == 0 ? -1.0f : 1.0f;
+		Vr::VrPose  held_so = Vr::TurnBy(20.0f, side * 30.0f, side * -10.0f);
+		held_so.position[0] = side * 0.2f;
+		Vr::VrPose points   = Vr::Compose(held_so, Vr::TurnBy(-40.0f, side * 7.0f, side * 5.0f));
+		points.position[1] += 0.05f;
+		headset.hands    = {};
+		headset.aims     = {};
+		headset.hands[i] = pose(held_so);
+		headset.aims[i]  = pose(points);
+		(void)step(on, 12.0f);
+		const auto got = out[i].pose;
+		const auto right = axis(points, 0, 1.0f), up = axis(points, 1, 1.0f), ahead = axis(points, 2, -1.0f), is_right = axis(got, 0, 1.0f), is_ahead = axis(got, 2, -1.0f);
+		for (size_t n = 0; n < 3; n++) {
+			CHECK(std::abs(is_ahead[n] - (0.978148f * ahead[n] + 0.207912f * up[n])) < 1e-5f && std::abs(is_right[n] - right[n]) < 1e-5f && got.position[n] == held_so.position[n]);
+		}
+		CHECK(out[i].points && !out[1 - i].pose.valid);
+	}
+	headset.hands[0].reset(); // worked out by hand: level, and 5 degrees higher than the aim
+	headset.aims[0].reset();
+	grip              = {.valid = true};
+	aim               = below;
+	headset.hands[1]  = pose(grip);
+	headset.aims[1]   = pose(aim);
+	const auto higher = Vr::GazeOf(step(on, 5.0f)); // -z of a hand that points 35 degrees down
 	CHECK(std::abs(higher.direction[0]) < 1e-5f && std::abs(higher.direction[1] + 0.573576f) < 1e-5f && std::abs(higher.direction[2] + 0.819152f) < 1e-5f);
 	// The runtime tells only the grip for a moment: no jump. Other controllers, and an app that tells no aim: the grip.
 	headset.aims[1].reset();
