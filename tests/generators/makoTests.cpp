@@ -64,7 +64,7 @@ PICTURE_TEST(MakoTellsOfAFormat) {
 		};
 		CHECK(!next(kUsual) && next(kUsual) && w.unusable.empty());
 		const long made = FakeVulkan::LastImage();
-		for (size_t i = 1; i <= 3; i++) CHECK(!next(kOdd) && !w.Get().Failed() && w.unusable.size() == i && w.unusable.back() == "it can't use this game's picture format");
+		for (size_t i = 1; i <= 3; i++) CHECK(!next(kOdd) && !w.Get().Failed() && w.unusable.size() == i && w.unusable.back() == Picture::FrameGen::Unfit::Format);
 		CHECK(!next(kUsual) && next(kUsual) && next(kUsual) && FakeVulkan::LastImage() == made && w.unusable.size() == 3);
 		CheckRules();
 	}
@@ -74,7 +74,7 @@ PICTURE_TEST(MakoTellsOfUnusableGuides) { // when it lasts
 	CHECK(!w.Fixed() && w.Fixed());
 	w.guides = {4, 4};
 	for (int i = 0; i < 119; i++) CHECK(!w.Fixed() && w.unusable.empty());
-	CHECK(!w.Fixed() && !w.Fixed() && w.unusable.size() == 2 && w.unusable.back() == "this game's depth and motion can't be used");
+	CHECK(!w.Fixed() && !w.Fixed() && w.unusable.size() == 2 && w.unusable.back() == Picture::FrameGen::Unfit::Guides);
 	w.guides = {1280, 720};
 	CHECK(w.Fixed() && w.Fixed() && !w.Get().Failed() && w.unusable.size() == 2);
 }

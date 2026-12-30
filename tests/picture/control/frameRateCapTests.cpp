@@ -68,7 +68,7 @@ PICTURE_TEST(FrameRateCapSaysThatTheGameKeepsItsSpeed) {
 	DisplayState disp = At(60, 1);
 	CHECK(Described(0, FrameGenMode::Off, disp).find("too fast") != std::string::npos);
 	disp.keeps_speed = true;
-	const std::string kept = "The most frames per second the game may show. It keeps its normal speed above its own limit.";
+	const std::string kept = "The most frames a second.";
 	for (int cap = 0; cap <= kCap40; cap++) CHECK(Described(cap, FrameGenMode::Off, disp) == kept);
 	CHECK(Described(-1, FrameGenMode::Off, disp) == "The limit the game sets itself.");
 }
@@ -113,7 +113,7 @@ PICTURE_TEST(FrameRateCapOffers40WhereTheScreenCanShowIt) {
 
 PICTURE_TEST(FrameRateCapSaysWhatTwoTimesLeavesOfIt) {
 	const std::string row = RowDescription(RowKey::FpsCap), own = "The limit the game sets itself.";
-	const std::string half = " With frame generation at 2x the game itself draws at most ";
+	const std::string half = " With 2x the game draws at most ";
 	for (const auto mode: {FrameGenMode::Fsr3, FrameGenMode::Mako}) {
 		// The pictures are paced: the game draws as often as the cap says, and what the screen has no refresh for is a computed one.
 		CHECK(Described(0, mode, At(60)) == row && Described(0, mode, At(120)) == row && Described(-1, mode, At(60, 0)) == own);

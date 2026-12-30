@@ -21,6 +21,10 @@ constexpr int    kLooksASecond = 4;
 
 inline double g_now = 0;
 
+using Control::Because;
+inline std::string Off(Because why) { return "off: " + Control::WhyText({why}); } // World::told
+inline std::string Waits(Because why) { return "waits: " + Control::WhyText({why}); }
+
 // The machine round the stage: what is free, whom it asks, and the presenter with one generator.
 struct World {
 	inline static World* the = nullptr;
@@ -83,8 +87,8 @@ struct World {
 		return control;
 	}
 	void Told() {
-		const auto  rows = Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble());
-		std::string now  = rows.failed ? "off: " + rows.failed->why : rows.waits ? "waits: " + rows.waits->why : "";
+		const auto  rows = Control::FrameGenShortfalls(stage.Now(), "FG", stage.Told());
+		std::string now  = rows.failed ? Off(rows.failed->why.code) : rows.waits ? Waits(rows.waits->why.code) : "";
 		if (now != told && !now.empty()) notices++; // (the store tells the player only what is new)
 		told = std::move(now);
 	}

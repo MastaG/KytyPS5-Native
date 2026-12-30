@@ -51,6 +51,7 @@ using Picture::FrameGen::Grant;
 using Picture::FrameGen::Maker;
 using Picture::FrameGen::PaceMode;
 using Picture::FrameGen::PaceSettings;
+using Picture::FrameGen::Trouble;
 
 namespace {
 std::string g_case;
@@ -92,7 +93,7 @@ struct World {
 	bool     no_first = false;              // MAKO FG's generator does not take the first frame of a pair that follows no other
 	int      losses = 0;                    // how often the stage was told
 	bool     only_late = false, lost_late = false; // it ended for that; the stage was told so
-	std::string broke;                      // why nothing comes, as the stage is told
+	Picture::FrameGen::Trouble broke {};    // why nothing comes, as the stage is told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
 	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
 	Picture::Size              largest;     // that it has room for; 0 x 0: any
@@ -241,8 +242,8 @@ void FgLetGo() {
 }
 void     FgWorked() {}
 void     FgWorks() {}
-void     FgBroke(const char* why) { g.broke = why; }
-void     FgUnusable(Picture::FrameGen::Unfit what) { g.broke = Words(what); }
+void     FgBroke(Picture::FrameGen::Trouble why) { g.broke = why; }
+void     FgUnusable(Picture::FrameGen::Unfit what) { g.broke = TroubleOf(what); }
 bool     FgHudMoves() { return false; }
 void     FgLost(const Grant& grant, bool only_late) {
 	CHECK(g.generators == 1);
@@ -493,9 +494,9 @@ std::unique_ptr<Generator> MakeGenerator(GraphicContext&, Libs::Graphics::Comman
 } // namespace Picture::FrameGen::Helix
 namespace Picture::Control {
 bool                      HelixFullSize() { return false; }
-const char*               HelixMissing() { return ""; }
+FrameGen::Trouble         HelixMissing() { return FrameGen::Trouble::None; }
 FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>&) { return {}; }
-void                      ReportFallback(const std::string&, const std::string&, const std::string&, const std::string&, bool, bool) {}
+void                      ReportFallback(const std::string&, const Shortfall&) {}
 void                      ClearFallback(const std::string&) {}
 } // namespace Picture::Control
 namespace Common::ChildLauncher {

@@ -53,7 +53,7 @@ struct MakoWorld {
 	bool         has_way    = false;                 // the title has such pictures (as the runtime was made for)
 	bool         hud_moves  = false;                 // the player's switch: HUD elements go with the scene
 
-	std::vector<std::string> unusable; // what it told of frames that it can make nothing from
+	std::vector<Picture::FrameGen::Unfit> unusable; // what it told of frames that it can make nothing from
 
 	bool Fixed();                     // one real frame at 2x. True: a generated one to show
 	bool Dynamic(float phase = 0.5f); // one at the dynamic cadence, with one picture between it and the one before

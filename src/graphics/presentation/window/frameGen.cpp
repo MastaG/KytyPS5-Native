@@ -88,10 +88,10 @@ Generators::~Generators() {
 bool Generators::Ready(const Grant& grant) {
 	if (m_grant != grant) {
 		if (grant.choice.maker == Maker::Mako && grant.choice.dynamic && !Picture::Control::Mako::LocalSelected()) {
-			NativeUpscaler::FgBroke("MAKO FG's own program has no dynamic mode. Choose another MAKO FG variant for it");
+			NativeUpscaler::FgBroke(Picture::FrameGen::Trouble::OnlyDouble);
 			return false;
 		}
-		if (const char* const missing = grant.choice.maker == Maker::Helix ? Picture::Control::HelixMissing() : ""; missing[0] != '\0') {
+		if (const auto missing = grant.choice.maker == Maker::Helix ? Picture::Control::HelixMissing() : Picture::FrameGen::Trouble::None; missing != Picture::FrameGen::Trouble::None) {
 			NativeUpscaler::FgBroke(missing);
 			return false;
 		}

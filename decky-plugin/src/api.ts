@@ -355,8 +355,9 @@ export const setPostfx = callable<[titleId: string, key: string | null, value: n
 export type PlanOption = { value: string; ok: boolean; reason: string; hint: string; note?: string; note_text?: string; mib: number | null; when: string };
 export type PlanRow = { key: string; visible: boolean; when: string; selected: string | null; reason: string; options: PlanOption[] };
 // A choice that did not run as asked (G47): the row, what was asked, what runs, why; "start" from the launch wrapper,
-// "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself (missing in an older plan file).
-export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits?: boolean };
+// "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself. state: "off", "paused", "not_needed" or
+// "starting"; value: the menu file's value of what ran ("off": nothing); code: fallback_reasons of the catalog.
+export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits: boolean; state: string; value?: string; code: string };
 export type ImagePlan = { schema: string; title: string; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
 // running: the plan is of the game that runs now.
 // title_rates: the refresh rates the game can get (Hz): one, or 60 and 120 where it may have a 120 Hz mode.

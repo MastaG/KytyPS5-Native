@@ -2,6 +2,7 @@
 #pragma once
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/control/fallbackReasons.h"
 
 #include <cstdint>
 #include <span>
@@ -27,7 +28,7 @@ template <class Presents>
 	return value != nullptr && value[0] != '\0' && !(value[0] == '0' && value[1] == '\0');
 }
 
-// Why the presenter runs at normal priority though a higher one was asked for, as text for the player's notice; null: none was asked for, or it has it.
+// Why the presenter runs at normal priority though a higher one was asked for, for the player's notice; None: none was asked for, or it has it.
 struct HighPriority {
 	bool       asked   = false; // HighPriorityAsked
 	bool       own     = false; // KYTY_PRESENT_QUEUE is on
@@ -35,13 +36,14 @@ struct HighPriority {
 	bool       offered = false; // the driver knows VK_KHR_global_priority
 	vk::Result made    = vk::Result::eSuccess; // the device with it
 };
-[[nodiscard]] inline const char* NoHighPriority(const HighPriority& h) {
-	if (!h.asked) return nullptr;
-	if (!h.own) return "KYTY_PRESENT_QUEUE=0 leaves the pictures on the game's queue";
-	if (!h.queue) return "this GPU has no queue for the pictures alone";
-	if (!h.offered) return "the driver does not offer it";
-	if (h.made == vk::Result::eErrorNotPermitted) return "Kyty has no right to it";
-	return h.made == vk::Result::eSuccess ? nullptr : "the driver refused it";
+[[nodiscard]] inline Picture::Control::Because NoHighPriority(const HighPriority& h) {
+	using Picture::Control::Because;
+	if (!h.asked) return Because::None;
+	if (!h.own) return Because::GameQueue;
+	if (!h.queue) return Because::NoQueue;
+	if (!h.offered) return Because::NotOffered;
+	if (h.made == vk::Result::eErrorNotPermitted) return Because::NoRight;
+	return h.made == vk::Result::eSuccess ? Because::None : Because::DriverRefused;
 }
 
 // What one picture needs. By the compute pass goes a picture alone, with the performance overlay's panel at most; the rest is drawn, on the graphics queue.

@@ -70,7 +70,8 @@ std::string RowJson(RowKey k, const RowPlan& r) {
 }
 std::string FallbackJson(const Fallback& f) {
 	return "{\"row\": " + Json(f.row) + ", \"asked\": " + Json(f.asked) + ", \"running\": " + Json(f.running) +
-	       ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"waits\": " + Json(f.waits) + ", \"text\": " + Json(FallbackText(f)) + "}";
+	       ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"state\": " + Json(StateKey(f.state)) + ", \"value\": " + Json(f.value) +
+	       ", \"code\": " + Json(Catalog::kFallbackReasons[static_cast<size_t>(f.code)].code) + ", \"waits\": " + Json(!FallbackLasting(f)) + ", \"text\": " + Json(FallbackText(f)) + "}";
 }
 } // namespace
 

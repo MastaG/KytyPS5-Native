@@ -4909,7 +4909,7 @@ class Plugin:
         if key == "KYTY_FRAMEGEN" and value.startswith("helixsr") and not await asyncio.to_thread(_binary_has, _emulator(), HELIXSR_FG_MARK):
             return {"ok": False, "log": "This Kyty has no HelixSR FG: update it in Setup"}
         if key == "KYTY_UPSCALER" and value == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
-            return {"ok": False, "log": "HLX FSR 4.1.2 Full is not part of the upscaler files on this PC"}
+            return {"ok": False, "log": "Not in the upscaler files on this PC"}
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":
             value = "2160"  # 4K as a line: a title default's output (Demon's Souls 1440) would apply without one (G41)
         try:

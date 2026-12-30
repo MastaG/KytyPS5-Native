@@ -448,7 +448,7 @@ runs takes memory from upscaling and frame generation:
 - **Native frame generation** needs about 320 MB free and pauses itself below that (`"why":"memory"` in the log),
   resuming when memory is available again.
 - **Upscaling** (HLX and FSR 3.1) gives its memory back when the system runs short, and does not start where there is too little.
-  The game goes on with its own upscaler, the menu says "too little memory. It starts by itself", and Kyty's starts
+  The game goes on with its own upscaler, the menu says "paused" and "Needs memory", and Kyty's starts
   as soon as there has been room for it for some seconds: 10 at first, longer after each time that it did not last.
 
 So for the best results play in **PS5 Minimal Mode** (or Steam Game Mode), not in a desktop with other apps open.

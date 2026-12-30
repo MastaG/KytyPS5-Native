@@ -33,7 +33,7 @@ struct Fsr3World {
 
 	// ---- What came of it
 	bool                     off = false; // the player's status
-	std::string              why;
+	Picture::FrameGen::Trouble why {};
 	int                      told_off = 0, told_running = 0, told_unusable = 0; // (the last: frames)
 	int                      dumps    = 0;
 

@@ -1,7 +1,7 @@
 {
   "schema": "kyty-image-options",
   "version": 1,
-  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys. missing: the reason of an option whose own files are not on this PC.",
+  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys. missing: the reason of an option whose own files are not on this PC. reasons: why an option cannot be chosen. fallback_reasons: why a choice does not run as asked ({x}: a number, a size or a name that the reporter fills in; start: the run script gives it too).",
   "groups": [
     {
       "key": "graphics",
@@ -22,7 +22,7 @@
       "label": "Render resolution",
       "group": "graphics",
       "menu_key": "KYTY_RENDER_RESOLUTION",
-      "description": "How big the game draws its picture. Game: as on a PS5. Scale: a share of that. Fixed: one height.",
+      "description": "The size the game draws at. Scale: a share of the PS5's.",
       "options": [
         {
           "key": "game",
@@ -34,13 +34,13 @@
           "key": "scale",
           "value": "scale",
           "label": "Scale",
-          "description": "A share of the PS5 size. The next row sets it."
+          "description": "A share of the PS5 size."
         },
         {
           "key": "fixed",
           "value": "fixed",
           "label": "Fixed",
-          "description": "One height in every mode. The next row sets it."
+          "description": "One height in every mode."
         }
       ]
     },
@@ -50,7 +50,7 @@
       "alt_label": "Height",
       "group": "graphics",
       "menu_key": "KYTY_RENDER_RESOLUTION",
-      "description": "Smaller runs faster and looks softer.",
+      "description": "Smaller: faster, softer.",
       "options": []
     },
     {
@@ -58,7 +58,7 @@
       "label": "Lowest",
       "group": "graphics",
       "menu_key": "KYTY_RENDER_RESOLUTION",
-      "description": "The smallest size the game may drop to in a heavy scene. Never above the upper limit.",
+      "description": "The smallest size in heavy scenes.",
       "options": []
     },
     {
@@ -66,7 +66,7 @@
       "label": "Upscaler",
       "group": "graphics",
       "menu_key": "KYTY_UPSCALER",
-      "description": "Builds the final picture from the smaller one the game draws.",
+      "description": "Makes the full picture from a smaller one.",
       "options": [
         {
           "key": "game",
@@ -78,19 +78,19 @@
           "key": "fsr31",
           "value": "fsr3",
           "label": "FSR 3.1.6 (Kyty)",
-          "description": "AMD FSR 3.1.6, run by Kyty itself."
+          "description": "AMD FSR 3.1.6."
         },
         {
           "key": "fsr4_lite",
           "value": "hlx_fsr4",
           "label": "HLX FSR 4.1.2 Lite",
-          "description": "AMD FSR 4, the faster version."
+          "description": "AMD FSR 4, faster than Full."
         },
         {
           "key": "fsr4_full",
           "value": "hlx_fsr4_full",
           "label": "HLX FSR 4.1.2 Full",
-          "description": "AMD FSR 4, the full version: sharper and slower than Lite.",
+          "description": "AMD FSR 4: sharper, slower than Lite.",
           "missing": "missing:hlx_full"
         },
         {
@@ -107,7 +107,7 @@
       "label": "Image source",
       "group": "graphics",
       "menu_key": "KYTY_IMAGE_SOURCE",
-      "description": "The picture data the upscaler works from.",
+      "description": "What the upscaler works from.",
       "options": [
         {
           "key": "taa",
@@ -119,7 +119,7 @@
           "key": "pssr",
           "value": "pssr",
           "label": "PSSR (as on PS5 Pro)",
-          "description": "As on a PS5 Pro. The upscaler chosen above runs on it; the game has none of its own here."
+          "description": "As on a PS5 Pro. Needs one of Kyty's upscalers."
         }
       ]
     },
@@ -236,7 +236,7 @@
       "label": "Frame generation",
       "group": "graphics",
       "menu_key": "KYTY_FRAMEGEN",
-      "description": "Adds computed frames between the game's own, for smoother motion.",
+      "description": "Adds frames between the game's own: smoother motion.",
       "options": [
         {
           "key": "off",
@@ -248,40 +248,40 @@
           "key": "fsr3",
           "value": "fsr3",
           "label": "FSR 3.1.6 FG (2x)",
-          "description": "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. AMD FSR 3.1.6, run by Kyty."
+          "description": "One added frame between two of the game's. AMD FSR 3.1.6."
         },
         {
           "key": "fsr3_dynamic",
           "value": "fsr3_dynamic",
           "label": "FSR 3.1.6 FG (dynamic 60)",
-          "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.6, run by Kyty."
+          "description": "Fills up to 60 a second. Less even than 2x. AMD FSR 3.1.6."
         },
         {
           "key": "helixsr",
           "value": "helixsr",
           "label": "HelixSR FG (2x)",
-          "description": "One computed frame between two real ones, softer than FSR 3's, for less GPU work. It rests while the game reaches the frame limit by itself. HelixSR by lonewolf0622.",
+          "description": "One added frame between two of the game's: softer than FSR 3's, less GPU work. HelixSR by lonewolf0622.",
           "missing": "missing:helixsr"
         },
         {
           "key": "helixsr_dynamic",
           "value": "helixsr_dynamic",
           "label": "HelixSR FG (dynamic 60)",
-          "description": "Fills up to 60 frames a second with computed ones, softer than FSR 3's. Motion is less even than with 2x. HelixSR by lonewolf0622.",
+          "description": "Fills up to 60 a second. Less even than 2x, softer than FSR 3's. HelixSR by lonewolf0622.",
           "missing": "missing:helixsr"
         },
         {
           "key": "mako",
           "value": "mako",
           "label": "MAKO FG (2x)",
-          "description": "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
+          "description": "One added frame between two of the game's. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
           "missing": "missing:mako_package"
         },
         {
           "key": "mako_dynamic",
           "value": "mako_dynamic",
           "label": "MAKO FG (dynamic 60)",
-          "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
+          "description": "Fills up to 60 a second. Less even than 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
           "missing": "missing:mako_package"
         }
       ]
@@ -291,7 +291,7 @@
       "label": "Upscale to",
       "group": "graphics",
       "menu_key": "KYTY_UPSCALE_OUTPUT",
-      "description": "The size the upscaler makes. Smaller is faster and uses less memory; it is then enlarged to fit the screen.",
+      "description": "The size the upscaler makes. Smaller: faster, less memory.",
       "options": [
         {
           "key": "1080",
@@ -315,7 +315,7 @@
           "key": "game",
           "value": "",
           "label": "4K",
-          "description": "The full 4K picture: the largest and the slowest."
+          "description": "The largest and slowest."
         }
       ]
     },
@@ -324,7 +324,7 @@
       "label": "Frame rate cap",
       "group": "display",
       "menu_key": "KYTY_FLIP_RATE",
-      "description": "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.",
+      "description": "The most frames a second. Above its own limit a game can run too fast.",
       "options": [
         {
           "key": "game",
@@ -384,7 +384,7 @@
       "label": "HelixSR FG picture size",
       "group": "advanced",
       "menu_key": "KYTY_HELIXSR_FG_SIZE",
-      "description": "The size HelixSR makes its frames at before they are shown.",
+      "description": "The size HelixSR makes its frames at.",
       "options": [
         {
           "key": "half",
@@ -396,7 +396,7 @@
           "key": "full",
           "value": "full",
           "label": "Full",
-          "description": "Nearly as sharp as FSR 3's frames, for more GPU work than Half.",
+          "description": "Nearly as sharp as FSR 3's frames. More GPU work.",
           "missing": "missing:helixsr"
         }
       ]
@@ -406,25 +406,25 @@
       "label": "MAKO FG variant",
       "group": "advanced",
       "menu_key": "KYTY_MAKO_FG_VARIANT",
-      "description": "How MAKO FG (by Eugenio Segala) finds the motion between two frames.",
+      "description": "How MAKO FG (by Eugenio Segala) finds motion.",
       "options": [
         {
           "key": "flow",
           "value": "flow",
           "label": "Kyty + FSR 3 optical flow (default)",
-          "description": "Measured in the picture (AMD FidelityFX optical flow). Shadows and dust are followed too."
+          "description": "Measured in the picture (AMD optical flow). Follows shadows and dust too."
         },
         {
           "key": "game",
           "value": "game",
           "label": "Kyty + game motion vectors",
-          "description": "From the game's own motion data. Shadows and dust can leave trails."
+          "description": "The game's motion data. Shadows and dust can trail."
         },
         {
           "key": "program",
           "value": "program",
           "label": "Original MAKO FG program",
-          "description": "MAKO FG's own program does all of it and uses more memory.",
+          "description": "MAKO FG's own program. Uses more memory.",
           "missing": "missing:mako_program"
         }
       ]
@@ -434,7 +434,7 @@
       "label": "Real frame drawn ahead",
       "group": "advanced",
       "menu_key": "KYTY_FRAMEGEN_DRAW_AHEAD",
-      "description": "For frame generation at 2x: prepares the real frame early, so it appears on time.",
+      "description": "2x: prepares the game's frame early, so it is on time.",
       "options": [
         {
           "key": "on",
@@ -446,7 +446,7 @@
           "key": "off",
           "value": "0",
           "label": "Off",
-          "description": "The real frame can appear late."
+          "description": "The game's frame can be late."
         }
       ]
     },
@@ -455,7 +455,7 @@
       "label": "MAKO FG HUD mask",
       "group": "advanced",
       "menu_key": "KYTY_MAKO_FG_HUD_MASK",
-      "description": "Keeps the game's HUD out of the added frames.",
+      "description": "Keeps the HUD out of added frames.",
       "options": [
         {
           "key": "on",
@@ -476,7 +476,7 @@
       "label": "Real frame pacing lead",
       "group": "advanced",
       "menu_key": "KYTY_FRAMEGEN_PACE_LEAD",
-      "description": "For frame generation at 2x on a VRR screen: shows the real frame a little earlier when it tends to be late.",
+      "description": "2x on VRR: shows a late game frame a little earlier.",
       "options": [
         {
           "key": "on",
@@ -497,7 +497,7 @@
       "label": "Pro console mode",
       "group": "advanced",
       "menu_key": "KYTYPS5_TRINITY",
-      "description": "Runs the game as on a PS5 Pro, if the game supports it.",
+      "description": "As on a PS5 Pro, if the game supports it.",
       "options": [
         {
           "key": "off",
@@ -521,19 +521,19 @@
     },
     {
       "code": "no_hook",
-      "text": "Not available for this game"
+      "text": "Not in this game"
     },
     {
       "code": "other_version",
-      "text": "Not available for this version of the game"
+      "text": "Not in this version of the game"
     },
     {
       "code": "memory_waits",
-      "text": "{mib} MB short right now: it waits, and starts by itself once there is room"
+      "text": "{mib} MB short: starts when there is room"
     },
     {
       "code": "memory_size",
-      "text": "The upscaler is {mib} MB short at this size right now: it waits, and starts by itself once there is room"
+      "text": "{mib} MB short at this size: starts when there is room"
     },
     {
       "code": "memory_fits",
@@ -541,23 +541,23 @@
     },
     {
       "code": "memory_instead",
-      "text": "Until then {value} does not run either"
+      "text": "Until then {value} is off too"
     },
     {
       "code": "needs",
-      "text": "Works only with {row}: {value}"
+      "text": "Needs {row}: {value}"
     },
     {
       "code": "not_with",
-      "text": "Doesn't work with {row}: {value}"
+      "text": "Not with {row}: {value}"
     },
     {
       "code": "hdr_only",
-      "text": "Works only with HDR. HDR for this game is set in Decky, Settings"
+      "text": "Needs HDR: Decky, Settings"
     },
     {
       "code": "sdr_only",
-      "text": "Works only without HDR. HDR for this game is set in Decky, Settings"
+      "text": "Only without HDR: Decky, Settings"
     },
     {
       "code": "untested",
@@ -565,27 +565,27 @@
     },
     {
       "code": "missing:mako_package",
-      "text": "Not downloaded yet, 75 KB"
+      "text": "Not downloaded (75 KB)"
     },
     {
       "code": "missing:mako_program",
-      "text": "Not downloaded yet, 22 MB"
+      "text": "Not downloaded (22 MB)"
     },
     {
       "code": "not_with_mako_program",
-      "text": "Doesn't work with MAKO FG variant: Original MAKO FG program"
+      "text": "Not with the Original MAKO FG program"
     },
     {
       "code": "missing:mako_dynamic",
-      "text": "Not part of this version of Kyty"
+      "text": "Not in this version of Kyty"
     },
     {
       "code": "missing:hlx_full",
-      "text": "Not part of the upscaler files on this PC"
+      "text": "Not in the upscaler files on this PC"
     },
     {
       "code": "missing:hlx_dlss",
-      "text": "Not set up yet. Start the game from Steam or Kyty's launcher: then Kyty can do it"
+      "text": "Not set up: start the game from Steam or Kyty's launcher"
     },
     {
       "code": "missing:dlss_setup",
@@ -593,11 +593,11 @@
     },
     {
       "code": "missing:dlss_space",
-      "text": "Not set up yet: there is too little free space on this PC's drive"
+      "text": "Not set up: too little free space on this PC"
     },
     {
       "code": "setup_at_start",
-      "text": "Set up at the next game start"
+      "text": "Set up at the next start"
     },
     {
       "code": "missing:hlx_helper",
@@ -609,27 +609,445 @@
     },
     {
       "code": "missing:proton",
-      "text": "Needs Proton 11.0: install it from Steam"
+      "text": "Install Proton 11.0 from Steam"
     },
     {
       "code": "below_render",
-      "text": "Smaller than Render resolution: lower that first"
+      "text": "Lower Render resolution first"
     },
     {
       "code": "set_by_env",
-      "text": "Fixed for this game in its settings file"
+      "text": "Fixed in this game's settings file"
     },
     {
       "code": "dynamic_only",
-      "text": "This game supports only the dynamic mode"
+      "text": "Only dynamic in this game"
     },
     {
       "code": "start_once",
-      "text": "Start the game once: then Kyty knows what it supports"
+      "text": "Start the game once first"
     },
     {
       "code": "pro_unchecked",
       "text": "PS5 Pro mode does not work yet"
+    }
+  ],
+  "fallback_reasons": [
+    {
+      "code": "memory",
+      "short": "needs memory",
+      "text": "It waits for free memory and starts by itself"
+    },
+    {
+      "code": "no_answer",
+      "short": "no answer",
+      "text": "It gave no answer in time. It starts again by itself"
+    },
+    {
+      "code": "no_memory",
+      "short": "no memory",
+      "text": "There was not enough memory. Smaller sizes need less"
+    },
+    {
+      "code": "not_set_up",
+      "short": "not set up",
+      "text": "It is not set up on this PC yet"
+    },
+    {
+      "code": "upscaler_stuck",
+      "short": "until a restart",
+      "text": "An upscaler got stuck twice. Restart the game, then choose it again"
+    },
+    {
+      "code": "stopped",
+      "short": "stopped",
+      "text": "It stopped by itself"
+    },
+    {
+      "code": "no_start",
+      "short": "didn't start",
+      "text": "It could not start"
+    },
+    {
+      "code": "files_missing",
+      "start": true,
+      "short": "files missing",
+      "text": "Its files are missing on this PC"
+    },
+    {
+      "code": "not_in_files",
+      "short": "not in files",
+      "text": "It is not part of the upscaler files on this PC"
+    },
+    {
+      "code": "pssr_unusable",
+      "short": "PSSR unusable",
+      "text": "It can't use this game's PSSR picture"
+    },
+    {
+      "code": "pssr_not_with_framegen",
+      "short": "not with this FG",
+      "text": "The chosen Frame generation does not work with PSSR. Choose another"
+    },
+    {
+      "code": "pssr_without_upscaler",
+      "short": "not with PSSR",
+      "text": "With PSSR the game has no upscaler of its own. Choose another"
+    },
+    {
+      "code": "pssr_unknown",
+      "short": "PSSR unknown",
+      "text": "Kyty doesn't know this game's PSSR picture"
+    },
+    {
+      "code": "restarting",
+      "short": "restarting",
+      "text": "It is restarting"
+    },
+    {
+      "code": "too_slow",
+      "short": "too slow",
+      "text": "It can't keep up with the game right now"
+    },
+    {
+      "code": "game_unreadable",
+      "short": "can't read game",
+      "text": "Kyty's upscalers can't read this game's picture"
+    },
+    {
+      "code": "first_scene",
+      "short": "no 3D scene yet",
+      "text": "It starts with the first 3D scene"
+    },
+    {
+      "code": "no_scene",
+      "short": "no 3D scene",
+      "text": "It finds no 3D scene in the picture now"
+    },
+    {
+      "code": "scene_unusable",
+      "short": "can't use scene",
+      "text": "It can't use the picture of this scene"
+    },
+    {
+      "code": "learning",
+      "short": "learning, 1 min",
+      "text": "Kyty is learning this game's picture: about a minute of play"
+    },
+    {
+      "code": "old_profile",
+      "short": "old profile",
+      "text": "Its profile is from an older Kyty. Update all of Kyty"
+    },
+    {
+      "code": "size_moves",
+      "short": "size not steady",
+      "text": "It is built for one render size, and the game keeps changing it"
+    },
+    {
+      "code": "new_size",
+      "short": "new render size",
+      "text": "It is being rebuilt for the new render size"
+    },
+    {
+      "code": "size_refused",
+      "short": "not at {x}",
+      "text": "This scene is {x}. It can't take that size"
+    },
+    {
+      "code": "only_sdr",
+      "start": true,
+      "short": "only without HDR",
+      "text": "It works only without HDR in this game. HDR: Decky, Settings"
+    },
+    {
+      "code": "vulkan_no_start",
+      "short": "didn't start",
+      "text": "Vulkan did not start on this PC"
+    },
+    {
+      "code": "no_profile",
+      "short": "not for this game",
+      "text": "Kyty has no upscaler profile for this version of the game"
+    },
+    {
+      "code": "profile_unusable",
+      "short": "profile unusable",
+      "text": "Kyty can't use its upscaler profile for this game"
+    },
+    {
+      "code": "profile_of_other",
+      "short": "other game version",
+      "text": "The upscaler profile is for another version of the game"
+    },
+    {
+      "code": "upscaler_first",
+      "short": "upscaler first",
+      "text": "The upscaler starts first"
+    },
+    {
+      "code": "last_run",
+      "short": "still closing",
+      "text": "Its earlier start is still closing"
+    },
+    {
+      "code": "framegen_stuck",
+      "short": "until a restart",
+      "text": "It got stuck twice. Restart the game to use it"
+    },
+    {
+      "code": "limit",
+      "short": "limit {x}",
+      "text": "Frame limit {x} leaves no room for added frames"
+    },
+    {
+      "code": "screen",
+      "short": "{x} Hz screen",
+      "text": "At {x} Hz the screen leaves no room for added frames"
+    },
+    {
+      "code": "limit_reached",
+      "short": "limit {x} reached",
+      "text": "The game reaches the frame limit of {x} by itself"
+    },
+    {
+      "code": "screen_reached",
+      "short": "at screen rate",
+      "text": "The game reaches the screen's rate by itself"
+    },
+    {
+      "code": "no_scene_yet",
+      "short": "no 3D scene yet",
+      "text": "The game has drawn no scene it can use yet"
+    },
+    {
+      "code": "frame_unknown",
+      "short": "can't use picture",
+      "text": "Kyty can't tell which frame the game is showing"
+    },
+    {
+      "code": "frame_unfinished",
+      "short": "can't use picture",
+      "text": "Kyty can't tell when a frame is finished"
+    },
+    {
+      "code": "scene_guides",
+      "short": "can't use scene",
+      "text": "This scene's depth and motion can't be used"
+    },
+    {
+      "code": "game_guides",
+      "short": "can't use scene",
+      "text": "This game's depth and motion can't be used"
+    },
+    {
+      "code": "picture_format",
+      "short": "can't use format",
+      "text": "It can't use this game's picture format"
+    },
+    {
+      "code": "frames_late",
+      "short": "too slow",
+      "text": "It can't keep up"
+    },
+    {
+      "code": "no_dynamic",
+      "short": "no dynamic mode",
+      "text": "The Original MAKO FG program has no dynamic mode. Choose another MAKO FG variant"
+    },
+    {
+      "code": "dynamic_only",
+      "short": "only dynamic here",
+      "text": "This game supports only the dynamic mode"
+    },
+    {
+      "code": "framegen_files",
+      "short": "files missing",
+      "text": "Its files are missing on this PC"
+    },
+    {
+      "code": "framegen_proton",
+      "short": "no Proton 11.0",
+      "text": "Proton 11.0 is missing. Install it from Steam"
+    },
+    {
+      "code": "hud_no_memory",
+      "short": "no memory",
+      "text": "There was not enough memory to keep it apart from the scene"
+    },
+    {
+      "code": "hud_unknown",
+      "short": "unknown HUD",
+      "text": "Kyty doesn't know how this version of the game draws it"
+    },
+    {
+      "code": "size_unknown",
+      "short": "not reported",
+      "text": "HelixSR did not say which size it uses"
+    },
+    {
+      "code": "size_not_made",
+      "short": "not supported",
+      "text": "HelixSR does not support it here"
+    },
+    {
+      "code": "other_sizes",
+      "short": "no such size here",
+      "text": "This version of the game takes only 1368p, 1872p and 2160p"
+    },
+    {
+      "code": "nearest_size",
+      "short": "nearest size",
+      "text": "With a Kyty upscaler the game starts only at sizes Kyty has for it"
+    },
+    {
+      "code": "other_version",
+      "start": true,
+      "short": "other game version",
+      "text": "It isn't available for this version of the game"
+    },
+    {
+      "code": "settings_file",
+      "short": "by settings file",
+      "text": "This game's settings file rules it out"
+    },
+    {
+      "code": "patch_on",
+      "short": "a patch is on",
+      "text": "A patch that is on for this game is in the way"
+    },
+    {
+      "code": "pro_mode",
+      "short": "Pro mode is on",
+      "text": "Pro console mode is on"
+    },
+    {
+      "code": "file_damaged",
+      "short": "file damaged",
+      "text": "Kyty's file for this game is damaged. Update all of Kyty"
+    },
+    {
+      "code": "needs_upscaler",
+      "short": "needs an upscaler",
+      "text": "It needs one of Kyty's upscalers"
+    },
+    {
+      "code": "not_with_mako_program",
+      "short": "not with this FG",
+      "text": "It does not work with the Original MAKO FG program"
+    },
+    {
+      "code": "hdr_unreached",
+      "start": true,
+      "short": "no HDR from Steam",
+      "text": "Kyty could not reach Steam's HDR output"
+    },
+    {
+      "code": "hdr_was_off",
+      "short": "off at the start",
+      "text": "HDR was off when the game started"
+    },
+    {
+      "code": "not_by_screen",
+      "short": "not on this screen",
+      "text": "The screen does not support {x}"
+    },
+    {
+      "code": "game_queue",
+      "short": "off by a flag",
+      "text": "KYTY_PRESENT_QUEUE=0 leaves the pictures on the game's queue"
+    },
+    {
+      "code": "no_queue",
+      "short": "not on this GPU",
+      "text": "This GPU has no queue for the pictures alone"
+    },
+    {
+      "code": "not_offered",
+      "short": "not in the driver",
+      "text": "The driver does not offer it"
+    },
+    {
+      "code": "no_right",
+      "short": "not permitted",
+      "text": "Kyty is not allowed to use it"
+    },
+    {
+      "code": "driver_refused",
+      "short": "driver refused",
+      "text": "The driver refused it"
+    },
+    {
+      "code": "set_up_stopped",
+      "start": true,
+      "short": "set-up stopped",
+      "text": "Its set-up was stopped"
+    },
+    {
+      "code": "set_up_failed",
+      "start": true,
+      "short": "set-up failed",
+      "text": "Its set-up failed"
+    },
+    {
+      "code": "set_up_off",
+      "start": true,
+      "short": "not set up",
+      "text": "It is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set"
+    },
+    {
+      "code": "no_set_up",
+      "start": true,
+      "short": "not set up",
+      "text": "It is not set up, and this Kyty has no set-up for it"
+    },
+    {
+      "code": "screen_not_hdr",
+      "start": true,
+      "short": "screen not in HDR",
+      "text": "The screen is not in HDR. Turn HDR on in Steam, Settings, Display"
+    },
+    {
+      "code": "no_proton",
+      "start": true,
+      "short": "no Proton 11.0",
+      "text": "Proton 11.0 is missing. Install it from Steam"
+    },
+    {
+      "code": "plan_failed",
+      "start": true,
+      "short": "couldn't prepare",
+      "text": "The size could not be prepared"
+    },
+    {
+      "code": "needs_fixed",
+      "start": true,
+      "short": "needs Fixed",
+      "text": "{x} needs one fixed size"
+    },
+    {
+      "code": "own_size_only",
+      "start": true,
+      "short": "only its own size",
+      "text": "This version of the game renders at its own size only"
+    },
+    {
+      "code": "flag_off",
+      "start": true,
+      "short": "off by a flag",
+      "text": "A flag switches it off: Decky, Flags"
+    },
+    {
+      "code": "needs_game",
+      "start": true,
+      "short": "Kyty upscaler on",
+      "text": "It works only with Upscaler: Game"
+    },
+    {
+      "code": "not_this_game",
+      "start": true,
+      "short": "not in this game",
+      "text": "It is not available for this game"
     }
   ],
   "when": [

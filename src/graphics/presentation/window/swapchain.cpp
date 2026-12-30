@@ -180,13 +180,15 @@ static void TellRoom(FrameGenHost::Room room) {
 	namespace PC = Picture::Control;
 	namespace Vrr          = VideoOut::Vrr;
 	const uint32_t display = Vrr::DisplayHz(), limit = Vrr::LimitShown(display, Vrr::FrameLimit(), Vrr::InUseOnDisplay(), Vrr::PictureHz());
-	const auto     report  = [](const char* running, const std::string& why) {
-		PC::ReportFallback("framegen_room", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), running, why, true);
+	const auto     report  = [&](PC::FallbackState state, PC::Because of_limit, PC::Because of_display) {
+		PC::ReportFallback("framegen_room", {.asked = NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()),
+		                                     .why   = limit != 0 ? PC::Cause {of_limit, std::to_string(limit)} : PC::Cause {of_display, std::to_string(display)},
+		                                     .state = state});
 	};
 	switch (room) {
 		case FrameGenHost::Room::There: PC::ClearFallback("framegen_room"); break;
-		case FrameGenHost::Room::None: report("paused", limit != 0 ? "Frame limit " + std::to_string(limit) : std::to_string(display) + " Hz screen"); break;
-		case FrameGenHost::Room::Full: report(PC::kFrameGenIdle, limit != 0 ? "Frame limit " + std::to_string(limit) + " reached" : "Screen rate reached"); break;
+		case FrameGenHost::Room::None: report(PC::FallbackState::Paused, PC::Because::Limit, PC::Because::Screen); break;
+		case FrameGenHost::Room::Full: report(PC::FallbackState::NotNeeded, PC::Because::LimitReached, PC::Because::ScreenReached); break;
 	}
 }
 // 2x holds the game for its pictures (FrameGenHost::hold). VideoOut takes the title's flips by it.
@@ -353,11 +355,13 @@ vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 	if (m_hdr_requested && !m_hdr_active) { // (G47 E2: the status line, a notice, the plan file)
 		// The run script asks for HDR only on a screen that is in HDR: then the surface is what is missing. Without its --hdr
 		// Kyty can't tell a player's switch from an SDR screen; a reason the script gave at the start knows more and stays.
+		using Picture::Control::Because;
 		const auto start = Picture::Control::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
+		const auto sdr   = [](Because why) { Picture::Control::ReportFallback("hdr", {.asked = "HDR", .runs = {"sdr", "SDR"}, .why = {why}}); };
 		if (Config::HdrEnabled()) {
-			Picture::Control::ReportFallback("hdr", "HDR", "SDR", "Kyty could not reach Steam's HDR output");
+			sdr(Because::HdrUnreached);
 		} else if (std::none_of(start.begin(), start.end(), [](const auto& f) { return f.row == "hdr"; })) {
-			Picture::Control::ReportFallback("hdr", "HDR", "SDR", "HDR was off when the game started");
+			sdr(Because::HdrWasOff);
 		}
 	}
 	if (formats.size() == 1 && formats.front().format == vk::Format::eUndefined) {
@@ -468,7 +472,7 @@ void Swapchain::Create() {
 	              create_info.presentMode) == surface.present_modes.end()) {
 		LOGF("warning: requested present mode is unavailable; falling back to Fifo\n");
 		const std::string asked = create_info.presentMode == vk::PresentModeKHR::eMailbox ? "Mailbox" : "Immediate"; // (the Present mode row's names)
-		Picture::Control::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);         // (G47 E4)
+		Picture::Control::ReportFallback("present_mode", {.asked = asked, .runs = {"fifo", "FIFO"}, .why = {Picture::Control::Because::NotByScreen, asked}}); // (G47 E4)
 		create_info.presentMode = vk::PresentModeKHR::eFifo;
 	}
 	create_info.clipped = VK_TRUE;
@@ -2563,7 +2567,7 @@ void Presenter::Impl::WatchOwnQueue() {
 	const char* const told = !own_queue.Away() ? nullptr : own_queue.ForGood() ? Picture::Control::kQueueSharedForGood : Picture::Control::kQueueShared;
 	if (std::exchange(queue_told, told) != told) {
 		if (told != nullptr) {
-			Picture::Control::ReportFallback("present_queue", "", told, "");
+			Picture::Control::ReportFallback("present_queue", {.runs = {.name = told}});
 		} else {
 			Picture::Control::ClearFallback("present_queue");
 		}

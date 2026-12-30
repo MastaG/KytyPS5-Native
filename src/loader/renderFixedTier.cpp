@@ -144,8 +144,7 @@ bool ResizeTier3(uint64_t base, uint64_t size, int h) {
 		if (s.rva + off.n > size || std::memcmp(reinterpret_cast<const void*>(base + s.rva), off.b, off.n) != 0) {
 			::printf("render fixed tier: tier 3's size at 0x%llx is not as analysed: not resized\n", static_cast<unsigned long long>(s.rva));
 			std::fflush(stdout);
-			Picture::Control::ReportFallback("render", std::to_string(h) + "p", "the game's own size",
-			                                 "in this version of the game only 1368p, 1872p and 2160p work"); // (G47 B13; the game's own tiers)
+			Picture::Control::ReportFallback("render", {.asked = std::to_string(h) + "p", .runs = {"game", "the game's size"}, .why = {Picture::Control::Because::OtherSizes}}); // (G47 B13; the game's own tiers)
 			return false;
 		}
 	}
@@ -269,8 +268,8 @@ void Setup(uint64_t base, uint64_t size) {
 		         code.plan_h, rr != nullptr ? rr : "");
 		std::fflush(stdout);
 		if (c.kind == RR::Kind::Fixed && c.value != code.plan_h) {
-			Picture::Control::ReportFallback("render", std::to_string(c.value) + "p", std::to_string(code.plan_h) + "p",
-			                                 "with a Kyty upscaler the game starts only at sizes Kyty has for it"); // (the run script takes the nearest)
+			const std::string h = std::to_string(code.plan_h); // (the run script takes the nearest)
+			Picture::Control::ReportFallback("render", {.asked = std::to_string(c.value) + "p", .runs = {"fixed:" + h, h + "p"}, .why = {Picture::Control::Because::NearestSize}});
 		}
 		return;
 	}

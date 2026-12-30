@@ -40,9 +40,10 @@ void SetHelixFullSize(bool full) {
 uint32_t HelixSizeEpoch() {
 	return Now().epoch.load(std::memory_order_relaxed);
 }
-const char* HelixMissing() {
-	if (HelixFrameGenThere()) return "";
-	return Value("KYTY_HLX_MISSING") == "missing:proton" ? "needs Proton 11.0" : "files missing"; // (the run script's word for what the helper lacks)
+Picture::FrameGen::Trouble HelixMissing() {
+	using Picture::FrameGen::Trouble;
+	if (HelixFrameGenThere()) return Trouble::None;
+	return Value("KYTY_HLX_MISSING") == "missing:proton" ? Trouble::NoProton : Trouble::NoFiles; // (the run script's word for what the helper lacks)
 }
 bool HelixFullSizeThere() {
 	return Readable(LibraryAt(Value("KYTY_HLX_HOME"), true));
