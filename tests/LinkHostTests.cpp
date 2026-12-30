@@ -2237,7 +2237,7 @@ void TakesNone(Gpu& gpu) {
 	for (int i = 0; i < 4; i++) {
 		*app.refuses = 1;
 		why.clear();
-		CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
+		CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Cannot && why == "No pictures" && files() == before);
 		*app.refuses = 2;
 		CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Cannot);
 		CHECK(fcntl(*app.opened, F_GETFD) >= 0 && files() == before + 1);
@@ -2574,9 +2574,20 @@ void ThePads(Gpu& gpu) {
 	std::strcpy(sense.name.data(), "DualSense");
 	PadDescription xbox {.pad = 1, .maker = 0x045e, .product = 0x0b12, .type = SDL_GAMEPAD_TYPE_XBOXONE, .can = PAD_HAPTICS | PAD_MOTORS};
 	std::strcpy(xbox.name.data(), "Xbox pad");
-	pads.Describe(sense);
-	pads.Describe(xbox);
 	PadState first, second;
+	// The press with which a pad comes, over before Kyty has looked: Kyty's menu opens by it, and the next one closes it.
+	pads.Describe(sense);
+	const auto tap = [&](PadButton button) {
+		first.Set(button, true);
+		pads.State(0, first);
+		first.Set(button, false);
+		pads.State(0, first);
+	};
+	tap(PadButton::Guide);
+	CHECK(until([] { return GameMenuOpen(); }) && !until([] { return !GameMenuOpen(); }, 300));
+	tap(PadButton::Guide);
+	CHECK(until([] { return !GameMenuOpen(); }));
+	pads.Describe(xbox);
 	first.battery = PadState::Battery {.percent = 55};
 	pads.State(0, first);
 	pads.State(1, second);
@@ -2917,12 +2928,16 @@ void TheChosenPlayer(Gpu& gpu) {
 	std::strcpy(xbox.name.data(), "Xbox pad");
 	PadState   state;
 	int        id   = -1; // of the app's pad
+	const auto plug = [&] { // (as the app does it: with each connection, and each time that it is plugged in, the presses are counted from 0)
+		state.presses = {};
+		pads.Describe(xbox);
+		pads.State(1, state);
+	};
 	const auto come = [&](uint8_t player) {
 		app.can.player = player;
 		app.Connect();
 		CHECK(until([&] { return app.IsConnected(); }));
-		pads.Describe(xbox);
-		pads.State(1, state);
+		plug();
 	};
 	const auto there = [&](int player) {
 		return until([&] {
@@ -3015,9 +3030,11 @@ void TheChosenPlayer(Gpu& gpu) {
 		const auto was = std::exchange(id, -1);
 		const auto old = app.session.Status().connection;
 		CHECK(CutAt(Link::Asked().port));
-		CHECK(until([&] { return app.IsConnected() && app.session.Status().connection != old && Controller::PadPlayer(was) == -1; }));
-		pads.Describe(xbox);
-		pads.State(1, state);
+		CHECK(until([&] {
+			const auto now = app.session.Status().connection; // (0 for a moment while the old one ends, and what is said of the pad then goes nowhere)
+			return app.IsConnected() && now != 0 && now != old && Controller::PadPlayer(was) == -1;
+		}));
+		plug();
 	};
 	lost();
 	CHECK(there(-1) && Controller::PadWatches(id) && Controller::PadPlayer(one) == 0);
@@ -3037,8 +3054,7 @@ void TheChosenPlayer(Gpu& gpu) {
 	CHECK(until([&] { return Controller::PadList(nullptr, 0) == 1; }) && Controller::HasPlayerJoined(1) && is(2));
 	watch(2);
 	CHECK(until([] { return !Controller::HasPlayerJoined(1); }) && is(0) && Controller::PadPlayer(one) == 0);
-	pads.Describe(xbox);
-	pads.State(1, state);
+	plug();
 	id = -1;
 	CHECK(there(-1) && Controller::PadWatches(id));
 	gone();
@@ -3055,8 +3071,7 @@ void TheChosenPlayer(Gpu& gpu) {
 	CHECK(there(0));
 	pads.Gone(1);
 	CHECK(until([&] { return Controller::PadPlayer(id) == -1 && !Pad(1).buttons; }) && !until([&] { return Controller::PadPlayer(one) != -1; }, 300));
-	pads.Describe(xbox);
-	pads.State(1, state);
+	plug();
 	id = -1;
 	CHECK(there(0) && Controller::PadPlayer(one) == -1);
 	pads.Gone(1); // and the app goes without it

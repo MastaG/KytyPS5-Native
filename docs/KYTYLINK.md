@@ -133,6 +133,41 @@ in its picture: by it its owner could let in a second device, which may. Unpaire
 | `~/.local/share/KytyPS5-Native/.running-title`, `data/.ended-<title id>` | the run script's word on which title runs and how one ended (`src/link_service/titleRun.h`) |
 | `kytyps5-next-start`, `kytyps5-steam-back`, `kytyps5-stopped` in `$XDG_RUNTIME_DIR` | the same: what the next start is to be, that Steam is being brought back, and which title was ended from outside |
 
+## The entry "Steam"
+
+With it the app's library has one entry more: Gaming Mode as a whole, with Steam's pages, its menu, and the games that are started there. **Off by default**, and a switch of its own, for **every paired device then has all of Steam**: it can start every game there, reach the plugin's
+page and with it the rights and the codes of other devices, buy in the shop, write in the chat, switch the machine off, and sees and hears whatever is typed and played. This switch is all that is between a paired device and that.
+The switch is **Steam** on the plugin's page **Linked devices**; without the plugin the file `~/.config/KytyPS5-Native/kytylink-steam` with the word `on`. It counts at once, also for whoever is in there: "Switched off". A device that may not start games does not get in
+either ("Not allowed"), and is sent out when that right is taken from it.
+
+It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), which the service begins in the unit `kytylink-steam` when an app wants to see the entry. Its process is called `KytyLinkSteam`.
+
+- **The picture** is gamescope's, by its PipeWire node: in the size of the screen, made smaller for the app here. It is some 25 to 30 ms later than a title's own (measured with one title at 40 pictures a second). In SDR: gamescope offers no HDR there yet. When it does, by a
+  format with 10 bits in PQ, it is taken by itself.
+- **The sound** is what the machine's output plays, in two channels. The machine goes on playing it.
+- **The PS button** is Steam's there: its menu, and Steam's own combinations. The app's panel opens as always by Share with both shoulder buttons held. In a title of Kyty the PS button is Kyty's menu.
+- **Controllers** become Xbox 360 controllers of this machine, made by uinput, four at most, with vibration. Steam uses the layout for that kind. Not carried: gyro, touchpad, trigger effects, and a headset's own controllers.
+  Where `/dev/uinput` cannot be opened there are none: the entry ends with "No controllers" as soon as the app has one, and the log says why.
+- **A title of Kyty** that is started there takes over: its own stream is the better one. As soon as its run script begins, the controllers above are unplugged, for the title would take them for further players, and the entry ends. The app sees the title starting.
+  A title that takes no part in KytyLink (`KYTY_KYTYLINK=0`) runs at the TV alone. The library shows it all the same, whoever has started it, once it is a second old: it cannot be seen there ("TV only", grey), and whoever may close titles closes it as any other.
+  It hears no question of KytyLink's, so the service ends it as from outside: the emulator is told to end by the system, has some seconds for it, and the run script puts it away.
+- **Whoever sits at the machine is told**: the plugin says "Connected" and "Disconnected" with the device's name, over a game as well. As long as somebody is there its icon has another colour, and its panel and its page have the name. One who is back within a minute is not
+  told of again. The entry says it in a file before it makes a controller or takes a picture, and where that file cannot be written nobody gets in ("Not announced"). Without the plugin nothing shows it.
+- **Steam has to run**, in Gaming Mode. While a title of Kyty runs Steam is mostly unloaded, and the entry says "Another game runs".
+
+**gamescope can crash when a program that takes its picture goes in the wrong moment** (up to 3.17.4, its [issue 2641](https://github.com/ValveSoftware/gamescope/issues/2641)), and the game goes with it. So nothing is taken while nobody looks, and whatever ends the looking,
+the capture first pauses, waits until gamescope has its pictures back, and only then goes. If the entry's program is killed there is no help. 
+
+**A screen that stands still**: gamescope makes a picture for PipeWire only when a window has changed since the last one, whoever got that. So whoever came back, or came second, would see nothing until something moves. When none comes the entry puts a window of two pixels, that
+nobody can see, beside the one in front, and redraws it until there is one (`src/link_steam/stillScreen.h`). With gamescope before 3.17.2 it does the same while Steam's menu is open over a game that stands still, for there a change of the menu alone does not count; that part is a stopgap.
+
+**Its memory**: 768 MB, above which it is slowed down, and 1 GB at the very most. What draws and codes goes first when the looking ends, so that a title that comes has the memory. When gamescope offers other pictures more than three times in half a minute it ends with "No pictures".
+
+**When the machine is busy** with something that nothing may run beside, a measurement for instance, a sign keeps the entry away: somebody holds a lock on the file `kytylink.busy` in `$XDG_RUNTIME_DIR`. `flock $XDG_RUNTIME_DIR/kytylink.busy COMMAND` gives it for as long as the command
+runs (not with `-n`). An entry that runs ends with "System busy", and none begins.
+
+**A build without PipeWire's headers** has all of KytyLink but this entry: it is not in the library whatever the switch says, and `--link-steam` says so. The headers are needed only when Kyty is built; PipeWire's library is loaded when the entry begins, and Kyty runs without it.
+
 ## The firewall
 
 `kytylink-firewall.sh open`, `close` or `status`, beside Kyty (`tools/kytyps5-native/`), is what all the others call. It knows ufw and firewalld and changes the one that is active, but switches none on or
@@ -267,6 +302,7 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_PORT=<port>` | another port, 1024 to 65535; anything else and KytyLink does not run, "Wrong KYTY_KYTYLINK_PORT" |
 | `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1`, and is not to be found |
 | `KYTY_KYTYLINK_TELLS_AT=<address:port>` | test: answers there, and nowhere else, those who look for this machine |
+| `KYTY_KYTYLINK_BUSY=<file>` | test: another file for the sign that the machine is busy (the service and the entry "Steam") |
 | `KYTY_KYTYLINK_SECRET=<file>` | test: who has a copy of this file gets in without being paired |
 
 What became of each picture, on the TV and at the app, and which were torn: `KYTY_FKAT=1`, [FKAT.md](FKAT.md).
@@ -277,5 +313,6 @@ The library is taken from `3rdparty/kytylink`, which is not a submodule yet: `gi
 and Kyty is built without KytyLink, as with `-DKYTY_KYTYLINK=OFF`. It is otherwise the same. Then the plugin's switch is greyed ("Not in this Kyty"), and with `KYTY_KYTYLINK=1` the menu
 says "Not running", "Not in this build", and the log as well.
 `link_off_tests` are for such a build.
+For the entry "Steam" PipeWire's headers and xcb have to be installed (`libpipewire`, 0.3, and `libxcb`); CMake says when they are not found. `link_steam_tests` and `link_steam_entry_tests` have a made-up gamescope and a PipeWire of their own, and are skipped without PipeWire's programs.
 `link_tests` need no GPU, and pair a device without one; `link_service_tests` have a program in the place of the emulator, of Steam and of systemd, and the real run script; `menu_headset_tests <folder>` draws the menu's pages and the code there; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.
 `link_tests`, `link_service_tests` and `link_host_tests` run their cases side by side, each in a process of its own; with the name of a case they run that one, and `list` says the names.

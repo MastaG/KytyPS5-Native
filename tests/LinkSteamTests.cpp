@@ -1,0 +1,200 @@
+// gamescope's picture for KytyLink's entry "Steam" (src/link_steam), without gamescope and without a graphics card: a made-up one, a process of its own (`link_steam_tests gamescope ...`), offers what gamescope
+// offers and says of each consumer that goes whether it went in the order that gamescope survives. PipeWire is one of our own, in a folder of its own. Without PipeWire's programs there is nothing to test (134).
+#include "LinkSteamWorld.h"
+#include "link_steam/busySign.h"
+#include "link_steam/capture.h"
+#include "link_steam/stillScreen.h"
+
+using namespace Libs::LinkSteam;
+
+namespace {
+
+uint32_t NumberIn(const Capture::Picture& p) {
+	uint32_t number = 0;
+	CHECK(pread(p.fd, &number, sizeof(number), p.offset) == sizeof(number));
+	return number;
+}
+
+// ---- The tests
+
+// Pictures come in order, the newest counts, and at rest none comes; it goes in the right order while pictures flow, by itself.
+void PicturesAndTheEnd(World& world) {
+	const auto  log       = world.folder / "one";
+	const pid_t gamescope = world.Gamescope("one");
+	Capture     capture;
+	std::string why;
+	CHECK(capture.Begin(why) && capture.Now() == Capture::State::There && !capture.IsHdr());
+	CHECK(capture.Width() == 640 && capture.Height() == 360);
+	Capture::Picture p;
+	CHECK(!capture.Take(p, 100)); // nothing before it is wanted
+	capture.Want(true);
+	world.Join();
+	CHECK(capture.Take(p, 3000));
+	CHECK(p.width == 640 && p.height == 360 && p.stride == 2560 && p.bytes == 640 * 360 * 4 && !p.hdr && p.fd >= 0 && p.at_us <= NowUs() && NowUs() - p.at_us < 1000000);
+	uint32_t last = NumberIn(p);
+	for (int i = 0; i < 30; i++) {
+		Capture::Picture next;
+		CHECK(capture.Take(next, 1000) && next.buffer != p.buffer);
+		CHECK(NumberIn(next) > last);
+		last = NumberIn(next);
+		capture.GiveBack(p.buffer);
+		p = next;
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(200)); // some twenty pictures that nobody takes: the newest is kept, and nothing jams
+	Capture::Picture late;
+	CHECK(capture.Take(late, 1000) && NumberIn(late) > last + 10);
+	capture.GiveBack(p.buffer);
+	capture.GiveBack(late.buffer);
+	capture.GiveBack(late.buffer); // twice does no harm
+
+	capture.Want(false);
+	CHECK(Within(2000, [&] { return Read(log).ends_with("rests\n"); }));
+	CHECK(!capture.Take(p, 200));
+	capture.Want(true);
+	CHECK(capture.Take(p, 3000));
+
+	const auto began = NowUs(); // with one still out, and pictures flowing
+	capture.End();
+	CHECK(NowUs() - began >= Capture::RESTS_US && NowUs() - began < Capture::CLOSES_US + 2000000 && capture.Now() == Capture::State::Off);
+	CHECK(Within(2000, [&] { return Count(Read(log), "taken-at-rest") >= 3; }));
+	CHECK(Count(Read(log), "taken-while-it-flows") == 0);
+	CHECK(Count(Read(log), "agreed sdr card") >= 1 && Count(Read(log), "shared") == 0);
+
+	CHECK(capture.Begin(why)); // and once more, never wanted: nothing to wait for
+	const auto again = NowUs();
+	capture.End();
+	CHECK(NowUs() - again < 1000000);
+	End(gamescope);
+}
+
+// The control for the test above: one that is killed while pictures flow does what gamescope can crash by, and the made-up one sees it.
+void Killed(World& world) {
+	const auto  log       = world.folder / "killed";
+	const pid_t gamescope = world.Gamescope("killed");
+	const pid_t consumer  = Start({world.self, "consumer"});
+	world.Join();
+	CHECK(Within(3000, [&] { return Read(log).find("flows") != std::string::npos; }));
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	End(consumer);
+	CHECK(Within(3000, [&] { return Count(Read(log), "taken-while-it-flows") > 0; }));
+	End(gamescope);
+}
+
+// HDR as soon as it is offered, and then nothing else; when it is switched off, the consumer hears of it and begins anew.
+void Hdr(World& world) {
+	const auto  log       = world.folder / "hdr";
+	const pid_t gamescope = world.Gamescope("hdr", {"hdr"});
+	Capture     capture;
+	std::string why;
+	CHECK(capture.Begin(why) && capture.IsHdr());
+	capture.Want(true);
+	world.Join();
+	Capture::Picture p;
+	CHECK(capture.Take(p, 3000) && p.hdr);
+	capture.GiveBack(p.buffer);
+	kill(gamescope, SIGUSR1);
+	CHECK(Within(3000, [&] { return capture.Now() == Capture::State::Changed; }));
+	CHECK(Count(Read(log), "agreed sdr") == 0);
+	capture.End();
+	CHECK(capture.Begin(why) && !capture.IsHdr());
+	capture.Want(true);
+	world.Join();
+	CHECK(capture.Take(p, 3000) && !p.hdr);
+	capture.End();
+	End(gamescope);
+}
+
+// Two of them: the session's own was there first. When it goes, that is said at once, and nothing waits.
+void OldestAndLost(World& world) {
+	Capture     capture;
+	std::string why;
+	CHECK(!capture.Begin(why) && why == "No screen");
+	const pid_t session = world.Gamescope("session"), nested = world.Gamescope("nested");
+	CHECK(capture.Begin(why));
+	capture.Want(true);
+	world.Join(1);
+	Capture::Picture p;
+	CHECK(capture.Take(p, 3000));
+	End(nested);
+	CHECK(capture.Now() == Capture::State::There);
+	End(session);
+	CHECK(Within(3000, [&] { return capture.Now() == Capture::State::Lost; }));
+	const auto began = NowUs();
+	capture.End();
+	CHECK(NowUs() - began < 1000000);
+}
+
+void Busy(const World& world) {
+	const auto file = BusyFile(world.folder);
+	CHECK(!IsBusy(file)); // none
+	std::ofstream(file) << "";
+	CHECK(!IsBusy(file)); // nobody holds it
+	const pid_t holder = Start({world.self, "holder", file.string()});
+	CHECK(Within(3000, [&] { return IsBusy(file); }));
+	End(holder);
+	CHECK(Within(3000, [&] { return !IsBusy(file); })); // no sign is left behind
+	chmod(file.c_str(), 0);
+	CHECK(geteuid() == 0 || IsBusy(file)); // it cannot be looked at
+	fs::remove(file);
+}
+
+// By what gamescope says of itself. (That it helps is to be seen with a real one only.)
+void TheStopgap() {
+	const auto is = [](const char* version) { return StillScreen::NeedsMenu(version); };
+	CHECK(is("[gamescope] [\x1b[0;34mInfo\x1b[0m]  \x1b[0;37mconsole:\x1b[0m gamescope version 3.17.1 (gcc 16.2.1)\n"));
+	CHECK(is("gamescope version 3.16.14-2-gabcdef0 (gcc 15.1.1)") && is("gamescope version 3.9.0"));
+	CHECK(!is("gamescope version 3.17.2 (gcc 16.2.1)") && !is("gamescope version 3.17.10") && !is("gamescope version 4.0.0"));
+	CHECK(!is("") && !is("sh: line 1: exec: gamescope: not found") && !is("gamescope version ") && !is("gamescope version 3.17") && !is("gamescope version of today"));
+	StillScreen still;
+	still.Begin("gamescope version 3.17.2");
+	CHECK(!still.IsThere());
+	still.End();
+	still.End();
+}
+
+int Consumer() {
+	Capture     capture;
+	std::string why;
+	CHECK(capture.Begin(why));
+	capture.Want(true);
+	for (Capture::Picture p; true;) {
+		if (capture.Take(p, 1000)) {
+			capture.GiveBack(p.buffer);
+		}
+	}
+}
+
+} // namespace
+
+int main(int count, char** words) {
+	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
+		return MadeUp(words[2], {words + 3, words + count}).Run();
+	}
+	if (count == 2 && std::strcmp(words[1], "consumer") == 0) {
+		return Consumer();
+	}
+	if (count == 3 && std::strcmp(words[1], "holder") == 0) {
+		return flock(open(words[2], O_RDONLY | O_CLOEXEC), LOCK_EX) == 0 ? pause() : 1;
+	}
+	World world;
+	if (!world.Begin()) {
+		std::printf("LinkSteamTests: skipped: PipeWire's programs are not here\n");
+		world.End();
+		return 134;
+	}
+	const auto run = [](const char* what, auto&& test) {
+		const auto began = NowUs();
+		test();
+		std::printf("%s: %.1f s\n", what, static_cast<double>(NowUs() - began) / 1e6);
+		std::fflush(stdout);
+	};
+	run("busy", [&] { Busy(world); });
+	run("the stopgap for the menu", TheStopgap);
+	run("oldest and lost", [&] { OldestAndLost(world); });
+	run("pictures and the end", [&] { PicturesAndTheEnd(world); });
+	run("killed", [&] { Killed(world); });
+	run("hdr", [&] { Hdr(world); });
+	world.End();
+	std::printf("LinkSteamTests: all passed\n");
+	return 0;
+}

@@ -386,7 +386,7 @@ export interface LinkedDevice {
   // Whether it may start and close games; null: not known, for Kyty does not answer.
   starts: boolean | null;
 }
-// running: Kyty's service or a game does, and answers. may: whether new devices may ask for a code; null: not known. guessed: Kyty has blocked them, after too many wrong codes. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. code: the code, when it is known here. service: this Kyty has one. error: why the
+// running: Kyty's service or a game does, and answers. may: whether new devices may ask for a code; null: not known. guessed: Kyty has blocked them, after too many wrong codes. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. code: the code, when it is known here. service: this Kyty has one. steam: whether the apps have the entry "Steam", Gaming Mode as a whole; null: this Kyty has none. error: why the
 // list cannot be read.
 export interface Link extends Result {
   running: boolean;
@@ -395,6 +395,9 @@ export interface Link extends Result {
   asks: string | null;
   code: string | null;
   service?: boolean;
+  steam?: boolean | null;
+  // The device that sees the entry "Steam" now, by its name; "": it has none.
+  seen_by?: string | null;
   devices: LinkedDevice[];
   saved: boolean;
   error?: string;
@@ -409,9 +412,12 @@ export interface LinkNews {
   number: number;
   asks: string | null;
   code: string | null;
+  // As in Link.
+  seen_by: string | null;
   blocked: boolean;
 }
 export const linkWatch = callable<[seen: number], LinkNews>("link_watch");
+export const linkSteam = callable<[on: boolean], Link>("link_steam");
 export const linkUnpair = callable<[device: string], Link>("link_unpair");
 export const setVr = callable<[titleId: string, mode: string], Result>("set_vr");
 export const findHeadset = callable<[titleId: string], Result & { uses?: boolean }>("find_headset");

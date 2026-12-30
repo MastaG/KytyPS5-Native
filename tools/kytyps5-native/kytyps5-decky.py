@@ -703,7 +703,7 @@ def game_running():
                 if f.read() != b"kyty_emulator\n":
                     continue
             with open(os.path.join(PROC, pid, "cmdline"), "rb") as f:
-                if f.read().split(b"\0")[1:2] not in ([b"--link-service"], [b"--zar-cat"], [b"--supports-vr"]):
+                if f.read().split(b"\0")[1:2] not in ([b"--link-service"], [b"--link-steam"], [b"--zar-cat"], [b"--supports-vr"]):
                     return True
         except OSError:  # it has just ended
             continue

@@ -180,14 +180,14 @@ mkdir -p "$SHARE/data" "$SHARE/logs"
 LOG=$SHARE/logs/$TITLE.log
 RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 NEXT=$RUNTIME/kytyps5-next-start
-RUN_SHELL= EMU_STATUS= WATCH= LEFT=0
+RUN_SHELL= RUN_LINK= EMU_STATUS= WATCH= LEFT=0
 # Beside the lock: which game this is, by which process and unit, and whether it runs or has ended and is still being put away.
 running_is() { # <runs | ended>
 	local fields unit
 	fields=$(cat /proc/$$/stat 2>/dev/null)
 	read -r -a fields <<< "${fields##*) }" # (from the third on: the 22nd is when it began)
 	unit=$(sed -n 's|.*/\(kytyps5-[^/]*\)\.service$|\1|p' /proc/self/cgroup 2>/dev/null | head -1)
-	printf 'title=%s\npid=%s\nbegan=%s\nunit=%s\nshell=%s\nstate=%s\n' "$TITLE" "$$" "${fields[19]:-0}" "$unit" "$RUN_SHELL" "$1" > "$SHARE/.running-title.new" &&
+	printf 'title=%s\npid=%s\nbegan=%s\nunit=%s\nshell=%s\nlink=%s\nstate=%s\n' "$TITLE" "$$" "${fields[19]:-0}" "$unit" "$RUN_SHELL" "$RUN_LINK" "$1" > "$SHARE/.running-title.new" &&
 		mv "$SHARE/.running-title.new" "$SHARE/.running-title"
 }
 ended_by() { # <status> <quit | stopped | crashed | memory | not-started | unknown> [a few words for the player]
@@ -197,11 +197,13 @@ HAS_SAID=
 # The player has left from the menu, now that the emulator is gone: the exit video's watcher has seen it, or it is still to be seen. (Without the mark no video plays, and the watcher
 # goes at once.)
 has_left() { [ -e "$MARKER" ] || { [ -n "$WATCH" ] && { wait "$WATCH"; [ $? = 10 ]; }; }; }
+# Also one that this shell has not heard of yet (Z): when both come in one moment, bash runs the trap first.
+has_ended() { ! kill -0 "$1" 2>/dev/null || [[ $(cat "/proc/$1/stat" 2>/dev/null) = *') Z '* ]]; } # <process of this shell>
 # This script is told to end (its unit is stopped, or a test ends its run), mostly with the game. How that has ended before stays said, and is
 # said now when the game has crashed since this script looked last.
 stopped() {
 	[ -z "$HAS_SAID" ] || return
-	if [ -n "$RUN_SHELL" ] && ! kill -0 "$RUN_SHELL" 2>/dev/null; then
+	if [ -n "$RUN_SHELL" ] && has_ended "$RUN_SHELL"; then
 		[ -n "$EMU_STATUS" ] || { wait "$RUN_SHELL"; EMU_STATUS=$?; }
 		has_left && LEFT=1
 		case $LEFT$EMU_STATUS in
@@ -2112,8 +2114,11 @@ oom_adj() {
 		;;
 	*) EXTRA_ARGS+=(--vr-auto) ;;
 	esac
-	# KytyLink's service ends the game as this shell's child: it has to know the shell before there is one.
+	# KytyLink's service ends the game as this shell's child: it has to know the shell before there is one. And whether the
+	# game will come to it at all.
 	RUN_SHELL=$BASHPID
+	RUN_LINK=0
+	[ "${KYTY_KYTYLINK:-}" != 1 ] || RUN_LINK=1
 	running_is runs
 	is_unwanted && exit 143
 	if [ "${KYTYPS5_LOG:-1}" = 0 ]; then
@@ -2131,20 +2136,18 @@ oom_adj() {
 } >> "$LOG" 2>&1 &
 EMUPID=$!
 RUN_SHELL=$EMUPID # (which has said so itself, above)
-# The exit video starts as soon as the user leaves from the menu, while the game shuts down.
-( while :; do
+# Beside the game, until it is gone: the exit video starts as soon as the user leaves from the menu, while the game shuts down.
+# And without Steam nothing else sets the base layer: every 2 s the game is put in front, unless the user left or a video plays.
+( n=0
+while :; do
 	[ -e "$MARKER" ] && { play_video "$CONFIG/exit.webm"; rm -f "$MARKER"; exit 10; }
 	kill -0 $EMUPID 2>/dev/null || break
+	n=$(((n + 1) % 20))
+	[ $n = 0 ] && [ ! -e "$VIDEO_FLAG" ] && front "$GAME_APPID"
 	sleep 0.1
 done ) &
 WATCH=$!
-# Without Steam nothing else sets the base layer; keep the game in front unless the user left or a
-# video plays.
-while kill -0 $EMUPID 2>/dev/null; do
-	sleep 2
-	[ ! -e "$MARKER" ] && [ ! -e "$VIDEO_FLAG" ] && front "$GAME_APPID"
-done
-wait $EMUPID
+wait $EMUPID # (its end is seen at once)
 EMU_STATUS=$?
 has_left && LEFT=1
 [ "$EMU_STATUS" = "$RESTART_STATUS" ] && is_unwanted && EMU_STATUS=143 # (both in one moment: it does not go on)

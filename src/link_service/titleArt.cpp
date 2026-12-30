@@ -28,8 +28,9 @@ using KytyLink::ArtSize;
 
 namespace {
 
-// Under sce_sys, by ArtKind less 1. The third is what a PS5 draws over the second: the title's name in many.
-constexpr std::array<const char*, KytyLink::ART_KINDS> NAMES {"sce_sys/icon0.png", "sce_sys/pic0.png", "sce_sys/pic2.png"};
+// Under sce_sys, by ArtKind less 1. The third is what a PS5 draws over the second: the title's name in many. The fourth is shown while the title starts.
+constexpr auto NAMES = std::to_array<const char*>({"sce_sys/icon0.png", "sce_sys/pic0.png", "sce_sys/pic2.png", "sce_sys/pic1.png"});
+static_assert(NAMES.size() == KytyLink::ART_KINDS);
 
 struct Root {
 	fs::path host; // what lies on the disk: the folder or the archive

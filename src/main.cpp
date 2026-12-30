@@ -17,6 +17,7 @@
 #include "graphics/presentation/progressScreen.h"
 #include "kytyGitVersion.h"
 #include "link_service/service.h"
+#include "link_steam/steamProgram.h"
 #include "loader/vrSupport.h"
 
 #include <algorithm>
@@ -43,6 +44,7 @@ static void PrintUsage() {
 	::printf("  --list-activities <dir|elf|zar>       List activity IDs and exit.\n");
 	::printf("  --supports-vr <dir|elf|zar>          Say yes or no and exit.\n");
 	::printf("  --link-service                       KytyLink's service, until it is ended (docs/KYTYLINK.md).\n");
+	::printf("  --link-steam                         KytyLink's entry \"Steam\", begun by the service.\n");
 	::printf("  --qssr-check                         Load Kyty's copy of the QSSR library, say what it needs, and exit.\n");
 	::printf("  --zar-cat <zar> <file>               Write a file from a ZArchive to stdout and exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
@@ -507,6 +509,9 @@ static int Main(int argc, char* argv[]) {
 	}
 	if (argc == 2 && std::string_view(argv[1]) == "--link-service") {
 		return Libs::LinkService::Main();
+	}
+	if (argc == 2 && std::string_view(argv[1]) == "--link-steam") {
+		return Libs::LinkSteam::Main();
 	}
 	if (argc == 4 && std::string_view(argv[1]) == "--zar-cat") {
 		return ZarCat(argv[2], argv[3]);

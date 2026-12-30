@@ -1,0 +1,342 @@
+#include "link_steam/steamEntry.h"
+
+#include "common/logging/log.h"
+#include "link_steam/busySign.h"
+#include "link_steam/entrySwitch.h"
+#include "session/line.h"
+#include "transport/sleeper.h"
+
+#include <algorithm>
+#include <chrono>
+#include <poll.h>
+#include <string_view>
+#include <utility>
+
+namespace Libs::LinkSteam {
+
+using KytyLink::NowUs;
+
+namespace {
+
+constexpr uint64_t CHECKS_US   = 250000;  // whether the machine is busy, or this is to end
+constexpr uint64_t QUIET_US    = 1000000; // a picture that stands still goes out again so often: the last one may not have come whole
+constexpr int      PICTURE_MS  = 50;      // the longest wait for one, so that all else has its turn
+constexpr int      OWED_MS     = 4;       // and while the newest one has not gone out yet
+constexpr uint32_t MOST_FAILED = 3;       // pictures in a row
+constexpr uint64_t ANEW_US     = 30000000; // in that time the capture begins anew three times at most: each time gamescope is told to let go of its buffers
+
+} // namespace
+
+SteamEntry::SteamEntry(Settings settings): m_settings(std::move(settings)), m_still(m_settings.redraw), m_seen(m_settings.seen) {
+	m_offer = {.full_colour = m_settings.colour};
+	if (!m_settings.sound) {
+		m_offer.sound.reset();
+	}
+}
+
+SteamEntry::~SteamEntry() {
+	Finish();
+}
+
+void SteamEntry::Say(const char* what) const {
+	Log::WriteToConsoleAndLog(fmt::format("KytyLink: Steam: {}\n", what));
+}
+
+void SteamEntry::Told(void* self, KytyLink::HostNews what) {
+	auto&                 entry = *static_cast<SteamEntry*>(self);
+	const std::lock_guard lock(entry.m_mutex);
+	if (what == KytyLink::HostNews::Input) {
+		if (entry.m_pads != nullptr) {
+			entry.m_pads->News();
+		}
+		return;
+	}
+	entry.m_app_news = true;
+	entry.m_news.notify_all();
+}
+
+bool SteamEntry::Run(int end) {
+	KytyLink::Error             error;
+	KytyLink::AtServiceSettings at {.socket = m_settings.socket};
+	KytyLink::SetText(at.attach.title, ENTRY_ID);
+	KytyLink::SetText(at.attach.name, "Steam");
+	at.attach.yields = true;
+	if (!m_service.Begin(at, error) || m_service.Now() != KytyLink::TitleAtService::State::Attached) {
+		Say("there is no service, or a title is there");
+		return false;
+	}
+	m_away_at = NowUs();
+	std::string     why;
+	Capture::Screen screen;
+	if (!IsOver(end, NowUs()) && !Capture::Ask(screen, why)) {
+		Say(why.c_str());
+		m_over = Over {KytyLink::RunEnd::NotStarted, why};
+	}
+	if (m_over) {
+		Finish();
+		return true;
+	}
+	Offer(screen);
+	KytyLink::HostSettings here {.secret = m_settings.secret, .service = &m_service, .tell = Told, .tell_context = this};
+	KytyLink::SetText(here.name, m_settings.name.c_str());
+	if (!m_session.Begin(here, m_offer, error)) {
+		Say(error.Text());
+		m_over = Over {KytyLink::RunEnd::NotStarted, "Not running"};
+		Finish();
+		return true;
+	}
+	m_service.Say({.step = KytyLink::RunStep::Running, .takes_app = true});
+	while (!IsOver(end, NowUs())) {
+		const uint64_t now  = NowUs();
+		bool           news = false;
+		{
+			std::unique_lock lock(m_mutex);
+			if (!m_looks) { // (else the wait is that for a picture)
+				(void)m_news.wait_for(lock, std::chrono::microseconds(CHECKS_US), [this] { return m_app_news; });
+			}
+			news = std::exchange(m_app_news, false);
+		}
+		if (news) {
+			const uint32_t connection = m_session.Status().connection;
+			if (connection != std::exchange(m_connection, connection) || (m_looks != (connection != 0) && connection != m_refused)) {
+				LookAway(now); // also when another app has come in this moment: it begins anew
+				if (connection != 0) {
+					Look(now);
+				}
+			}
+			m_owed = m_last.has_value(); // it may want the pictures otherwise
+		}
+		if (m_looks) {
+			Serve(now);
+		} else if (m_open && now >= m_away_at + RESTS_US) {
+			Close();
+		}
+	}
+	Finish();
+	return true;
+}
+
+bool SteamEntry::IsOver(int end, uint64_t now_us) {
+	if (m_over) {
+		return true;
+	}
+	if (KytyLink::LibraryText who; m_service.Asked(who)) { // a title comes, or a player has had enough
+		m_over = Over {};
+		return true;
+	}
+	if (now_us < m_checked_at + CHECKS_US) {
+		return false;
+	}
+	m_checked_at = now_us;
+	pollfd wait {end, POLLIN, 0};
+	if (!IsSwitchedOn(m_settings.choice)) { // first: who switches it off ends this program as well, and the player is to know which of the two it was
+		m_over = Over {KytyLink::RunEnd::Stopped, "Switched off"};
+	} else if (poll(&wait, 1, 0) > 0) {
+		m_over = Over {};
+	} else if (IsBusy(m_settings.busy)) {
+		m_over = Over {KytyLink::RunEnd::Stopped, "System busy"};
+	} else if (m_service.Now() != KytyLink::TitleAtService::State::Attached) { // it is gone or switched off: nobody could see who looks, or end it
+		m_over = Over {KytyLink::RunEnd::Stopped, "Connection lost"};
+	} else if (m_pads != nullptr && m_pads->HasFailed()) { // (the log says why)
+		m_over = Over {KytyLink::RunEnd::Stopped, "No controllers"};
+	} else if (!m_looks && now_us >= m_away_at + WAITS_US) {
+		m_over = Over {};
+	}
+	return m_over.has_value();
+}
+
+bool SteamEntry::Open() {
+	std::string why;
+	if (!m_capture.Begin(why) || !m_coder.Begin(why)) {
+		Say(why.c_str());
+		m_over = Over {KytyLink::RunEnd::Stopped, why};
+		m_capture.End();
+		return false;
+	}
+	m_open = true;
+	Offer({m_capture.Width(), m_capture.Height(), m_capture.IsHdr()});
+	return true;
+}
+
+void SteamEntry::Close() {
+	m_last.reset();
+	m_coder.End(); // first: its memory is wanted by the title that comes, and the capture may take seconds
+	m_capture.End();
+	m_open = false;
+}
+
+void SteamEntry::Anew() {
+	const uint64_t now   = NowUs();
+	const uint64_t third = m_anew.front();
+	std::ranges::rotate(m_anew, m_anew.begin() + 1);
+	m_anew.back() = now;
+	Close();
+	if (third != 0 && now < third + ANEW_US) {
+		Say("gamescope offers other pictures again and again");
+		m_over = Over {KytyLink::RunEnd::Stopped, "No pictures"};
+	} else if (Open()) {
+		m_capture.Want(true);
+		m_still.Owe();
+	}
+}
+
+void SteamEntry::Look(uint64_t now_us) {
+	if (!IsSwitchedOn(m_settings.choice)) { // before anything of the screen is taken, and so with all that is asked here
+		m_over = Over {KytyLink::RunEnd::Stopped, "Switched off"};
+		return;
+	}
+	if (IsBusy(m_settings.busy)) {
+		m_over = Over {KytyLink::RunEnd::Stopped, "System busy"};
+		return;
+	}
+	if (const auto device = m_session.Status().device; device && !m_settings.may_start(*device)) { // the service has asked that as well, before it handed the device on
+		Say("a device came that may not start titles");
+		m_refused = m_connection;
+		KytyLink::Close word {.reason = KytyLink::CloseReason::Other};
+		KytyLink::SetText(word.text, "Not allowed");
+		m_session.SendAway(word);
+		return;
+	}
+	// Before the first pad, and before anything is taken: whoever sits there is to know of it.
+	const auto device = m_session.Status().device;
+	if (!m_seen.By(device ? KytyLink::TextOf(*device).data() : "")) {
+		Say("the machine cannot be told that it is seen");
+		m_over = Over {KytyLink::RunEnd::Stopped, "Not announced"};
+		return;
+	}
+	if (!m_open && !Open()) {
+		m_seen.End();
+		return;
+	}
+	m_most    = {};
+	m_failed  = 0;
+	m_sent_at = now_us;
+	m_looks   = true;
+	m_capture.Want(true);
+	m_still.Begin(m_settings.gamescope);
+	{
+		auto                  pads = std::make_unique<AppPads>(m_session.Pads(), m_settings.pads);
+		const std::lock_guard lock(m_mutex);
+		m_pads = std::move(pads);
+	}
+	if (m_settings.sound && m_session.Status().agreed.sound && !m_sound.Begin([this](std::span<const uint8_t> samples) { m_session.SendSound(samples); })) {
+		Say("without sound");
+	}
+	Say("an app sees it");
+}
+
+void SteamEntry::LookAway(uint64_t now_us) {
+	if (!std::exchange(m_looks, false)) {
+		return;
+	}
+	std::unique_ptr<AppPads> pads;
+	{
+		const std::lock_guard lock(m_mutex);
+		pads.swap(m_pads);
+	}
+	pads.reset(); // first of all: a title that comes would take them for more players
+	m_still.End();
+	if (m_last) {
+		m_capture.GiveBack(std::exchange(m_last, std::nullopt)->buffer);
+	}
+	m_capture.Want(false);
+	m_sound.End();
+	m_owed    = false;
+	m_away_at = now_us;
+	m_seen.End();
+	Say("nobody sees it any more");
+}
+
+void SteamEntry::Offer(const Capture::Screen& screen) {
+	const Link::Size size = m_most.Of({screen.width, screen.height}, false);
+	auto             now  = m_offer;
+	now.width             = size.width;
+	now.height            = size.height;
+	now.title_hdr         = screen.hdr;
+	now.colour            = now.title_hdr && m_settings.hdr ? KytyLink::Colour::Hdr10 : KytyLink::Colour::Sdr709;
+	now.rate              = m_rate.Rate();
+	if (now != std::exchange(m_offer, now)) {
+		m_session.Offer(now);
+	}
+}
+
+void SteamEntry::Serve(uint64_t now_us) {
+	Capture::Picture picture;
+	const bool       fresh = m_capture.Take(picture, m_owed ? OWED_MS : PICTURE_MS);
+	const auto       gone  = m_capture.Gone();
+	m_coder.Forget(gone);
+	if (m_last && std::ranges::find(gone, m_last->buffer) != gone.end()) {
+		m_last.reset();
+		m_owed = false;
+		m_still.Owe();
+	}
+	if (fresh) {
+		if (m_last) {
+			m_capture.GiveBack(m_last->buffer);
+		}
+		m_last = picture;
+		m_owed = true;
+		(void)m_rate.Step(picture.at_us);
+		m_still.Picture(picture.at_us);
+		Offer({m_capture.Width(), m_capture.Height(), m_capture.IsHdr()});
+	}
+	if (const auto state = m_capture.Now(); state == Capture::State::Lost) {
+		m_over = Over {KytyLink::RunEnd::Stopped, "No screen"};
+		return;
+	} else if (state != Capture::State::There) {
+		Anew();
+		return;
+	}
+	const uint64_t now = std::max(NowUs(), now_us);
+	if (!m_last || (!m_owed && now < m_sent_at + QUIET_US)) {
+		return;
+	}
+	const auto wanted = m_session.NextPicture(now, !fresh);
+	if (wanted.connection == 0) { // the app shows fewer, or the network is busy: this one goes out all the same, unless a newer one comes first
+		return;
+	}
+	KytyLink::PictureFacts facts;
+	KytyLink::CoderOutput  coded;
+	std::string            why;
+	const auto             done = m_coder.Code(*m_last, wanted, facts, coded, why);
+	if (done == ScreenCoder::Done::Yes) {
+		facts.frame   = ++m_number;
+		facts.code_us = static_cast<uint32_t>(fresh ? NowUs() - picture.at_us : NowUs() - now);
+		(void)m_session.SendPicture(NowUs(), wanted, facts, {}, coded);
+		m_sent_at = NowUs();
+		m_owed    = false;
+		m_failed  = 0;
+		m_most.Made();
+		return;
+	}
+	const bool smaller = done == ScreenCoder::Done::NoRoom && m_most.Refused({wanted.width, wanted.height});
+	if (smaller) {
+		Offer({m_capture.Width(), m_capture.Height(), m_capture.IsHdr()});
+	} else if (done == ScreenCoder::Done::NoRoom || ++m_failed >= MOST_FAILED) {
+		Say(why.c_str());
+		KytyLink::Close word {.reason = done == ScreenCoder::Done::NoRoom ? KytyLink::CloseReason::NoRoom : KytyLink::CloseReason::Other};
+		KytyLink::SetText(word.text, why.c_str());
+		m_session.SendAway(word);
+		m_over = Over {KytyLink::RunEnd::Stopped, why};
+	}
+}
+
+// The order counts: pads, pause, the app, the service, and the capture last, for it may take its time.
+void SteamEntry::Finish() {
+	if (!m_over) {
+		return;
+	}
+	const Over over = *m_over;
+	LookAway(NowUs());
+	KytyLink::Close word {.reason = KytyLink::CloseReason::TitleEnded};
+	KytyLink::SetText(word.text, over.text.c_str());
+	m_session.End(word);
+	KytyLink::Ending ending {.why = over.why};
+	KytyLink::SetText(ending.text, over.text.c_str());
+	m_service.End(ending);
+	Close();
+	m_over.reset();
+	Say(over.text.empty() ? "ended" : over.text.c_str());
+}
+
+} // namespace Libs::LinkSteam

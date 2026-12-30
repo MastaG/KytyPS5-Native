@@ -16,7 +16,7 @@ namespace Libs::Link {
 class Coder {
 public:
 	static constexpr int SLOTS = 4; // one with the coder, two that the GPU has not finished yet, one that is recorded
-	using Images               = std::array<Graphics::VulkanImage*, SLOTS>;
+	using Images               = std::array<Graphics::VulkanImage*, SLOTS>; // or fewer, and null behind them
 
 	explicit Coder(Graphics::GraphicContext& graphics);
 	~Coder(); // after Close
