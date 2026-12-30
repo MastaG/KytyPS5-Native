@@ -1488,10 +1488,11 @@ void AtTheService(Gpu& gpu) {
 
 // It is gone and does not come back: after ten seconds (the library's) the title has its own door again, and the app is still there.
 void TheServiceStaysAway(Gpu& gpu) {
-	using Kind = Vr::LinkStatus::Kind;
-	App     app;
-	Title   title(gpu);
-	Service service;
+	using Kind      = Vr::LinkStatus::Kind;
+	const int alone = SettledThreads();
+	App       app;
+	Title     title(gpu);
+	Service   service;
 	service.Begin();
 	Link::Start(gpu.graphics);
 	title.Small();
@@ -1510,8 +1511,13 @@ void TheServiceStaysAway(Gpu& gpu) {
 	app.Connect();
 	CHECK(app.Until([&] { return FourColours(app); }));
 	app.session.Disconnect();
+	// And there it is after all: the title gives the door and the files back.
+	service.Begin();
+	CHECK(Within(5000, [&] { return service.service.Status().now.takes_app; }));
 	Link::Stop();
+	service.End(false);
 	title.End();
+	CHECK(Within(5000, [&] { return Threads() <= alone + 3; }));
 }
 
 // Closed from afar: the TV says so, and then the title gets what the menu's Exit game gives it. And the service is switched off while an app is there.
