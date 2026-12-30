@@ -78,6 +78,12 @@ class Case(unittest.TestCase):
         self.program(os.path.join(self.kyty, "kyty_emulator"), KYTY)
         self.script = os.path.join(self.kyty, "kytyps5-link.py")
         shutil.copy(SCRIPT, self.script)
+        self.proc = os.path.join(self.dir, "script-proc")  # (this machine's own has the Kyty of others in it, and beside a game nobody is asked for VR)
+        os.makedirs(self.proc)
+        with open(self.script, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(text.count('PROC = "/proc"\n'), 1)
+        self.put(self.script, text.replace('PROC = "/proc"\n', "PROC = %r\n" % self.proc))
         self.env = {"HOME": self.home, "PATH": self.bin + ":" + os.environ["PATH"], "XDG_RUNTIME_DIR": self.dir}
         self.addCleanup(shutil.rmtree, self.dir, True)
 
@@ -306,6 +312,11 @@ class Service(Case):
         self.run_it("on", "--no-look")
         self.assertEqual(vr(), {"MADE00001": False, "MADE00002": False, "MADE00003": True})
         self.assertEqual(self.asked(self.kyty), [])
+        self.put(os.path.join(self.proc, "7/comm"), "kyty_emulator\n")
+        self.put(os.path.join(self.proc, "7/cmdline"), "kyty_emulator\0/games/one\0")
+        self.run_it("list")
+        self.assertEqual((vr()["MADE00001"], self.asked(self.kyty)), (False, []))  # a game runs
+        shutil.rmtree(os.path.join(self.proc, "7"))
         self.run_it("list")
         self.assertEqual(vr(), {"MADE00001": True, "MADE00002": False, "MADE00003": True})
         self.assertEqual(len(self.asked(self.kyty)), 3)
