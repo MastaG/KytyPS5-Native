@@ -75,6 +75,12 @@ bool               PresentationHdr() noexcept { return false; }
 int                RestartExitCode() { return 0; }
 static std::string g_message;
 void               NotifySystemMessage(std::string_view title, std::string_view text) { g_message = std::string(title) + "|" + std::string(text); }
+static int                    g_overlay_percent = 100;
+static OverlayRules::Position g_overlay_at      = OverlayRules::Position::TopLeft;
+int                           PerformanceOverlayScale() noexcept { return g_overlay_percent; }
+void                          SetPerformanceOverlayScale(int percent) noexcept { g_overlay_percent = percent; }
+OverlayRules::Position        PerformanceOverlayPosition() noexcept { return g_overlay_at; }
+void                          SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept { g_overlay_at = position; }
 namespace MakoModel {
 bool        Available() { return false; }
 bool        Installed() { return true; }
@@ -278,6 +284,40 @@ static void NameOfTheGamesOwn() {
 	g_run.own_upscaler.clear();
 }
 
+// Where the performance overlay is and how large: for every game, with no line for what is usual.
+static void OverlayForEveryGame() {
+	const auto file = g_file.parent_path().parent_path() / "env-default";
+	const auto text = [&file] {
+		std::ifstream in(file);
+		return std::string {std::istreambuf_iterator<char>(in), {}};
+	};
+	const auto row = [](void (*add)(V2Page&)) {
+		V2Page p;
+		add(p);
+		return p.rows.at(0);
+	};
+	std::ofstream(file) << "KYTY_MENU_PAUSE=0\n";
+	auto position = row(V2OverlayPositionRow), scale = row(V2OverlayScaleRow);
+	CHECK(position.value == "Top-left" && !position.can_left && position.can_right && scale.value == "100 %" && scale.can_left && scale.can_right);
+	position.step(1);
+	scale.step(1);
+	position = row(V2OverlayPositionRow), scale = row(V2OverlayScaleRow);
+	CHECK(position.value == "Top-center" && scale.value == "125 %" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_SCALE=125\n");
+	for (int i = 0; i < 9; i++) row(V2OverlayPositionRow).step(1), row(V2OverlayScaleRow).step(1);
+	position = row(V2OverlayPositionRow), scale = row(V2OverlayScaleRow);
+	CHECK(position.value == "Bottom-left" && position.can_left && !position.can_right && scale.value == "200 %" && !scale.can_right);
+	position.reset();
+	scale.reset();
+	CHECK(row(V2OverlayPositionRow).value == "Top-left" && row(V2OverlayScaleRow).value == "100 %" && text() == "KYTY_MENU_PAUSE=0\n");
+	// The game's own settings file has one: the other games keep theirs.
+	setenv("KYTY_EVERY_GAME_OVERRIDDEN", "KYTY_OVERLAY_SCALE", 1);
+	row(V2OverlayScaleRow).step(-1);
+	row(V2OverlayPositionRow).step(1);
+	CHECK(g_overlay_percent == 75 && row(V2OverlayScaleRow).desc.starts_with("This game starts with its own scale") && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\n");
+	unsetenv("KYTY_EVERY_GAME_OVERRIDDEN");
+	std::filesystem::remove(file);
+}
+
 static void NoLineStaysNone() {
 	Write("KYTY_UPSCALER=hlx_dlss_e\n");
 	Start({{"KYTY_UPSCALER", "hlx_dlss_e"}, {"KYTY_UPSCALE_OUTPUT", "1440"}}); // (the title's default)
@@ -408,11 +448,13 @@ int main(int argc, char**) {
 	g_file = root / "menu" / g_run.title;
 	setenv("KYTY_MENU_SETTINGS", g_file.c_str(), 1);
 	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_TITLE_PROFILES, 1);
+	setenv("KYTY_OVERLAY_NEW", "1", 1);
 	if (other) {
 		Libs::Graphics::WithoutAProfile();
 	} else {
 		Libs::Graphics::AnotherUpscalerAndBack();
 		Libs::Graphics::NameOfTheGamesOwn();
+		Libs::Graphics::OverlayForEveryGame();
 		Libs::Graphics::NoLineStaysNone();
 		Libs::Graphics::WhatCannotBeUsed();
 		Libs::Graphics::ImageSource();

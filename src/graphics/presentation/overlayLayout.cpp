@@ -15,6 +15,7 @@ constexpr float  DISPLAY_WIDTH = 1920, DISPLAY_HEIGHT = 1080;
 constexpr float  LINE_MOST = 672;                           // a third of the display: it stays left of what titles have in the middle
 constexpr float  BAR_MOST = 1640, BAR_MOST_HEADSET = 1440;  // KytyLink's sign begins at 1666. In a headset both sides stay free
 constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // the picture's edges are out of sight there
+constexpr float  SIGN_WIDTH = 270, UNDER_SIGN = 58;                           // KytyLink's sign is in the upper right corner, 16 to 50
 constexpr float  PANEL_LEAST = 372, LABEL_LEAST = 84;
 constexpr double SHOWN_FOR = 10000;                            // the graph
 constexpr double STILL_AFTER = 30000, WANDERS = 180000;
@@ -460,8 +461,9 @@ float Arranged::Area() const {
 	return (width + SHADOW + std::min(x, SHADOW) + WHOLE) * (height + SHADOW + SHADOW_DOWN + std::min(y, SHADOW - SHADOW_DOWN) + WHOLE);
 }
 
-Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure, float size) {
-	Arranged a;
+Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure, const Place& place) {
+	const float size = place.size;
+	Arranged    a;
 	a.head           = Head(judge, figures, level, measure, size);
 	const float head = WidthOf(a.head, measure) + 2 * Arranged::PAD;
 	a.width          = std::ceil(head);
@@ -469,8 +471,27 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	if (figures.link && figures.link->headset) {
 		a.x = HEADSET_X / size;
 		a.y = HEADSET_Y / size;
+	} else if (figures.link && place.at == Position::TopRight) {
+		a.y = UNDER_SIGN / size;
 	}
+	if (AtCenter(place.at)) {
+		a.x = Arranged::SHADOW; // (one on both sides)
+	}
+	const auto put = [&] { // (until here `x` and `y` are how far it is from the edges)
+		const bool  right = AtRight(place.at), center = AtCenter(place.at), bottom = AtBottom(place.at);
+		const float room  = place.width / size - a.width;
+		a.left  = !right && !center && a.x <= 0;
+		a.right = right && a.x <= 0;
+		a.x     = right ? room - a.x : center ? room / 2 : a.x;
+		if (figures.link && !figures.link->headset && place.at == Position::TopCenter && a.x + a.width > (place.width - SIGN_WIDTH) / size) {
+			a.y = UNDER_SIGN / size;
+		}
+		a.top    = !bottom && a.y <= 0;
+		a.bottom = bottom && a.y <= 0;
+		a.y      = bottom ? place.height / size - a.height - a.y : a.y;
+	};
 	if (level != Level::Panel && level != Level::Full) {
+		put();
 		return a;
 	}
 
@@ -541,6 +562,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 		tidy();
 		fit();
 	}
+	put();
 	return a;
 }
 

@@ -66,7 +66,8 @@ public:
 	// Square where it touches the display's edge.
 	void Panel(const Arranged& a) const {
 		const ImVec2      low {Px(a.x), Px(a.y)}, high {Px(a.x + a.width), Px(a.y + a.height)};
-		const ImDrawFlags round = a.x > 0 && a.y > 0 ? ImDrawFlags_RoundCornersAll : a.x > 0 ? ImDrawFlags_RoundCornersBottom : a.y > 0 ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersBottomRight;
+		ImDrawFlags       round = (a.top || a.left ? 0 : ImDrawFlags_RoundCornersTopLeft) | (a.top || a.right ? 0 : ImDrawFlags_RoundCornersTopRight) |
+		                    (a.bottom || a.left ? 0 : ImDrawFlags_RoundCornersBottomLeft) | (a.bottom || a.right ? 0 : ImDrawFlags_RoundCornersBottomRight);
 		for (const float out: {Arranged::SHADOW, 4.0f, 2.0f}) { // (soft enough: three steps on a tenth of the light each)
 			m_draw->AddRectFilled({low.x - Px(out), low.y - Px(out - Arranged::SHADOW_DOWN)}, {high.x + Px(out), high.y + Px(out + Arranged::SHADOW_DOWN)}, IM_COL32(0, 0, 0, 24), Px(ROUND + out), round);
 		}
@@ -182,10 +183,10 @@ float TextWidth(ImFont* font, std::string_view text, float size) {
 	return font->CalcTextSizeA(size * OF_EM, FLT_MAX, 0.0f, text.data(), text.data() + text.size()).x;
 }
 
-Painting Compose(const Judge& judge, const Figures& figures, Level level, const Measure& measure, float size) {
+Painting Compose(const Judge& judge, const Figures& figures, Level level, const Measure& measure, const Place& place) {
 	Painting painting;
 	auto&    a = painting.arranged;
-	a          = Arrange(judge, figures, level, measure, size);
+	a          = Arrange(judge, figures, level, measure, place);
 	for (const auto& group: a.head) {
 		if (std::ranges::any_of(group.pieces, [](const Piece& p) { return p.kind == Piece::Kind::Graph; })) {
 			painting.in_head = MakeGraph(judge, Arranged::GRAPH_WIDTH, Arranged::GRAPH_HEIGHT, false);

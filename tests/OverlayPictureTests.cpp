@@ -139,14 +139,15 @@ std::vector<Case> Cases() {
 
 constexpr std::array LEVELS {std::pair {Level::Fps, "1-fps"}, std::pair {Level::Line, "2-line"}, std::pair {Level::Bar, "3-bar"}, std::pair {Level::Panel, "4-panel"}, std::pair {Level::Full, "5-full"}};
 
-void Draw(const Case& c, Level level, const char* mode, int width, int height, const std::string& folder, int percent = 100, bool painted = true) {
-	const std::string of      = c.name + " " + mode + " " + std::to_string(height) + " " + std::to_string(percent) + " %";
+void Draw(const Case& c, Level level, const char* mode, int width, int height, const std::string& folder, int percent = 100, bool painted = true, Position position = Position::TopLeft) {
+	const std::string of      = c.name + " " + mode + " " + std::to_string(height) + " " + std::to_string(percent) + " % " + PositionKey(position);
 	const float       larger  = static_cast<float>(percent) / 100;
-	const float       scale   = static_cast<float>(height) / 1080 * larger;
+	const float       whole   = std::min(static_cast<float>(width) / 1920, static_cast<float>(height) / 1080);
+	const float       scale   = whole * larger;
 	const auto        measure = [scale](std::string_view text, float size) { return TextWidth(g_font, text, size * scale) / scale; };
 	const double      end     = c.series.frames.empty() ? 1000 : Length(c.series);
 	const auto        judge   = Replay(c.series, end);
-	const auto        picture = Compose(judge, c.figures, level, measure, larger);
+	const auto        picture = Compose(judge, c.figures, level, measure, {larger, position, static_cast<float>(width) / whole, static_cast<float>(height) / whole});
 	const auto&       a       = picture.arranged;
 
 	ImGui::GetIO().DisplaySize = {static_cast<float>(width), static_cast<float>(height)};
@@ -160,11 +161,18 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	}
 	ImGui::Render();
 
-	const float w = high.x - std::max(0.0f, low.x), h = high.y - std::max(0.0f, low.y);
+	const bool right = AtRight(position), center = AtCenter(position), bottom = AtBottom(position);
+	const float w = std::min(high.x, static_cast<float>(width)) - std::max(0.0f, low.x), h = std::min(high.y, static_cast<float>(height)) - std::max(0.0f, low.y);
+	const bool  headset = c.figures.link && c.figures.link->headset;
+	// In its corner to the pixel, or as far from both edges as in the others.
+	const float in_x = headset ? std::round(240 * whole) : 0, in_y = headset ? std::round(200 * whole) : c.figures.link && (position == Position::TopRight || (position == Position::TopCenter && corner.x > static_cast<float>(width) - 270 * whole)) ? std::round(58 * whole) : 0;
+	CHECK(center ? std::abs(static_cast<float>(width) - corner.x - a.x * scale) <= 1.5f : std::abs((right ? static_cast<float>(width) - corner.x : a.x * scale) - in_x) <= (headset ? 1.5f : 0.5f), of);
+	CHECK(std::abs((bottom ? static_cast<float>(height) - corner.y : a.y * scale) - in_y) <= (in_y > 0 ? 1.5f : 0.5f), of);
+	CHECK(a.left == (!right && !center && !headset) && a.right == (right && !headset) && a.top == (!bottom && in_y == 0) && a.bottom == (bottom && !headset), of);
 	CHECK(corner.x <= static_cast<float>(width) && corner.y <= static_cast<float>(height), of);
 	CHECK(high.x <= corner.x + Arranged::SHADOW * scale + 1.5f && high.y <= corner.y + (Arranged::SHADOW + Arranged::SHADOW_DOWN) * scale + 1.5f, of);
 	CHECK(w * h * static_cast<float>(LargestPart(larger)) <= static_cast<float>(width) * static_cast<float>(height), of);
-	CHECK(high.y < static_cast<float>(height), of);
+	CHECK(bottom || high.y < static_cast<float>(height), of);
 	CHECK(level != Level::Line || g_wide || a.width <= 672, of);
 	CHECK(level != Level::Bar || a.width <= (c.figures.link && c.figures.link->headset ? 1440.0f : 1640.0f) / std::max(larger, 1.0f), of);
 	if (c.figures.picture && c.figures.picture->upscaler.empty() && (level == Level::Panel || level == Level::Full) && percent <= 125) { // the title's upscaler
@@ -183,10 +191,10 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 		CHECK((at & 255u) < 60 && (at >> 8u & 255u) < 60, of + " at the edge, line " + std::to_string(static_cast<int>(y)));
 		if (g_failed > 20) return;
 	}
-	if (height == 1080 && percent == 100) std::printf("  %-14s %-8s %4.0f x %3.0f  %s\n", c.name.c_str(), mode, a.width, a.height, TextOf(a.head).c_str());
+	if (height == 1080 && percent == 100 && position == Position::TopLeft) std::printf("  %-14s %-8s %4.0f x %3.0f  %s\n", c.name.c_str(), mode, a.width, a.height, TextOf(a.head).c_str());
 	if (!folder.empty()) {
 		MenuPicture save = drawn;
-		CHECK(save.Save(folder + "/" + c.name + "-" + mode + "-" + std::to_string(height) + (percent != 100 ? "-" + std::to_string(percent) : "") + ".bmp"), of);
+		CHECK(save.Save(folder + "/" + c.name + "-" + mode + "-" + std::to_string(height) + (percent != 100 ? "-" + std::to_string(percent) : "") + (position != Position::TopLeft ? std::string("-") + PositionKey(position) : "") + ".bmp"), of);
 	}
 }
 
@@ -220,6 +228,14 @@ int main(int argc, char** argv) {
 			for (const auto& [level, mode]: LEVELS) {
 				for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 720}}) {
 					if (height == 1080 || (!g_wide && (c.name == "fg_uneven" || c.name == "headset_weak"))) Draw(c, level, mode, width, height, font == narrow ? folder : "");
+				}
+				for (int i = 1; i < POSITIONS; i++) {
+					const auto position = static_cast<Position>(i);
+					const bool shown    = !g_wide && (level == Level::Bar || level == Level::Full) && (c.name == "fg_uneven" || c.name == "headset_weak" || c.name == "link");
+					Draw(c, level, mode, 1920, 1080, shown ? folder : "", 100, shown, position);
+					for (const auto& [width, height]: {std::pair {3840, 2160}, {1280, 800}, {3440, 1440}, {1366, 768}}) {
+						for (const int percent: {50, 100, 150, 200}) Draw(c, level, mode, width, height, "", percent, false, position);
+					}
 				}
 				for (const int percent: SCALES) {
 					if (percent == 100) continue;

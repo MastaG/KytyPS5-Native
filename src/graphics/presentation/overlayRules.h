@@ -28,6 +28,14 @@ enum class Level : uint8_t { Off, Fps, Line, Bar, Panel, Full };
 // How large it is drawn, in percent of the design's size.
 inline constexpr std::array SCALES {50, 75, 100, 125, 150, 175, 200};
 [[nodiscard]] int ScaleOfKey(const char* key); // "125"; null, or none of them: 100
+// Where on the display it is: Steam's six, in its order.
+enum class Position : uint8_t { TopLeft, TopCenter, TopRight, BottomRight, BottomCenter, BottomLeft };
+inline constexpr int           POSITIONS = 6;
+[[nodiscard]] constexpr bool   AtBottom(Position p) { return p >= Position::BottomRight; }
+[[nodiscard]] constexpr bool   AtRight(Position p) { return p == Position::TopRight || p == Position::BottomRight; }
+[[nodiscard]] constexpr bool   AtCenter(Position p) { return p == Position::TopCenter || p == Position::BottomCenter; }
+[[nodiscard]] const char* PositionKey(Position position); // "top_left", ...
+[[nodiscard]] Position    PositionOfKey(const char* key); // null, or none of them: TopLeft
 
 // Of the machine and of what runs on it, once a second or so.
 struct Machine {

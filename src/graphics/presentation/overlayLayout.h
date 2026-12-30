@@ -86,6 +86,13 @@ struct Row {
 // The width of a text in a size (its em).
 using Measure = std::function<float(std::string_view text, float size)>;
 
+// Where it is drawn, and how large (1: the design's size). `width`, `height`: the display's, in the design's lengths at size 1.
+struct Place {
+	float    size = 1;
+	Position at   = Position::TopLeft;
+	float    width = 1920, height = 1080;
+};
+
 struct Arranged {
 	static constexpr float HEAD_SIZE = 26, ROW_SIZE = 20, HEAD_HEIGHT = 34, PAD = 14, GROUP_GAP = 20;
 	static constexpr float SIGN = HEAD_SIZE * 0.7f, RULE = 14, GRAPH_WIDTH = 150, GRAPH_HEIGHT = 23; // in the head
@@ -97,6 +104,7 @@ struct Arranged {
 	std::string        corner; // the time, at the right end of a panel's head
 	bool               still = false;
 	float              x = 0, y = 0, width = 0, height = 0;
+	bool               left = true, top = true, right = false, bottom = false; // the edges of the display that it touches
 	float              pitch  = 33; // from one row to the next
 	float              values = 0;  // from the left of the text to the rows' values
 
@@ -113,7 +121,7 @@ struct Arranged {
 [[nodiscard]] std::string TextOf(const std::vector<Group>& head);
 [[nodiscard]] std::string LineText(const Judge& judge, const Running& running, Level level);
 
-[[nodiscard]] Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure, float size = 1);
+[[nodiscard]] Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure, const Place& place = {});
 // What of the display it may take, one part of so many: an image of its own is made up to there (SystemOverlay::PanelOf).
 [[nodiscard]] constexpr int LargestPart(float size) { return size > 1 ? 4 : 8; }
 

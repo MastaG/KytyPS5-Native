@@ -334,36 +334,39 @@ void AddFont() {
 	}
 }
 
-Corner Draw(vk::Extent2D extent, Level level, int percent) {
+Corner Draw(vk::Extent2D extent, Level level, int percent, Position position) {
 	static Painting     painting;
 	static Rest         rest;
 	static Level        painted = Level::Off;
 	static vk::Extent2D size;
 	static int          sized = 0;
+	static Position     placed = Position::TopLeft;
 	static double       at = -1e9, began = 0;
 
 	auto&       fed   = TheFed();
 	ImFont*     font  = g_font != nullptr ? g_font : GameMenuFont() != nullptr ? GameMenuFont() : ImGui::GetFont();
-	const float larger = static_cast<float>(percent) / 100;
-	const float scale  = std::min(static_cast<float>(extent.width) / 1920, static_cast<float>(extent.height) / 1080) * larger;
+	const float whole = std::min(static_cast<float>(extent.width) / 1920, static_cast<float>(extent.height) / 1080);
+	const Place place {static_cast<float>(percent) / 100, position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole};
+	const float scale = whole * place.size;
 	{
 		std::scoped_lock lock(fed.mutex);
 		const double     now = fed.Ms(Picture::MonoSec());
 		// Twice a second for what moves in the panels, else once: between two of them the display's own image of it stays as it is.
-		if (level != painted || extent != size || percent != sized || began != fed.began || now - at >= (level >= Level::Panel ? 500 : 1000)) {
+		if (level != painted || extent != size || percent != sized || position != placed || began != fed.began || now - at >= (level >= Level::Panel ? 500 : 1000)) {
 			OfNow(fed.figures, fed.hdr);
-			painting                = Compose(fed.judge, fed.figures, level, [&](std::string_view text, float em) { return TextWidth(font, text, em * scale) / scale; }, larger);
+			painting                = Compose(fed.judge, fed.figures, level, [&](std::string_view text, float em) { return TextWidth(font, text, em * scale) / scale; }, place);
 			painting.arranged.still = rest.Still(TextOf(painting.arranged.head), now);
 			painting.off            = Rest::Wander(now);
 			painted                 = level;
 			size                    = extent;
 			sized                   = percent;
+			placed                  = position;
 			at = fed.drawn = now;
 			began          = fed.began;
 		}
 	}
 	const auto corner = Paint(ImGui::GetBackgroundDrawList(), painting, font, scale);
-	return {corner.x, corner.y};
+	return AtBottom(position) ? Corner {} : Corner {corner.x, corner.y};
 }
 
 } // namespace Libs::Graphics::OverlayLive

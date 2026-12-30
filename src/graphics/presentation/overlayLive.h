@@ -33,8 +33,8 @@ void AddFont();
 struct Corner {
 	float right = 0, bottom = 0;
 };
-// Between ImGui::NewFrame() and Render(), on the present thread. The lower right corner of what is drawn.
-Corner Draw(vk::Extent2D extent, OverlayRules::Level level, int percent); // `percent`: one of OverlayRules::SCALES
+// Between ImGui::NewFrame() and Render(), on the present thread. The lower right corner of what is drawn at the top of the display; at the bottom: 0.
+Corner Draw(vk::Extent2D extent, OverlayRules::Level level, int percent, OverlayRules::Position position); // `percent`: one of OverlayRules::SCALES
 
 // What gameMenu.cpp knows of the picture.
 struct PictureNow {

@@ -266,7 +266,7 @@ export const FLAG_TABS: FlagTab[] = [
             ["0", "Off"],
           ]),
           {
-            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "Off", "Top left, with five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. New, not tried in every game"),
+            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "Off", "With five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. New, not tried in every game"),
             needs: "overlay_new",
           },
           {
@@ -277,6 +277,17 @@ export const FLAG_TABS: FlagTab[] = [
               ["bar", "Bar"],
               ["panel", "Panel"],
               ["full", "Full"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
+            ...f("KYTY_OVERLAY_POSITION", "Performance overlay position", "Top-left", "For the new performance overlay: where on the screen it is. The Home menu has the same choice while the overlay is shown", [
+              ["top_center", "Top-center"],
+              ["top_right", "Top-right"],
+              ["bottom_right", "Bottom-right"],
+              ["bottom_center", "Bottom-center"],
+              ["bottom_left", "Bottom-left"],
             ]),
             needs: "overlay_new",
             with: "KYTY_OVERLAY_NEW",

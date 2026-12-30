@@ -182,6 +182,7 @@ std::jthread                g_sampler;
 // The same for the overlay of KYTY_OVERLAY_NEW=1: its OverlayRules::Level, never Off. Without a choice the panel, as `g_view` has it.
 std::atomic<int> g_level {static_cast<int>(OverlayRules::Level::Panel)};
 std::atomic<int> g_scale {100};
+std::atomic<OverlayRules::Position> g_position {OverlayRules::Position::TopLeft};
 constexpr int    FULL = static_cast<int>(OverlayRules::Level::Full);
 
 // The sampler reads the GPU's busy counters (the GRBM status register) only while a view that shows them is up.
@@ -1210,6 +1211,7 @@ void StartPerformanceOverlay() noexcept {
 		return;
 	}
 	g_scale.store(OverlayRules::ScaleOfKey(std::getenv("KYTY_OVERLAY_SCALE")), std::memory_order_release);
+	g_position.store(OverlayRules::PositionOfKey(std::getenv("KYTY_OVERLAY_POSITION")), std::memory_order_release);
 	const int level = OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_LEVEL"));
 	if (level > 0) {
 		g_level.store(level, std::memory_order_release);
@@ -1242,6 +1244,15 @@ void SetPerformanceOverlayScale(int percent) noexcept {
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
+OverlayRules::Position PerformanceOverlayPosition() noexcept {
+	return g_position.load(std::memory_order_acquire);
+}
+
+void SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept {
+	g_position.store(position, std::memory_order_release);
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
 uint64_t PerformanceOverlayRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire);
 }
@@ -1255,7 +1266,7 @@ PerformanceOverlayEdges DrawPerformanceOverlay(const GraphicContext& graphics, v
 		return {};
 	}
 	if (OverlayLive::Chosen()) {
-		const auto corner = OverlayLive::Draw(extent, static_cast<OverlayRules::Level>(g_level.load(std::memory_order_acquire)), PerformanceOverlayScale());
+		const auto corner = OverlayLive::Draw(extent, static_cast<OverlayRules::Level>(g_level.load(std::memory_order_acquire)), PerformanceOverlayScale(), PerformanceOverlayPosition());
 		return {corner.right, corner.bottom};
 	}
 	EnsureSampler();

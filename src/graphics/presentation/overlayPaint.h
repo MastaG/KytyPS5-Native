@@ -13,7 +13,7 @@ struct Painting {
 	Graph     in_head, in_rows;
 	Rest::Off off;
 };
-[[nodiscard]] Painting Compose(const Judge& judge, const Figures& figures, Level level, const Measure& measure, float size = 1); // `size`: Arrange's
+[[nodiscard]] Painting Compose(const Judge& judge, const Figures& figures, Level level, const Measure& measure, const Place& place = {});
 
 [[nodiscard]] float TextWidth(ImFont* font, std::string_view text, float size); // `size`: the font's em
 // `scale`: pixels for one of 1080 lines. The lower right corner, without the shadow.

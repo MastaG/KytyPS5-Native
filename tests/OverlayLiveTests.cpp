@@ -156,6 +156,17 @@ int main() {
 	const auto half = draw();
 	CHECK(PerformanceOverlayScale() == 50 && std::abs(half.right - corner.right / 2) < 25 && half.bottom * 2 < corner.bottom + 3);
 	SetPerformanceOverlayScale(100);
+	SetPerformanceOverlayPosition(OverlayRules::Position::TopRight);
+	const auto over = draw(); // (what else is in that corner goes below it)
+	CHECK(over.right == 1920 && over.bottom == corner.bottom && over.Above(1800) == over.bottom);
+	SetPerformanceOverlayPosition(OverlayRules::Position::BottomRight);
+	CHECK(draw().Above(1800) == 0 && draw().bottom == 0);
+	SetPerformanceOverlayPosition(OverlayRules::Position::TopLeft);
+	CHECK(OverlayRules::PositionOfKey(nullptr) == OverlayRules::Position::TopLeft && OverlayRules::PositionOfKey("middle") == OverlayRules::Position::TopLeft);
+	for (int i = 0; i < OverlayRules::POSITIONS; i++) {
+		const auto position = static_cast<OverlayRules::Position>(i);
+		CHECK(OverlayRules::PositionOfKey(OverlayRules::PositionKey(position)) == position);
+	}
 	CHECK(OverlayRules::ScaleOfKey(nullptr) == 100 && OverlayRules::ScaleOfKey("200") == 200 && OverlayRules::ScaleOfKey("60") == 100 && OverlayRules::ScaleOfKey("") == 100);
 
 	{

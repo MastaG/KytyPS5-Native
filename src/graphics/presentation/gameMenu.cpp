@@ -1340,7 +1340,7 @@ const char* MonitoringLabel(int mode) {
 	}
 }
 
-bool OwnMonitoring(const char* key = "KYTY_OVERLAY_LEVEL") { // this game's env file has a level (or scale) of its own
+bool OwnMonitoring(const char* key = "KYTY_OVERLAY_LEVEL") { // this game's env file has a level (scale, position) of its own
 	return OverlayLive::Chosen() && MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), key);
 }
 
@@ -1361,14 +1361,20 @@ void StepMonitoring(int step) {
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
-// Kept for every game as the level is; no line for 100 %.
+// Kept for every game as the level is; no line for the usual one.
+void KeepOverlay(const char* key, const std::string& value) {
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+	if (!OwnMonitoring(key) && !MenuEveryGame::SetValue(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), key, value)) {
+		std::fprintf(stderr, "game menu: %s is not kept: no file for every game\n", key);
+	}
+}
 void SetOverlayScale(int percent) {
 	SetPerformanceOverlayScale(percent);
-	g_revision.fetch_add(1, std::memory_order_acq_rel);
-	if (OwnMonitoring("KYTY_OVERLAY_SCALE")) return;
-	if (!MenuEveryGame::SetValue(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), "KYTY_OVERLAY_SCALE", percent == 100 ? "" : std::to_string(percent))) {
-		std::fprintf(stderr, "game menu: the performance overlay's scale is not kept: no file for every game\n");
-	}
+	KeepOverlay("KYTY_OVERLAY_SCALE", percent == 100 ? "" : std::to_string(percent));
+}
+void SetOverlayPosition(OverlayRules::Position position) {
+	SetPerformanceOverlayPosition(position);
+	KeepOverlay("KYTY_OVERLAY_POSITION", position == OverlayRules::Position::TopLeft ? "" : OverlayRules::PositionKey(position));
 }
 
 // "The game's own" flip rate chosen in the menu (or KYTY_FLIP_RATE=title at start, which is how the menu file keeps
@@ -2322,10 +2328,10 @@ std::shared_ptr<const LibNpTrophy2::TrophyList> V2TrophiesNow() {
 	return cached;
 }
 
-enum class V2Main : uint8_t { Resume, Overlay, OverlayScale, Settings, Trophies, Restart, Exit };
+enum class V2Main : uint8_t { Resume, Overlay, OverlayPosition, OverlayScale, Settings, Trophies, Restart, Exit };
 std::vector<V2Main> V2MainRows() {
 	std::vector<V2Main> m {V2Main::Resume, V2Main::Overlay};
-	if (OverlayLive::Chosen() && PerformanceOverlayEnabled()) m.push_back(V2Main::OverlayScale);
+	if (OverlayLive::Chosen() && PerformanceOverlayEnabled()) m.insert(m.end(), {V2Main::OverlayPosition, V2Main::OverlayScale});
 	m.push_back(V2Main::Settings);
 	if (V2TrophiesNow()) m.push_back(V2Main::Trophies);
 	if (RestartExitCode() != 0) m.push_back(V2Main::Restart);
@@ -3153,6 +3159,20 @@ void V2OverlayRows(V2Page& p) {
 	p.rows.push_back(std::move(r));
 }
 
+void V2OverlayPositionRow(V2Page& p) {
+	constexpr const char* NAMES[] = {"Top-left", "Top-center", "Top-right", "Bottom-right", "Bottom-center", "Bottom-left"};
+	const int             at      = static_cast<int>(PerformanceOverlayPosition());
+	V2Row                 r;
+	r.label     = "Performance overlay position";
+	r.value     = NAMES[at];
+	r.can_left  = at > 0;
+	r.can_right = at < OverlayRules::POSITIONS - 1;
+	r.desc      = OwnMonitoring("KYTY_OVERLAY_POSITION") ? "This game starts with its own position (Decky, Flags). A change here lasts until it is closed." : "Where on the screen the overlay is.";
+	r.step      = [at](int d) { SetOverlayPosition(static_cast<OverlayRules::Position>(std::clamp(at + (d < 0 ? -1 : 1), 0, OverlayRules::POSITIONS - 1))); };
+	r.reset     = [] { SetOverlayPosition(OverlayRules::Position::TopLeft); };
+	p.rows.push_back(std::move(r));
+}
+
 void V2OverlayScaleRow(V2Page& p) {
 	const auto& all = OverlayRules::SCALES;
 	const int   at  = static_cast<int>(std::find(all.begin(), all.end(), PerformanceOverlayScale()) - all.begin()), last = static_cast<int>(all.size()) - 1;
@@ -3781,6 +3801,10 @@ V2Page V2Build(const MenuState& state) {
 			for (const V2Main m: V2MainRows()) {
 				if (m == V2Main::Overlay) { // Left / Right from the first page, as before the rework
 					V2OverlayRows(p);
+					continue;
+				}
+				if (m == V2Main::OverlayPosition) {
+					V2OverlayPositionRow(p);
 					continue;
 				}
 				if (m == V2Main::OverlayScale) {

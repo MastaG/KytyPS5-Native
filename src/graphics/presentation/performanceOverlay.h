@@ -31,7 +31,9 @@ void              SetPerformanceOverlayMode(int mode) noexcept;
 // How large the one of KYTY_OVERLAY_NEW=1 is drawn, in percent: one of OverlayRules::SCALES.
 [[nodiscard]] int PerformanceOverlayScale() noexcept;
 void              SetPerformanceOverlayScale(int percent) noexcept;
-// Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE), with KYTY_OVERLAY_NEW=1.
+[[nodiscard]] OverlayRules::Position PerformanceOverlayPosition() noexcept; // ... and where
+void                                 SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept;
+// Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE, KYTY_OVERLAY_POSITION), with KYTY_OVERLAY_NEW=1.
 void StartPerformanceOverlay() noexcept;
 
 // Changes when the panel needs a repaint without a guest flip (toggled, or the guest stalled).
@@ -39,7 +41,7 @@ void StartPerformanceOverlay() noexcept;
 void                   PerformanceOverlayRepaint() noexcept;
 
 // Must run between ImGui::NewFrame() and ImGui::Render(), on the present thread while the
-// graphics subsystem is alive. Draws in the top-right corner, KYTY_OVERLAY_NEW=1 in the top-left one. Its lower right corner, or 0 when hidden.
+// graphics subsystem is alive. Draws in the top-right corner, KYTY_OVERLAY_NEW=1 in the one that is chosen. Its lower right corner, or 0 when hidden or at the bottom.
 struct PerformanceOverlayEdges {
 	float right = 0, bottom = 0;
 	// Below what something beside it with its left edge at `left` has to stay.

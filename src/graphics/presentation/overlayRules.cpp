@@ -608,6 +608,20 @@ const char* LevelKey(Level level) {
 	return KEYS[static_cast<size_t>(level)];
 }
 
+const char* PositionKey(Position position) {
+	constexpr const char* KEYS[] = {"top_left", "top_center", "top_right", "bottom_right", "bottom_center", "bottom_left"};
+	return KEYS[static_cast<size_t>(position)];
+}
+
+Position PositionOfKey(const char* key) {
+	for (int i = 0; key != nullptr && i < POSITIONS; i++) {
+		if (std::string_view(key) == PositionKey(static_cast<Position>(i))) {
+			return static_cast<Position>(i);
+		}
+	}
+	return Position::TopLeft;
+}
+
 int ScaleOfKey(const char* key) {
 	for (const int percent: SCALES) {
 		if (key != nullptr && std::to_string(percent) == key) {
