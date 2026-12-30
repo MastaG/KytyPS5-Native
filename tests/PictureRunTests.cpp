@@ -137,6 +137,7 @@ constexpr Run::Emulator kEmulator {
     .sharpen_step        = [] { return g_sharpen.load(); },
     .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler, InTheMiddle(); },
     .mako_variant        = [] { return 0u; },
+    .helix_size          = [] { return 0u; },
     .hud_moves           = [] { return false; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
@@ -383,7 +384,7 @@ PICTURE_TEST(RunGeneratorsOnPackets) {
 			run.choices.Change([&](Control::Choices& c) { c.framegen = m.mode; });
 			CHECK(run.guides.Chosen().maker == m.maker && run.guides.Chosen().dynamic == m.dynamic);
 			CHECK(run.guides.ForPackets() == (pssr && m.maker != FrameGen::Maker::None));
-			CHECK(run.guides.WantsLiveFov() == (pssr && m.maker == FrameGen::Maker::Fsr3));
+			CHECK(run.guides.WantsLiveFov() == (pssr && (m.maker == FrameGen::Maker::Fsr3 || m.maker == FrameGen::Maker::Helix)));
 		}
 	}
 	g_pssr = false;
@@ -1545,7 +1546,7 @@ PICTURE_TEST(RunGuidesOfAnotherKind) {
 	CHECK(game.guides == 0 && why().empty() && stage.Runs());
 	game.change = [](Adapters::CapturedFrame& s) { s.res[Adapters::kMotion].t = Gpu::LinearTexture(0x4300000000ull, 2560, 1440, 65); }; // 32_32_FLOAT
 	CHECK(game.Until([&] { return !why().empty(); }));
-	CHECK(game.guides == 0 && stage.Runs() && Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble()).waits->why == FrameGen::kGuidesNotUsable);
+	CHECK(game.guides == 0 && stage.Runs() && Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble()).waits->why == Words(FrameGen::Unfit::Guides));
 	game.change = {}; // and it is over with the first frames that can be read
 	CHECK(game.Until([&] { return stage.Now().why == Why::None; }) && game.guides > 0);
 	run.changes.SetFrameGen(FrameGenMode::Off);

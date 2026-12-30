@@ -6,6 +6,7 @@
 //  W <ms>  the real frame's wait from D
 //  (At a fixed refresh rate: F, D, and G and R when each picture was handed over.)
 //  B <ms>  how long the GPU was at the game's work for this flip (fixed 2x that may hold the game)
+//  L <ms>  the game's frames are held for so long from here on; 0: they are not (fixed 2x)
 //  Q <t>   the present thread took the real frame (before the call)
 //  R <t>   the real frame presented (the call returned), followed by 1 on time or 0 early
 //  P <t>   without frame generation: a frame of the game's was handed over. The lines of every 5 seconds tell of these too then.

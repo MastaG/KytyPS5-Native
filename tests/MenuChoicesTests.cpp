@@ -1,6 +1,9 @@
 // What Kyty's menu writes for the next start (SaveMenuChoiceNow), across starts and changes during play: a choice that only another one of the player's is in
 // the way of stays in the file as it is (I109). The real gameMenu.cpp and the real rules of the rows; the game's run is a stand-in that keeps what it is told,
 // and a start is the environment that the run script makes of the file. What the test does not reach is left without a definition (nativeGpu.cmake).
+#include <SDL3/SDL.h>
+static Uint64 g_ticks = 0; // the menu's clock, in ns
+#define SDL_GetTicksNS() g_ticks
 #include "graphics/presentation/gameMenu.cpp"
 
 #include "MenuPicture.h"
@@ -84,7 +87,8 @@ bool               PresentationHdr() noexcept { return false; }
 int                RestartExitCode() { return g_run.restart; }
 void               MarkUserRestart() { g_run.restarted++; }
 static std::string g_message;
-void               NotifySystemMessage(std::string_view title, std::string_view text) { g_message = std::string(title) + "|" + std::string(text); }
+static int         g_messages = 0;
+void               NotifySystemMessage(std::string_view title, std::string_view text) { g_message = std::string(title) + "|" + std::string(text), g_messages++; }
 namespace MakoModel {
 bool        Available() { return false; }
 bool        Installed() { return true; }
@@ -359,6 +363,78 @@ static void SizeOfTheEngine() {
 }
 
 // Without a profile Kyty's upscalers run on the PSSR route alone, and MAKO FG's own program only without them: the run script starts without it.
+// Every key has one line, however often the file is written.
+static void OneLineAKey() {
+	Write("KYTY_UPSCALER=fsr3\nKYTY_FRAMEGEN=mako\nKYTY_MAKO_FG_HUD_MASK=0\nKYTY_HELIXSR_FG_SIZE=full\n");
+	Start({{"KYTY_UPSCALER", "fsr3"}, {"KYTY_FRAMEGEN", "mako"}});
+	for (int i = 0; i < 3; i++) SaveMenuChoice();
+	std::ifstream file(g_file);
+	int           sizes = 0, masks = 0;
+	for (std::string line; std::getline(file, line);) {
+		sizes += line == "KYTY_HELIXSR_FG_SIZE=full" ? 1 : 0;
+		masks += line == "KYTY_MAKO_FG_HUD_MASK=0" ? 1 : 0;
+	}
+	CHECK(sizes == 1 && masks == 1);
+}
+
+// What stopped for good is set back to Off, and that is saved (G66). What was in the way of the frames so far is no fault of the choice: it stays, in the file too.
+static void WhatStopped() {
+	const std::string name = IP::FrameGenName(FrameGenMode::Fsr3);
+	for (const bool keeps: {true, false}) {
+		Write("KYTY_FRAMEGEN=fsr3\n");
+		Start({{"KYTY_FRAMEGEN", "fsr3"}});
+		const auto said = FallbackSetBack({"framegen", name, "Off", "why", "kyty", false, keeps});
+		CHECK(said.size() == 1 && said[0] == (keeps ? "Frame generation stays set to " + name + "." : std::string("Frame generation is now set to Off.")));
+		CHECK(g_run.framegen == (keeps ? FrameGenMode::Fsr3 : FrameGenMode::Off));
+		Open();
+		Close();
+		CHECK(Has("KYTY_FRAMEGEN=fsr3") == keeps && Has("KYTY_FRAMEGEN=off") == !keeps);
+	}
+}
+
+// Frame generation's pauses that come and go: one short message for each cause in a run, and again when the player chooses the mode anew.
+static void WhatPauses() {
+	Write("KYTY_FRAMEGEN=fsr3\n");
+	Start({{"KYTY_FRAMEGEN", "fsr3"}});
+	const std::string name = IP::FrameGenName(FrameGenMode::Fsr3);
+	const auto        play = [](double seconds) { // the menu's tick, twenty a second
+		for (int i = 0; i < static_cast<int>(seconds * 20); i++) g_ticks += 50000000, FallbackNoticeTick();
+	};
+	const auto comes_and_goes = [&](int times, std::initializer_list<Picture::FrameGen::Unfit> causes) {
+		for (int i = 0; i < times; i++) {
+			for (const auto what: causes) {
+				IP::ReportFallback("framegen_pause", name, "paused", Words(what), true);
+				play(3);
+				IP::ClearFallback("framegen_pause");
+				play(1);
+			}
+		}
+	};
+	using Picture::FrameGen::Unfit;
+	play(1);
+	g_messages = 0;
+	IP::ReportFallback("framegen_pause", name, "paused", Words(Unfit::TooSlow), true);
+	play(1.5);
+	IP::ClearFallback("framegen_pause"); // (not for so short a time)
+	play(1);
+	CHECK(g_messages == 0);
+	comes_and_goes(20, {Unfit::TooSlow});
+	CHECK(g_messages == 1 && g_message == "Frame generation paused|It can't keep up");
+	comes_and_goes(20, {Unfit::TooSlow, Unfit::Guides});
+	CHECK(g_messages == 2 && g_message == "Frame generation paused|This game's depth and motion can't be used");
+	CHECK(GetState().page == Page::Closed); // and no dialog
+	Open();
+	Choose(RowKey::FrameGen, "off");
+	Apply();
+	Choose(RowKey::FrameGen, "fsr3");
+	Apply();
+	Close();
+	play(1);
+	g_messages = 0;
+	comes_and_goes(20, {Unfit::TooSlow, Unfit::Guides});
+	CHECK(g_messages == 2);
+}
+
 static void WithoutAProfile() {
 	g_run.profile = false;
 	g_run.program = "/mako-fg-host";
@@ -703,6 +779,9 @@ int main(int argc, char** argv) {
 		Libs::Graphics::ImageSource();
 		Libs::Graphics::MakoProgram();
 		Libs::Graphics::SizeOfTheEngine();
+		Libs::Graphics::OneLineAKey();
+		Libs::Graphics::WhatStopped();
+		Libs::Graphics::WhatPauses();
 		Libs::Graphics::NotSetUp();
 		Libs::Graphics::SetUpAlready();
 		for (const char* which: {"without-a-profile", "without-an-upscaler"}) {

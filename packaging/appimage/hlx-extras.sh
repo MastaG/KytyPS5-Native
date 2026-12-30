@@ -51,7 +51,7 @@ fetch $ngx/nvsdk_ngx.h dc38e7467cf415379c9d12ae1b6e4a494c453ed92720fb53e92aecb52
 fetch $ngx/nvsdk_ngx_defs.h ea23f33497cd274860d1c25a97644fce807dcb0037c594547203343103fad03e "$hlx/deps/nvngx_dlss_sdk/nvsdk_ngx_defs.h"
 fetch $ngx/nvsdk_ngx_params.h 943bc8cc5cdae03b6303016fbad3183636f2335ae27a2d18776798c3b4efabbc "$hlx/deps/nvngx_dlss_sdk/nvsdk_ngx_params.h"
 fetch $ngx/nvsdk_ngx_helpers.h 5bcbadfe7478b802cf6d3aca4dc5ddd7d0889b99726e69c63f9e9bd555f44471 "$hlx/deps/nvngx_dlss_sdk/nvsdk_ngx_helpers.h"
-(unset CFLAGS CXXFLAGS LDFLAGS; bash "$hlx/build.sh")
+(unset CFLAGS CXXFLAGS LDFLAGS; KYTY_SRC="$src" bash "$hlx/build.sh")
 install -m755 "$hlx/hlx_server.exe.so" "$out/hlx/hlx_server.exe.so"
 mkdir -p "$out/hlx/spirv"
 for f in /usr/bin/spirv-opt /usr/bin/spirv-val /usr/lib/libSPIRV-Tools.so /usr/lib/libSPIRV-Tools-opt.so; do

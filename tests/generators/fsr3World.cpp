@@ -68,7 +68,7 @@ Fsr3World::Fsr3World(Fsr3::Settings settings, long fail_at, bool has_half) {
 	                                       .has_hudless = [] { return g_world->title_hudless; }},
 	                       .running     = [] { g_world->off = false, g_world->why.clear(), g_world->told_running++; },
 	                       .off         = [](const char* why) { g_world->off = true, g_world->why = why, g_world->told_off++; },
-	                       .unusable    = [](const char* why) { g_world->why = why, g_world->told_unusable++; }};
+	                       .unusable    = [](Picture::FrameGen::Unfit what) { g_world->why = Words(what), g_world->told_unusable++; }};
 	Remake();
 }
 

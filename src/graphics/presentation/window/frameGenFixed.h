@@ -4,6 +4,7 @@
 #pragma once
 #include "graphics/picture/framegen/doubleCadence.h"
 #include "graphics/picture/framegen/gameHold.h"
+#include "graphics/picture/framegen/heldTry.h"
 #include "graphics/picture/framegen/realFramePace.h"
 #include "graphics/presentation/fixedVblank.h"
 #include "graphics/presentation/window/frameGenCommon.h"
@@ -50,10 +51,16 @@ private:
 	// At a fixed refresh rate and not paced a flip waits while its predecessor's real frame is shown: the game keeps to half the rate, also when a
 	// picture could not be made.
 	[[nodiscard]] bool GameWaits() const { return !m_follows && !m_common.host.pace.On(); }
-	void ShowGenerated(Frame& generated, Frame& real);
+	void ShowGenerated(Frame& generated);
+	// Pictures that come later (FrameGen::Driver::PicturesCome): the real frame does not wait for one that is late.
+	void DropComing(bool late);
+	void NotSeen(Frame& generated); // it goes back; how long it takes is looked at all the same
+	bool LeftBehind(Frame& real);   // the program is too slow for this game: false, as Unpaired
+	void Learn(double flip, double took); // of a picture that nobody saw
 	bool               Unpaired(); // no picture before this frame; false
 	void               NoPicture();
 	[[nodiscard]] bool Holds() const { return m_common.host.pace.On() && m_common.host.pace.hold && m_shortest > 0; }
+	[[nodiscard]] double WouldStand() const { return Holds() && Picture::FrameGen::GameHold::Fits(m_shortest) ? 2 * m_shortest : 0; } // each of the game's frames, held for pictures
 	void               TellHold(); // for how long the game's frames stand now, when that has changed
 	[[nodiscard]] bool Room();
 	void               ResetGenerators();
@@ -74,7 +81,14 @@ private:
 	double                           m_shortest       = 0;
 	FkatMark                        m_given;                    // the last of the game's frames that the generator got (KYTY_FKAT)
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
-	uint64_t                         m_generated_tick = 0;       // the submission of the picture it waits behind
+	FrameGenCommon::Made             m_generated;                // the picture it waits behind
+	Frame*                           m_coming = nullptr;         // ... while that is still being made (FrameGenCommon::StillComing)
+	FrameGenCommon::Made             m_unseen;                   // one of those that nobody waits for any more, while the program is at it
+	double                           m_unseen_from = 0;          // ... its flip
+	double                           m_try_at = 0;               // while it is too slow: when the next picture is made to see whether it still is
+	int                              m_tries  = 0;               // ... and how many frames it may take for that
+	Picture::FrameGen::HeldTry       m_held_try;                 // the same with the game held
+	int                              m_not_taken = 0;            // so many tries in a row the generator did not take the frame
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
 	bool                             m_follows = false; // the display follows the flips: PendingIn is asked, not Tick
 	bool                             m_tell_shortest = false; // the shortest wait has changed

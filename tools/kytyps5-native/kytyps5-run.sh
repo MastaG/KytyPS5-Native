@@ -815,7 +815,7 @@ PINNED = {FORMER_NAMES.get(x.strip(), x.strip()) for x in E.get('KYTYPS5_PIN', '
 def pinned(k): return 'all' in PINNED or k in PINNED
 IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE',
                   'KYTY_FRAMEGEN', 'KYTY_UPSCALE_OUTPUT', 'KYTY_FLIP_RATE', 'KYTY_HLX_BACKEND',
-                  'KYTY_MAKO_FG_VARIANT', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_FRAMEGEN_PACE_LEAD',
+                  'KYTY_HELIXSR_FG_SIZE', 'KYTY_MAKO_FG_VARIANT', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_FRAMEGEN_PACE_LEAD',
                   'KYTYPS5_TRINITY')
 export('KYTY_ENV_FILE_KEYS', ','.join(k for k in IMAGE_ROW_KEYS if E.get(k) and pinned(k)), force=True)
 try:
@@ -830,7 +830,7 @@ try:
                      'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION',
                      'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
                      'KYTY_MAKO_FG_VARIANT', 'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_MOTION', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK',
-                     'KYTY_FRAMEGEN_PACE_LEAD')
+                     'KYTY_FRAMEGEN_PACE_LEAD', 'KYTY_HELIXSR_FG_SIZE')
                     or k.startswith('KYTY_POSTFX_')) \
                     and v and not (E.get(k) and pinned(k)):
                 if E.get(k) and E[k] != v:
@@ -977,6 +977,58 @@ def hlx_full_setup(archive, release, dlls):
     except (OSError, KeyError, zipfile.BadZipFile) as e:
         print('kytyps5-run: HLX FSR 4 Full not set up (%s); HLX FSR 4 stays available' % e, file=sys.stderr)
 
+# HelixSR's frame generation (KYTY_FRAMEGEN=helixsr, helixsr_dynamic): its library and settings file out of the same release, into dlls/hlx-fg, as HLX FSR 4 Full's
+# above: a settings file the player changed is kept. A release without it: no library, and Kyty does not offer it.
+HLX_FG = 'helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/'
+def hlx_replace(path, data):
+    with open(path + '.new', 'wb') as f: f.write(data)
+    os.replace(path + '.new', path)
+def hlx_fg_setup(archive, release, dlls):
+    stamp, dll, ini = (os.path.join(dlls, f) for f in ('.release', 'nvngx_dlssg.dll', 'helixsr.ini'))
+    try:
+        if os.path.exists(stamp) and open(stamp).read().strip() == release and os.path.exists(dll): return
+        with zipfile.ZipFile(archive) as z:
+            names = set(z.namelist())
+            src, ini_src = ('%s/%s%s' % (release, HLX_FG, f) for f in ('nvngx_dlssg.dll', 'helixsr.ini'))
+            if src not in names:
+                if os.path.exists(dll): os.remove(dll)
+                return
+            os.makedirs(dlls, exist_ok=True)
+            hlx_replace(dll, z.read(src))
+            if ini_src in names:
+                shipped, new = ini + '.release', z.read(ini_src)
+                if not os.path.exists(ini) or (os.path.exists(shipped) and filecmp.cmp(ini, shipped, False)): hlx_replace(ini, new)
+                else: print('kytyps5-run: HelixSR FG keeps your %s' % ini, file=sys.stderr)
+                hlx_replace(shipped, new)
+        hlx_replace(stamp, (release + '\n').encode())
+    except (OSError, KeyError, zipfile.BadZipFile) as e:
+        print("kytyps5-run: HelixSR's frame generation not set up (%s)" % e, file=sys.stderr)
+
+# The same library with the setting that makes its pictures at the frame's size (KYTY_HELIXSR_FG_SIZE=full): it reads helixsr.ini next to itself, so it has a
+# folder of its own, made of the first one at every start. QuickFlow is not in HelixSR's own list of settings: Kyty checks the size that comes of it.
+def hlx_fg_full_setup(half, full):
+    library = os.path.join(full, 'nvngx_dlssg.dll')
+    try:
+        if not os.path.exists(os.path.join(half, 'nvngx_dlssg.dll')):
+            if os.path.exists(library): os.remove(library)
+            return
+        with open(os.path.join(half, 'nvngx_dlssg.dll'), 'rb') as f: data = f.read()
+        try:
+            with open(os.path.join(half, 'helixsr.ini'), encoding='utf-8-sig', errors='replace') as f: lines = f.read().splitlines()
+        except FileNotFoundError: lines = []
+        lines = [l for l in lines if l.partition('=')[0].strip().lower() != 'quickflow']
+        section = next((i for i, l in enumerate(lines) if l.strip().lower().startswith('[dlssframegeneration]')), None)
+        if section is None: lines.append('[DlssFrameGeneration]'); section = len(lines) - 1
+        lines.insert(section + 1, 'QuickFlow = best')
+        os.makedirs(full, exist_ok=True)
+        for path, new in ((os.path.join(full, 'helixsr.ini'), ('\n'.join(lines) + '\n').encode('utf-8')), (library, data)):
+            if os.path.exists(path):
+                with open(path, 'rb') as f:
+                    if f.read() == new: continue
+            hlx_replace(path, new)
+    except OSError as e:
+        print("kytyps5-run: HelixSR's frame generation at full size not set up (%s)" % e, file=sys.stderr)
+
 # HLX home: the helper, the FSR 4 DLL out of the HelixSR release, Proton 11.0.
 hlx_why = []  # (why hlx_setup failed, for the fallback line)
 def hlx_setup():
@@ -1024,6 +1076,8 @@ def hlx_setup():
         hlx_why[:] = [('HLX could not be set up (%s)' % e, 'missing:hlx_helper')]
         return False
     hlx_full_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-full'))
+    hlx_fg_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-fg'))
+    hlx_fg_full_setup(os.path.join(home, 'dlls/hlx-fg'), os.path.join(home, 'dlls/hlx-fg-full'))
     # The helper's Wine prefix, made once before the game starts: Kyty waits 40 s for the helper, less than a first
     # prefix takes beside a loading game.
     prefix = os.path.join(home, 'wine-prefix')

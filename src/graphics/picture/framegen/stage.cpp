@@ -76,13 +76,13 @@ long Stage::CostMiB(const Choice& choice) const {
 void Stage::Revoke() {
 	grant_.store(0, std::memory_order_release);
 	guides_wanted_.store(measuring_.load());
-	trouble_looks_ = 0;
 }
 
 void Stage::StartAnew() {
 	asked_++;
 	machine_ = Step(machine_, Event::Chosen);
-	trouble_.clear();
+	NoTrouble();
+	refused_ = false;
 	Revoke();
 }
 bool Stage::TooSmallNow() const {
@@ -98,7 +98,8 @@ void Stage::Choose(const Choice& choice) {
 		choice_ = choice;
 		asked_++;
 		machine_ = Step(machine_, on ? Event::Chosen : Event::Off);
-		trouble_.clear();
+		NoTrouble();
+		refused_ = false;
 		Revoke();
 	}
 	hooks_.changed();
@@ -138,22 +139,40 @@ void Stage::Worked() {
 }
 void Stage::Works() {
 	std::lock_guard lock(mutex_);
-	if (MayRun(machine_.state)) trouble_.clear();
+	if (MayRun(machine_.state)) NoTrouble();
 }
 void Stage::Broke(const char* why) {
-	InTheWay(why, false);
-}
-void Stage::Unusable(const char* why) {
-	InTheWay(why, true);
-}
-void Stage::InTheWay(const char* why, bool of_frames) {
 	std::lock_guard lock(mutex_);
-	told_ = true;
-	if (!MayRun(machine_.state) || trouble_ == why) return; // (some say it at every frame)
-	trouble_       = why;
-	of_frames_     = of_frames;
-	trouble_looks_ = quiet_looks_ = 0;
+	if (!MayRun(machine_.state) || own_ == why) return; // (some say it at every frame)
+	own_       = why;
+	own_looks_ = 0;
 	worked_.store(false);
+}
+void Stage::Unusable(Unfit what) {
+	if (what == Unfit::Format && !made_.load()) return NotThisFormat();
+	std::lock_guard lock(mutex_);
+	if (!MayRun(machine_.state)) return;
+	auto& way = in_the_way_[static_cast<size_t>(what)];
+	way.told  = true;
+	if (way.began != 0) return;
+	way.began = ++ways_;
+	worked_.store(false);
+}
+void Stage::NotThisFormat() {
+	Seen seen;
+	{
+		std::lock_guard lock(mutex_);
+		if (!MayRun(machine_.state)) return;
+		refused_   = true;
+		seen.asked = asked_;
+	}
+	(void)Tell(seen, Event::TakeBack, Why::Format, nullptr, 0);
+}
+void Stage::NoTrouble() {
+	trouble_.clear();
+	own_.clear();
+	in_the_way_ = {};
+	telling_.reset();
 }
 void Stage::Lost(const Grant& grant) {
 	Seen seen;
@@ -169,7 +188,7 @@ void Stage::FramesAre(Size size) {
 	shown_.store(PackSize(size));
 	{
 		std::lock_guard lock(mutex_);
-		if (machine_.state != State::Failed && !(MayRun(machine_.state) && TooSmallNow())) return;
+		if (machine_.state != State::Failed && !refused_ && !(MayRun(machine_.state) && TooSmallNow())) return;
 		StartAnew();
 	}
 	hooks_.changed();
@@ -231,7 +250,7 @@ void Stage::Turn() {
 
 Stage::Seen Stage::Look() const {
 	std::lock_guard lock(mutex_);
-	return {machine_, choice_, asked_, uses_guides_};
+	return {machine_, choice_, asked_, uses_guides_, refused_};
 }
 bool Stage::RuleIsDue() {
 	const double now = MonoSec();
@@ -251,7 +270,7 @@ bool Stage::Tell(const Seen& seen, Event event, Why why, const Memory::SystemMem
 		if (after == machine_) return true;
 		again    = event == Event::Refuse && after.state == machine_.state && OfMemory(machine_.why);
 		machine_ = after;
-		if (event == Event::Grant) trouble_.clear(); // (the last run's)
+		if (event == Event::Grant) NoTrouble(); // (the last run's)
 		if (!MayRun(after.state)) Revoke();
 	}
 	if (!again || MonoSec() - refused_at_ >= kRefusedSec) {
@@ -272,6 +291,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 		other_until_ = MonoSec();
 		(void)Tell(seen, Event::Hold, why, nullptr, 0);
 	};
+	if (seen.refused) return hold(Why::Format);
 	const Size output = UnpackSize(output_.load());
 	const Plan plan   = hooks_.plan(seen.choice, output);
 	if (plan.guides && facts.unusable) return hold(Why::Unusable);
@@ -375,28 +395,48 @@ void Stage::Watch(const Facts& facts, const Seen& seen) {
 			return;
 		}
 	}
-	std::optional<Event> event;
-	Why                  why = Why::None;
+	std::optional<Came> came;
+	bool                other = false; // words, and nothing else: the state is the same
 	{
-		std::lock_guard lock(mutex_);
-		event = WhatCameOfIt();
-		if (event == Event::Idle && !trouble_.empty()) why = Why::Frames;
+		std::lock_guard   lock(mutex_);
+		const std::string before = trouble_;
+		came                     = WhatCameOfIt();
+		other                    = came && trouble_ != before && Step(machine_, came->event, came->why) == machine_;
 	}
-	if (event) (void)Tell(seen, *event, why, nullptr, 0);
+	if (came) (void)Tell(seen, came->event, came->why, nullptr, 0);
+	if (other) hooks_.changed();
 }
-std::optional<Event> Stage::WhatCameOfIt() {
+// All that is in the way counts for itself, while another one is told too: of two, the player reads the one that began first, and then the other.
+std::optional<Stage::Came> Stage::WhatCameOfIt() {
 	if (worked_.exchange(false)) {
-		trouble_.clear();
-		return Event::Worked;
+		NoTrouble();
+		return Came {Event::Worked};
 	}
-	if (trouble_.empty()) return machine_.why != Why::None ? std::optional(Event::Idle) : std::nullopt;
-	quiet_looks_ = std::exchange(told_, false) ? 0 : quiet_looks_ + 1;
-	if (of_frames_ && quiet_looks_ >= kTroubleLooks) { // (a menu, or a load: what is missing there is not said by the generator)
-		trouble_.clear();
-		return Event::Idle;
+	if (!own_.empty() && ++own_looks_ >= kTroubleLooks) {
+		trouble_ = own_;
+		return Came {Event::Broke};
 	}
-	if (++trouble_looks_ < kTroubleLooks) return std::nullopt;
-	return of_frames_ && (made_.load() || trouble_looks_ < kNoPictureLooks) ? Event::Idle : Event::Broke;
+	std::optional<Unfit> first;
+	const auto           way_of = [this](Unfit what) -> InTheWay& { return in_the_way_[static_cast<size_t>(what)]; };
+	for (const Unfit what: {Unfit::Format, Unfit::Guides, Unfit::TooSlow}) {
+		auto& way = way_of(what);
+		if (way.began == 0) continue;
+		way.quiet = std::exchange(way.told, false) ? 0 : way.quiet + 1;
+		if (way.quiet >= kTroubleLooks) { // (a menu, or a load: what is missing there is not said by the generator)
+			way = {};
+			continue;
+		}
+		way.looks++;
+		if (what != Unfit::TooSlow && !made_.load() && way.looks >= kNoPictureLooks) {
+			trouble_ = Words(what);
+			return Came {Event::Broke, Why::Frames};
+		}
+		if (way.looks >= kTroubleLooks && (!first || way.began < way_of(*first).began)) first = what;
+	}
+	if (!telling_ || way_of(*telling_).began == 0) telling_ = first;
+	if (!telling_) return machine_.why != Why::None ? std::optional(Came {Event::Idle}) : std::nullopt;
+	trouble_ = Words(*telling_);
+	return Came {Event::Idle, *telling_ == Unfit::TooSlow ? Why::TooSlow : Why::Frames};
 }
 
 // The guides of a calibration, which reads them itself: without them it never ends, and no upscaler starts before it has.

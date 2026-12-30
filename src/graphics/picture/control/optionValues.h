@@ -15,6 +15,7 @@ namespace Picture::Control {
 using UpscalerKind = Upscale::Kind;
 using FrameGenMode = FrameGen::Mode;
 constexpr bool IsMako(FrameGenMode mode) { return Of(mode).maker == FrameGen::Maker::Mako; }
+constexpr bool IsHelix(FrameGenMode mode) { return Of(mode).maker == FrameGen::Maker::Helix; }
 // One computed frame after each of the game's, whatever its rate.
 constexpr bool IsDouble(FrameGenMode mode) { return Of(mode).maker != FrameGen::Maker::None && !Of(mode).dynamic; }
 // The mode at a cadence that the title takes. `dynamic_only`: its profile names that one, which counts for a generator that works with the profile.

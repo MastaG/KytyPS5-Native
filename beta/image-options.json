@@ -257,6 +257,20 @@
           "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.6, run by Kyty."
         },
         {
+          "key": "helixsr",
+          "value": "helixsr",
+          "label": "HelixSR FG (2x)",
+          "description": "One computed frame between two real ones, softer than FSR 3's, for less GPU work. It rests while the game reaches the frame limit by itself. HelixSR by lonewolf0622.",
+          "missing": "missing:helixsr"
+        },
+        {
+          "key": "helixsr_dynamic",
+          "value": "helixsr_dynamic",
+          "label": "HelixSR FG (dynamic 60)",
+          "description": "Fills up to 60 frames a second with computed ones, softer than FSR 3's. Motion is less even than with 2x. HelixSR by lonewolf0622.",
+          "missing": "missing:helixsr"
+        },
+        {
           "key": "mako",
           "value": "mako",
           "label": "MAKO FG (2x)",
@@ -362,6 +376,28 @@
           "value": "vulkan",
           "label": "Vulkan",
           "description": "Built on this PC once, before the game starts."
+        }
+      ]
+    },
+    {
+      "key": "helix_size",
+      "label": "HelixSR FG picture size",
+      "group": "advanced",
+      "menu_key": "KYTY_HELIXSR_FG_SIZE",
+      "description": "The size HelixSR makes its frames at before they are shown.",
+      "options": [
+        {
+          "key": "half",
+          "value": "half",
+          "label": "Half (default)",
+          "description": "The least GPU work; softer in motion."
+        },
+        {
+          "key": "full",
+          "value": "full",
+          "label": "Full",
+          "description": "Nearly as sharp as FSR 3's frames, for more GPU work than Half.",
+          "missing": "missing:helixsr"
         }
       ]
     },

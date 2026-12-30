@@ -53,6 +53,7 @@
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/vrr.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "common/emulatorConfig.h"
@@ -220,6 +221,8 @@ void SetState(MenuState state) {
 constexpr const char* kPresetKeys[] = {"dynamic", "dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"};
 static_assert(std::size(kPresetKeys) == static_cast<size_t>(NativeUpscaler::Preset::Custom));
 
+using Picture::Control::kFrameGenFormerKeys;
+using Picture::Control::kFrameGenKeys;
 struct NextStart {
 	bool        loaded = false;
 	std::string preset; // KYTY_UPSCALE_PRESET line ("" none: the game's own size)
@@ -231,11 +234,9 @@ struct NextStart {
 	// The image pipeline's next-start rows (menu V2, picture/control/imageOptions.h); "" none: the env file's or Kyty's default.
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
 	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it; or a line that this start left alone)
-	std::array<std::string, 4> framegen_rows; // kFrameGenKeys: MAKO FG's variant and HUD mask, the pacing's two
+	std::array<std::string, kFrameGenKeys.size()> framegen_rows; // MAKO FG's variant and HUD mask, the pacing's two, HelixSR's size
 	std::string upscaler;   // KYTY_UPSCALER where the choice is for the next start (a PSSR route alone; HLX DLSS that is not built yet). Read from the file for the latter only
 };
-using Picture::Control::kFrameGenFormerKeys;
-using Picture::Control::kFrameGenKeys;
 // This start's value; null without one.
 const char* FrameGenStart(int i) {
 	for (const char* name: {kFrameGenKeys[i], kFrameGenFormerKeys[i]}) {
@@ -278,7 +279,7 @@ NextStart NextStartChoice() {
 		const char* path = std::getenv("KYTY_MENU_SETTINGS");
 		if (FILE* f = path != nullptr && path[0] != '\0' ? std::fopen(path, "r") : nullptr) {
 			char                       line[256];
-			std::array<std::string, 4> former;
+			std::array<std::string, kFrameGenKeys.size()> former;
 			std::string                framegen, upscaler;
 			while (std::fgets(line, sizeof(line), f) != nullptr) {
 				std::string l(line);
@@ -290,11 +291,11 @@ NextStart NextStartChoice() {
 				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) g_next.source = l.substr(18);
 				if (l.rfind("KYTY_FRAMEGEN=", 0) == 0) framegen = l.substr(14);
 				if (l.rfind("KYTY_UPSCALER=", 0) == 0) upscaler = l.substr(14);
-				for (int i = 0; i < 4; i++) {
+				for (size_t i = 0; i < kFrameGenKeys.size(); i++) {
 					const std::string k = std::string(kFrameGenKeys[i]) + "=";
 					if (l.rfind(k, 0) == 0) g_next.framegen_rows[i] = l.substr(k.size());
 					const std::string f = std::string(kFrameGenFormerKeys[i]) + "=";
-					if (f.size() > 1 && l.rfind(f, 0) == 0) former[static_cast<size_t>(i)] = l.substr(f.size());
+					if (f.size() > 1 && l.rfind(f, 0) == 0) former[i] = l.substr(f.size());
 				}
 				// (a menu file from before the variant row: its runtime line; the next save writes the variant instead)
 				if (l == "KYTY_MAKO_FG_MOTION=game" && g_next.framegen_rows[0].empty()) g_next.framegen_rows[0] = "game";
@@ -929,6 +930,8 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	c.fg_guides           = c.profile; // (the menu offers FSR 3 on every title with a profile)
 	c.hudless             = FgHasHudless();
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = MakoPackage();
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Helix)] = Picture::Control::HelixFrameGenThere();
+	c.helix_full_there = Picture::Control::HelixFullSizeThere();
 	c.mako_program        = !MakoModel::HostPath().empty();
 	c.mako_at_start       = Picture::Control::Mako::Selected();
 	c.mako_live           = Picture::Control::Mako::LocalSelected() && c.profile; // (SetFrameGen's rule: G67)
@@ -998,6 +1001,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	n.real_draw_ahead = FrameGenRowOn(next, 1);
 	n.mako_hud_mask   = FrameGenRowOn(next, 2);
 	n.real_pace_lead  = FrameGenRowOn(next, 3);
+	n.helix_full      = Picture::Control::HelixFullSize();
 	n.mako_flow       = MakoKind(next) != MakoVariant::Kind::Game;
 	im.want           = n;
 	if (st.rr) {
@@ -1498,9 +1502,9 @@ void SaveMenuChoiceNow() {
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
 			if (key == "KYTY_DLSS_SETUP_ASKED" || key == "KYTY_UPSCALER_BEFORE") continue; // (below)
 			if (key == "KYTY_UPSCALER_FIT") continue; // (from when it was a row; nobody reads it here)
-			if ((key == "KYTY_IMAGE_SOURCE" || key == kFrameGenKeys[0] || key == kFrameGenKeys[1] ||
-			                 key == kFrameGenKeys[2] || key == kFrameGenKeys[3] || key == kFrameGenFormerKeys[1] || key == kFrameGenFormerKeys[3] ||
-			                 key == "KYTY_MAKO_FG_RUNTIME" || key == "KYTY_MAKO_FG_MOTION")) {
+			const auto one_of = [&key](const auto& keys) { return std::find(keys.begin(), keys.end(), key) != keys.end(); };
+			if (key == "KYTY_IMAGE_SOURCE" || one_of(kFrameGenKeys) || (!key.empty() && one_of(kFrameGenFormerKeys)) || key == "KYTY_MAKO_FG_RUNTIME" ||
+			    key == "KYTY_MAKO_FG_MOTION") {
 				continue; // (the next-start rows' lines, below, from NextStartChoice)
 			}
 			if (key.rfind("KYTY_POSTFX_", 0) == 0 && key != "KYTY_POSTFX_LUT") { // (PostFx::SaveLines writes them)
@@ -1682,6 +1686,17 @@ void V2StepImage(IP::RowKey k, int step) {
 		}
 	}
 	switch (k) {
+		case IP::RowKey::HelixSize: { // (at once: the presenter makes the generator anew, helixSwitches.h)
+			const bool full = !Picture::Control::HelixFullSize();
+			if (!V2Opt(im.plan, k, full ? 1 : 0).ok) break;
+			{
+				std::scoped_lock lock(g_next_mutex);
+				g_next.framegen_rows[4] = IP::OptionValue(k, full ? 1 : 0);
+			}
+			Picture::Control::ClearFallback("helix_size");
+			Picture::Control::SetHelixFullSize(full);
+			break;
+		}
 		case IP::RowKey::Upscaler: {
 			const int  to   = cyc(static_cast<int>(im.want.upscaler), IP::OptionCount(k));
 			const auto kind = static_cast<IP::UpscalerKind>(to);
@@ -2010,7 +2025,7 @@ void ApplyStaged(MenuState after) {
 		    SetFrameGen(to);
 		    g_user_set.fetch_or(kUserFrameGen);
 		    g_fb_over.fetch_or(FallbackBit(IP::RowKey::FrameGen));
-		    again.push_back(std::string("framegen|") + FrameGenName(to) + "|");
+		    for (const char* row: {"framegen|", "framegen_pause|", "framegen_room|"}) again.push_back(std::string(row) + FrameGenName(to) + "|");
 	    },
 	    .variant = [&k](MakoVariant::Kind to) { // the presenter frees the running generator and makes the new one at its next frame (makoVariant.h)
 		    k.before.variant = MakoVariant::Current();
@@ -2921,7 +2936,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 
 	// -- Advanced --
 	bool advanced = false;
-	for (const RowKey k: {RowKey::HlxBackend, RowKey::MakoVariant, RowKey::RealDrawAhead, RowKey::MakoHudMask, RowKey::RealPaceLead,
+	for (const RowKey k: {RowKey::HlxBackend, RowKey::HelixSize, RowKey::MakoVariant, RowKey::RealDrawAhead, RowKey::MakoHudMask, RowKey::RealPaceLead,
 	                      RowKey::ProMode}) {
 		if (!shown(k)) continue;
 		if (!advanced) heading("advanced");
@@ -2936,9 +2951,13 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		const int sel = k == RowKey::MakoVariant     ? (!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1)
 		                : k == RowKey::RealDrawAhead ? (im.want.real_draw_ahead ? 0 : 1)
 		                : k == RowKey::MakoHudMask   ? (im.want.mako_hud_mask ? 0 : 1)
+		                : k == RowKey::HelixSize     ? (im.want.helix_full ? 1 : 0)
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)
 		                                             : (im.want.real_pace_lead ? 0 : 1);
 		V2Row r = cat_row(k, sel);
+		if (const auto& full = V2Opt(im.plan, RowKey::HelixSize, 1); k == RowKey::HelixSize && sel == 0 && !full.ok) {
+			r.desc = std::string(IP::OptionLabel(k, 1)) + ": " + IP::ReasonText(full.reason) + ". " + r.desc;
+		}
 		if (k == RowKey::MakoVariant && st.mv) {
 			const auto now = MakoVariant::Current();
 			const int  fg  = static_cast<int>(im.now.framegen);
@@ -5408,7 +5427,7 @@ std::string PlanPath(const std::string& id) {
 	return id.empty() ? "" : dir + "/KytyPS5-Native/plan/" + id + ".json";
 }
 // A lasting fallback (gaps.md G66): its row set back to what runs, so the menu and the next start show what runs.
-// Not a row the env file sets (it wins at every start: left as it is, the dialog says so). What runs is also what the
+// Not a row the env file sets (it wins at every start: left as it is, the dialog says so), nor one whose choice is right (Fallback::keeps). What runs is also what the
 // restart count starts from (g_next0).
 std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	using namespace NativeUpscaler;
@@ -5418,6 +5437,10 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	if (k == IP::RowKey::Count) return out;
 	if ((IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(k))) != 0) {
 		out.push_back(name + " is fixed for this game in its settings file and stays as it is.");
+		return out;
+	}
+	if (f.keeps) {
+		out.push_back(name + " stays set to " + f.asked + ".");
 		return out;
 	}
 	bool       done = false;
@@ -5464,6 +5487,11 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 			if (k == IP::RowKey::Output) set(&NextStart::output, v.second);
 			if (k == IP::RowKey::HlxBackend) set(&NextStart::hlx_backend, v.second);
 			if (k == IP::RowKey::Render) set(&NextStart::render, v.second);
+			if (k == IP::RowKey::HelixSize) {
+				std::scoped_lock lock(g_next_mutex);
+				g_next.framegen_rows[4] = g_next0.framegen_rows[4] = v.second;
+				Picture::Control::SetHelixFullSize(v.second == "full");
+			}
 			done = true;
 		}
 	}

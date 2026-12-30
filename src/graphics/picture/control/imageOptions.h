@@ -74,6 +74,7 @@ struct TitleCaps {
 	}();
 	// By generator: the files of its own (FrameGen::Description::own_files) are on this PC. One that nobody has looked for counts as missing.
 	std::array<bool, std::size(FrameGen::kGenerators)> files_there {};
+	bool helix_full_there = false; // so is what HelixSR needs for pictures of the full size
 	bool mako_program    = false; // MAKO FG's own program is on this PC
 	bool mako_at_start   = false; // MAKO FG was chosen at start: its program can run only then
 	bool mako_live       = false; // Kyty's MAKO runtime can start during play
@@ -101,6 +102,7 @@ struct ImageSettings {
 	int      output     = 0;  // 0 the title's, 1800, 1440, 1080
 	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd, 3 (kCap40) 40 frames a second
 	bool     hlx_vulkan = false;
+	bool     helix_full = false; // HelixSR makes its pictures at the frame's size, not at half of it
 
 	bool mako_kyty       = true; // Kyty's runtime (false: MAKO FG's own program)
 	bool mako_flow       = true; // with it: FSR 3 optical flow (false: the title's motion vectors)

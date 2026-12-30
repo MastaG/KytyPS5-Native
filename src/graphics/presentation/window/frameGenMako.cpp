@@ -7,6 +7,7 @@
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenDriver.h"
 #include "graphics/presentation/window/frameGenGuides.h"
+#include "graphics/presentation/window/frameGenRefs.h"
 
 #include <algorithm>
 #include <utility>
@@ -23,13 +24,6 @@ std::unique_ptr<Mako::Generator> NewGenerator(const DriverParts& parts) {
 	settings.host    = MakoModel::HostPath();
 	settings.package = MakoModel::HostPackage();
 	return Mako::MakeProgram(parts.graphics, parts.scheduler, parts.errands, std::move(settings));
-}
-
-Mako::FrameRef Real(const Presenter::Frame& f) {
-	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, f.fg_boundary, nullptr, f.mark.area};
-}
-Mako::FrameRef Output(const Presenter::Frame& f) {
-	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, 0, f.image.image};
 }
 
 class MakoDriver final: public Driver {
