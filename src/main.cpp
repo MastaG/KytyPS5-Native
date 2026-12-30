@@ -560,8 +560,10 @@ int main(int argc, char* argv[]) {
 	// the short calls, --zar-cat and the like.)
 	if (std::any_of(argv, argv + argc, [](const char* a) { return a != nullptr && std::string_view(a) == "--game"; })) {
 		Common::ChildLauncher::Start(argc, argv);
+		Common::GpuPriorityRight::Keep();
+	} else {
+		Common::GpuPriorityRight::Drop();
 	}
-	Common::GpuPriorityRight::Keep();
 
     return Main(argc, argv);
 }

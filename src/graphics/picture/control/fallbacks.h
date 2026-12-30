@@ -21,7 +21,7 @@ constexpr size_t kMaxFallbacks = 16;
 // `running` of a frame generation with nothing to do: the game's own frames fill the display. Nothing is wrong, unlike "paused".
 inline constexpr const char* kFrameGenIdle = "idle";
 // `why` of the row "present_queue" when Kyty's own GPU queue had to be left while the title runs (the player has just seen it stutter: there is a notice).
-inline constexpr const char* kNoRoomBeside = "the game leaves no room beside its own work";
+inline constexpr const char* kNoRoomBeside = "game fills the GPU";
 
 // The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields).
 // Malformed entries are skipped; at most kMaxFallbacks; source "start".

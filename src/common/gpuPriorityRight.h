@@ -1,10 +1,11 @@
 // The right to a GPU queue of high priority: amdgpu gives one only to a process with CAP_SYS_NICE. Kyty may be started with it (as an ambient capability, by a small
-// starter); without it everything here does nothing. The right is used for one call, the making of the Vulkan device, and is gone before the title's code runs: a thread
-// keeps it until then, and neither the emulator's other threads nor its child processes ever have it.
+// starter, tools/bc250-gpu-right); without it everything here does nothing. The right is used for one call, the making of the Vulkan device, before the title's code runs: one
+// thread keeps it until then. The emulator's other threads and its child processes do not have it. A thread that the driver begins inside that call does, and keeps it.
 #pragma once
 #include <functional>
 #include <future>
 #include <thread>
+#include <utility>
 
 #if defined(__linux__)
 #include <linux/capability.h>
@@ -32,8 +33,11 @@ inline void Set(bool kept, bool in_use) {
 	data[0].effective = in_use ? kBit : 0;
 	::syscall(SYS_capset, &header, data);
 }
-inline std::promise<std::function<void()>> g_work;
-inline std::thread                         g_keeper;
+struct Keeper {
+	std::promise<std::function<void()>> work;
+	std::thread                         thread;
+};
+inline Keeper* g_keeper = nullptr; // (never deleted: Kyty may end before a device is made, and a thread that waits must not be destroyed)
 } // namespace Detail
 
 // First thing in main: what is started from here on does not get it.
@@ -49,8 +53,9 @@ inline void Drop() {
 // Before any other thread, after the last fork: from here on one thread alone has it.
 inline void Keep() {
 	if (::getuid() == 0 || !Detail::Has()) return;
-	Detail::g_keeper = std::thread([] {
-		const auto work = Detail::g_work.get_future().get();
+	auto* const keeper = Detail::g_keeper = new Detail::Keeper;
+	keeper->thread                        = std::thread([keeper] {
+		const auto work = keeper->work.get_future().get();
 		Detail::Set(true, true);
 		work();
 		Detail::Set(false, false);
@@ -59,12 +64,13 @@ inline void Keep() {
 }
 // Runs `work` with the right, if there is one, and gives it up for good.
 inline void Run(std::function<void()> work) {
-	if (!Detail::g_keeper.joinable()) {
+	auto* const keeper = std::exchange(Detail::g_keeper, nullptr);
+	if (keeper == nullptr) {
 		work();
 		return;
 	}
-	Detail::g_work.set_value(std::move(work));
-	Detail::g_keeper.join();
+	keeper->work.set_value(std::move(work));
+	keeper->thread.join();
 }
 #else
 inline void Hide() {}

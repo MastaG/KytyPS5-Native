@@ -898,7 +898,9 @@ public:
         SubmitInfo waits;
         waits.AddWait(gate, number);
         const uint64_t tick = presenter.Submit(waits);
-        Require(name, "waits", times.Of(number).state == State::Waits, "a pass that has not begun has a time");
+        // (lavapipe waits for the whole device in vkGetQueryPoolResults, and so for this gate: not asked there)
+        Require(name, "waits", gpu.physical_device_properties.deviceType == vk::PhysicalDeviceType::eCpu || times.Of(number).state == State::Waits,
+                "a pass that has not begun has a time");
         vk::SemaphoreSignalInfo open{};
         open.semaphore = gate;
         open.value = number;

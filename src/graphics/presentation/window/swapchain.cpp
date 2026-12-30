@@ -1984,7 +1984,9 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	const bool with_draws = m_impl->copy_route.OnGraphics(m_impl->present_scheduler.Detours());
 	if (headset || !same_bits || Fkat::On() || with_draws) maker.NeedGraphics(); // (blits; marks are drawn)
 	frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
-	NativeGpu::ShadowPresentsApart(m_impl->present_scheduler.OwnQueue() && !with_draws && !frame->made_on_graphics); // (then no picture waits for the title's frame: it need not be cut)
+	// Then no picture waits for the title's frame, and it need not be cut. (Also where the copy itself is a blit on the graphics queue, for a buffer of another format: that
+	// stands right behind the frame it copies. PPSA21564: the generated picture 4 to 6 ms after the flip with the next frame whole, 10.5 with it cut.)
+	NativeGpu::ShadowPresentsApart(m_impl->present_scheduler.OwnQueue() && !with_draws);
 	const Frame::Filling filling {*frame, maker};
 	if (same_bits && m_impl->display_convert != nullptr) { // frame generation is off again
 		m_impl->renderer.GetCommandScheduler().DeferOperation(
@@ -2535,7 +2537,7 @@ void SayOwnQueue(bool runs, const char* why) {
 	if (runs) {
 		Picture::Control::ClearFallback("present_queue");
 	} else {
-		Picture::Control::ReportFallback("present_queue", "A GPU queue of Kyty's own", "the game's", why);
+		Picture::Control::ReportFallback("present_queue", "Own GPU queue", "the game's", why);
 	}
 }
 
@@ -2551,7 +2553,7 @@ void Presenter::Impl::WatchOwnQueue() {
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures go to the own queue again\n");
 			break;
 	}
-	const char* const why = !swapchain.TakesPass() ? "the display's pictures can't be written from another queue" : own_queue.Away() ? Picture::Control::kNoRoomBeside : nullptr;
+	const char* const why = !swapchain.TakesPass() ? "not supported by the display" : own_queue.Away() ? Picture::Control::kNoRoomBeside : nullptr;
 	if (std::exchange(own_queue_word, why) != why) SayOwnQueue(why == nullptr, why);
 }
 
