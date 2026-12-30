@@ -745,6 +745,34 @@ void ProgramThatEndsAtAPicture() {
 	}
 }
 
+// ---- The dynamic cadence's delay becomes shorter while a picture still waits for the old one: nothing is due that is not shown ----
+void DelayThatBecomesShorter() {
+	Begin("DelayThatBecomesShorter", 0, {Maker::Helix, true});
+	g.latency = 0.001;
+	Side side;
+	for (int i = 0; i < 600; i++) {
+		const double next    = g.now + 1.0 / 120;
+		const bool   follows = i / 25 % 2 == 0; // (the display begins and stops to follow the pictures: the two learn the delay each for itself)
+		g.program            = i % 200 < 25 ? 0.002 : 0.024;
+		if (i % 4 == 0 && i % 90 < 60) side.Flip(side.NewFrame());
+		(void)side.framegen.Vblank();
+		for (int looks = 0; g.now < next; looks++) {
+			CHECK(looks < 100);
+			const double in = follows ? side.framegen.PendingIn(1.0 / 120) : side.framegen.SlotIn();
+			if (in <= 0) {
+				CHECK(side.framegen.ShowPending());
+				g.now += 1e-6;
+			} else {
+				g.now = std::min(g.now + in + 1e-6, next);
+			}
+		}
+	}
+	CHECK(g.shown_generated > 20);
+	g.Allow({});
+	side.Flip(side.NewFrame());
+	side.Clear();
+}
+
 // ---- A pair that is not taken keeps no guides ----
 void PairThatIsNotTaken() {
 	Begin("PairThatIsNotTaken", 0, {Maker::Mako, true});
@@ -960,6 +988,7 @@ int main() {
 	PicturesThatCome();
 	ProgramThatIsTooSlow();
 	ProgramThatEndsAtAPicture();
+	DelayThatBecomesShorter();
 	PairThatIsNotTaken();
 	GrantThatEnds();
 	GeneratorThatEnds();

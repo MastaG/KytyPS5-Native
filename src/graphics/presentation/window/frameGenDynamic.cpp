@@ -139,7 +139,8 @@ bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& du
 		m_later.pop_front();
 		GiveBack(oldest);
 	}
-	m_later.push_back({frame, generated != nullptr, m_vblank + after});
+	// (Not before the one in front of it, when the delay has just become shorter: that one goes first, and In would say that something is due while nothing is.)
+	m_later.push_back({frame, generated != nullptr, std::max(m_vblank + after, m_later.empty() ? 0 : m_later.back().due)});
 	if (after > 0 && m_common.host.pace.draw_ahead) m_later.back().to_draw = !m_common.DrawAhead(*frame);
 	return ShowLater();
 }
