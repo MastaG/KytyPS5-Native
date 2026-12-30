@@ -7,10 +7,12 @@
 
 #include <chrono>
 #include <pthread.h>
+#include <utility>
 
 namespace Libs::Link {
 
-Pads::Pads(KytyLink::HostPads& pads, Vr::HeadsetSource* headset, const std::string& name, bool controllers): m_pads(pads), m_controllers(controllers) {
+Pads::Pads(KytyLink::HostPads& pads, Vr::HeadsetSource* headset, const std::string& name, bool controllers, const PlayerChoice& chosen, std::function<void()> no_place)
+    : m_pads(pads), m_controllers(controllers), m_chosen(chosen), m_no_place(std::move(no_place)), m_choice(chosen.Now().number) {
 	if (headset != nullptr) {
 		m_headset.emplace(*headset, pads, name, controllers);
 	}
@@ -59,6 +61,10 @@ void Pads::Main() {
 void Pads::Look() {
 	const auto        now = KytyLink::NowUs();
 	KytyLink::HostPad pad;
+	if (const auto choice = m_chosen.Now(); choice.number != std::exchange(m_choice, choice.number)) {
+		Controller::AppPlayer(choice.player);
+		Controller::PadChosen(); // (those that come from now on ask by themselves)
+	}
 	for (uint8_t number = 0; m_controllers && number < KytyLink::MAX_PADS; number++) {
 		auto& seat = m_seats[number];
 		// (a headset's controllers are the headset's business)
@@ -77,7 +83,7 @@ void Pads::Look() {
 			continue;
 		}
 		Leave(seat);
-		auto made = std::make_shared<AppPad>(m_pads, number, pad);
+		auto made = std::make_shared<AppPad>(m_pads, number, pad, &m_chosen, m_no_place);
 		if (!seat.plug.Plug(kind, made)) {
 			continue; // (SDL has no pads: asked again)
 		}

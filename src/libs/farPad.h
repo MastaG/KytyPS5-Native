@@ -61,6 +61,15 @@ public:
 	[[nodiscard]] virtual Facts Now() const { return {}; }
 	// Whether it may end or restart the title in Kyty's menu, and say there which devices get in. Its player may be one who was only let in to play. Window thread.
 	[[nodiscard]] virtual bool MayLeave() const { return true; }
+	// Which player it is to be, as whoever plays with it has chosen where he is: 1 or 2, and his first pad has that place from the moment it comes. 0: none was chosen, and it joins like
+	// any other. `number`: another one with each choice; the same again is a pad that is back, after a lost connection too.
+	struct Choice {
+		int      player = 0;
+		uint32_t number = 0;
+	};
+	[[nodiscard]] virtual Choice Chosen() const { return {}; }
+	// Somebody else is player 2 by now, so it has no place.
+	virtual void NoPlace() {}
 	enum class Port { Vibration, Speaker };
 	// A piece of what a title plays on it: left and right by turns, with all strengths in it. False: it cannot. `source`: which of the title's ports it is
 	// from, only to tell them apart (libs/padMix.h).

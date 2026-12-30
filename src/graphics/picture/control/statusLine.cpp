@@ -50,7 +50,7 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 	if (offered && s.upscaler != UpscalerKind::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
 		text += std::string(kDot) + "PSSR";
 	}
-	if (runs != games || !caps.own_stretches) return text + kArrow + runs + kArrow + output;
+	if (runs != games || !caps.own_stretches) return text + kArrow + (runs == games ? "game's upscaler" : runs) + kArrow + output;
 	const int h = RenderHeight(caps, s);
 	return h <= 0 || h < plan.output_h ? text + ", stretched to " + output : text;
 }

@@ -133,7 +133,7 @@ bool Generator::Impl::Ready(const Target& real, const Guides& f, bool dynamic) {
 
 // In the log once for each format and size: such frames are shown without generated ones.
 void Generator::Impl::TellNotTaken(const Target& real) {
-	setup.front.unusable(kFormatNotTaken);
+	setup.front.unusable(Unfit::Format);
 	if (real.format == told_format && real.extent == told_size) return;
 	told_format = real.format;
 	told_size   = real.extent;

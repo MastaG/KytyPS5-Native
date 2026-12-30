@@ -33,7 +33,11 @@ struct Desk {
 		return one;
 	}
 	static FrameWorker::Hooks Hooks() {
-		return {.between_frames     = [] { One()->f.session.StopWhenDrained([] { return One()->worker.ImagesUse(); }); },
+		return {.between_frames     = [] {
+			        const auto use = [] { return One()->worker.ImagesUse(); };
+			        One()->f.session.StopWhenDrained(use);
+			        One()->f.session.BuildWhenServed(use);
+		        },
 		        .way                = [] { return One()->way; },
 		        .complete           = [](FrameNumbers& n) { n.sharpness = One()->sharpness; },
 		        .inputs_done        = [](const OwedFrame& o, bool reached) { Notes::Add((reached ? "inputs " : "no inputs ") + std::to_string(o.id)); },
@@ -267,6 +271,35 @@ PICTURE_TEST(WorkerGivesWayWithALateServer) {
 	CHECK(notes.starts_with("inputs 2, hlx, hlx_failed, gate 2 none, served 2 timeout, inputs 3, hlx, hlx_failed, gate 3 none, served 3 send, inputs 4"));
 	CHECK(notes.ends_with("gate 9 none, served 9 send, join, hlx_server_gone"));
 	CHECK(d.worker.ImagesUse() == ImageUse::None && d.worker.GateWords()[9] == 9);
+}
+
+// The server is late with a frame, and nothing is wrong with the machine: that frame goes without its picture after 0.5 s, those that are owed behind it at once. No
+// other is let in until the server has caught up; then it goes on, as the same run.
+PICTURE_TEST(WorkerSparesALateServer) {
+	Desk d;
+	d.Play(1);
+	const uint32_t run = d.f.session.Now().generation;
+	for (const uint64_t id: {2, 3, 4}) d.Owe(id);
+	Notes::The().Take();
+	for (const uint64_t id: {2, 3}) d.worker.InputsDone(id, true);
+	const auto began = std::chrono::steady_clock::now();
+	d.worker.Turn(kNow);
+	d.worker.Turn(kNow);
+	CHECK(std::chrono::steady_clock::now() - began >= std::chrono::milliseconds(490)); // (that the second is not waited for is what its "behind" says)
+	CHECK(Notes::The().Take() == "inputs 2, hlx, hlx_failed, wake, gate 2 none, served 2 timeout, inputs 3, fallback, gate 3 none, served 3 behind");
+	CHECK(!d.f.session.Running() && d.f.session.Builds() && d.f.session.Now().failed == FailedAt::None);
+	d.f.server->Done(2); // there it is
+	d.f.server->Done(4);
+	d.worker.InputsDone(4, true); // (and one that was let in before gets its picture)
+	d.worker.Turn(kNow);
+	CHECK(Notes::The().Take() == "inputs 4, gate 4 picture, served 4 ok");
+	d.f.server->TakeAll();
+	d.f.server->Done(0);
+	d.worker.Turn(kNow);
+	CHECK(Soon([&] { return d.f.session.Running(); }) && d.f.server->Take<Wire::WireFrame>().id == 0);
+	CHECK(d.f.session.Now().generation == run && Notes::The().Take() == "hlx_trial, network new");
+	d.Play(5);
+	CHECK(Notes::The().Take().ends_with("inputs 5, gate 5 picture, served 5 ok"));
 }
 
 PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {

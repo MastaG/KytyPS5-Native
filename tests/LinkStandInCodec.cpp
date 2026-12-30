@@ -73,6 +73,7 @@ EXPORTED std::atomic<bool> pyrowave_stand_in_fails_full {false};
 EXPORTED std::atomic<bool> pyrowave_stand_in_fails_fine {false};
 // So many encoders were made.
 EXPORTED std::atomic<int> pyrowave_stand_in_encoders {0};
+EXPORTED std::atomic<int> pyrowave_stand_in_full {0}; // coders for 4:4:4 that there are
 // And takes so long for each picture, as when the GPU does not get on.
 EXPORTED std::atomic<uint32_t> pyrowave_stand_in_takes_ms {0};
 
@@ -201,12 +202,14 @@ EXPORTED pyrowave_result pyrowave_encoder_create(const pyrowave_encoder_create_i
 	e->pixels = static_cast<const uint8_t*>(mapped);
 	v->users++;
 	pyrowave_stand_in_encoders++;
+	pyrowave_stand_in_full += full ? 1 : 0;
 	*out = e;
 	return PYROWAVE_SUCCESS;
 }
 
 EXPORTED void pyrowave_encoder_destroy(pyrowave_encoder e) {
 	const auto* v = e->device;
+	pyrowave_stand_in_full -= e->full ? 1 : 0;
 	v->d.vkDestroyBuffer(v->device, e->buffer, nullptr);
 	v->d.vkFreeMemory(v->device, e->memory, nullptr);
 	e->device->users--;

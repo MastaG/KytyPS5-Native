@@ -156,15 +156,22 @@ void UpscalerOption(const Ask& a, const OptionRoom& room, UpscalerKind u, Option
 		return;
 	}
 	if (Upscale::Of(u).server == Upscale::Server::Helper && !caps.hlx_missing.empty()) Off(o, caps.hlx_missing);
-	// One that is built here is off until that is done, at a start or from Decky and never during play: HLX DLSS's took PPSA38500 from 31 to 27 fps, and
-	// the box to 65 MB of free memory for 25 minutes.
-	if (caps.library_missing[static_cast<size_t>(u)]) Off(o, OptionMissing(RowKey::Upscaler, static_cast<int>(u)));
+	// One that is built here comes with the next start, or from Decky, and never during play: HLX DLSS's took PPSA38500 from 31 to 27 fps, and the box to
+	// 65 MB of free memory for 25 minutes. It is off only where that start cannot build it either.
+	const bool builds = caps.library_missing[static_cast<size_t>(u)] && Upscale::Of(u).comes == Upscale::Library::BuiltHere && caps.built_at_start;
+	if (builds) {
+		o.when = When::NextStart;
+	} else if (caps.library_missing[static_cast<size_t>(u)]) {
+		const bool here = Upscale::Of(u).comes == Upscale::Library::BuiltHere && !caps.not_built_why.empty();
+		Off(o, here ? caps.not_built_why : OptionMissing(RowKey::Upscaler, static_cast<int>(u)));
+	}
 	if (a.disp.hdr && caps.sdr_composite_only) Off(o, "sdr_only");
 	SetMiB(o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
 	SayWaits(o, "memory_waits", room.For(u));
 	// (the one he has now is stopped for it, and does not come back meanwhile)
 	if (!o.memory.empty() && a.mem.upscaler != UpscalerKind::Game && a.mem.upscaler != u) o.memory.push_back("memory_instead:upscaler=" + std::string(OptionValue(RowKey::Upscaler, static_cast<int>(a.mem.upscaler))));
 	if (caps.profile && caps.profile_untested && o.ok) o.note = "untested";
+	if (builds && o.ok) o.note = "setup_at_start";
 }
 void UpscalerRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	const When when = a.pssr_only && !a.caps.pssr_runs ? When::NextStart : When::Apply; // (the PSSR path is opened at start)
@@ -215,7 +222,9 @@ void FrameGenRow(const Ask& a, const OptionRoom& room, Plan& p) {
 
 	if (!caps.mako_dynamic) Off(mako_d, "missing:mako_dynamic");
 	for (const auto& m: FrameGen::kModes) {
-		if (!FilesThere(caps, Of(m.maker))) Off(r.options[static_cast<size_t>(m.mode)], OptionMissing(RowKey::FrameGen, static_cast<int>(m.mode)));
+		if (FilesThere(caps, Of(m.maker)) || (Of(m.maker).needs_profile && !guides)) continue; // (without a profile nobody looked for them: "no_hook", below)
+		const bool helper = m.maker == FrameGen::Maker::Helix && !caps.hlx_missing.empty(); // (the upscalers' helper runs it, and says what it lacks)
+		Off(r.options[static_cast<size_t>(m.mode)], helper ? caps.hlx_missing : OptionMissing(RowKey::FrameGen, static_cast<int>(m.mode)));
 	}
 	if (a.on_pssr && !s.mako_kyty) Off(mako, a.pssr_only ? Needs(RowKey::Upscaler, "game") : "not_with_mako_program");
 	if (!guides) Off(mako_d, "no_hook");
@@ -287,10 +296,20 @@ void OpenRows(const Ask& a, Plan& p) {
 	    {RowKey::Despeckle, caps.profile && caps.despeckle_route && a.kyty, When::Live, std::clamp(s.despeckle, 0, 2)},
 	    {RowKey::FpsCap, true, When::Live, CapOption(s.fps_cap)},
 	    {RowKey::HlxBackend, caps.profile && caps.hlx_backend_row, When::NextStart, s.hlx_vulkan ? 1 : 0},
+	    {RowKey::HelixSize, IsHelix(s.framegen), When::Live, s.helix_full ? 1 : 0},
 	    {RowKey::RealDrawAhead, fixed_2x, When::NextStart, s.real_draw_ahead ? 0 : 1},
 	    {RowKey::RealPaceLead, fixed_2x, When::NextStart, s.real_pace_lead ? 0 : 1},
 	};
 	for (const auto& r: rows) SetRow(p, r.row, r.visible, r.when, r.selected);
+	if (!caps.vulkan_built) {
+		auto& vulkan = Option(p, {RowKey::HlxBackend, "vulkan"});
+		if (caps.built_at_start) {
+			vulkan.note = "setup_at_start";
+		} else {
+			Off(vulkan, caps.not_built_why.empty() ? "missing:hlx_dlss" : caps.not_built_why);
+		}
+	}
+	if (!caps.helix_full_there) Off(Option(p, {RowKey::HelixSize, "full"}), OptionMissing(RowKey::HelixSize, OptionIndex(RowKey::HelixSize, "full")));
 	// (the menu and the plugin leave this one out where it is off, unless it is the chosen one)
 	if (!Offers40(a.disp) && !(a.disp.refresh_hz >= 119 && s.fps_cap == kCap40)) Off(Option(p, {RowKey::FpsCap, "40"}), "no_40");
 }

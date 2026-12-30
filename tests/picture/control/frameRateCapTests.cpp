@@ -33,20 +33,20 @@ std::string Status(int cap, const DisplayState& disp) {
 } // namespace
 
 PICTURE_TEST(FrameRateCapIsSaidInFramesASecondOfTheTitlesRate) {
-	CHECK(Labels(At(60, 1)) == "Game's own (30 fps), 60 fps, 30 fps, 20 fps");
-	CHECK(Labels(At(90, 0)) == "Game's own (90 fps), 90 fps, 45 fps, 30 fps");
-	CHECK(Labels(At(120, 2)) == "Game's own (40 fps), 120 fps, 60 fps, 40 fps");
+	CHECK(Labels(At(60, 1)) == "Game (30 fps), 60 fps, 30 fps, 20 fps");
+	CHECK(Labels(At(90, 0)) == "Game (90 fps), 90 fps, 45 fps, 30 fps");
+	CHECK(Labels(At(120, 2)) == "Game (40 fps), 120 fps, 60 fps, 40 fps");
 	// 59.94 and 119.88 Hz
 	CHECK(Labels(At(59, 1)) == Labels(At(60, 1)) && Labels(At(119, 1)) == Labels(At(120, 1)));
 	CHECK(CapFps(75, 1) == 38 && CapFps(144, 2) == 48 && CapFps(89, 0) == 89); // (rates set by hand)
 }
 
 PICTURE_TEST(FrameRateCapOfAGameThatSetNoneHasNoNumber) {
-	CHECK(Labels(At(60)) == "Game's own, 60 fps, 30 fps, 20 fps");
+	CHECK(Labels(At(60)) == "Game, 60 fps, 30 fps, 20 fps");
 }
 
 PICTURE_TEST(FrameRateCapWithoutARateNamesBoth) {
-	CHECK(Labels(At(0, 1)) == "Game's own, 60 fps (120 in 120 Hz mode), 30 fps (60 in 120 Hz mode), 20 fps (40 in 120 Hz mode)");
+	CHECK(Labels(At(0, 1)) == "Game, 60 fps (120 in 120 Hz mode), 30 fps (60 in 120 Hz mode), 20 fps (40 in 120 Hz mode)");
 	CHECK(CapFps(0, 0) == 0);
 	// The catalog's numbers, which Decky shows as they stand, are those of the two rates.
 	for (int cap = 0; cap <= 2; cap++) {
@@ -58,9 +58,9 @@ PICTURE_TEST(FrameRateCapFollowsTheRateInPlay) { // the title turns its 120 Hz m
 	CHECK(Status(1, At(60)) == "cap 30 fps");
 	CHECK(Status(1, At(120)) == "cap 60 fps");
 	CHECK(Status(1, At(60)) == "cap 30 fps");
-	CHECK(Status(-1, At(60)) == "cap: Game's own");
-	CHECK(Status(-1, At(60, 1)) == "cap: Game's own (30 fps)");
-	CHECK(Status(-1, At(120, 2)) == "cap: Game's own (40 fps)");
+	CHECK(Status(-1, At(60)) == "cap: Game");
+	CHECK(Status(-1, At(60, 1)) == "cap: Game (30 fps)");
+	CHECK(Status(-1, At(120, 2)) == "cap: Game (40 fps)");
 	CHECK(Status(0, {}) == "cap: 60 fps (120 in 120 Hz mode)");
 }
 

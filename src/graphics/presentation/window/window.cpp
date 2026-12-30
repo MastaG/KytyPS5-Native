@@ -590,6 +590,9 @@ void WindowContext::ProcessEvent(double time_s) {
 	}
 	const bool to_title  = SkipsTheMenu(*event);
 	const bool menu_took = !to_title && ProcessGameMenuInput(*event);
+	if (to_title) {
+		GameMenuMissesPad(static_cast<int>(event->gdevice.which));
+	}
 	if (const int sync = TakeGameMenuPadSync(); sync != 0) {
 		SyncPadsForMenu(sync == 1, time_s);
 	}

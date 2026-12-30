@@ -462,6 +462,19 @@ private:
 	uint64_t ShowableGroupLocked(const VideoOutConfig* except = nullptr) const;
 	// Flip's work for the first showable group that is not of port `except`; `port` gets the port of the group it took.
 	bool FlipGroup(bool vrr, double now, const VideoOutConfig* except, const VideoOutConfig** port);
+	// A display buffer that PrepareAhead copies, until the GPU has read it (Copied). Its flip may be on the screen before that: nothing else orders the title's next work on
+	// the buffer behind a copy that is on another queue. One entry for each copy that is not done: about
+	// as many as the port has buffers, as the title waits for one that is in here before it draws into it again.
+	struct AheadCopy {
+		VideoOutConfig* cfg;
+		int             index;
+		uint64_t        flip_id;
+		uint64_t        eop_order = 0;     // of its flip, once that is released (TakeEopFlip, PrepareAhead). Before that it holds nothing: the title's work that draws this very frame may
+		                                   // still wait for the buffer, and the copy waits for that work.
+		bool            label     = false; // MaybeClearLabelLocked left the buffer's label alone for it
+	};
+	std::vector<AheadCopy> m_ahead_copies;
+	void                   Copied(uint64_t request_id); // the GPU is done with that flip's copy
 	// Whether a pending request of the buffer holds it (IsSafeForRendering).
 	static bool HoldsBuffer(const Request& r, uint64_t before, uint64_t eop_mark);
 	// Whether a request of r's port older than r and outside r's group is still pending.
@@ -470,7 +483,7 @@ private:
 	// presenter (until Flip shows it), or a direct one not sent yet.
 	bool OlderUnsentOnPort(const Request& r) const;
 	// The buffer's label goes to 0 (WaitUntilSafeForRendering may pass) once it is off the screen, the
-	// display no longer holds it, and no pending request other than `except_id` that shows it again
+	// display no longer holds it, a copy made ahead of its flip is done, and no pending request other than `except_id` that shows it again
 	// has written 1 (an EOP flip whose release has not run has written nothing).
 	void MaybeClearLabelLocked(VideoOutConfig& cfg, int index, uint64_t except_id);
 	// Sends the port's ready direct requests to the display in request order, each after every older
@@ -2045,7 +2058,8 @@ bool VideoOutDriver::Impl::OverlayFrameReady() {
 	if (ask) {
 		auto&      presenter = m_presenter;
 		const bool queued    = m_renderer.GetGpu().SubmitHostTask(
-		    [&presenter, info, video_out_format](Graphics::CommandBuffer& command) -> void* {
+		    [&presenter, &scheduler = m_renderer.GetCommandScheduler(), info, video_out_format](Graphics::CommandBuffer& command) -> void* {
+			    scheduler.NeedGraphics(); // (ahead of the title's next job on that queue, which may draw into the buffer)
 			    return &presenter.PrepareFrame(command, info, video_out_format, Graphics::HeadsetPicture::None);
 		    },
 		    [&presenter, slot = m_overlay_copy, serial](void* frame) {
@@ -2309,6 +2323,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		video_out_format = eyes.pixel_format;
 	}
 	if (headset && (special || black)) {
+		buffer.GetContext().GetCommandScheduler().NeedGraphics(); // (black is drawn)
 		Vr::ShowInHeadset(buffer, nullptr, false); // (without this the headset keeps the last picture)
 	}
 	if (black) {
@@ -2450,6 +2465,18 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	if (cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
 		m_presenter.Mark(buffer, *frame);
 	}
+	{
+		// The release may have come while this was recorded: TakeEopFlip found no copy then to give its order to.
+		Common::LockGuard lock(m_mutex);
+		uint64_t          released = 0;
+		for (const auto* queue: {&m_requests, &m_cancelled_requests}) {
+			for (const auto& r: *queue) {
+				if (r.id == request_id) released = r.eop_order;
+			}
+		}
+		m_ahead_copies.push_back({.cfg = cfg, .index = index, .flip_id = request_id, .eop_order = released});
+	}
+	m_presenter.Renderer().GetCommandScheduler().DeferPresentationCompletion([this, request_id] { Copied(request_id); });
 
 	Common::LockGuard lock(m_mutex);
 	const auto        by_id = [request_id](const auto& r) { return r.id == request_id; };
@@ -2470,6 +2497,20 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 		m_ahead_draw = frame;
 	}
 	return true;
+}
+
+void FlipQueue::Copied(uint64_t request_id) {
+	Common::LockGuard lock(m_mutex);
+	const auto        copy = std::find_if(m_ahead_copies.begin(), m_ahead_copies.end(), [request_id](const auto& c) { return c.flip_id == request_id; });
+	if (copy == m_ahead_copies.end()) {
+		return;
+	}
+	const AheadCopy done = *copy;
+	m_ahead_copies.erase(copy);
+	if (done.label) {
+		MaybeClearLabelLocked(*done.cfg, done.index, 0);
+	}
+	SignalDoneLocked();
 }
 
 void FlipQueue::DrawAhead() {
@@ -2619,7 +2660,10 @@ bool FlipQueue::IsSafeForRendering(VideoOutConfig& cfg, int index, uint64_t befo
 	                           (hold.source == FlipRequestSource::GpuEop && hold.eop_order != 0
 	                                ? hold.eop_order <= eop_mark
 	                                : hold.flip_id < before);
-	const bool safe = !shown_holds && !display_holds && std::none_of(m_requests.begin(), m_requests.end(), matches) &&
+	const bool copy_holds = std::any_of(m_ahead_copies.begin(), m_ahead_copies.end(), [&](const auto& c) {
+		return c.cfg == &cfg && c.index == index && c.eop_order != 0 && c.eop_order <= eop_mark;
+	});
+	const bool safe = !shown_holds && !display_holds && !copy_holds && std::none_of(m_requests.begin(), m_requests.end(), matches) &&
 	                  std::none_of(m_cpu_requests.begin(), m_cpu_requests.end(), matches);
 	m_gpu_waiting = !safe;
 	if (LogFlips()) {
@@ -2635,10 +2679,10 @@ bool FlipQueue::IsSafeForRendering(VideoOutConfig& cfg, int index, uint64_t befo
 			last_safe     = safe;
 			std::fprintf(stderr,
 			             "flip [%.2f]: buffer %d %s for rendering (current %d from flip %" PRIu64 " eop %" PRIu64
-			             ", flips before %" PRIu64 ", releases up to %" PRIu64 ", display holds %u from flip %" PRIu64 ")\n",
+			             ", flips before %" PRIu64 ", releases up to %" PRIu64 ", display holds %u from flip %" PRIu64 "%s)\n",
 			             FlipLogMs(), index, safe ? "safe" : "not safe", cfg.flip_status.currentBuffer, cfg.current_flip_id,
 			             cfg.current_flip_eop_order, before, eop_mark, display_holds ? hold.presents : 0u,
-			             display_holds ? hold.flip_id : 0);
+			             display_holds ? hold.flip_id : 0, copy_holds ? ", its copy is not done" : "");
 			for (const auto* queue: {&m_requests, &m_cpu_requests}) {
 				for (const auto& r: *queue) {
 					if (safe) {
@@ -2680,6 +2724,9 @@ bool FlipQueue::TakeEopFlip(uint32_t ctx, uint64_t& request_id) {
 		if (request != queue->end()) {
 			request->eop_order = ++m_eop_order;
 			request_id         = request->id;
+			for (auto& copy: m_ahead_copies) {
+				if (copy.flip_id == request_id) copy.eop_order = request->eop_order;
+			}
 			// The release wrote 1 into the label before its interrupt; a Flip that took the buffer off the screen in
 			// between saw no EOP order yet and cleared it. With the order given, Flip leaves the label alone.
 			if (queue == &m_requests && request->index >= 0 && request->index < VIDEO_OUT_BUFFER_NUM_MAX) {
@@ -2861,7 +2908,7 @@ bool FlipQueue::FlipGroup(bool vrr, double now, const VideoOutConfig* except, co
 		}
 		if (requests[0].cfg->bus == 0) {
 			Graphics::PerformanceOverlayRecordFlip(m_width, m_height);
-			Vr::g_title_draws.store(true, std::memory_order_relaxed);
+			Vr::TitleDraws();
 		}
 	}
 
@@ -3002,6 +3049,16 @@ void FlipQueue::MaybeClearLabelLocked(VideoOutConfig& cfg, int index, uint64_t e
 	};
 	if (std::any_of(m_requests.begin(), m_requests.end(), shows) ||
 	    std::any_of(m_cpu_requests.begin(), m_cpu_requests.end(), shows)) {
+		return;
+	}
+	bool copied = true; // by the GPU, whatever was queued ahead (Copied comes back here)
+	for (auto& c: m_ahead_copies) {
+		if (c.cfg == &cfg && c.index == index && c.eop_order != 0) {
+			c.label = true;
+			copied  = false;
+		}
+	}
+	if (!copied) {
 		return;
 	}
 	std::atomic_ref<uint64_t>(cfg.labels[index]).store(0, std::memory_order_release);
@@ -3299,7 +3356,7 @@ void FlipQueue::OnDirectComplete(uint64_t token, uint64_t msc, uint64_t ust_us, 
 	}
 	if (main) {
 		Graphics::PerformanceOverlayRecordFlip(width, height);
-		Vr::g_title_draws.store(true, std::memory_order_relaxed);
+		Vr::TitleDraws();
 	}
 	Graphics::NativeGpu::ShadowOnDirectFlip();
 	if (mode == Graphics::DirectCompleteMode::Flip) {

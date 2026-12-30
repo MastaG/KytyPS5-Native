@@ -283,7 +283,7 @@ bool Runtime::Takes(const FrameRef& real) {
 		std::fprintf(stderr, "[MAKO FG] Kyty's runtime: frames in Vulkan format %d are shown alone (it takes R8G8B8A8 and A2B10G10R10)\n", static_cast<int>(real.format));
 	}
 	Reset(); // (the next one that it takes does not follow the last)
-	m_unusable(kFormatNotTaken);
+	m_unusable(Unfit::Format);
 	return false;
 }
 

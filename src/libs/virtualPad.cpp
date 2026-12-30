@@ -46,7 +46,7 @@ struct VirtualPad::Plugged {
 	std::shared_ptr<FarPad>         pad;
 	SDL_JoystickID                  id = 0;
 	bool                            touchpad = false, motion = false;
-	bool                            looked = false;
+	int                             looks = 0; // so many of the first two
 	std::array<uint8_t, 32>         presses {}; // as of the last look
 	std::array<uint8_t, 2>          touches {};
 	std::array<ShownPress, BUTTONS> buttons;
@@ -64,7 +64,7 @@ void VirtualPad::Plugged::Look() {
 	}
 	const auto     state = pad->Look();
 	const uint64_t now   = SDL_GetTicksNS() / 1000 + 1000000; // (so that nothing is too soon after the start)
-	if (!std::exchange(looked, true)) {
+	if (looks == 0) {
 		presses = state.presses; // (it may have been there before under another id)
 		touches = {state.touches[0].count, state.touches[1].count};
 	}
@@ -73,12 +73,16 @@ void VirtualPad::Plugged::Look() {
 		SDL_SetJoystickVirtualButton(joystick, b, buttons[i].Step(now, (state.held >> i & 1u) != 0, static_cast<uint8_t>(state.presses[i] - presses[i])));
 	}
 	presses = state.presses;
+	// SDL takes the first value of an axis for its place of rest, and says nothing of it; of an axis that begins at its end, a trigger's, also the second, if that is near the middle
+	// (SDL_SendJoystickAxis). So what is held when the pad comes is said after two looks at rest, the second one a hair away, which is no pull yet.
+	const bool rests = looks < 2;
 	for (int a = 0; a < 4; a++) {
-		SDL_SetJoystickVirtualAxis(joystick, a, state.sticks[static_cast<size_t>(a)]);
+		SDL_SetJoystickVirtualAxis(joystick, a, rests ? Sint16 {0} : state.sticks[static_cast<size_t>(a)]);
 	}
 	for (int t = 0; t < 2; t++) {
-		SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER + t, TriggerAxis(state.triggers[static_cast<size_t>(t)]));
+		SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER + t, rests ? static_cast<Sint16>(SDL_JOYSTICK_AXIS_MIN + looks) : TriggerAxis(state.triggers[static_cast<size_t>(t)]));
 	}
+	looks += rests ? 1 : 0;
 	for (int f = 0; touchpad && f < 2; f++) {
 		const auto  i    = static_cast<size_t>(f);
 		const auto& at   = state.touches[i];

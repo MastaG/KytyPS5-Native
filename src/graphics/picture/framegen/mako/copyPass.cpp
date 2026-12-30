@@ -62,26 +62,26 @@ void CopyPass::Destroy() {
 	m_sampler    = VK_NULL_HANDLE;
 }
 
-void CopyPass::In(VkCommandBuffer command, VkImageView real, const SharedImage& input, vk::Extent2D extent, bool linear) const {
-	FromProgram(command, input.image, VK_ACCESS_SHADER_WRITE_BIT);
+void CopyPass::In(VkCommandBuffer command, uint32_t family, VkImageView real, const SharedImage& input, vk::Extent2D extent, bool linear) const {
+	FromProgram(command, family, input.image, VK_ACCESS_SHADER_WRITE_BIT);
 	Copy(command, real, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, input.view, extent, linear ? Mode::ToEncoded : Mode::Plain);
-	ToProgram(command, input.image, VK_ACCESS_SHADER_WRITE_BIT);
+	ToProgram(command, family, input.image, VK_ACCESS_SHADER_WRITE_BIT);
 }
 
-void CopyPass::Out(VkCommandBuffer command, const SharedImage& output, VkImageView shown, vk::Extent2D extent, bool linear) const {
-	FromProgram(command, output.image, VK_ACCESS_SHADER_READ_BIT);
+void CopyPass::Out(VkCommandBuffer command, uint32_t family, const SharedImage& output, VkImageView shown, vk::Extent2D extent, bool linear) const {
+	FromProgram(command, family, output.image, VK_ACCESS_SHADER_READ_BIT);
 	Copy(command, output.view, VK_IMAGE_LAYOUT_GENERAL, shown, extent, linear ? Mode::ToLinear : Mode::Plain);
-	ToProgram(command, output.image, VK_ACCESS_SHADER_READ_BIT);
+	ToProgram(command, family, output.image, VK_ACCESS_SHADER_READ_BIT);
 }
 
-void CopyPass::FromProgram(VkCommandBuffer command, VkImage image, VkAccessFlags access) const {
+void CopyPass::FromProgram(VkCommandBuffer command, uint32_t family, VkImage image, VkAccessFlags access) const {
 	VkImageMemoryBarrier own {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
 	own.srcAccessMask       = 0;
 	own.dstAccessMask       = access;
 	own.oldLayout           = VK_IMAGE_LAYOUT_GENERAL;
 	own.newLayout           = VK_IMAGE_LAYOUT_GENERAL;
 	own.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
-	own.dstQueueFamilyIndex = m_family;
+	own.dstQueueFamilyIndex = family;
 	own.image               = image;
 	own.subresourceRange    = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 	// (Also orders this copy after everything submitted before it: the program's last batch was waited for.)
@@ -91,13 +91,13 @@ void CopyPass::FromProgram(VkCommandBuffer command, VkImage image, VkAccessFlags
 	m_vk.vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &before, 0, nullptr, 1, &own);
 }
 
-void CopyPass::ToProgram(VkCommandBuffer command, VkImage image, VkAccessFlags access) const {
+void CopyPass::ToProgram(VkCommandBuffer command, uint32_t family, VkImage image, VkAccessFlags access) const {
 	VkImageMemoryBarrier give {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
 	give.srcAccessMask       = access;
 	give.dstAccessMask       = 0;
 	give.oldLayout           = VK_IMAGE_LAYOUT_GENERAL;
 	give.newLayout           = VK_IMAGE_LAYOUT_GENERAL;
-	give.srcQueueFamilyIndex = m_family;
+	give.srcQueueFamilyIndex = family;
 	give.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
 	give.image               = image;
 	give.subresourceRange    = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};

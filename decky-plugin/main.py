@@ -351,6 +351,9 @@ LINK_FIRST = 1733011200  # December 2024, long before anybody was paired: a time
 LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a device in Kyty's answer: id, connected, days, name
 LINK_CODE = re.compile(r"\d{6}")
 LINK_SCRIPT = "kytyps5-link.py"
+GPU_RIGHT = os.path.join(decky.DECKY_PLUGIN_DIR, "kyty-gpu-right.sh")  # the starter with the right to a GPU queue of high priority. As root: the plugin's own copy, not a Kyty's
+GPU_PRIORITY = "KYTY_PRESENT_QUEUE_HIGH"  # the switch the starter is for
+GPU_RIGHT_AT = ("/usr/local/bin", "/var/usrlocal/bin", "/var/lib/kyty-lodhw")  # where it is installed: kytyps5-run.sh looks there
 LINK_FIREWALL = os.path.join(decky.DECKY_PLUGIN_DIR, "kytylink-firewall.sh")  # its port in the firewall. Runs as root: the plugin's own copy, not a Kyty's
 LINK_UNIT = os.path.join(HOME, ".config/systemd/user/kytylink.service")
 LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
@@ -527,10 +530,11 @@ IMAGE_ROWS = {
     "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
     "KYTY_SHARPEN": ("game", "off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"),
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
-    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "mako", "mako_dynamic"),
+    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic"),
     "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
     "KYTY_FLIP_RATE": ("title", "0", "40", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
+    "KYTY_HELIXSR_FG_SIZE": ("half", "full"),
     "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
     "KYTY_FRAMEGEN_DRAW_AHEAD": ("1", "0"),
     "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
@@ -552,6 +556,7 @@ FSR3_MARK = b"fsr3_context"
 # release's HelixSR Scaler folder (HLX_FULL_MEMBER, which a wrapper that does so names) into hlx/dlls/hlx-full. Offered
 # with both, when that DLL is there or the release the wrapper unpacks from has it.
 HLX_FULL_MARK = b"hlx_fsr4_full"
+HELIXSR_FG_MARK = b"helixsr_dynamic"  # a kyty_emulator that reads KYTY_FRAMEGEN=helixsr and helixsr_dynamic
 HLX_FULL_WRAPPER_MARK = "HLX FSR 4 Full/ffx/"
 HLX_FULL_MEMBER = "helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll"
 HLX_FULL_DLL = os.path.join(SHARE, "hlx/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll")
@@ -709,7 +714,7 @@ def _title_rates(tid, env):
 # What Kyty starts a row with when nothing sets its key.
 IMAGE_KYTY_DEFAULTS = {
     "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
-    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12",
+    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_HELIXSR_FG_SIZE": "half",
     "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_FRAMEGEN_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_FRAMEGEN_PACE_LEAD": "1",
 }
 
@@ -1038,8 +1043,11 @@ MAKO_PROGRAM_FILES = dict(_mako.PROGRAM_FILES)
 # (during PPSA38500 it took the game from 31 to 27 fps and the box to 65 MB free for 25+ minutes; Kyty's menu greys HLX
 # DLSS until it is built and names this tab). kytyps5-setup-helix-dlss.sh (next to kyty_emulator, or the package's)
 # runs as the user at nice 19 in a session of its own, its progress in HLX_DLSS_STATUS ("title=", "state=", "percent=",
-# "text=" lines) and its pid next to it (the run script starts no second one beside it).
+# "text=", "left=" lines: the time left in words) and its pid next to it (the run script starts no second one beside it).
+# Cancel is a SIGTERM to that pid, as from the full-screen progress window before a game: the script ends all it started,
+# removes what is half made and writes state=cancelled with the words for it.
 HLX_DLSS_STATUS = os.path.join(SHARE, "hlx-dlss-setup.status")
+HLX_DLSS_START_STATUS = os.path.join(SHARE, ".helix-dlss-status")  # kytyps5-run.sh's, before a game
 HLX_DLSS_DLL = os.path.join(SHARE, "hlx/dlls/hlx-dlss/helixsr.dll")
 HLX_DLSS_HELPER = os.path.join(SHARE, "hlx/helper/hlx_server.exe.so")
 HLX_DLSS_LOG = os.path.join(SHARE, "hlx/logs/helix-dlss-setup.log")
@@ -1053,8 +1061,23 @@ def _hlx_dlss_script():
     return None
 
 
+_hlx_dlss_words = {}  # (script, when it and the times file were written) -> words
+
+
+def _hlx_dlss_takes(script):
+    """How long the set-up takes, in words ("about 5 minutes"), from its own clock (kytyps5-setup-progress.py, run as the user); "" not known."""
+    clock = os.path.join(os.path.dirname(script), "kytyps5-setup-progress.py")
+    times = os.path.join(SHARE, "hlx/dlss-setup-times")
+    stamp = tuple(os.path.getmtime(p) if os.path.exists(p) else 0 for p in (clock, times))
+    if (script, stamp) not in _hlx_dlss_words:
+        failed, words = _as_user("python3", clock, "--words", times, timeout=10) if stamp[0] else (1, "")
+        _hlx_dlss_words.clear()
+        _hlx_dlss_words[(script, stamp)] = "" if failed else words.partition("|")[0]
+    return _hlx_dlss_words[(script, stamp)]
+
+
 def _hlx_dlss_parse(content):
-    """The progress file's lines: job ("" for none), percent (-1: unknown) and text."""
+    """The progress file's lines: job ("" for none), percent (-1: unknown), text and the time left."""
     v = {}
     for line in (content or "").splitlines():
         k, eq, val = line.rstrip("\r").partition("=")
@@ -1066,13 +1089,13 @@ def _hlx_dlss_parse(content):
     except ValueError:
         percent = -1
     return {"job": job if job in ("running", "done", "failed", "cancelled") else "",
-            "percent": percent if 0 <= percent <= 100 else -1, "text": v.get("text", "")}
+            "percent": percent if 0 <= percent <= 100 else -1, "text": v.get("text", ""), "left": v.get("left", "")}
 
 
-def _hlx_dlss_pid():
+def _hlx_dlss_pid(status=None):
     """The running set-up's pid (its pid file names a live kytyps5-setup-helix-dlss.sh), else 0."""
     try:
-        pid = int(_read(HLX_DLSS_STATUS + ".pid").strip() or 0)
+        pid = int(_read((status or HLX_DLSS_STATUS) + ".pid").strip() or 0)
         with open("/proc/%d/cmdline" % pid, "rb") as f:
             return pid if pid > 1 and b"kytyps5-setup-helix-dlss" in f.read() else 0
     except (OSError, ValueError):
@@ -1094,19 +1117,28 @@ def _hlx_dlss_session(pid):
     return out
 
 
+def _hlx_dlss_runs():
+    """The status file and the pid of the set-up that runs: the plugin's own, or the one before a game's start (kytyps5-run.sh). Pid 0: none."""
+    for status in (HLX_DLSS_STATUS, HLX_DLSS_START_STATUS):
+        pid = _hlx_dlss_pid(status)
+        if pid:
+            return status, pid
+    return HLX_DLSS_STATUS, 0
+
+
 def _hlx_dlss_status():
-    st = _hlx_dlss_parse(_read(HLX_DLSS_STATUS))
-    pid = _hlx_dlss_pid()
+    status, pid = _hlx_dlss_runs()
+    st = _hlx_dlss_parse(_read(status))
     if st["job"] == "running" and not pid:
         st["job"] = "stopped"  # (ended without a result: killed, power off)
     try:
-        when = time.strftime("%H:%M", time.localtime(os.path.getmtime(HLX_DLSS_STATUS))) if st["job"] else ""
-        if st["job"] not in ("", "running") and time.time() - os.path.getmtime(HLX_DLSS_STATUS) > 24 * 3600:
+        when = time.strftime("%H:%M", time.localtime(os.path.getmtime(status))) if st["job"] else ""
+        if st["job"] not in ("", "running") and time.time() - os.path.getmtime(status) > 24 * 3600:
             st["job"] = ""  # (a result older than a day is not shown)
     except OSError:
         when = ""
     script = _hlx_dlss_script()
-    return {**st, "time": when, "running": bool(pid), "installed": os.path.isfile(HLX_DLSS_DLL), "game_running": _game_running(),
+    return {**st, "time": when, "takes": _hlx_dlss_takes(script) if script else "", "running": bool(pid), "installed": os.path.isfile(HLX_DLSS_DLL), "game_running": _game_running(),
             "available": bool(script) and os.path.exists(HLX_DLSS_HELPER),
             "why": "" if script and os.path.exists(HLX_DLSS_HELPER) else
             "no kytyps5-setup-helix-dlss.sh in this Kyty" if not script else
@@ -1135,25 +1167,28 @@ def _hlx_dlss_start(popen=None):
     return {"ok": True, "log": ""}
 
 
-def _hlx_dlss_cancel(kill=None):
-    pid = _hlx_dlss_pid()
+def _hlx_dlss_cancel(kill=None, patience=20.0):
+    status, pid = _hlx_dlss_runs()
     if not pid:
         return {"ok": False, "log": "no set-up runs"}
     kill = kill or os.kill
-    for p in _hlx_dlss_session(pid) or [pid]:
-        try:
-            kill(p, signal.SIGTERM)
-        except OSError:
-            pass
+    try:
+        kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
 
     def later():
-        time.sleep(3)
-        for p in _hlx_dlss_session(pid):
+        end = time.monotonic() + patience
+        while _hlx_dlss_pid(status) == pid and time.monotonic() < end:
+            time.sleep(0.2)
+        # (one that does not answer. The next set-up puts away what it leaves, kytyps5-setup-helix-dlss.sh)
+        for p in _hlx_dlss_session(pid) if status == HLX_DLSS_STATUS else []:
             try:
                 kill(p, signal.SIGKILL)
             except OSError:
                 pass
-        _write_file(HLX_DLSS_STATUS, "title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Cancelled: nothing was changed.\nnote=\n")
+        if status == HLX_DLSS_STATUS and _hlx_dlss_parse(_read(status))["job"] not in ("cancelled", "done", "failed"):
+            _write_file(status, "title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Stopped. It is tried again at the next game start.\nnote=\n")
     threading.Thread(target=later, daemon=True).start()
     return {"ok": True, "log": ""}
 
@@ -1457,7 +1492,9 @@ def _pc_checks():
     helper = os.path.exists(HELPER_SOCKET)
     files = _helper_files()
     add("helper", "GPU helper (kyty-lodhw)", "ok" if helper else "warn",
-        "Running" if helper else
+        "Running" + (". Your programs may ask for a GPU queue of high priority (kyty-gpu-right). Kyty does with KYTY_PRESENT_QUEUE_HIGH=1 only: "
+                     "it helps beside work that fills the whole GPU and can cost pictures otherwise"
+                     if _gpu_right_there() else "") if helper else
         "Not running: LOD statistics, KFD TLB flushes, GFXOFF off while a game runs" +
         ("" if files else ". This Kyty has no copy: the AppImage's --install-helper installs it"),
         "auto" if files else "hand")
@@ -1495,8 +1532,115 @@ def _pc_helper(remove=False):
     return p.returncode, (p.stdout + p.stderr).strip()[-300:]
 
 
+_gpu_right_why = ""  # why the starter could not be set up, as said at the last try
+
+
+def _on(value):
+    """Whether a switch that is off by default is on, as Kyty and kytyps5-run.sh read it."""
+    return value not in (None, "", "0")
+
+
+def _gpu_right_wanted():
+    """The player has GPU_PRIORITY on, for every game or for one."""
+    games = [p for p in glob.glob(os.path.join(ENV_DIR, "*")) if re.fullmatch(r"[A-Za-z0-9_-]+", os.path.basename(p))]  # (not a copy put aside)
+    return any(_on(_keys_read(path).get(GPU_PRIORITY)) for path in [ENV_DEFAULT] + games)
+
+
+def _gpu_right_shipped():
+    """A title's defaults have it on: not a reason to install it unasked, but one to keep the one that is there."""
+    tids = {os.path.basename(p)[:-5] for d in _wrapper_dirs("title-defaults") for p in glob.glob(os.path.join(d, "*.json"))}
+    envs = [_title_defaults(tid).get("env") for tid in tids]
+    return any(_on(env.get(GPU_PRIORITY)) for env in envs if isinstance(env, dict))
+
+
+def _gpu_right_marks():
+    """The starters that are there, in the order of the places: [path, inode, time] of each. Another file in the same place has another mark."""
+    marks = []
+    for d in GPU_RIGHT_AT:
+        path = os.path.join(d, "kyty-gpu-right")
+        try:
+            s = os.stat(path)
+        except OSError:
+            continue
+        marks.append([path, s.st_ino, s.st_mtime_ns])
+    return marks
+
+
+def _gpu_right_ours():
+    """The path of the starter that this plugin set up, "" when there is none (any more)."""
+    mark = _load().get("gpu_right")
+    return mark[0] if mark in _gpu_right_marks() else ""
+
+
+def _gpu_right_there():
+    return any(os.path.isfile(os.path.join(d, "kyty-gpu-right")) for d in GPU_RIGHT_AT)
+
+
+def _gpu_right_said(code, out, otherwise):
+    """The script's answer as text for the row; "": all is well."""
+    if code == 0:
+        return ""
+    return (out.splitlines() or [otherwise])[-1].removeprefix("kyty-gpu-right: ").removesuffix(": Kyty runs at normal GPU priority")
+
+
+def _gpu_right():
+    """Sets the starter up for the player's group, on request alone (GPU_PRIORITY): the script leaves it alone when it is as it should be, and puts it right after an
+    update of the system or of this plugin. Why it could not, or "". Settings "gpu_right": the mark (_gpu_right_marks) of the one this plugin brought, "removed" when the player had it taken
+    away with the helper (pc_undo); a starter that somebody else set up (install-helper.sh --gpu-priority) is none of these and is not taken away."""
+    global _gpu_right_why
+    if not _ps5_apu():
+        why = "this GPU is not the PS5's"
+    elif not os.path.exists(GPU_RIGHT):
+        why = "this plugin came without the starter for it"
+    else:
+        ours, before = _gpu_right_ours(), _gpu_right_marks()
+        why = _gpu_right_said(*_run("sh", GPU_RIGHT, "install", str(_ids()[1]), *([ours] if ours else [])), "the starter for it could not be installed")
+        with _settings() as s:
+            s.pop("gpu_right", None)
+            # Its own: the one it had, as it is now, or a new one where there was none.
+            for mark in _gpu_right_marks():
+                if mark[0] == ours or mark[0] not in [m[0] for m in before]:
+                    s["gpu_right"] = mark
+    _gpu_right_why = why
+    return why
+
+
+def _gpu_right_keep():
+    """The starter follows its switch: set up or put right while that is on, and one that this plugin brought taken away when it is not."""
+    if _gpu_right_wanted():
+        if _load().get("gpu_right") != "removed":
+            _gpu_right()
+    elif _gpu_right_ours() and not _gpu_right_shipped():
+        _gpu_right_remove()
+
+
+def _gpu_right_remove():
+    """Takes away the one this plugin set up, and no other."""
+    ours = _gpu_right_ours()
+    if ours and os.path.exists(GPU_RIGHT):
+        _run("sh", GPU_RIGHT, "remove", ours)
+    with _settings() as s:
+        s.pop("gpu_right", None)
+
+
+def _gpu_right_note(env):
+    """What the row of GPU_PRIORITY says for a game that starts with the switches `env`: "", or why it runs at normal priority all the same. Looked at each time:
+    another than this plugin may have put it right, or taken it away."""
+    if not _on(env.get(GPU_PRIORITY)):
+        return ""
+    if env.get("KYTY_PRESENT_QUEUE") == "0":
+        return "KYTY_PRESENT_QUEUE=0 leaves the pictures on the game's own queue"
+    if not _gpu_right_there():
+        return _gpu_right_why or "the starter for it is not installed. Set this to Off and to On again"
+    if not os.path.exists(GPU_RIGHT):
+        return ""  # (nothing to look with: Kyty itself says it when it has no right)
+    return _gpu_right_said(*_run("sh", GPU_RIGHT, "check", str(_ids()[1])), "the starter for it does not work")
+
+
 def _helper_missing():
-    """Kyty is installed but its helper is not: no unit, or no binary where the unit runs it."""
+    """Kyty is installed but its helper is not: no unit, or no binary where the unit runs it. Not when the player had it taken away (pc_undo)."""
+    if _load().get("helper_removed"):
+        return False
     if not _ps5_apu() or not os.path.exists(os.path.join(KYTY_DIR, "kyty-lodhw")):
         return False
     m = re.search(r"^ExecStart=(\S+)", _read("/etc/systemd/system/kyty-lodhw.service"), re.M)
@@ -3205,7 +3349,8 @@ def _flags(tid):
                      "trinity": _wrapper_has(TRINITY_WRAPPER_MARK),
                      "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK), "fg_pace": _binary_has(_emulator(), FG_PACE_MARK),
                      "fg_hold": _binary_has(_emulator(), FG_HOLD_MARK),
-                     "fg_dynamic_real": _binary_has(_emulator(), FG_DYNAMIC_REAL_MARK)},
+                     "fg_dynamic_real": _binary_has(_emulator(), FG_DYNAMIC_REAL_MARK),
+                     "present_queue_high": _binary_has(_emulator(), GPU_PRIORITY.encode())},
         # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
         "hlx_skip": _hlx_skip(),
         # What a row needs of the screen (flagcatalog.ts "screen"): false greys it out; None (not known) does not.
@@ -3222,6 +3367,8 @@ def _flags(tid):
         out["game"] = _flag_values(_keys_read(os.path.join(ENV_DIR, tid)))
         env = _title_defaults(tid).get("env")
         out["title_defaults"] = _flag_values(env if isinstance(env, dict) else {})
+    # Why a switch that is on does nothing; "": it is off, or it works.
+    out["not_working"] = {GPU_PRIORITY: _gpu_right_note({**out["global"], **out.get("title_defaults", {}), **out.get("game", {})})}
     return out
 
 
@@ -4063,6 +4210,7 @@ class Plugin:
         if await asyncio.to_thread(_helper_missing):
             code, out = await asyncio.to_thread(_install_helper)
             decky.logger.info("root helper reinstalled (%d): %s", code, out)
+        await asyncio.to_thread(_gpu_right_keep)
 
     async def _unload(self):
         # KytyLink's service stays: Decky is stopped for a game, too.
@@ -4073,6 +4221,9 @@ class Plugin:
     async def _uninstall(self):
         # Nobody would keep it up to date.
         await asyncio.to_thread(_frame_limit_write, None)
+        # (Decky does this when it updates the plugin, too: the next start brings the starter back while its switch is on.)
+        if _gpu_right_ours():
+            await asyncio.to_thread(_gpu_right_remove)
 
     # --- state ------------------------------------------------------------------------------------
 
@@ -4465,6 +4616,8 @@ class Plugin:
                         raise OSError(out)
                     if existed:
                         key = ""
+                    with _settings() as s:
+                        s.pop("helper_removed", None)
                     log.append("GPU helper installed")
                 elif key == "kernel_config":
                     r = await self.kernel_apply()
@@ -4510,6 +4663,9 @@ class Plugin:
                     code, out = await asyncio.to_thread(_pc_helper, True)
                     if code != 0:
                         raise OSError(out)
+                    with _settings() as s:
+                        s["helper_removed"] = True
+                        s["gpu_right"] = "removed"  # (the script took it away as well)
                     log.append("GPU helper removed")
             except OSError as e:
                 left.append(key)
@@ -4750,12 +4906,21 @@ class Plugin:
         # (the checks of the former set_upscaler: an upscaler the Kyty or HelixSR in use has)
         if key == "KYTY_UPSCALER" and value == "fsr3" and not await asyncio.to_thread(_binary_has, _emulator(), FSR3_MARK):
             return {"ok": False, "log": "This Kyty has no FSR 3.1.6: update it in Setup"}
+        if key == "KYTY_FRAMEGEN" and value.startswith("helixsr") and not await asyncio.to_thread(_binary_has, _emulator(), HELIXSR_FG_MARK):
+            return {"ok": False, "log": "This Kyty has no HelixSR FG: update it in Setup"}
         if key == "KYTY_UPSCALER" and value == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
             return {"ok": False, "log": "HLX FSR 4.1.2 Full is not part of the upscaler files on this PC"}
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":
             value = "2160"  # 4K as a line: a title default's output (Demon's Souls 1440) would apply without one (G41)
         try:
-            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), key,
+            menu_file = os.path.join(MENU_DIR, title_id)
+            if key == "KYTY_UPSCALER":  # what runs for as long as HLX DLSS is not built (kytyps5-run.sh); Kyty's menu writes the same line
+                before = _keys_read(menu_file).get("KYTY_UPSCALER")
+                if value != "hlx_dlss_e":
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER_BEFORE", None)
+                elif before in UPSCALERS and before != value and not os.path.isfile(HLX_DLSS_DLL):
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER_BEFORE", before)
+            await asyncio.to_thread(_keys_write, menu_file, key,
                                     None if value in ("default", "") else value)
             if key in FLAG_FORMER:  # (both names for one release, for a player who goes back to an older Kyty: menuFile.h, FrameGenLines)
                 await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), FLAG_FORMER[key],
@@ -5052,6 +5217,10 @@ class Plugin:
         except OSError as e:
             decky.logger.exception("env file")
             return {"ok": False, "log": str(e)}
+        if name == GPU_PRIORITY:
+            why = await asyncio.to_thread(_gpu_right if _on(value) else _gpu_right_keep)
+            if why:
+                return {"ok": True, "log": "Games run at normal GPU priority: " + why}
         return {"ok": True}
 
     async def set_audio_default(self, mode):
