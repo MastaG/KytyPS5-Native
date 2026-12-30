@@ -9,6 +9,7 @@
 
 #include <ctime>
 #include <fstream>
+#include <map>
 #include <unistd.h>
 
 #define CHECK(x)                                                                                                       \
@@ -36,11 +37,12 @@ const std::string& Title() { return g_title; }
 std::string        PadKind(int id) { return id == 7 ? "headset" : "dualsense"; }
 } // namespace PadProfiles
 // One of this machine, one of an app's, and a headset's controllers.
-static bool g_sense = false;
-int         PadList(PadEntry* out, int) {
-    out[0] = {.id = 5, .player = 0, .pinned = false, .way = PadEntry::Way::Wireless, .battery = 30, .name = "Here"};
-    out[1] = {.id = 6, .player = -1, .pinned = false, .way = PadEntry::Way::App, .battery = 80, .name = "There"};
-    out[2] = {.id = 7, .player = 1, .pinned = false, .way = PadEntry::Way::Headset, .battery = -1, .name = "VR controllers"};
+static bool               g_sense = false;
+static std::map<int, int> g_player {{5, 0}, {6, -1}, {7, 1}};
+int                       PadList(PadEntry* out, int) {
+    out[0] = {.id = 5, .player = g_player[5], .pinned = false, .way = PadEntry::Way::Wireless, .battery = 30, .name = "Here"};
+    out[1] = {.id = 6, .player = g_player[6], .pinned = false, .way = PadEntry::Way::App, .battery = 80, .name = "There"};
+    out[2] = {.id = 7, .player = g_player[7], .pinned = false, .way = PadEntry::Way::Headset, .battery = -1, .name = "VR controllers"};
     return 3;
 }
 int  KeyboardPlayerSetting() { return 0; }
@@ -49,7 +51,8 @@ bool IsPlayerConnected(int) { return true; }
 bool PadsJoin() { return true; }
 bool PadVrPortsOpen() { return g_sense; }
 void PadUsed(int) {}
-int  PadPlayer(int) { return 0; }
+int  PadPlayer(int id) { return g_player[id]; }
+int  NextPlayer() { return 1; }
 } // namespace Libs::Controller
 
 static std::vector<Libs::Link::LinkedDevice> g_devices;
@@ -68,6 +71,7 @@ void       TurnAway() { g_turned_away++; }
 } // namespace Libs::Link
 static std::string g_message;
 namespace Libs::Graphics {
+int RestartExitCode() { return 0; }
 void NotifySystemMessage(std::string_view title, std::string_view text) { g_message = std::string(title) + "|" + std::string(text); }
 } // namespace Libs::Graphics
 
@@ -403,6 +407,41 @@ static void NewDevicesRow() {
 	g_new = {};
 }
 
+static bool Button(int id, SDL_GamepadButton button, bool down) {
+	SDL_Event e {};
+	e.type           = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+	e.gbutton.which  = static_cast<SDL_JoystickID>(id);
+	e.gbutton.button = button;
+	e.gbutton.down   = down;
+	return ProcessGameMenuInput(e);
+}
+static void Press(int id, SDL_GamepadButton button) {
+	for (const bool down: {true, false}) (void)Button(id, button, down);
+}
+static void Unplug(int id) {
+	SDL_Event e {};
+	e.type          = SDL_EVENT_GAMEPAD_REMOVED;
+	e.gdevice.which = static_cast<SDL_JoystickID>(id);
+	CHECK(!ProcessGameMenuInput(e));
+}
+
+// Share and Options together: the menu for a pad that a player has, the question for one that nobody has. Each pad has to press both of them.
+static void ShareAndOptions() {
+	constexpr int  HERE = 5, THERE = 6; // as PadList
+	constexpr auto SHARE = SDL_GAMEPAD_BUTTON_BACK, OPTIONS = SDL_GAMEPAD_BUTTON_START;
+	for (const auto& [first, second]: {std::pair {SHARE, OPTIONS}, std::pair {OPTIONS, SHARE}}) {
+		CHECK(!Button(HERE, first, true) && !Button(THERE, second, true) && !GameMenuOpen()); // one on each
+		CHECK(Button(THERE, first, true) && GetState().page == Page::PadJoin && GetState().pad == THERE);
+		(void)Button(THERE, first, false);
+		(void)Button(THERE, second, false);
+		CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_EAST, true) && !GameMenuOpen());
+		SetState({Page::Main}); // (that the menu opens by a pad: link_host_tests)
+		CHECK(Button(HERE, second, true) && !GameMenuOpen()); // its first one is still down
+		Unplug(HERE); // with both of them down
+		CHECK(!Button(HERE, first, true) && !Button(HERE, first, false) && !GameMenuOpen());
+	}
+}
+
 // The pad of a device that may not end the title in this menu (FarPad::MayLeave) has no say in who else gets in either.
 static void PadWithoutTheRight() {
 	using May = Libs::Link::NewDevices::May;
@@ -416,18 +455,8 @@ static void PadWithoutTheRight() {
 	constexpr int THERE = 6, HERE = 5; // as PadList
 	const auto    pad   = std::make_shared<Pad>();
 	Controller::FarPads::Add(THERE, pad);
-	const auto press = [](int id, SDL_GamepadButton button) {
-		SDL_Event e {};
-		for (const bool down: {true, false}) {
-			e.type           = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
-			e.gbutton.which  = static_cast<SDL_JoystickID>(id);
-			e.gbutton.button = button;
-			e.gbutton.down   = down;
-			(void)ProcessGameMenuInput(e);
-		}
-	};
-	const auto cross = [&](int id) { press(id, SDL_GAMEPAD_BUTTON_SOUTH); };
-	const auto left  = [&](int id) { press(id, SDL_GAMEPAD_BUTTON_DPAD_LEFT); };
+	const auto cross = [](int id) { Press(id, SDL_GAMEPAD_BUTTON_SOUTH); };
+	const auto left  = [](int id) { Press(id, SDL_GAMEPAD_BUTTON_DPAD_LEFT); };
 	g_devices        = {{.id = "aa", .name = "One", .days = 1}};
 	const auto all   = [&](int id, bool may) {
 		g_new.may = May::Blocked;
@@ -658,6 +687,7 @@ int main(int argc, char** argv) {
 	Libs::Graphics::KytyLinkRow();
 	Libs::Graphics::LinkedDevicesPage();
 	Libs::Graphics::NewDevicesRow();
+	Libs::Graphics::ShareAndOptions();
 	Libs::Graphics::PadWithoutTheRight();
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();

@@ -79,6 +79,7 @@
 #include <filesystem>
 #include <functional>
 #include <ctime>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -160,9 +161,13 @@ std::atomic<uint64_t> g_revision {0};
 std::atomic<bool>     g_plan_dirty {false}; // the plan file: write at the next overlay frame (PlanFileTick)
 std::string g_cheat_message;
 
-// Window thread only: Share and Options held, for the combination.
-bool g_back_down  = false;
-bool g_start_down = false;
+constexpr uint32_t PadBit(SDL_GamepadButton button) { return 1u << static_cast<uint32_t>(button); }
+constexpr uint32_t kShareOptions = PadBit(SDL_GAMEPAD_BUTTON_BACK) | PadBit(SDL_GAMEPAD_BUTTON_START); // together: the menu, or the question of who plays
+// What is pressed on each pad, by SDL's id, from its first press until it is unplugged. Window thread only.
+struct PadPresses {
+	uint32_t held = 0; // PadBit
+};
+std::map<int, PadPresses> g_presses;
 
 std::atomic<int>  g_pad_sync {0};         // menu V2: 1 the menu opened, 2 it closed (TakeGameMenuPadSync)
 std::atomic<bool> g_save_pending {false}; // menu V2: a menu-file change waits for the menu to close
@@ -4878,6 +4883,9 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			default: return true;
 		}
 	}
+	if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+		g_presses.erase(static_cast<int>(event.gdevice.which));
+	}
 	// The question of a pad that joins is that pad's to answer, and goes with it. The others and the keyboard can only take
 	// it away (Circle, PS; Escape, F10): it holds back everybody's input.
 	if (const MenuState st = GetState(); st.page == Page::PadJoin) {
@@ -4903,13 +4911,11 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		return true;
 	}
 	if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
-		const bool down   = event.gbutton.down;
-		const auto button = static_cast<SDL_GamepadButton>(event.gbutton.button);
-		if (button == SDL_GAMEPAD_BUTTON_BACK) {
-			g_back_down = down;
-		} else if (button == SDL_GAMEPAD_BUTTON_START) {
-			g_start_down = down;
-		}
+		const bool down    = event.gbutton.down;
+		const auto button  = static_cast<SDL_GamepadButton>(event.gbutton.button);
+		const int  pad     = static_cast<int>(event.gbutton.which);
+		auto&      presses = g_presses[pad];
+		presses.held       = down ? presses.held | PadBit(button) : presses.held & ~PadBit(button);
 		if (!down && g_held.load() == static_cast<int>(button) + 1) {
 			HoldStop();
 		}
@@ -4919,12 +4925,10 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		if (!down) {
 			return false; // releases go on to the game: nothing stays held there
 		}
-		Libs::Controller::PadUsed(static_cast<int>(event.gbutton.which));
-		const AsPad as(static_cast<int>(event.gbutton.which));
-		const bool  combination = (button == SDL_GAMEPAD_BUTTON_BACK && g_start_down) ||
-		                          (button == SDL_GAMEPAD_BUTTON_START && g_back_down);
+		Libs::Controller::PadUsed(pad);
+		const AsPad as(pad);
+		const bool  combination = (PadBit(button) & kShareOptions) != 0 && (presses.held & kShareOptions) == kShareOptions;
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
-			const int pad = static_cast<int>(event.gbutton.which);
 			const MenuState now = GetState();
 			if (now.page != Page::PadJoin && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0) {
 				if (now.page != Page::Closed && now.page != Page::Main && now.page != Page::Settings) {
