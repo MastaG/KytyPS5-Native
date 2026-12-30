@@ -40,6 +40,7 @@
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/markPass.h"
+#include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "libs/controller.h"
 #include "libs/dualSenseHaptics.h"
@@ -77,6 +78,7 @@
 #include <mutex>
 #include <pyrowave/pyrowave.h>
 #include <set>
+#include <span>
 #include <string>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -146,6 +148,7 @@ struct Gpu {
 	GraphicContext                 graphics;
 	std::unique_ptr<RenderContext> renderer;
 	bool                           writes_without_format = false; // by a compute shader
+	bool                           own_queue             = false; // the driver has a family that computes and does not draw: the presenter's, as in Kyty (not the one for the processor)
 
 	Gpu() {
 		static vk::detail::DynamicLoader loader;
@@ -190,13 +193,26 @@ struct Gpu {
 		writes_without_format                         = supported.shaderStorageImageWriteWithoutFormat == VK_TRUE;
 		vk::DeviceCreateInfo create {.pNext = &features12};
 		create.pEnabledFeatures = &features;
-		create.queueCreateInfoCount    = 1;
-		create.pQueueCreateInfos       = &queue;
+		uint32_t families = 0;
+		graphics.physical_device.getQueueFamilyProperties(&families, nullptr);
+		std::vector<vk::QueueFamilyProperties> about(families);
+		graphics.physical_device.getQueueFamilyProperties(&families, about.data());
+		const uint32_t second = PresentQueueFamily(std::span<const vk::QueueFamilyProperties>(about), [](uint32_t) { return true; });
+		own_queue             = second != kNoQueueFamily;
+		std::array queues {queue, queue};
+		queues[1].queueFamilyIndex     = second;
+		create.queueCreateInfoCount    = own_queue ? 2 : 1;
+		create.pQueueCreateInfos       = queues.data();
 		create.enabledExtensionCount   = 2;
 		create.ppEnabledExtensionNames = wanted;
 		CHECK(graphics.physical_device.createDevice(&create, nullptr, &graphics.device) == vk::Result::eSuccess);
 		VULKAN_HPP_DEFAULT_DISPATCHER.init(graphics.device);
 		graphics.device.getQueue(0, 0, &graphics.queue);
+		if (own_queue) {
+			graphics.device.getQueue(second, 0, &graphics.present_queue);
+			graphics.present_queue_family = second;
+			graphics.both_queue_families  = {0, second};
+		}
 		VmaVulkanFunctions functions {};
 		functions.vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
 		functions.vkGetDeviceProcAddr   = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
@@ -250,6 +266,14 @@ public:
 	}
 
 private:
+	// What was painted goes ahead on the graphics queue, and what follows is recorded for the presenter's own, if there is one: as the presenter does it for a picture that needs no draws.
+	CommandBuffer& Apart(CommandBuffer& command) {
+		if (!m_present->OwnQueue() || !Link::TakesByPass() || over) {
+			return command;
+		}
+		m_last = m_present->Submit();
+		return m_present->BeginCommand();
+	}
 	void Free(Presenter::Frame& f) {
 		m_gpu.graphics.device.destroyImageView(f.view, nullptr);
 		f.view = nullptr;
@@ -353,19 +377,22 @@ private:
 		auto& made = m_frames[(serial + 1) % m_frames.size()];
 		real.serial = ++serial;
 		made.serial = ++serial;
-		auto&                  command = m_present->BeginCommand();
+		auto&                  command = m_present->BeginCommand(true);
 		const Presenter::Layer none {nullptr, 1, true};
 		for (auto* f: {&made, &real}) {
 			f->source_flags = 0;
 			f->blank        = false;
 			Paint(command, *f, width, height, vk::Format::eR8G8B8A8Unorm, colours);
-			Link::Screen(command, *m_present, *f, none, f == &made ? Link::Comes::Next : Link::Comes::Later);
+		}
+		auto& stream = Apart(command);
+		for (auto* f: {&made, &real}) {
+			Link::Screen(stream, *m_present, *f, none, f == &made ? Link::Comes::Next : Link::Comes::Later);
 		}
 		m_last = real.present_tick = made.present_tick = m_present->Submit();
 		Link::Shown(made.serial);
 		sleeper.Until(at + 500000 / rate);
 		// Drawn once more at its time, as when the overlay has changed: the app has it already, if it was there by then.
-		Link::Screen(m_present->BeginCommand(), *m_present, real, none, Link::Comes::Next);
+		Link::Screen(m_present->BeginCommand(!Link::TakesByPass()), *m_present, real, none, Link::Comes::Next);
 		m_last = real.present_tick = m_present->Submit();
 		Link::Shown(real.serial);
 		drawn += 2;
@@ -408,7 +435,7 @@ private:
 				took = NowUs() - before;
 				scheduler.Wait(scheduler.Submit());
 			}
-			auto& command = m_present->BeginCommand();
+			auto& command = m_present->BeginCommand(true);
 			const auto* const own = fields.load();
 			Paint(command, f, width, height, format, !hdr ? SDR : own != nullptr ? *own : PQ);
 			f.blank = blank;
@@ -425,9 +452,10 @@ private:
 					Paint(command, m_over, 64, 64, vk::Format::eR8G8B8A8Unorm, OVER);
 					layer.frame = &m_over;
 				}
-				Link::Screen(command, *m_present, f, layer);
+				auto& stream = layer.frame != nullptr ? command : Apart(command);
+				Link::Screen(stream, *m_present, f, layer);
 				if (serial % 10 == 0) { // drawn twice, as when the overlay changed: the app gets it once
-					Link::Screen(command, *m_present, f, layer);
+					Link::Screen(stream, *m_present, f, layer);
 				}
 			}
 			longest_us = std::max(longest_us.load(), NowUs() - before + took);
@@ -438,7 +466,7 @@ private:
 	}
 
 	Gpu&                              m_gpu;
-	std::unique_ptr<CommandScheduler> m_present = std::make_unique<CommandScheduler>(*m_gpu.renderer, m_gpu.graphics);
+	std::unique_ptr<CommandScheduler> m_present = std::make_unique<CommandScheduler>(*m_gpu.renderer, m_gpu.graphics, CommandScheduler::Work::Presents);
 	std::array<Presenter::Frame, 4>   m_frames, m_pairs;
 	Presenter::Frame                  m_over;
 	VulkanImage                       m_small;
@@ -542,6 +570,7 @@ public:
 		vk::MemoryAllocateInfo allocate {};
 		buffer.size  = each * count;
 		buffer.usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc;
+		gpu.graphics.ShareWithPresentQueue(buffer);
 		CHECK(device.createBuffer(&buffer, nullptr, &m_buffer) == vk::Result::eSuccess);
 		const auto     need = device.getBufferMemoryRequirements(m_buffer);
 		const auto&    has  = gpu.graphics.physical_device_memory_properties;
@@ -598,7 +627,7 @@ void MarksByPass(Gpu& gpu) {
 	setenv("KYTY_FKAT_PASS", "1", 1); // (before it is asked for: this case is a process of its own)
 	CHECK(MarkPass::Wanted());
 	const MarkPass   pass(gpu.graphics);
-	CommandScheduler scheduler(*gpu.renderer, gpu.graphics);
+	CommandScheduler scheduler(*gpu.renderer, gpu.graphics), presents(*gpu.renderer, gpu.graphics, CommandScheduler::Work::Presents); // (the pass on a queue that draws nothing, where there is one)
 	const Pixels     pixels(gpu, vk::DeviceSize {3840} * 2160 * 8, 2);
 	using Format = vk::Format;
 	struct Kind {
@@ -622,11 +651,12 @@ void MarksByPass(Gpu& gpu) {
 				if (colour % 2 != 0) {
 					mark.before = 1, mark.phase = 0.37f;
 				}
-				auto&      command = scheduler.BeginCommand();
-				const auto cmd     = command.Handle();
 				// (as in a letterbox too: some of the picture lies outside)
 				const vk::Rect2D where = colour % 4 == 3 ? vk::Rect2D {{0, 60}, {w, h - 120}} : vk::Rect2D {{0, 0}, {w, h}};
 				for (size_t i = 0; i < 2; i++) {
+					auto&      queue   = i == 0 ? scheduler : presents;
+					auto&      command = queue.BeginCommand();
+					const auto cmd     = command.Handle();
 					f[i].source_flags = kind.flags;
 					f[i].Configure(gpu.graphics, {w, h}, kind.format);
 					CHECK((f[i].image.usage & vk::ImageUsageFlagBits::eColorAttachment) && (f[i].image.usage & vk::ImageUsageFlagBits::eStorage));
@@ -643,8 +673,8 @@ void MarksByPass(Gpu& gpu) {
 					}
 					f[i].Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
 					pixels.Take(cmd, f[i].image.image, vk::ImageLayout::eTransferSrcOptimal, w, h, static_cast<uint32_t>(i));
+					queue.Wait(queue.Submit());
 				}
-				scheduler.Wait(scheduler.Submit());
 				const size_t size = size_t {w} * h * kind.bytes;
 				if (std::memcmp(pixels.Of(0), pixels.Of(1), size) != 0) {
 					size_t at = 0, others = 0;
@@ -668,7 +698,7 @@ void MarksByPass(Gpu& gpu) {
 			}
 		}
 	}
-	std::printf("marks: %d pictures, drawn and by the pass: the same\n", pictures);
+	std::printf("marks: %d pictures, drawn and by the pass%s: the same\n", pictures, presents.OwnQueue() ? " on a queue of its own" : "");
 }
 
 // Half a float, of a number from 0 to 65504: rounded down.
@@ -686,7 +716,7 @@ uint16_t HalfOf(float v) {
 // 8 bits: every value is the same. 10 bits: one step at most. The driver for the processor makes 16 bits of a drawn colour first and cuts them to 10: below the middle that comes out up to one step
 // too low, above it too high. What a shader stores it rounds to the nearest.
 void PictureByPass(Gpu& gpu) {
-	CommandScheduler scheduler(*gpu.renderer, gpu.graphics);
+	CommandScheduler scheduler(*gpu.renderer, gpu.graphics), presents(*gpu.renderer, gpu.graphics, CommandScheduler::Work::Presents); // (as in MarksByPass)
 	const Pixels     pixels(gpu, vk::DeviceSize {1920} * 1080 * 8, 3);
 	using Format = vk::Format;
 	using KytyLink::ToneMapping;
@@ -742,7 +772,7 @@ void PictureByPass(Gpu& gpu) {
 						continue; // (it is for SDR made of PQ)
 					}
 					auto&      command = scheduler.BeginCommand();
-					const auto cmd     = command.Handle();
+					auto       cmd     = command.Handle();
 					if (std::exchange(first, false)) {
 						frame.Transit(cmd, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
 						pixels.Put(cmd, frame.image.image, W, H, 0);
@@ -757,6 +787,10 @@ void PictureByPass(Gpu& gpu) {
 					std::array<VulkanImage, 2>   images;
 					std::array<vk::ImageView, 2> views;
 					for (size_t i = 0; i < 2; i++) { // drawn, by the pass
+						if (i == 1) {
+							scheduler.Wait(scheduler.Submit());
+							cmd = presents.BeginCommand().Handle();
+						}
 						vk::ImageCreateInfo info {};
 						info.imageType   = vk::ImageType::e2D;
 						info.format      = Link::Coder::Format(hdr);
@@ -797,7 +831,7 @@ void PictureByPass(Gpu& gpu) {
 						turn(works, vk::ImageLayout::eTransferSrcOptimal);
 						pixels.Take(cmd, images[i].image, vk::ImageLayout::eTransferSrcOptimal, target.whole.width, target.whole.height, static_cast<uint32_t>(i + 1));
 					}
-					scheduler.Wait(scheduler.Submit());
+					presents.Wait(presents.Submit());
 					int    here = 0;
 					size_t at = 0, differ = 0;
 					for (size_t i = 0; i < size_t {target.whole.width} * target.whole.height; i++) {
@@ -837,7 +871,7 @@ void PictureByPass(Gpu& gpu) {
 			gpu.graphics.DeleteImage(frame.image);
 		}
 	}
-	std::printf("the app's picture: %d pictures, drawn and by the pass: of 8 bits they differ by %d at most, of 10 bits by %d (%llu of %llu values, %llu not by the driver's rounding)\n", pictures, most[0], most[1],
+	std::printf("the app's picture: %d pictures, drawn and by the pass%s: of 8 bits they differ by %d at most, of 10 bits by %d (%llu of %llu values, %llu not by the driver's rounding)\n", pictures, presents.OwnQueue() ? " on a queue of its own" : "", most[0], most[1],
 	            static_cast<unsigned long long>(others), static_cast<unsigned long long>(values), static_cast<unsigned long long>(other_side));
 	CHECK(most[0] == 0 && most[1] <= 1 && other_side == 0);
 }
@@ -3365,6 +3399,10 @@ template <void (*CASE)(Gpu&)>
 void ByPass(Gpu& gpu) {
 	CHECK(Link::Asked().by_pass);
 	CASE(gpu);
+	const auto ways = Link::GetScreenWays();
+	std::printf("the app's pictures: %llu by the pass%s, %llu drawn, %llu refused\n", (unsigned long long)ways.by_pass, gpu.own_queue ? " on a queue of its own" : "", (unsigned long long)ways.drawn, (unsigned long long)ways.refused);
+	CHECK(ways.by_pass > 30 && ways.by_pass > ways.drawn && (gpu.own_queue || ways.refused == 0));
+	CHECK(CASE != Flat || ways.drawn > 0); // (with the title's second port over it)
 }
 constexpr auto FlatByPass = ByPass<Flat>, InHdrByPass = ByPass<InHdr>, InFullColourByPass = ByPass<InFullColour>;
 
@@ -3458,6 +3496,10 @@ int main(int argc, char** argv) {
 		}
 	}
 	mine->run(gpu);
+	if (!Link::Asked().by_pass) { // the draws alone, and with a picture for an app there were some
+		const auto ways = Link::GetScreenWays();
+		CHECK(ways.by_pass == 0 && ways.refused == 0 && (ways.drawn > 30 || (mine->run != Flat && mine->run != InHdr && mine->run != InFullColour)));
+	}
 	auto& log = Picture::Control::ThePaceLog();
 	for (int i = 0; i < 300; i++) {
 		log.Words('Z', "0"); // (so that all is on the disk)
