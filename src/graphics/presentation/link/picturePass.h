@@ -2,8 +2,8 @@
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_PICTUREPASS_H_
 
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/presentation/link/pictureValues.h"
 #include "graphics/presentation/link/sizes.h"
-#include "protocol/wishes.h"
 
 namespace Libs::Link {
 
@@ -17,12 +17,7 @@ public:
 	[[nodiscard]] bool Hdr() const { return m_hdr; }
 	[[nodiscard]] bool IsRight() const { return m_pipeline != nullptr; } // false: there was no memory for it, and it cannot draw
 
-	struct Source {
-		vk::ImageView view; // in eShaderReadOnlyOptimal
-		Size          size;
-		uint32_t      flags = 0; // the shader's: VideoOutSourceFlags, 1 premultiplied alpha, 16 opaque
-		KytyLink::SdrLook look = {}; // where SDR is made of it
-	};
+	using Source = PictureToMake;
 	// Into the upper left corner of `target` (eColorAttachmentOptimal, `whole` in size), `shown` in size. `first`: the rest becomes black, else it is laid over
 	// what is there. Without a source all of it becomes black.
 	void Draw(vk::CommandBuffer command, const Source* source, vk::ImageView target, Size whole, Size shown, bool first);

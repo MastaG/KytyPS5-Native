@@ -80,6 +80,11 @@ bool TakesScreen() {
 	return host != nullptr && host->Pictures().TakesScreen();
 }
 
+bool TakesByPass() {
+	auto* host = g_host.load();
+	return host != nullptr && host->Pictures().ByPass();
+}
+
 bool AsksForScreen() {
 	auto* host = g_host.load();
 	return host != nullptr && host->Pictures().AsksForScreen();

@@ -54,6 +54,8 @@ void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& schedu
 void Shown(uint64_t serial);
 // An app gets its pictures there: a flip that goes to the display directly would miss it.
 [[nodiscard]] bool TakesScreen();
+// And it needs no draws for that, so Screen can record into a compute queue's commands, for a picture with nothing laid over it and without effects.
+[[nodiscard]] bool TakesByPass();
 // It has not got the last one: it is to be drawn once more.
 [[nodiscard]] bool AsksForScreen();
 

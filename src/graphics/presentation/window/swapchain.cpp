@@ -2596,7 +2596,7 @@ PictureNeeds Presenter::Impl::NeedsOf(const Frame* main) const {
 	        .second_bus   = layers[1].frame != nullptr,
 	        .post_effects = PostFx::Active(),
 	        .marks        = Fkat::On() && (main == nullptr || DrawsMarks(main->image.format)),
-	        .taken        = Link::TakesScreen()};
+	        .taken        = Link::TakesScreen() && !Link::TakesByPass()};
 }
 
 void Presenter::Impl::TellWays(const std::string& times) const {
@@ -2653,7 +2653,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
 	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
 	if (main != nullptr) PutMark(command, *main);
-	if (!pass && main != nullptr && what != DrawnFor::TitleAhead) { // (with an app that comes just now the next picture is the first)
+	if (main != nullptr && what != DrawnFor::TitleAhead && (!pass || Link::TakesByPass())) { // (with an app that comes just now the next picture is the first)
 		// (what the title's GPU work made has come by Stream; ahead of its time it would be out of order)
 		const bool generates = FrameGen::Enabled() || framegen.HoldsReal();
 		Link::Screen(command, present_scheduler, *main, layers[1],
@@ -2747,13 +2747,22 @@ void Presenter::Impl::DrawWanted() {
 	}
 }
 
-void Presenter::Stream(Frame& frame) {
+void Presenter::Stream(Frame& frame, bool ahead) {
 	if (FrameGen::Enabled()) return; // (then the app gets what the display gets: Draw)
 	Common::LockGuard lock(m_impl->present_mutex);
 	if (m_impl->framegen.HoldsReal() || frame.streamed == frame.serial) return;
+	WhyDrawn why = WhyDrawn::Not;
+	if (m_impl->present_scheduler.OwnQueue()) {
+		auto needs    = m_impl->NeedsOf(&frame);
+		needs.storage = true; // (the display's images are not in it)
+		why           = NeedsDraws(needs);
+		if (why == WhyDrawn::Not && m_impl->present_scheduler.AllGoesOverGraphics()) why = WhyDrawn::Follows; // (behind the display's last one: no wait from one queue to the other and back)
+		// The own queue takes its work in turn: what waits there for the title's GPU work holds up every picture for the display behind it. On the graphics queue it stands behind that work anyway.
+		if (why == WhyDrawn::Not && ahead) return;
+		if (m_impl->stream_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a picture for KytyLink's app goes over the graphics queue: %s\n", Name(why));
+	}
 	frame.streamed = frame.serial;
-	if (m_impl->present_scheduler.OwnQueue()) m_impl->stream_ways.Count(WhyDrawn::Taken);
-	auto& command = m_impl->present_scheduler.BeginCommand(true);
+	auto& command = m_impl->present_scheduler.BeginCommand(why != WhyDrawn::Not);
 	m_impl->PutMark(command, frame);
 	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);
 	NativeGpu::ShadowYieldGfxRing();

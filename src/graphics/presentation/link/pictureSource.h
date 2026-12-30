@@ -3,6 +3,7 @@
 
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
+#include "graphics/presentation/link/pictureCompute.h"
 #include "graphics/presentation/link/picturePass.h"
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/link/link.h"
@@ -39,6 +40,7 @@ public:
 
 	// Present thread and GPU thread, under the presenter's lock: the main port's frame and what the title lays over it, with the scheduler that `command`
 	// is submitted by. The same frame again does nothing.
+	// Without the graphics queue only a picture alone, and only while ByPass says so: another one is not taken.
 	void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over, Comes how);
 	void Shown(uint64_t serial);
 	// GPU thread, while the title has the app's headset: a flip of the headset's port, `frame` null for a black one.
@@ -48,6 +50,8 @@ public:
 
 	// An app is there that is shown the TV's picture, so that every flip has to come by Screen.
 	[[nodiscard]] bool TakesScreen() const { return m_open.load(std::memory_order_relaxed) && !EyesNow(); }
+	// A screen's picture with nothing laid over it needs no draws: Screen makes it by a compute pass, on whichever queue it is recorded for.
+	[[nodiscard]] bool ByPass() const { return m_by_pass.load(std::memory_order_relaxed); }
 	// It has not got the one that is there: nothing has been flipped since it came, or for a while.
 	[[nodiscard]] bool AsksForScreen() const;
 
@@ -102,8 +106,8 @@ private:
 
 	[[nodiscard]] bool EyesNow() const;
 	Slot*              Take(const KytyLink::PictureWanted& wanted, Graphics::MasterSemaphore& semaphore);
-	void               Begin(vk::CommandBuffer command, Slot& slot);
-	void               Finish(vk::CommandBuffer command, Slot& slot, Graphics::MasterSemaphore& semaphore);
+	void               Begin(vk::CommandBuffer command, Slot& slot, bool by_pass = false);
+	void               Finish(vk::CommandBuffer command, Slot& slot, Graphics::CommandScheduler& scheduler, bool by_pass = false);
 	void               NotSent(uint64_t number, const char* why) const; // for FKAT's lines (framegen/paceLog.h, X)
 	bool               Rest(); // nothing uses the images any more
 	Served             MakeImages(const Kind& kind, std::string& why);
@@ -118,6 +122,7 @@ private:
 	const Settings&           m_settings;
 
 	std::atomic_bool      m_open {false};
+	std::atomic_bool      m_by_pass {false}; // m_compute is there
 	std::atomic_bool      m_two_eyes {false}; // the app can show them
 	std::atomic_bool      m_title_sdr {false};
 	FrameWish             m_ask;
@@ -140,6 +145,7 @@ private:
 	std::condition_variable m_news;
 	std::array<Slot, Coder::SLOTS>          m_slots;
 	std::unique_ptr<PicturePass>            m_pass;
+	std::unique_ptr<PictureCompute>         m_compute; // KYTY_KYTYLINK_PASS, while an app is there; null: all is drawn
 	std::unique_ptr<Graphics::PostFxPass>   m_postfx; // from the first picture that needs it
 	bool                                    m_effects = true; // false: there is no memory for it, and this app's pictures go without
 	Waiting<Coder::SLOTS>   m_waiting; // for the coder

@@ -53,6 +53,26 @@ void Turn(vk::CommandBuffer command, vk::Image image, vk::ImageLayout from, vk::
 	command.pipelineBarrier2(dependency);
 }
 
+// For an image that a compute pass writes: `from` a layout to eGeneral.
+void TurnForPass(vk::CommandBuffer command, vk::Image image, vk::ImageLayout from, vk::PipelineStageFlags2 before, vk::AccessFlags2 wrote, vk::PipelineStageFlags2 after, vk::AccessFlags2 does,
+                 uint32_t from_family = VK_QUEUE_FAMILY_IGNORED, uint32_t to_family = VK_QUEUE_FAMILY_IGNORED) {
+	vk::ImageMemoryBarrier2 barrier {};
+	barrier.srcStageMask        = before;
+	barrier.srcAccessMask       = wrote;
+	barrier.dstStageMask        = after;
+	barrier.dstAccessMask       = does;
+	barrier.oldLayout           = from;
+	barrier.newLayout           = vk::ImageLayout::eGeneral;
+	barrier.srcQueueFamilyIndex = from_family;
+	barrier.dstQueueFamilyIndex = to_family;
+	barrier.image               = image;
+	barrier.subresourceRange    = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+	vk::DependencyInfo dependency {};
+	dependency.imageMemoryBarrierCount = 1;
+	dependency.pImageMemoryBarriers    = &barrier;
+	command.pipelineBarrier2(dependency);
+}
+
 constexpr vk::AccessFlags2 DRAWN = vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite;
 
 // The tables of both eyes as they go out: places from 0 to 65535.
@@ -153,14 +173,26 @@ PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, 
 	return nullptr;
 }
 
-void PictureSource::Begin(vk::CommandBuffer command, Slot& slot) {
+// By a compute pass the image is written in eGeneral, and stays there for the coder.
+void PictureSource::Begin(vk::CommandBuffer command, Slot& slot, bool by_pass) {
+	if (by_pass) {
+		TurnForPass(command, slot.image.image, vk::ImageLayout::eUndefined, vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eMemoryWrite, vk::PipelineStageFlagBits2::eComputeShader,
+		            vk::AccessFlagBits2::eShaderStorageWrite);
+		return;
+	}
 	Turn(command, slot.image.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal, {}, DRAWN);
 }
 
-void PictureSource::Finish(vk::CommandBuffer command, Slot& slot, MasterSemaphore& semaphore) {
-	// Handed over to the coder's device.
-	Turn(command, slot.image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eColorAttachmentWrite, {}, m_graphics.queue_family,
-	     VK_QUEUE_FAMILY_EXTERNAL);
+void PictureSource::Finish(vk::CommandBuffer command, Slot& slot, CommandScheduler& scheduler, bool by_pass) {
+	auto& semaphore = scheduler.GetMasterSemaphore();
+	// Handed over to the coder's device, by the queue that made it.
+	if (by_pass) {
+		TurnForPass(command, slot.image.image, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite, vk::PipelineStageFlagBits2::eNone, {},
+		            scheduler.RecordingFamily(), VK_QUEUE_FAMILY_EXTERNAL);
+	} else {
+		Turn(command, slot.image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eColorAttachmentWrite, {}, m_graphics.queue_family,
+		     VK_QUEUE_FAMILY_EXTERNAL);
+	}
 	slot.semaphore = &semaphore;
 	slot.tick      = semaphore.CurrentTick();
 	m_waiting.Add(static_cast<int>(&slot - m_slots.data()));
@@ -201,6 +233,15 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	if (!m_open || (had && !m_ask.Is())) {
 		return;
 	}
+	// Kyty's effects, as on a TV of that kind: in HDR the title's PQ values go through them. When the app gets SDR of an HDR picture it goes out without.
+	const bool hdr       = m_made.hdr;
+	const bool effects   = PostFx::Active() && m_effects && main.IsHdr() == hdr && !VideoOutSourceNeedsDraw(main.source_flags, hdr);
+	const bool can_draw  = scheduler.RecordingFamily() == m_graphics.queue_family;
+	const bool by_pass   = m_compute != nullptr && over.frame == nullptr && (!effects || !can_draw); // (effects that came on this very moment: from the next picture on)
+	if (!by_pass && !can_draw) { // (the app has just gone or come: ByPass was asked before)
+		m_ask.Refused(now);
+		return;
+	}
 	const auto wanted = m_session.NextPicture(now, main.serial == std::exchange(m_screen_asked, main.serial));
 	Slot*      slot   = wanted.connection != 0 ? Take(wanted, scheduler.GetMasterSemaphore()) : nullptr;
 	if (main.mark.Is()) {
@@ -227,19 +268,17 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	}
 	const auto cmd   = command.Handle();
 	const Size shown = FitInside(from, m_made.size, false);
-	const bool hdr   = m_made.hdr;
 	if (!main.blank) { // (black has no colour of its own)
 		m_title_sdr = !main.IsHdr();
 	}
 	main.EnsureView(m_graphics);
 	main.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-	Begin(cmd, *slot);
+	Begin(cmd, *slot, by_pass);
 	const auto drawn_so_far = [&] {
 		Turn(cmd, slot->image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite, DRAWN);
 	};
 	bool drawn = false;
-	if (PostFx::Active() && m_effects && main.IsHdr() == hdr && !VideoOutSourceNeedsDraw(main.source_flags, hdr)) {
-		// As on a TV of that kind: in HDR the title's PQ values go through it. When the app gets SDR of an HDR picture it goes out without.
+	if (effects && !by_pass) {
 		if (m_postfx == nullptr) {
 			m_postfx = std::make_unique<PostFxPass>(m_graphics);
 		}
@@ -252,8 +291,12 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		}
 	}
 	if (!drawn) {
-		const PicturePass::Source source {main.view, from, main.source_flags | 16u, slot->wanted.look};
-		m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, true);
+		const PictureToMake source {main.view, from, main.source_flags | 16u, slot->wanted.look};
+		if (by_pass) {
+			m_compute->Record(cmd, source, slot->view, m_made.size, shown, hdr);
+		} else {
+			m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, true);
+		}
 	}
 	if (over.frame != nullptr) {
 		auto& layer = *over.frame;
@@ -271,7 +314,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	slot->facts.flat_height = shown.height;
 	m_screen_done           = std::max(m_screen_done, main.serial);
 	m_ask.Over();
-	Finish(cmd, *slot, scheduler.GetMasterSemaphore());
+	Finish(cmd, *slot, scheduler, by_pass);
 }
 
 void PictureSource::Shown(uint64_t serial) {
@@ -369,7 +412,7 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 	if (KytyLink::IsRight(lenses)) {
 		f.lenses = lenses;
 	}
-	Finish(cmd, *slot, scheduler.GetMasterSemaphore());
+	Finish(cmd, *slot, scheduler);
 }
 
 void PictureSource::NoEyes() {
@@ -499,6 +542,19 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 	m_missed_from              = m_sent_at;
 	m_two_eyes                           = app.two_eyes && m_settings.eyes;
 	m_eyes_at                            = 0;
+	if (m_settings.by_pass && m_compute == nullptr) { // (nobody draws for an app yet)
+		if (PictureCompute::Takes(m_graphics, Coder::Format(false)) && PictureCompute::Takes(m_graphics, Coder::Format(true))) {
+			auto            compute = std::make_unique<PictureCompute>(m_graphics);
+			std::lock_guard lock(m_mutex);
+			if (compute->IsRight()) {
+				m_compute = std::move(compute);
+			}
+		}
+		if (m_compute == nullptr) {
+			Log::WriteToConsoleAndLog("KytyLink: the app's pictures are drawn: this GPU or driver cannot make them by a compute pass (KYTY_KYTYLINK_PASS)\n");
+		}
+	}
+	m_by_pass = m_compute != nullptr;
 	{
 		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
 		m_most        = {};
@@ -655,6 +711,9 @@ void PictureSource::Close() {
 		m_coder.Close(Images());
 		m_pass.reset();
 		m_postfx.reset();
+		m_by_pass = false;
+		std::lock_guard lock(m_mutex); // (one that has seen m_open just before may still ask for it)
+		m_compute.reset();
 	}
 }
 

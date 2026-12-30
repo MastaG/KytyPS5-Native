@@ -45,7 +45,7 @@ struct HighPriority {
 }
 
 // Why a picture is drawn, on the graphics queue, and does not go by the compute pass.
-enum class WhyDrawn : uint8_t { Not, OwnQueue, Display, NoPicture, SecondBus, PostEffects, Marks, Taken, Menu, Headset, Panel, Count };
+enum class WhyDrawn : uint8_t { Not, OwnQueue, Display, NoPicture, SecondBus, PostEffects, Marks, Taken, Menu, Headset, Panel, Follows, Count };
 [[nodiscard]] inline const char* Name(WhyDrawn why) {
 	switch (why) {
 		case WhyDrawn::OwnQueue: return "the own queue is left for now";
@@ -58,6 +58,7 @@ enum class WhyDrawn : uint8_t { Not, OwnQueue, Display, NoPicture, SecondBus, Po
 		case WhyDrawn::Menu: return "a menu or a notice";
 		case WhyDrawn::Headset: return "a headset gets Kyty's overlay";
 		case WhyDrawn::Panel: return "the performance overlay has no image of its own";
+		case WhyDrawn::Follows: return "those for the display are drawn";
 		case WhyDrawn::Not:
 		case WhyDrawn::Count: break;
 	}
@@ -70,7 +71,7 @@ struct PictureNeeds {
 	bool storage    = false; // the display's images can be written by a compute shader
 	bool picture    = false; // there is one
 	bool second_bus = false, post_effects = false, marks = false; // drawn over it, or into it
-	bool taken      = false; // KytyLink's app gets it too, by draws
+	bool taken      = false; // KytyLink's app gets it, by draws too, by draws
 };
 // The first reason there is.
 [[nodiscard]] inline WhyDrawn NeedsDraws(const PictureNeeds& n) {

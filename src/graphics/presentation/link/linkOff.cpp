@@ -40,6 +40,7 @@ Vr::LinkStatus Status() { return Asked().on ? Vr::LinkStatus {Vr::LinkStatus::Ki
 void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Presenter::Frame&, const Graphics::Presenter::Layer&, Comes) {}
 void Shown(uint64_t) {}
 bool TakesScreen() { return false; }
+bool TakesByPass() { return false; }
 bool AsksForScreen() { return false; }
 std::vector<LinkedDevice> LinkedDevices() { return {}; }
 void Unpair(const std::string&) {}
