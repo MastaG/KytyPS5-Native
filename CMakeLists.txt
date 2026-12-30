@@ -549,6 +549,9 @@ if(KYTY_KYTYLINK AND KYTY_PIPEWIRE_HEADERS AND KYTY_SPA_HEADERS)
 		target_include_directories(link_steam_tests PRIVATE ${inc_headers})
 		target_include_directories(link_steam_tests SYSTEM PRIVATE "${KYTY_PIPEWIRE_HEADERS}" "${KYTY_SPA_HEADERS}")
 	endif()
+	add_executable(link_steam_pad_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkSteamPadTests.cpp" "${KYTY_SOURCE_DIR}/link_steam/steamPad.cpp")
+	target_link_libraries(link_steam_pad_tests kytylink_host)
+	target_include_directories(link_steam_pad_tests PRIVATE ${inc_headers})
 endif()
 
 add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL
