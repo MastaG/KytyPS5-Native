@@ -19,5 +19,5 @@ touch "$SHARE/data/.exit-$T"
 for p in $(pgrep -f -- "kyty_emulator --game"); do kill -TERM "$p"; done
 for i in $(seq 1 60); do pgrep -f kytyps5-run.sh >/dev/null || break; sleep 1; done
 cp "$SHARE/logs/$T.log" "$OUT/run.log"
-grep -a -E "tracker stuck|TIMED OUT|disabling" "$OUT/run.log" | head -20 | cut -c1-160
+grep -a -E "ring slot [0-9]+ stands|TIMED OUT|disabling" "$OUT/run.log" | head -20 | cut -c1-160
 echo "steam: $(systemctl --user is-active steam-launcher)"

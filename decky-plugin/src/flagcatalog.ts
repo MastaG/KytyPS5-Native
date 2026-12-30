@@ -225,6 +225,10 @@ export const FLAG_TABS: FlagTab[] = [
             ["always", "Every game"],
           ]),
           f("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC", "Explicit sync on display buffers", "Off", "Buffers the presenter imports skip the kernel's implicit fences. Ignored with flip ahead; risk of a torn or stale image. Not measured"),
+          {
+            ...f("KYTY_PRESENT_QUEUE_HIGH", "High GPU priority for Kyty's pictures", "Off", "The queue that brings pictures to the display goes ahead of the game's work. It helps when the game fills the whole GPU and pictures come late, and can cost pictures otherwise: with frame generation, generated ones were ready 3 ms later in one game. While it is on for a game a small starter is installed (kyty-gpu-right), with which your own programs can ask for a GPU queue of high priority"),
+            needs: "present_queue_high",
+          },
           f("KYTY_VO_KEEP_DCC", "Keep compression on re-registered buffers", "Off", "A video-out buffer registered again keeps its DCC state"),
           {
             ...f("KYTY_PRESENT_TILED_IMPORT", "Tiled import of display buffers", "On", "Native mode (on by default since 2026-12-17): the game's display buffer is carved into one VRAM buffer and shown as a tiled Vulkan image, one copy into the frame instead of a detile pass. Present passes 0.84 -> 0.36 ms a flip at 1080p and at 4K (2+2 and 1+1 runs); same picture. Smoke clean on 8 titles (2026-12-17). Under gamescope 3.17.0 frames came less even; not seen with 3.17.1. Buffers that are compressed (DCC) are left to the DCC import row", [
@@ -390,7 +394,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Controllers",
         flags: [
-          f("KYTY_PAD_PLAYERS", "More than one controller", "Join", "Join: a second controller plays only after its PS button and Player 2, as on a PS5, so a game that counts players starts solo. All: every connected controller is a player", [
+          f("KYTY_PAD_PLAYERS", "More than one controller", "Join", "Join: a second controller plays only after Share + Options (or its PS button) and Player 2, as on a PS5, so a game that counts players starts solo. All: every connected controller is a player", [
             ["join", "Join"],
             ["all", "All"],
           ]),
@@ -645,6 +649,11 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "HLX helper",
         flags: [
+          {
+            ...f("KYTY_HELIXSR_FG_SIZE", "HelixSR FG picture size", "Half", "The size HelixSR makes its frames at. Full: nearly as sharp as FSR 3's frames, for more GPU work", [
+              ["full", "Full"],
+            ]),
+          },
           {
             ...f("KYTY_HLX_BACKEND", "HLX DLSS backend", "D3D12", "Vulkan: HLX DLSS through HelixSR's own Vulkan kernels instead of D3D12 on vkd3d-proton; HLX FSR 4 stays on D3D12. The next start builds those kernels once (about 25 minutes on a BC-250)", [
               ["vulkan", "Vulkan"],

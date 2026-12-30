@@ -5,7 +5,7 @@
 
 namespace Libs::LinkService {
 
-int Main() {
+int Main(uint64_t) {
 	std::fprintf(stderr, "KytyLink: this build of Kyty was made without it\n");
 	return 1;
 }

@@ -15,10 +15,11 @@ PICTURE_TEST(MemoryParse) {
 	const auto m = ParseSystemMemory(kMeminfo, kStatus, kPressure);
 	CHECK(m.available == 186 && m.swappable == 1024 - 440); // the figures of a running game
 	CHECK(m.stall > 4.75 && m.stall < 4.77); // the "full" line, not "some"
+	CHECK(m.stalled_ms > 38681.3 && m.stalled_ms < 38681.4);
 	CHECK(m.gpu == -1 && m.gpu_limit == -1); // the GPU's figures are read apart
 	CHECK(m.swap_free == 30720);
 	const auto tight = ParseSystemMemory("MemAvailable: 90112 kB\nAnonPages: 460800 kB\nSwapFree: 102400 kB\n", kStatus, "");
-	CHECK(tight.swappable == 10 && tight.stall == 0); // only what other programs hold can be swapped out
+	CHECK(tight.swappable == 10 && tight.stall == 0 && tight.stalled_ms == -1); // only what other programs hold can be swapped out
 	const auto none = ParseSystemMemory("", "", "");
 	CHECK(none.available == -1 && none.swappable == 0 && none.swap_free == -1); // nothing readable: unknown, not zero
 	CHECK(ParseSystemMemory("MemAvailable: 90112 kB\nAnonPages: 1048576 kB\nSwapFree: 0 kB\n", "", "").swappable == 0); // no swap, nothing to swap out

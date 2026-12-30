@@ -22,7 +22,8 @@ KytyPS5-Native $version (BC-250 AppImage)
   $(basename "$self") "<game folder or .zar>"  start a game (what Steam shortcuts run)
   $(basename "$self") --doctor                 check the system: kernel, memory, groups, GPU helper
   $(basename "$self") --install-helper         install the kyty-lodhw GPU helper service, turn zswap's shrinker off and let KytyLink
-        through the firewall (asks for your password)
+        through the firewall (asks for your password); with --gpu-priority also the starter for
+        KYTY_PRESENT_QUEUE_HIGH=1, which lets your programs ask for a GPU queue of high priority
   $(basename "$self") --remove-helper          undo that again
   $(basename "$self") --install-session-wrapper  let Steam unload in the active gamescope-session-plus session after the next login
   $(basename "$self") --remove-session-wrapper   undo it for that client after the next login

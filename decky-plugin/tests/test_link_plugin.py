@@ -89,8 +89,7 @@ class Plugin(Case):
         main.LINK_DIR, main.LINK_UNIT, main.LINK_TITLES = self.folder, self.unit, self.titles_file
         main.LINK_WAITS_S, main.LINK_LEAVES_S, main.LINK_ANSWERS_S, main.LINK_LOOKS_S = 1, 0.3, 0.5, 0.1
         main.SETTINGS = os.path.join(self.dir, "settings.json")
-        main.PROC = os.path.join(self.dir, "proc")
-        os.makedirs(main.PROC)
+        main.PROC = self.proc
         main.LINK_FIREWALL = os.path.join(self.dir, "firewall.sh")
         self.program(main.LINK_FIREWALL, 'echo "$@" >> "%s/firewall"; [ ! -e "%s/firewall-broken" ]\n' % (self.dir, self.dir))
         self.settings(games_dir=self.games)

@@ -2,6 +2,7 @@
 #include "common/appOverlay.h"
 #include "common/archive.h"
 #include "common/childLauncher.h"
+#include "common/gpuPriorityRight.h"
 #include "common/common.h"
 #include "common/file.h"
 #include "common/mallocTuning.h"
@@ -560,6 +561,7 @@ static int Main(int argc, char* argv[]) {
 int main(int argc, char* argv[]) {
 	// Line by line: a run that stops by a signal or a fault must not lose what is still in the buffer.
 	std::setvbuf(stdout, nullptr, _IOLBF, 0);
+	Common::GpuPriorityRight::Hide();
 	// Before any thread: a CPU-time limit from whatever started us would otherwise end the run with SIGXCPU.
 	Common::Process::LiftCpuLimits();
 	// Before any thread: the opt-in fixed mmap threshold (KYTY_MALLOC_MMAP_THRESHOLD).
@@ -568,6 +570,9 @@ int main(int argc, char* argv[]) {
 	// the short calls, --zar-cat and the like.)
 	if (std::any_of(argv, argv + argc, [](const char* a) { return a != nullptr && std::string_view(a) == "--game"; })) {
 		Common::ChildLauncher::Start(argc, argv);
+		Common::GpuPriorityRight::Keep();
+	} else {
+		Common::GpuPriorityRight::Drop();
 	}
 
     return Main(argc, argv);

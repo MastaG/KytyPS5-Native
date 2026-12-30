@@ -3,6 +3,8 @@
 #pragma once
 #include "graphics/host_gpu/vulkanCommon.h"
 
+#include <string_view>
+
 namespace Picture::FrameGen::Mako {
 
 #define KYTY_MAKO_VK_FUNCS(X)                                                                                                            \
@@ -18,13 +20,13 @@ struct VulkanFunctions {
 	KYTY_MAKO_VK_FUNCS(KYTY_MAKO_VK_MEMBER)
 #undef KYTY_MAKO_VK_MEMBER
 
-	// Null: all are there; else the name of the first that is missing.
-	const char* Load(VkDevice device) {
+	// Null: all are there; else the name of the first that is missing. `semaphores`: shared ones too, for which the device needs an extension.
+	const char* Load(VkDevice device, bool semaphores = true) {
 		const auto get = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
 		if (get == nullptr) return "vkGetDeviceProcAddr";
 #define KYTY_MAKO_VK_LOAD(n)                                                                                                             \
 	n = reinterpret_cast<PFN_##n>(get(device, #n));                                                                                      \
-	if (n == nullptr) return #n;
+	if (n == nullptr && (semaphores || std::string_view(#n) != "vkGetSemaphoreFdKHR")) return #n;
 		KYTY_MAKO_VK_FUNCS(KYTY_MAKO_VK_LOAD)
 #undef KYTY_MAKO_VK_LOAD
 		return nullptr;

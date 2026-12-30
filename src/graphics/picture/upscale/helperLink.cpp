@@ -8,15 +8,10 @@
 
 #include <poll.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 
 namespace Picture::Upscale {
 namespace {
 constexpr int kTakesFence = 2; // in the status of a note
-
-bool RanOut(int err) {
-	return err == EAGAIN || err == EWOULDBLOCK;
-}
 
 // One message that can carry files of this process, or receive some.
 struct Message {
@@ -66,6 +61,7 @@ const char* Name(FrameEnd end) {
 		case FrameEnd::BadReply: return "bad_reply";
 		case FrameEnd::OtherFrame: return "other_frame";
 		case FrameEnd::Refused: return "status";
+		case FrameEnd::Behind: return "behind";
 	}
 	return "?";
 }
@@ -103,11 +99,26 @@ bool HelperLink::Send(const void* message, size_t bytes) {
 	return sent == static_cast<ssize_t>(bytes);
 }
 
-void HelperLink::LimitReceive(double until) {
-	const double  left  = std::max(0.001, until - MonoSec());
-	const double  whole = std::floor(left);
-	const timeval limit {static_cast<time_t>(whole), static_cast<suseconds_t>((left - whole) * 1e6)};
-	setsockopt(socket_.Get(), SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+void HelperLink::BeginWait() {
+	asked_ = MonoSec();
+	stands_.Begin(MonoUs());
+}
+
+// In short pieces: how late this thread comes back from each says whether it stood still itself. One look is taken in any case: what is there already counts.
+bool HelperLink::Await(double until) {
+	pollfd message {socket_.Get(), POLLIN, 0};
+	for (double left_ms = (until - MonoSec()) * 1e3;;) {
+		const int      wait_ms = static_cast<int>(std::ceil(std::clamp(left_ms, 0.0, static_cast<double>(kLookMs))));
+		const uint64_t planned = MonoUs() + static_cast<uint64_t>(wait_ms) * 1000u;
+		const int      came    = poll(&message, 1, wait_ms);
+		if (came > 0 || (came < 0 && errno != EINTR)) return true; // (what is wrong with the socket the next call on it says)
+		if (came == 0) {
+			stands_.Look(MonoUs(), planned);
+			left_ms -= wait_ms;
+		}
+		left_ms = std::min(left_ms, (until - MonoSec()) * 1e3); // (a signal does not start it again)
+		if (left_ms <= 0) return false;
+	}
 }
 
 LayoutAnswer HelperLink::Layout(const ImageLayout& layout, uint32_t create_flags, const Pipelining& asks, int limit_ms) {
@@ -130,15 +141,14 @@ LayoutAnswer HelperLink::Layout(const ImageLayout& layout, uint32_t create_flags
 	};
 	const double until = MonoSec() + limit_ms / 1e3;
 	if (!Send(&l, sizeof(l))) return ends(LayoutEnd::Send, errno);
-
+	if (!Await(until)) return ends(LayoutEnd::Timeout, EAGAIN);
 	Wire::WireLayoutReply reply {};
 	Message               m(&reply, sizeof(reply), Wire::kRegions);
 	ssize_t               got = -1;
-	do { // (what is left of the limit each time: a signal does not start it again)
-		LimitReceive(until);
+	do {
 		got = recvmsg(socket_.Get(), &m.header, MSG_CMSG_CLOEXEC);
-	} while (got < 0 && errno == EINTR && MonoSec() < until);
-	if (got < 0) return ends(RanOut(errno) || errno == EINTR ? LayoutEnd::Timeout : LayoutEnd::Receive, errno);
+	} while (got < 0 && errno == EINTR);
+	if (got < 0) return ends(LayoutEnd::Receive, errno);
 	if (got == 0) return ends(LayoutEnd::Closed, 0);
 	a.status         = reply.status;
 	const bool files = TakeFiles(m.header, &a.images.file);
@@ -213,42 +223,58 @@ bool HelperLink::Submit(uint64_t id, const FrameNumbers& numbers) {
 }
 
 FrameAnswer HelperLink::Ask(uint64_t id, const FrameNumbers& numbers, int limit_ms, const std::function<void(uint64_t)>& on_note) {
-	const double asked = MonoSec();
-	FrameAnswer  a;
-	a.limit_ms = limit_ms;
-	if (!Submit(id, numbers)) {
-		a.end = FrameEnd::Send;
-		a.err = errno;
-	} else {
-		Receive(id, asked + a.limit_ms / 1e3, on_note, &a);
+	BeginWait();
+	FrameAnswer a;
+	if (Submit(id, numbers)) {
+		Receive(id, limit_ms, on_note, &a);
+		return a;
 	}
-	a.waited_ms = (MonoSec() - asked) * 1e3;
+	a.end      = FrameEnd::Send;
+	a.err      = errno;
+	a.limit_ms = limit_ms;
 	return a;
 }
 
 FrameAnswer HelperLink::Trial(const FrameNumbers& numbers, int limit_ms) {
 	return Ask(kTrialId, numbers, limit_ms, [](uint64_t) {});
 }
-
-FrameAnswer HelperLink::Render(uint64_t id, const FrameNumbers& numbers, const std::function<void(uint64_t)>& on_note) {
-	FrameAnswer a = Ask(id, numbers, kFrameMs, on_note);
-	a.first       = !served_;
-	served_       = served_ || a.end == FrameEnd::Ok;
+FrameAnswer HelperLink::AwaitTrial(int limit_ms) {
+	FrameAnswer a;
+	Receive(kTrialId, limit_ms, [](uint64_t) {}, &a);
 	return a;
 }
 
-void HelperLink::Receive(uint64_t id, double until, const std::function<void(uint64_t)>& on_note, FrameAnswer* answer) {
+FrameAnswer HelperLink::Render(uint64_t id, const FrameNumbers& numbers, const std::function<void(uint64_t)>& on_note) {
+	FrameAnswer a;
+	if (late_ != 0) {
+		BeginWait();
+		Receive(late_, kThereMs, on_note, &a);
+		if (a.end != FrameEnd::Ok) {
+			DropPrepared();
+			if (a.end == FrameEnd::Timeout) a.end = FrameEnd::Behind;
+			return a;
+		}
+	}
+	a       = Ask(id, numbers, kFrameMs, on_note);
+	a.first = !served_;
+	served_ = served_ || a.end == FrameEnd::Ok;
+	if (a.end == FrameEnd::Timeout) late_ = id;
+	return a;
+}
+
+void HelperLink::Receive(uint64_t id, int limit_ms, const std::function<void(uint64_t)>& on_note, FrameAnswer* answer) {
+	const double   until = MonoSec() + limit_ms / 1e3;
 	Wire::WireDone d {};
 	const auto     read = [&] {
 		// The limit is the frame's: a note, a late answer or a signal does not start it again, and a server that sends them without pause does not hold the frame
-		// beyond it. One look is taken in any case: an answer that is there already counts.
+		// beyond it.
 		do {
-			LimitReceive(until);
-			const ssize_t got = recv(socket_.Get(), &d, sizeof(d), 0);
-			if (got < 0 && errno == EINTR) continue;
+			if (!Await(until)) break;
+			const ssize_t got = recv(socket_.Get(), &d, sizeof(d), MSG_DONTWAIT);
+			if (got < 0 && (errno == EINTR || errno == EAGAIN)) continue;
 			if (got < 0) {
 				answer->err = errno;
-				return RanOut(errno) ? FrameEnd::Timeout : FrameEnd::Receive;
+				return FrameEnd::Receive;
 			}
 			if (got == 0) return FrameEnd::Closed;
 			if (got == static_cast<ssize_t>(sizeof(Wire::WireSubmitted)) && d.magic == Wire::kSubmittedMagic) {
@@ -258,7 +284,11 @@ void HelperLink::Receive(uint64_t id, double until, const std::function<void(uin
 				continue;
 			}
 			if (got != static_cast<ssize_t>(sizeof(d)) || d.magic != Wire::kDoneMagic) return FrameEnd::BadReply;
-			if (d.id < id) continue; // the late answer to a frame that was given up
+			const bool of_late = late_ != 0 && d.id == late_;
+			if (of_late) late_ = 0;
+			if (of_late && d.status != 0) return FrameEnd::Refused; // (of whichever is waited for: a server that has failed at one ends)
+			if (d.id < id || (of_late && d.id != id)) continue;     // the late answer to a frame that was given up
+			late_ = 0; // (they come in order)
 			return d.id > id ? FrameEnd::OtherFrame : d.status != 0 ? FrameEnd::Refused : FrameEnd::Ok;
 		} while (MonoSec() < until);
 		answer->err = EAGAIN; // (as from a socket on which nothing has come)
@@ -269,6 +299,9 @@ void HelperLink::Receive(uint64_t id, double until, const std::function<void(uin
 	answer->reply_id     = d.id;
 	answer->gpu_ms_total = d.gpu_ms_total;
 	answer->gpu_ms       = d.gpu_ms_hlx;
+	answer->limit_ms     = limit_ms;
+	answer->waited_ms    = (MonoSec() - asked_) * 1e3;
+	if (answer->end != FrameEnd::Ok) answer->stood_still = stands_.Since(MonoUs());
 }
 
 } // namespace Picture::Upscale

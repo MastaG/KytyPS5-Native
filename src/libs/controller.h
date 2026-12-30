@@ -3,6 +3,9 @@
 
 #include "common/abi.h"
 #include "common/common.h"
+
+#include <string>
+
 namespace Libs::Controller {
 
 void Initialize();
@@ -93,6 +96,8 @@ void Disconnect(int id);
 void CycleKeyboardPlayer();
 void SetButton(int id, uint32_t button, bool down);
 void SetAxis(int id, Axis axis, int value);
+// How long ago somebody pressed a button that went to the title: on a pad that a player has, the keyboard in place of one, or a headset's controllers. Not what Kyty's menu took. -1: nobody did.
+int64_t SincePressMs();
 void SetRightStick(int id, int x, int y);
 // A host input controller touch also presses the touch pad button unless click is false.
 void SetTouchPad(int id, int finger, bool down, float x, float y, bool click = true);
@@ -134,7 +139,15 @@ void PadUsed(int id);
 int PadPlayer(int id);
 // The player a pad that joins now would become: one whose pad is off, else a new one; -1 when all have a pad.
 int NextPlayer();
-// Pad `id` becomes `player` (0-based) from its own PS button: as PadAssign, but not pinned.
+// What opens Kyty's menu on pad `id`, by what is written on it. Empty: it has not got that.
+struct MenuButtons {
+	std::string pair  = "Share + Options"; // together
+	std::string alone = "PS button";
+};
+MenuButtons PadMenuButtons(int id);
+// Whether pad `id` is one that Steam makes of a real pad, which may be there as well.
+bool PadIsSteams(int id);
+// Pad `id` becomes `player` (0-based), as was chosen on it itself (Share and Options together, or its PS button): as PadAssign, but not pinned.
 bool PadJoin(int id, int player);
 // The player (2 to 4) takes no part any more; its pad, if any, is left without a player.
 void PlayerLeave(int player);
@@ -150,6 +163,13 @@ int KeyboardPlayerSetting();
 uint64_t PadRouterRevision();
 // Something about a far pad (libs/farPad.h) is another now: what it can do, or whether the title takes a headset's controllers as Sense controllers.
 void PadPartsChanged();
+// Whoever plays with far pads has chosen another player (FarPad::Chosen): the one that had the place goes there.
+void PadChosen();
+// The app's player is 1 or 2 now, also while none of its pads is there; 0: the app has gone, or its connection was given up, and its pads end with it. Any thread. Until then
+// player 1's place is the app's if it was that, and whoever gave way has to wait or to ask for it.
+void AppPlayer(int player);
+// Whether it is the app's now, with a pad there or without one.
+[[nodiscard]] bool PlayerOneIsApps();
 // The pad that a headset's two controllers are together, -1 without one. It is player 1's by turns with the pad that had the place before: whichever was used last.
 [[nodiscard]] int HeadsetPadId();
 
@@ -171,6 +191,12 @@ void TrackpadClickFeedback(int pad_id, bool right, bool down);
 
 int  PadCheckHandle(int handle);
 bool PadInitialized();
+
+// In VR mode Options that is held asks the title to reset the view (SYSTEM_SERVICE_EVENT_RESET_VR_POSITION). Taken to be the console's system that watches
+// the button, for a second, on the right Sense controller and on player 1's pad: PPSA01556 leaves a longer press to somebody else and waits for the event.
+// The title gets the button, too. Called at each reading, `down` as the title is told.
+enum class OptionsOf { Pad, Sense };
+void PadVrWatchOptions(OptionsOf which, bool down);
 
 // Virtual headset only (padVr.cpp): the Sense controller ports of the initial user. Their handles
 // stay outside the per-player range and otherwise act on the first player.

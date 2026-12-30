@@ -20,6 +20,9 @@ struct Presenter::Frame {
 	VulkanImage   image;
 	vk::ImageView view         = nullptr;
 	uint64_t      present_tick = 0;
+	uint64_t      coming       = 0; // a generated picture that its generator has still to put in (FrameGen::Driver::Bring): its number there. It is neither drawn nor shown until then
+	uint64_t      made_tick    = 0; // the render context's scheduler's: what fills it
+	bool          made_on_graphics = false; // on the graphics queue
 	uint64_t      last_acquire = 0; // the pool's acquisition count when this frame was last handed out
 	bool          busy         = false;
 	uint32_t      source_flags = 0;
@@ -44,6 +47,20 @@ struct Presenter::Frame {
 	// KYTY_PRESENT_DCC_IMPORT: the frame's pixels copied from the display buffer imported with its DCC.
 	void CopyFromDcc(CommandBuffer& command, vk::Image source, vk::Extent2D extent, uint32_t queue_family);
 	void Clear(CommandBuffer& command, const vk::ClearColorValue& color);
+	// While the frame is being filled by `maker`. At the end, on every way out, it is said when the frame is there: what is recorded can make the scheduler submit in between
+	// (a stream buffer that begins anew), and the rest is in a later submission then.
+	class Filling {
+	public:
+		Filling(Frame& frame, CommandScheduler& maker): m_frame(frame), m_maker(maker) {}
+		~Filling();
+		KYTY_CLASS_NO_COPY(Filling);
+
+	private:
+		Frame&            m_frame;
+		CommandScheduler& m_maker;
+	};
+	// Before `reader` submits what reads the frame: that waits until the frame is filled, where another queue does it.
+	void WhenMade(CommandScheduler& reader) const;
 };
 
 class FramePool final {

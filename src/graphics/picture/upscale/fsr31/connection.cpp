@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstring>
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 
@@ -63,6 +64,11 @@ bool Connection::AnswerLayout(Wire::Status status, const ImageFiles& images) {
 		sent = sendmsg(socket_.Get(), &m, MSG_NOSIGNAL);
 	} while (sent < 0 && errno == EINTR);
 	return sent == static_cast<ssize_t>(sizeof(reply));
+}
+
+bool Connection::Closed() const {
+	pollfd kyty {socket_.Get(), 0, 0};
+	return poll(&kyty, 1, 0) == 1; // (a hang-up is told unasked)
 }
 
 bool Connection::Answer(const Wire::WireDone& done) {

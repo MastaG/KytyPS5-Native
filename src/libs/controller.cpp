@@ -155,8 +155,8 @@ public:
 	int CheckPortHandle(int handle);
 
 	// carry_output: the game's light bar and trigger effect stay the player's, also while it has no pad, and go to its new
-	// one; a vibration goes from pad to pad.
-	void SetDevices(int active_id, bool carry_output = false);
+	// one; a vibration goes from pad to pad. False: it is the one that the player has already.
+	bool SetDevices(int active_id, bool carry_output = false);
 	// The player leaves: what the game had set for its pad is not the next one's.
 	void ForgetOutput();
 	void Button(int id, uint32_t button, bool down);
@@ -247,6 +247,8 @@ static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_player
 // When player 1 last pressed something on the headset's controllers and on the machine's own pad (SDL_GetTicks; 0: never).
 static std::atomic<uint64_t> g_headset_used {0};
 static std::atomic<uint64_t> g_own_pad_used {0};
+// The same for what any player pressed and the title got: SincePressMs.
+static std::atomic<uint64_t> g_title_pressed {0};
 // Each player's special port (wheels, guitars, ...); no host device feeds it.
 static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_special_ports;
 
@@ -299,6 +301,20 @@ static std::atomic<int> g_headset_pad {NO_PAD};
 // The pad that lies on the table while player 1 plays with that one (ClaimPlayerOneIfSilent). Caller holds g_router_mutex.
 static int g_beside_headset = NO_PAD;
 
+// The far pads whose player has chosen a place (FarPad::Chosen), as they came, and the number of that choice, which stays when they go. All are one app's. Caller holds g_router_mutex.
+static std::vector<int> g_pads_chosen;
+static uint32_t         g_choice = 0;
+// Who gave way to them as player 1 and gets the place back: a pad, or HOST_INPUT_CONTROLLER_ID for a keyboard that had it to itself. Caller holds g_router_mutex.
+static int g_gave_way = NO_PAD;
+// Player 1's place is the app's, with a pad there now or without one: hands go down for a while, and batteries are empty at any time. Nobody at this machine gets it by a press then, only
+// by asking for it (PadPut), or when the app has gone (AppPlayer). Caller holds g_router_mutex, as for the next one.
+static bool g_first_is_apps = false;
+static bool g_taken_back    = false; // somebody at this machine has asked for player 1's place since the last choice at the app
+
+static bool PadIsChosen(int id) {
+	return std::find(g_pads_chosen.begin(), g_pads_chosen.end(), id) != g_pads_chosen.end();
+}
+
 // Pads that have been used (see ClaimPlayerOneIfSilent). Caller holds g_router_mutex.
 static std::set<int> g_pads_heard;
 
@@ -310,10 +326,55 @@ static std::map<int, int> g_steam_slots;
 // The sticks a pad has had near their rest position, a bit an axis (see AxisUsed). Caller holds g_router_mutex.
 static std::map<int, uint32_t> g_pads_rested;
 
-// KYTY_PAD_PLAYERS. join (default), as on a PS5: a connected pad is a player only once it joins with its PS button (the
+// What is held now on each connected pad, a player's or nobody's, and on the keyboard (HOST_INPUT_CONTROLLER_ID), as the player's mapping makes it. SDL says only what changes: a pad
+// that gets a player's place has to bring what is held on it (BringHeld), or a stick that is pushed would be in the middle until it moves. All are at rest from the moment a menu or a
+// dialog has the pads (ResetInputState); what is pressed there does not get here, so a button that is still down when it closes counts once it is pressed again, and the sticks and
+// triggers come back with its end (SyncPadsForMenu, window.cpp). Caller holds g_router_mutex.
+struct PadHeld {
+	struct Finger {
+		bool  down = false;
+		float x = 0.0f, y = 0.0f;
+	};
+	uint32_t                                          buttons = 0; // (without L2 and R2, which come from the triggers)
+	std::array<int, static_cast<size_t>(Axis::AxisMax)> axes {128, 128, 128, 128, 0, 0};
+	std::array<Finger, 2>                             fingers {};
+};
+static std::map<int, PadHeld> g_pads_held;
+
+// Null: no such pad (any more).
+static PadHeld* HeldOn(int id) {
+	const bool known = id == HOST_INPUT_CONTROLLER_ID || std::any_of(g_pad_players.begin(), g_pad_players.end(), [id](const auto& pad) { return pad.first == id; });
+	return known ? &g_pads_held[id] : nullptr; // removed in PadForget
+}
+
+// The player has this pad, or the keyboard, from now on: what is held on it as if it was pressed now.
+static void BringHeld(GameController& player, int id) {
+	const auto it = g_pads_held.find(id);
+	if (it == g_pads_held.end()) {
+		return;
+	}
+	const auto&   held = it->second;
+	const PadHeld rest;
+	if (held.buttons != 0) {
+		player.Button(id, held.buttons, true);
+	}
+	for (size_t axis = 0; axis < held.axes.size(); axis++) {
+		if (held.axes[axis] != rest.axes[axis]) {
+			player.Axis(id, static_cast<Axis>(axis), held.axes[axis]);
+		}
+	}
+	for (int finger = 0; finger < 2; finger++) {
+		if (const auto& at = held.fingers[static_cast<size_t>(finger)]; at.down) {
+			player.TouchPad(id, finger, true, at.x, at.y, false);
+		}
+	}
+}
+
+// KYTY_PAD_PLAYERS. join (default), as on a PS5: a connected pad is a player only once it joins with Share and Options or its PS button (the
 // menu asks for whom) or is put on a player on the menu's Controllers page. The first pad is player 1. A player whose pad
 // goes off keeps its place, and a pad switched on takes the lowest place without one. While player 1 has no pad, any
-// button, stick or trigger of a pad without a player takes that place. all: every connected pad is the next player.
+// button, stick or trigger of a pad without a player takes that place. A pad of KytyLink's app has the place that was
+// chosen there, without a press (GiveChosen), and player 1's is the app's until that goes. all: every connected pad is the next player; the app's choice counts as well.
 bool PadsJoin() {
 	static const bool join = [] {
 		const char*       v = std::getenv("KYTY_PAD_PLAYERS");
@@ -339,7 +400,7 @@ static bool PadIsPinned(int id) {
 	return std::find(g_pads_pinned.begin(), g_pads_pinned.end(), id) != g_pads_pinned.end();
 }
 
-// Which far pad an id is (FarPad::Seat), and whose the ones were that are gone: all of an app's go at once with its connection, and come back in the order of their
+// Which far pad an id is (FarPad::Seat), and whose the ones were that are gone, -1: nobody's. All of an app's go at once with its connection, and come back in the order of their
 // numbers. As many as an app has. Caller holds g_router_mutex.
 static std::map<int, int> g_seats;
 static std::map<int, int> g_seat_players;
@@ -350,7 +411,11 @@ static int SeatPlayer(int seat) {
 	if (it == g_seat_players.end()) {
 		return -1;
 	}
-	const int  player   = it->second;
+	const int player = it->second;
+	if (player < 0) {
+		g_seat_players.erase(it);
+		return -1;
+	}
 	const bool keyboard = g_keyboard_player != 0 && player == static_cast<int>(g_keyboard_player) - 1;
 	const bool taken    = std::any_of(g_pad_players.begin(), g_pad_players.end(), [player](const auto& p) { return p.second == player; });
 	const bool left     = PadsJoin() && player != 0 && !g_joined[static_cast<size_t>(player)].load(std::memory_order_relaxed);
@@ -361,10 +426,15 @@ static int SeatPlayer(int seat) {
 // Every structure keyed by a pad drops it when it disconnects: SDL gives a reconnected pad a new id.
 static void PadForget(int id) {
 	g_seats.erase(id);
+	g_pads_held.erase(id);
 	g_pads_heard.erase(id);
 	g_pads_rested.erase(id);
 	g_steam_slots.erase(id);
 	std::erase(g_pads_pinned, id);
+	std::erase(g_pads_chosen, id);
+	if (g_gave_way == id) {
+		g_gave_way = NO_PAD;
+	}
 	if (g_headset_pad == id) {
 		g_headset_pad = NO_PAD;
 	}
@@ -787,9 +857,13 @@ void EmergencyShutdown() {
 	}
 	g_pad_players.clear();
 	g_pads_heard.clear();
+	g_pads_held.clear();
 	g_pads_rested.clear();
 	g_steam_slots.clear();
 	g_pads_pinned.clear();
+	g_pads_chosen.clear();
+	g_gave_way      = NO_PAD;
+	g_first_is_apps = g_taken_back = false;
 	g_seats.clear();
 	g_seat_players.clear();
 	g_pushed_out     = {NO_PAD, 0};
@@ -805,10 +879,10 @@ void EmergencyShutdown() {
 	}
 }
 
-void GameController::SetDevices(int active_id, bool carry_output) {
+bool GameController::SetDevices(int active_id, bool carry_output) {
 	Common::LockGuard lock(m_mutex);
 	if (m_active_id == active_id) {
-		return;
+		return false;
 	}
 	const auto vibration       = m_vibration;
 	const auto vibration_until = m_vibration_until;
@@ -866,7 +940,7 @@ void GameController::SetDevices(int active_id, bool carry_output) {
 	                ? SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(active_id))
 	                : nullptr;
 	if (pad == nullptr) {
-		return;
+		return true;
 	}
 	if (PadLightPercent(active_id) != m_light_percent) {
 		UpdateLight(); // the color and the trigger effects in one go
@@ -886,6 +960,7 @@ void GameController::SetDevices(int active_id, bool carry_output) {
 			ApplyVibration();
 		}
 	}
+	return true;
 }
 
 void GameController::ForgetOutput() {
@@ -1548,7 +1623,12 @@ static void RefreshPlayers(bool carry_output, int switched_on) {
 		if (player >= 0) {
 			taken[player] = true;
 		}
+		if (player == 0 && PadIsChosen(id)) {
+			g_first_is_apps = true;
+			g_taken_back    = false;
+		}
 	}
+	taken[0] = taken[0] || g_first_is_apps;
 	if (PadsJoin()) {
 		for (int player = 1; player < Config::MAX_PLAYERS; player++) {
 			taken[player] = taken[player] || !g_joined[player].load(std::memory_order_relaxed);
@@ -1586,7 +1666,12 @@ static void RefreshPlayers(bool carry_output, int switched_on) {
 		}
 	}
 	for (int player = 0; player < Config::MAX_PLAYERS; player++) {
-		g_players[player]->SetDevices(active[player], carry_output);
+		if (g_players[player]->SetDevices(active[player], carry_output)) {
+			BringHeld(*g_players[player], active[player]);
+			if (player == keyboard && active[player] != HOST_INPUT_CONTROLLER_ID) { // (it plays along with that pad)
+				BringHeld(*g_players[player], HOST_INPUT_CONTROLLER_ID);
+			}
+		}
 		if (PadsJoin() && !HasPlayerJoined(player)) {
 			g_players[player]->ForgetOutput();
 		}
@@ -1599,67 +1684,240 @@ static bool KeyboardOwnsPlayerOne() {
 	return g_keyboard_player == 1;
 }
 
-void Connect(int id) {
-	Common::LockGuard lock(g_router_mutex);
-	if (std::any_of(g_pad_players.begin(), g_pad_players.end(),
-	                [id](const auto& pad) { return pad.first == id; })) {
-		return;
-	}
-	g_pad_players.emplace_back(id, -1);
-	const auto far = FarPads::Find(id);
-	if (far != nullptr && far->Now().headset) {
-		g_headset_pad = id;
-		PadProfiles::NoteHeadset(id);
-	} else if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
-		PadProfiles::NotePad(id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad), SDL_GetGamepadType(pad));
-		if (far == nullptr) { // (Steam knows only those of this machine)
-			g_steam_slots[id] = g_steam_order.SlotOf(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad)); // removed in PadForget
-		}
-	}
-	if (const int seat = far != nullptr ? far->Seat() : 0; seat != 0) {
-		g_seats[id]                 = seat; // removed in PadForget
-		g_pad_players.back().second = SeatPlayer(seat);
-	}
-	// At the start: the pads come in one by one, in no order that means anything.
-	auto first = std::find_if(g_pad_players.begin(), g_pad_players.end(), [](const auto& p) { return p.second == 0; });
-	const auto slot = [](int pad) {
-		const auto it = g_steam_slots.find(pad);
-		return it != g_steam_slots.end() ? it->second : SteamPadOrder::UNKNOWN;
-	};
-	if (g_pads_heard.empty() && first != g_pad_players.end() && !PadIsPinned(first->first) && slot(id) < slot(first->first)) {
-		std::fprintf(stderr, "pad: controller %d is player 1 before controller %d, as in Steam (slot %d)\n", id, first->first, slot(id));
-		first->second               = -1;
-		g_pad_players.back().second = 0;
-	}
-	RefreshPlayers(PadsJoin(), id);
+static auto PadOf(int player) {
+	return std::find_if(g_pad_players.begin(), g_pad_players.end(), [player](const auto& pad) { return pad.second == player; });
 }
 
-// The headset's pad had player 1 and has it no more: the one that lay beside it goes on. Caller holds g_router_mutex.
+// Player 1 has lost the pad of a headset, or the app has gone: the one that lay beside it goes on, else, unless the place is an app's, who gave way to it. Not one that is another player by
+// now, unless all are players without having asked for it. Caller holds g_router_mutex.
 static void GiveBackPlayerOne() {
-	const int other = std::exchange(g_beside_headset, NO_PAD);
-	for (auto& pad: g_pad_players) {
-		if (pad.first == other && pad.second < 0) {
-			pad.second = 0;
+	for (int* const from: {&g_beside_headset, &g_gave_way}) {
+		if (from == &g_gave_way && g_first_is_apps) {
+			return;
+		}
+		const int other = std::exchange(*from, NO_PAD);
+		if (other == HOST_INPUT_CONTROLLER_ID) {
+			g_keyboard_player = 1;
+			std::fprintf(stderr, "pad: the keyboard is player 1 again\n");
+			return;
+		}
+		const auto pad = std::find_if(g_pad_players.begin(), g_pad_players.end(), [other](const auto& p) { return p.first == other; });
+		if (pad != g_pad_players.end() && (pad->second < 0 || !PadsJoin())) {
+			pad->second = 0;
+			std::fprintf(stderr, "pad: controller %d is player 1 again\n", other);
+			return;
 		}
 	}
 }
 
-void Disconnect(int id) {
-	Common::LockGuard lock(g_router_mutex);
-	const bool gives_back = id == g_headset_pad && std::any_of(g_pad_players.begin(), g_pad_players.end(), [id](const auto& pad) { return pad.first == id && pad.second == 0; });
-	if (gives_back) {
-		GiveBackPlayerOne();
+static bool PadPut(int id, int player);
+
+// A pad of an app gets the place that was chosen there: 0, player 1, from whoever has it, also from one that was put there in the menu, for this choice is the newer one; he has no pad then,
+// and gets the place back (GiveBackPlayerOne). 1, player 2, only when nobody plays there. False: somebody does. Caller holds g_router_mutex, and refreshes the players.
+static bool GiveChosen(int id, int player) {
+	const auto holder = PadOf(player), first = PadOf(0);
+	if (holder != g_pad_players.end() && holder->first == id) {
+		return true;
 	}
+	if (player != 0) {
+		if (holder != g_pad_players.end() || (g_keyboard_player != 0 && player == KeyboardPlayer())) {
+			return false;
+		}
+		if (std::exchange(g_first_is_apps, false)) { // until now
+			if (first != g_pad_players.end() && PadIsChosen(first->first)) {
+				first->second    = -1;
+				g_beside_headset = NO_PAD;
+			}
+			if (PadOf(0) == g_pad_players.end()) {
+				GiveBackPlayerOne();
+			}
+		}
+		(void)PadPut(id, player);
+		std::fprintf(stderr, "pad: controller %d is player %d now (chosen at the app)\n", id, player + 1);
+		return true;
+	}
+	int before = NO_PAD;
+	if (KeyboardOwnsPlayerOne()) { // it is shared with player 1 meanwhile
+		before            = HOST_INPUT_CONTROLLER_ID;
+		g_keyboard_player = 0;
+	} else if (first != g_pad_players.end()) {
+		before = first->first;
+		if (before == g_headset_pad && !PadIsPinned(before)) { // they are in the same hands, and take turns (ClaimPlayerOneIfSilent)
+			g_gave_way       = g_beside_headset != NO_PAD ? g_beside_headset : g_gave_way;
+			g_beside_headset = id;
+			g_first_is_apps  = true;
+			return true;
+		}
+		first->second = -1;
+	}
+	(void)PadPut(id, 0);
+	g_gave_way = before != NO_PAD ? before : g_gave_way; // (the app had the place already: who gave way to it still waits)
+	g_pads_heard.insert(id); // (nobody takes it over as one that is never used)
+	std::fprintf(stderr, "pad: controller %d is player 1 now (chosen at the app)%s\n", id, before == NO_PAD ? "" : before == HOST_INPUT_CONTROLLER_ID ? ", in place of the keyboard" : fmt::format(", in place of controller {}", before).c_str());
+	return true;
+}
+
+// The place of a far pad that has just come. False: the one that was chosen has somebody else. Caller holds g_router_mutex, and refreshes the players.
+static bool SeatFarPad(int id, int seat, const FarPad::Choice& choice) {
+	auto& mine = g_pad_players.back().second; // (nothing below adds or removes a pad)
+	if (choice.player == 0) {
+		mine = seat != 0 ? SeatPlayer(seat) : -1;
+		return true;
+	}
+	const int  player = choice.player - 1;
+	const bool alone  = g_pads_chosen.empty();
+	g_pads_chosen.push_back(id); // removed in PadForget
+	if (std::exchange(g_choice, choice.number) != choice.number) {
+		g_seat_players.erase(seat); // the choice is newer than the place it had
+		g_taken_back = false;
+	}
+	// The app's first one, or the one that had the place and is back: it may be somebody else's meanwhile. Or any of them, while the place is the app's and has no pad: it is the same player.
+	const auto before = g_seat_players.find(seat);
+	const auto holder = PadOf(player);
+	const bool ours   = holder != g_pad_players.end() && PadIsChosen(holder->first);
+	const bool waits  = player == 0 && g_first_is_apps && holder == g_pad_players.end();
+	const bool had    = (before != g_seat_players.end() ? before->second == player : alone) && !(player == 0 && g_taken_back);
+	if (!ours && (waits || had)) {
+		g_seat_players.erase(seat);
+		return GiveChosen(id, player);
+	}
+	mine = SeatPlayer(seat);
+	if (mine < 0 && player == 0 && g_first_is_apps && holder != g_pad_players.end() && holder->first == g_headset_pad && g_beside_headset == NO_PAD) {
+		g_beside_headset = id; // whoever wears it takes this one in his hands as well
+	}
+	return true;
+}
+
+void Connect(int id) {
+	const auto far     = FarPads::Find(id);
+	bool       refused = false;
+	bool       nobodys = false; // it was, when its connection was lost: it does not slip into the place of another pad that is not back yet
+	{
+		Common::LockGuard lock(g_router_mutex);
+		if (std::any_of(g_pad_players.begin(), g_pad_players.end(),
+		                [id](const auto& pad) { return pad.first == id; })) {
+			return;
+		}
+		if (far != nullptr && FarPads::Find(id) != far) {
+			return; // it has been pulled out since, and its app may have gone (AppPlayer): nobody would take the place from it again
+		}
+		g_pad_players.emplace_back(id, -1);
+		if (far != nullptr && far->Now().headset) {
+			g_headset_pad = id;
+			PadProfiles::NoteHeadset(id);
+		} else if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
+			PadProfiles::NotePad(id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad), SDL_GetGamepadType(pad));
+			if (far == nullptr) { // (Steam knows only those of this machine)
+				g_steam_slots[id] = g_steam_order.SlotOf(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad)); // removed in PadForget
+			}
+		}
+		if (far != nullptr) {
+			const int seat = far->Seat();
+			if (seat != 0) {
+				const auto before = g_seat_players.find(seat);
+				g_seats[id]       = seat; // removed in PadForget
+				nobodys           = before != g_seat_players.end() && before->second < 0;
+			}
+			refused = !SeatFarPad(id, seat, far->Chosen());
+		}
+		// At the start: the pads come in one by one, in no order that means anything.
+		auto first = PadOf(0);
+		const auto slot = [](int pad) {
+			const auto it = g_steam_slots.find(pad);
+			return it != g_steam_slots.end() ? it->second : SteamPadOrder::UNKNOWN;
+		};
+		if (g_pads_heard.empty() && first != g_pad_players.end() && !PadIsPinned(first->first) && slot(id) < slot(first->first)) {
+			std::fprintf(stderr, "pad: controller %d is player 1 before controller %d, as in Steam (slot %d)\n", id, first->first, slot(id));
+			first->second               = -1;
+			g_pad_players.back().second = 0;
+		}
+		RefreshPlayers(PadsJoin(), refused || nobodys ? NO_PAD : id);
+	}
+	if (refused) { // (what it does then is not this lock's business)
+		far->NoPlace();
+	}
+}
+
+void PadChosen() {
+	std::shared_ptr<FarPad> far;
+	{
+		Common::LockGuard lock(g_router_mutex);
+		if (g_pads_chosen.empty()) {
+			return; // (the first one that comes is asked)
+		}
+		far               = FarPads::Find(g_pads_chosen.front());
+		const auto choice = far != nullptr ? far->Chosen() : FarPad::Choice {};
+		if (choice.player == 0 || std::exchange(g_choice, choice.number) == choice.number) {
+			return;
+		}
+		g_taken_back = false;
+		int id       = g_pads_chosen.front();
+		for (const int other: {1, 0}) { // the one that has a place that can be chosen, player 1's before all
+			if (const auto pad = PadOf(other); pad != g_pad_players.end() && PadIsChosen(pad->first)) {
+				id = pad->first;
+			}
+		}
+		if (GiveChosen(id, choice.player - 1)) {
+			RefreshPlayers(true);
+			return;
+		}
+	}
+	far->NoPlace();
+}
+
+// The pad is not there any more. Caller holds g_router_mutex, and refreshes the players.
+static void TakeOut(int id) {
 	if (const auto seat = g_seats.find(id); seat != g_seats.end()) {
-		g_seat_players.erase(seat->second);
 		for (const auto& [pad, player]: g_pad_players) {
-			if (pad == id && player >= 0) {
+			if (pad == id) {
 				g_seat_players[seat->second] = player;
 			}
 		}
 	}
+	if (const auto first = PadOf(0); first != g_pad_players.end() && first->first == id && id == g_headset_pad && !PadIsChosen(id)) {
+		GiveBackPlayerOne();
+	}
 	std::erase_if(g_pad_players, [id](const auto& pad) { return pad.first == id; });
 	PadForget(id);
+}
+
+void AppPlayer(int player) {
+	Common::LockGuard lock(g_router_mutex);
+	if (player == 0) {
+		// Its pads have been pulled out, and the window's thread may hear of that only later, when another app has pads here already. So they end now, and that one inherits nothing
+		// of this one's end; Disconnect finds nothing of them.
+		const auto gone    = g_pads_chosen;
+		bool       changes = !gone.empty();
+		for (const int id: gone) {
+			TakeOut(id);
+		}
+		g_first_is_apps  = false;
+		const auto first = PadOf(0);
+		if (g_gave_way != NO_PAD && first == g_pad_players.end() && !KeyboardOwnsPlayerOne()) {
+			GiveBackPlayerOne();
+			changes = true;
+		} else if (first == g_pad_players.end() || first->first != g_headset_pad) { // (else it goes when that one does)
+			g_gave_way = NO_PAD;
+		}
+		if (changes) {
+			RefreshPlayers(PadsJoin());
+		}
+		return;
+	}
+	if (player != 1 && g_pads_chosen.empty() && std::exchange(g_first_is_apps, false) && PadOf(0) == g_pad_players.end()) { // (with a pad there PadChosen does it)
+		GiveBackPlayerOne();
+		RefreshPlayers(PadsJoin());
+	}
+}
+
+bool PlayerOneIsApps() {
+	Common::LockGuard lock(g_router_mutex);
+	return g_first_is_apps;
+}
+
+void Disconnect(int id) {
+	Common::LockGuard lock(g_router_mutex);
+	TakeOut(id);
 	PadProfiles::ForgetPad(id);
 	SteamGrip::Forget(id);
 	RefreshPlayers(PadsJoin());
@@ -1668,6 +1926,11 @@ void Disconnect(int id) {
 void CycleKeyboardPlayer() {
 	Common::LockGuard lock(g_router_mutex);
 	g_keyboard_player = (g_keyboard_player + 1) % (Config::MAX_PLAYERS + 1);
+	g_gave_way        = g_gave_way == HOST_INPUT_CONTROLLER_ID ? NO_PAD : g_gave_way; // (this choice is the newer one)
+	if (KeyboardOwnsPlayerOne()) {
+		g_first_is_apps = false;
+		g_taken_back    = true;
+	}
 	if (PadsJoin() && g_pushed_out.first != NO_PAD) {
 		const auto [id, player] = g_pushed_out;
 		g_pushed_out            = {NO_PAD, 0};
@@ -1699,11 +1962,16 @@ static void ClaimPlayerOneIfSilent(int id) {
 	auto first = std::find_if(g_pad_players.begin(), g_pad_players.end(), [](const auto& p) { return p.second == 0; });
 	// Who wears the headset is player 1, with its controllers in the hands or with the pad that was used before them: one of the two lies on the table, and the
 	// one that is used has the place. A pad that was put there in the menu keeps it.
+	// Where a place was chosen for them they take turns only with the other pads of that app.
 	if (self != g_pad_players.end() && first != g_pad_players.end() && self != first && !PadIsPinned(first->first) && (!PadsJoin() || self->second < 0) &&
-	    (id == g_headset_pad || (first->first == g_headset_pad && id == g_beside_headset))) {
+	    ((id == g_headset_pad && (!PadIsChosen(id) || PadIsChosen(first->first))) || (first->first == g_headset_pad && id == g_beside_headset))) {
 		g_beside_headset = id == g_headset_pad ? first->first : NO_PAD;
+		std::fprintf(stderr, "pad: controller %d takes player 1's place from controller %d (one of them is a headset's, and they take turns)\n", id, first->first);
 		std::swap(self->second, first->second);
 		RefreshPlayers(true);
+		return;
+	}
+	if (first == g_pad_players.end() && g_first_is_apps && !PadIsChosen(id) && id != g_headset_pad) {
 		return;
 	}
 	if (PadsJoin() && self != g_pad_players.end() && self->second < 0 && first == g_pad_players.end() && !KeyboardOwnsPlayerOne()) {
@@ -1721,7 +1989,7 @@ static void ClaimPlayerOneIfSilent(int id) {
 		return;
 	}
 	std::swap(self->second, first->second);
-	LOGF("Controller %d takes player 1 over from silent controller %d\n", id, first->first);
+	std::fprintf(stderr, "pad: controller %d takes player 1's place from controller %d (it was never used)\n", id, first->first);
 	RefreshPlayers(PadsJoin());
 }
 
@@ -1753,15 +2021,31 @@ void PadUsed(int id) {
 	}
 }
 
+static void NoteTitlePress(bool down) {
+	if (down) {
+		g_title_pressed = std::max<uint64_t>(SDL_GetTicks(), 1);
+	}
+}
+
+int64_t SincePressMs() {
+	const uint64_t last = g_title_pressed;
+	return last != 0 ? static_cast<int64_t>(SDL_GetTicks() - last) : -1;
+}
+
 void SetButton(int id, uint32_t button, bool down) {
 	Common::LockGuard lock(g_router_mutex);
+	if (auto* held = HeldOn(id)) {
+		held->buttons = down ? held->buttons | button : held->buttons & ~button;
+	}
 	if (IsSense(id)) {
+		NoteTitlePress(down); // (which it reads by itself)
 		return;
 	}
 	if (down) {
 		ClaimPlayerOneIfSilent(id);
 	}
 	if (auto* player = PlayerForDevice(id)) {
+		NoteTitlePress(down);
 		if (down && player == g_players[0].get()) {
 			g_own_pad_used = SDL_GetTicks();
 		}
@@ -1771,6 +2055,9 @@ void SetButton(int id, uint32_t button, bool down) {
 
 void SetAxis(int id, Axis axis, int value) {
 	Common::LockGuard lock(g_router_mutex);
+	if (auto* held = HeldOn(id)) {
+		held->axes[static_cast<size_t>(axis)] = value;
+	}
 	const bool headset = id == g_headset_pad;
 	const bool used    = (PadsJoin() || g_headset_pad != NO_PAD) && id != HOST_INPUT_CONTROLLER_ID && AxisUsed(id, axis, value);
 	if (used) {
@@ -1779,13 +2066,16 @@ void SetAxis(int id, Axis axis, int value) {
 			g_headset_used = SDL_GetTicks();
 		}
 	}
+	const bool pulled = (axis == Axis::TriggerLeft || axis == Axis::TriggerRight) && value > 128; // L2 and R2 are buttons, too
 	if (IsSense(id)) {
+		NoteTitlePress(pulled);
 		return;
 	}
 	if (used && (PadsJoin() || headset || id == g_beside_headset)) {
 		ClaimPlayerOneIfSilent(id);
 	}
 	if (auto* player = PlayerForDevice(id)) {
+		NoteTitlePress(pulled);
 		if (used && player == g_players[0].get()) { // (asked for only with a headset: SenseInUse)
 			g_own_pad_used = SDL_GetTicks();
 		}
@@ -1802,7 +2092,14 @@ void SetRightStick(int id, int x, int y) {
 
 void SetTouchPad(int id, int finger, bool down, float x, float y, bool click) {
 	Common::LockGuard lock(g_router_mutex);
+	if (auto* held = finger == 0 || finger == 1 ? HeldOn(id) : nullptr) {
+		held->fingers[static_cast<size_t>(finger)] = {down, x, y};
+		if (id == HOST_INPUT_CONTROLLER_ID && click) { // (as GameController::TouchPad)
+			held->buttons = down ? held->buttons | PAD_BUTTON_TOUCH_PAD : held->buttons & ~PAD_BUTTON_TOUCH_PAD;
+		}
+	}
 	if (auto* player = PlayerForDevice(id)) {
+		NoteTitlePress(down && click && id == HOST_INPUT_CONTROLLER_ID); // (a pad's click comes by SetButton)
 		player->TouchPad(id, finger, down, x, y, click);
 	}
 }
@@ -1860,6 +2157,8 @@ void SetPadIntercepted(bool on) {
 }
 
 void ResetInputState() {
+	Common::LockGuard lock(g_router_mutex);
+	g_pads_held.clear();
 	for (const auto& player: g_players) {
 		if (player != nullptr) {
 			player->ResetInputState();
@@ -1965,6 +2264,45 @@ int PadPlayer(int id) {
 	return self != g_pad_players.end() ? self->second : -1;
 }
 
+MenuButtons PadMenuButtons(int id) {
+	if (id == g_headset_pad) { // (Vr::OpensMenu)
+		return {((Vr::ReadController(0).has | Vr::ReadController(1).has) & Vr::VR_BUTTON_VIEW) != 0 ? "Menu + View" : "Menu + left stick pressed", ""};
+	}
+	auto*       pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+	MenuButtons has {"Select + Start", "Home button"}; // of a pad that SDL knows nothing more of
+	switch (pad != nullptr ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN) {
+		case SDL_GAMEPAD_TYPE_PS3: has.alone = "PS button"; break;
+		case SDL_GAMEPAD_TYPE_PS4:
+		case SDL_GAMEPAD_TYPE_PS5: has = {}; break;
+		case SDL_GAMEPAD_TYPE_XBOX360: // (most that say so are later ones, or Steam's)
+		case SDL_GAMEPAD_TYPE_XBOXONE: has = {"View + Menu", "Xbox button"}; break;
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: has.pair = "Minus + Plus"; break;
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT: has = {"Minus + Plus", "Capture button"}; break; // (what SDL has as its PS button)
+		default:
+			if (pad != nullptr && SDL_GetGamepadVendor(pad) == 0x28de) {
+				has = {"View + Menu", "Steam button"};
+			}
+			break;
+	}
+	if (pad != nullptr) { // a single Joy-Con has one of the two, a GameCube pad Start alone, or that and Home
+		if (!SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_BACK) || !SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_START)) {
+			has.pair.clear();
+		}
+		if (!SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_GUIDE)) {
+			has.alone.clear();
+		}
+	}
+	return has;
+}
+
+bool PadIsSteams(int id) {
+	Uint16 vendor = 0, product = 0; // (SDL_GetGamepadVendor gives the real pad's, where Steam says it)
+	SDL_GetJoystickGUIDInfo(SDL_GetJoystickGUIDForID(static_cast<SDL_JoystickID>(id)), &vendor, &product, nullptr, nullptr);
+	return vendor == 0x28de && product == 0x11ff;
+}
+
 int NextPlayer() {
 	Common::LockGuard lock(g_router_mutex);
 	for (const bool joined: {true, false}) {
@@ -2035,6 +2373,16 @@ static bool PadPut(int id, int player) {
 		if (left > 0 && std::none_of(g_pad_players.begin(), g_pad_players.end(), [left](const auto& p) { return p.second == left; })) {
 			g_joined[left].store(false, std::memory_order_relaxed);
 		}
+		// Somebody at this machine is player 1 because he wants to be: then the place is owed to nobody any more. It still is while it only goes from one pad of the app to another.
+		if (const auto first = PadOf(0); player == 0 || left == 0) {
+			if (first == g_pad_players.end()) {
+				g_first_is_apps = false; // the app's went to another player
+			} else if (!PadIsChosen(first->first) && first->first != g_headset_pad) {
+				g_gave_way      = NO_PAD;
+				g_first_is_apps = false;
+				g_taken_back    = true;
+			}
+		}
 	}
 	if (player > 0) {
 		g_joined[player].store(true, std::memory_order_relaxed);
@@ -2060,7 +2408,7 @@ bool PadJoin(int id, int player) {
 	if (!PadPut(id, player)) {
 		return false;
 	}
-	std::fprintf(stderr, "pad: controller %d is player %d now (its PS button)\n", id, player + 1);
+	std::fprintf(stderr, "pad: controller %d is player %d now (chosen on it)\n", id, player + 1);
 	RefreshPlayers(true);
 	return true;
 }
@@ -2529,6 +2877,9 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
 	}
 
 	pad_fill_data(data, state, connected, connected_count);
+	if (handle == PAD_HANDLE) {
+		PadVrWatchOptions(OptionsOf::Pad, connected && (data->buttons & PAD_BUTTON_OPTIONS) != 0);
+	}
 	TellFarPads(handle);
 
 	return OK;
@@ -2567,6 +2918,9 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
 
 	for (int i = 0; i < ret_num; i++) {
 		pad_fill_data(&data[i], states[i], connected, connected_count);
+	}
+	if (handle == PAD_HANDLE) {
+		PadVrWatchOptions(OptionsOf::Pad, connected && (data[ret_num - 1].buttons & PAD_BUTTON_OPTIONS) != 0); // (the newest)
 	}
 	TellFarPads(handle);
 

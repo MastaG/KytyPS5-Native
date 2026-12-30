@@ -27,6 +27,7 @@
 #include "graphics/native_gpu/nativeSubmit.h" // KYTY_GEM_BACKING_SUPPORTED + NativeSubmitter
 #include "graphics/native_gpu/nativeWatch.h"
 #include "graphics/native_gpu/ringPoints.h"
+#include "graphics/native_gpu/ringWatch.h"
 #include "graphics/native_gpu/shaderPatcher.h"
 #include "graphics/native_gpu/shaderScan.h"
 
@@ -143,6 +144,7 @@ std::atomic<uint64_t> g_rewind_stops {0}, g_rewind_stop_us {0}, g_rewind_stop_ma
 std::atomic<const uint32_t*> g_rewind_waited {nullptr};
 std::atomic<uint64_t>        g_rewind_hle_wakes {0};
 std::atomic<uint64_t> g_rewind_deep_stops {0}; // RewindStop::deep splits
+static std::atomic<bool> g_presents_apart {false};
 // Lock-free hint from presentation (ShadowYieldGfxRing) and slice counters for FLIP_STATS.
 std::atomic<uint64_t> g_gfx_yield_seq {0};
 // The title's flips (ShadowFlipStats): what the title's GPU work of a frame is counted by (GpuTurns).
@@ -198,7 +200,7 @@ static bool RewindStreamOn() {
 	static const Common::Live::Int on("KYTY_NATIVE_GPU_REWIND_STREAM", 1);
 	return on.Get() != 0;
 }
-// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 1) a flip's copy (and, without frame
+// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 0) a flip's copy (and, without frame
 // generation, its swapchain image) is queued by the pipeline's worker right after the buffer that ends in the flip's
 // release (FlipsAhead); 0: at the flip's interrupt, as before superkeka's 5163fbeb. The worker waits for the GPU
 // thread to queue them (up to 8 ms each): with KYTY_LOG_STREAMING_TIMING=1 (live) the wait is timed and live.log has
@@ -3718,7 +3720,7 @@ public:
 			             r.timed_out ? "a slot's earlier submission did not finish (timeout or reset)" : std::strerror(-r.err), r.retries,
 			             r.listed);
 			if (r.timed_out || r.err == -ECANCELED || r.err == -ENODEV) {
-				// As a ring timeout seen by WaitSlot: what the rings hold goes to the hang dump first.
+				// As a ring that failed (OnRingFailed): what the rings hold goes to the hang dump first.
 				DumpHangLocked();
 				RunHangHook();
 				OnGpuFailureLocked(r.timed_out ? "slot wait" : "submission refused after a reset", r.err);
@@ -5736,6 +5738,7 @@ public:
 		if (m_acb_rings) {
 			// MEC packet forms. The gfx translator is unchanged.
 			m_acb_translator.SetComputeRing(true);
+			m_acb_translator.SetPointsBeforeWaits(RingWaitsOn());
 			if (AcbPassthroughWanted()) {
 				m_submitter->SetGuestIbs(true);
 				std::fprintf(stderr, "native shadow: ACB passthrough on (KYTY_NATIVE_GPU_PASSTHROUGH_ACB): compute buffers the scan lays out "
@@ -6175,6 +6178,7 @@ public:
 		} else {
 			batch.insert(batch.end(), ib.begin(), ib.end());
 		}
+		m_batch_point[ring] = audit.last_point;
 #else
 		(void)ib;
 		(void)slot;
@@ -6564,39 +6568,76 @@ public:
 #endif
 	}
 
-	// Waits for the last CS submitted to tracker `slot`. True when that ring is idle (or nothing was
-	// submitted there). Each ring has its own fence. A timeout or a fence error is a GPU failure (OnGpuFailureLocked).
-	bool WaitSlot(uint32_t slot) {
+	// KYTY_NATIVE_GPU_RING_WAITS=1: a compute queue may stand at a wait for a label of the title's for as long as the title
+	// likes. Off: it counts as stuck then, once no ring has moved for 24 s, as before (Track).
+	static bool RingWaitsOn() {
+		static const bool on = EnvIs("KYTY_NATIVE_GPU_RING_WAITS", "1");
+		return on;
+	}
+	// What keeps work that the tracker waits for from being submitted, for a log line. Waits for no lock.
+	std::string HeldWork() {
+		std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+		if (!lock.owns_lock()) {
+			return "the submit thread holds the lock";
+		}
+		return "stream state " + std::to_string(static_cast<int>(m_stream.load())) + (m_stream_hold ? ", streams held" : "") + ", " +
+		       std::to_string(m_deferred_acbs.size()) + " compute buffers deferred";
+	}
+	// The tracker's look at tracker slot `slot`, whose ring has not passed point `first`. Waits for nothing, m_mutex included:
+	// the submit thread may hold that for as long as another ring stands. `at`: the wait it stands at, when it does.
+	RingLook LookAtRing(uint32_t slot, uint64_t first, WaitCond* at) {
+		RingLook look;
 #if KYTY_GEM_BACKING_SUPPORTED
-		SlotFence fence;
-		{
-			std::lock_guard<std::mutex> lock(m_mutex);
-			if (slot >= kTrackerSlots) {
-				return false;
+		if (slot >= kTrackerSlots || m_submitter == nullptr) {
+			return look;
+		}
+		// The point before the job: the job then read is the one that holds it, or a later one. Nothing more is submitted
+		// once the path has ended.
+		look.given         = m_ring_point[slot].load(std::memory_order_acquire) >= first || !Active();
+		const uint64_t seq = m_ring_job[slot].load(std::memory_order_acquire);
+		look.fence         = seq == 0 ? 0 : m_submitter->PollSeq(seq, SlotTarget(slot));
+		// (amdgpu bounds the jobs of its own rings, waits and all: only a KFD queue may stand for long)
+		if (look.fence != 1 || GfxSlot(slot) || !m_submitter->OnKfdQueue(slot - 1) || !RingWaitsOn()) {
+			return look;
+		}
+		const auto passed = [&](uint64_t point) { return Reached(point, slot); };
+		const auto read   = [&](const WaitCond& w, uint64_t* value) { return m_gem->TryReadGuest(w.addr, value, w.wide ? 8 : 4) != 0; };
+		std::lock_guard<std::mutex> lock(m_exit_mutex);
+		for (const ExitWaits& e: m_exit_waits) {
+			if (e.slot != slot || passed(e.end_seq)) {
+				continue;
 			}
-			fence = m_slot_fence[slot];
+			if (const WaitCond* w = StandsAt(e.waits, passed, read); w != nullptr) {
+				look.waits = true;
+				*at        = *w;
+				break;
+			}
 		}
-		if (fence.seq == 0) {
-			return true;
-		}
-		const int status = m_submitter != nullptr ? m_submitter->WaitSeqStatus(fence.seq, m_timeout_sec, {fence.ip_type, fence.ring}) : 1;
-		if (status == 0) {
-			return true;
-		}
+#else
+		(void)slot;
+		(void)first;
+		(void)at;
+#endif
+		return look;
+	}
+	// A ring that neither moves nor waits, or whose job amdgpu reset (`status`, a fence's -errno: -ETIME, -ECANCELED): a GPU
+	// failure (OnGpuFailureLocked).
+	void OnRingFailed(uint32_t slot, int status) {
+#if KYTY_GEM_BACKING_SUPPORTED
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_disabled) {
-			// A fence error is amdgpu's reset of the job (-ETIME, -ECANCELED), not a slow ring.
-			std::fprintf(stderr, "native shadow: ring slot %u submission %llu %s %s\n", slot, static_cast<unsigned long long>(fence.seq),
+			std::fprintf(stderr, "native shadow: ring slot %u submission %llu %s %s\n", slot,
+			             static_cast<unsigned long long>(m_ring_job[slot].load(std::memory_order_relaxed)),
 			             status < 0 ? (std::string("came back with ") + std::strerror(-status) + " (amdgpu reset it)").c_str() : "TIMED OUT",
-			             m_submitter->QueueState({fence.ip_type, fence.ring}).c_str());
+			             m_submitter->QueueState(SlotTarget(slot)).c_str());
 			DumpHangLocked();
 			RunHangHook();
 			OnGpuFailureLocked(status < 0 ? "fence error" : "timeout", status < 0 ? status : 0);
 		}
 #else
 		(void)slot;
+		(void)status;
 #endif
-		return false;
 	}
 
 	// KYTY_NATIVE_GPU_HANG_DUMP=<dir>: on a ring timeout, writes each ring's submissions that have not
@@ -6823,21 +6864,17 @@ public:
 
 	// Blocks until `slot`'s latest fence signals or `timeout_sec` passes. A timeout does not disable
 	// the path: the tracker uses this instead of polling the slot. True when the ring is idle or the
-	// fence signaled.
+	// fence signaled. Without m_mutex (LookAtRing).
 	bool WaitSlotBrief(uint32_t slot, double timeout_sec) {
 #if KYTY_GEM_BACKING_SUPPORTED
-		SlotFence fence;
-		{
-			std::lock_guard<std::mutex> lock(m_mutex);
-			if (slot >= kTrackerSlots) {
-				return false;
-			}
-			fence = m_slot_fence[slot];
+		if (slot >= kTrackerSlots) {
+			return false;
 		}
-		if (fence.seq == 0 || m_submitter == nullptr) {
-			return fence.seq == 0;
+		const uint64_t seq = m_ring_job[slot].load(std::memory_order_acquire);
+		if (seq == 0 || m_submitter == nullptr) {
+			return seq == 0;
 		}
-		return m_submitter->WaitSeq(fence.seq, timeout_sec, {fence.ip_type, fence.ring});
+		return m_submitter->WaitSeq(seq, timeout_sec, SlotTarget(slot));
 #else
 		(void)slot;
 		(void)timeout_sec;
@@ -7000,16 +7037,16 @@ public:
 	// stats). A ring still busy after half a second (a GPU wait for work not submitted yet) is tried later.
 	void CpShadowCheck() {
 #if KYTY_GEM_BACKING_SUPPORTED
-		SlotFence fence;
+		uint64_t job = 0;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
 			if (m_submitter == nullptr || m_cp_shadow == CpShadowMode::Off || m_disabled) {
 				return;
 			}
-			fence = m_slot_fence[0];
+			job = m_ring_job[0].load(std::memory_order_relaxed);
 		}
 		m_cp_check_t.store(NowSecShadow(), std::memory_order_relaxed);
-		if (fence.seq != 0 && !m_submitter->WaitSeq(fence.seq, 0.5, {fence.ip_type, fence.ring})) {
+		if (job != 0 && !m_submitter->WaitSeq(job, 0.5, SlotTarget(0))) {
 			if (m_cp_check_busy++ < 4) {
 				std::fprintf(stderr, "native shadow: CP shadow check put off: the gfx ring is still busy\n");
 			}
@@ -7364,36 +7401,46 @@ public:
 	// (the head's wait, or the last part's); trampoline n gets shadowing off (kCpShadowOff, the job's end) and the counter
 	// n, which is what PublishStreamLocked(n, 0, 0) writes, minus the bookkeeping m_mutex guards. Only once the CP has left
 	// behind the chunk that last used that trampoline (PublishStreamLocked's own rule), else false and the caller tries
-	// again. m_stream_pub keeps the worker's publishing out meanwhile; it publishes nothing once m_stopping is set. With no
+	// again. m_stream_gate keeps the worker's publishing out meanwhile; it publishes nothing once m_stopping is set. With no
 	// stream open nobody waits for n, and a head submitted before the stop that has not run yet finds its chain ended.
 	bool EndStreamForStop() {
 #if KYTY_GEM_BACKING_SUPPORTED
-		while (m_stream_pub.test_and_set(std::memory_order_acquire)) {
-			struct timespec nap = {0, 50000};
-			nanosleep(&nap, nullptr);
-		}
+		std::lock_guard<StreamGate> gate(m_stream_gate);
 		volatile uint8_t* sc   = m_submitter->ScratchCpu();
 		const uint32_t    flag = *reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset);
 		const uint32_t    done = *reinterpret_cast<volatile uint32_t*>(sc + kStreamDoneOffset);
 		const uint32_t    n    = flag + 1u;
 		bool              ok   = n <= kStreamTramps || static_cast<int32_t>(done - (n - kStreamTramps)) >= 0;
 		if (ok) {
-			auto*    t = reinterpret_cast<volatile uint32_t*>(sc + StreamTrampOffset(n));
-			uint32_t k = 0;
-			for (; k < kCpShadowOff.size(); k++) {
-				t[k] = kCpShadowOff[k];
-			}
-			for (; k < 8; k++) {
-				t[k] = 0xffff1000u;
-			}
-			__sync_synchronize();
-			*reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset) = n;
-			__sync_synchronize();
+			StreamGate::Write(reinterpret_cast<volatile uint32_t*>(sc + StreamTrampOffset(n)),
+			                  reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset), n, kCpShadowOff);
 		}
-		m_stream_pub.clear(std::memory_order_release);
 		return ok;
 #else
 		return true;
+#endif
+	}
+	// WatchTrigger::StreamEnd, on the watchdog's thread and without m_mutex as above (the worker may hold it for all of what
+	// keeps it): the chain the CP is parked on ends, its job with it, before amdgpu's timer does. The worker finds that at its
+	// next flush (StreamContAction::BreakEnded, or PublishStreamLocked's answer) and the rest of the buffer goes on in a new
+	// chain. Returns the chunk the chain ended at, 0 when there was nothing to end any more, or the worker holds the gate: it
+	// publishes then, and one that is itself held up there must not keep the watchdog from looking.
+	uint32_t EndParkedStream() {
+#if KYTY_GEM_BACKING_SUPPORTED
+		std::unique_lock<StreamGate> gate(m_stream_gate, std::try_to_lock);
+		if (!gate.owns_lock() || m_stopping.load(std::memory_order_acquire) || !m_watch_stream_open.load(std::memory_order_acquire)) {
+			return 0;
+		}
+		volatile uint8_t* sc = m_submitter->ScratchCpu();
+		const uint32_t    n  = m_stream_gate.EndParked(
+		    reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset), reinterpret_cast<const volatile uint32_t*>(sc + kStreamDryOffset),
+		    [sc](uint32_t chunk) { return reinterpret_cast<volatile uint32_t*>(sc + StreamTrampOffset(chunk)); }, kCpShadowOff);
+		if (n != 0) {
+			m_watch_stream_open.store(false, std::memory_order_release);
+		}
+		return n;
+#else
+		return 0;
 #endif
 	}
 
@@ -7635,8 +7682,11 @@ private:
 		double               logged_prog   = -1.0;
 		WatchTrigger         logged_kind   = WatchTrigger::None;
 		double               not_ours_prog = -1.0;
+		uint64_t             chains_ended  = 0;
+		uint64_t             standstills   = 0;
 		const struct timespec nap          = {0, static_cast<long>(m_watch_poll_ms * 1e6)};
 		for (;;) {
+			const double planned = NowSecShadow() * 1e3 + m_watch_poll_ms;
 			nanosleep(&nap, nullptr);
 			if (m_stopping.load(std::memory_order_acquire) || m_failure_taken.load(std::memory_order_acquire)) {
 				return; // a stop is under way elsewhere (exit, a signal, the submit side's failure)
@@ -7644,6 +7694,7 @@ private:
 			const double now = NowSecShadow() * 1e3;
 			WatchSample  s;
 			s.now_ms      = now;
+			s.planned_ms  = planned;
 			int    err    = 0;
 			double start  = std::numeric_limits<double>::infinity();
 			for (uint32_t ring = 0; ring < 2; ring++) {
@@ -7674,7 +7725,10 @@ private:
 			const uint32_t flag = *reinterpret_cast<volatile uint32_t*>(sc + kStreamFlagOffset);
 			const uint32_t done = *reinterpret_cast<volatile uint32_t*>(sc + kStreamDoneOffset);
 			s.progress          = {TrackerValue(0), TrackerValue(kGfx1Slot), done};
-			s.stream_parked     = m_watch_stream_open.load(std::memory_order_acquire) && done == flag;
+			const bool     open = m_watch_stream_open.load(std::memory_order_acquire);
+			const uint32_t dry  = *reinterpret_cast<const volatile uint32_t*>(sc + kStreamDryOffset);
+			s.stream_parked     = open && StreamParked(&flag, &dry);
+			s.stream_last       = open && done == flag && !s.stream_parked;
 			if (fault_query) {
 				s.fault_valid = m_submitter->GpuvmFault(&s.fault.addr, &s.fault.status, &s.fault.vmhub);
 				if (!s.fault_valid) {
@@ -7698,12 +7752,12 @@ private:
 				continue;
 			}
 			const GpuvmFault& f = d.Fault();
-			char detail[384];
+			char detail[448];
 			std::snprintf(detail, sizeof(detail),
-			              "oldest gfx job %.0f ms old, no progress for %.0f ms, tracker %u/%u, stream %u/%u%s, fault 0x%llx status 0x%08x "
-			              "(VMID %u, CID 0x%x, %s), context 0x%x%s%s",
-			              s.gfx_pending ? now - s.gfx_start_ms : 0.0, now - d.LastProgressMs(), s.progress[0], s.progress[1], done, flag,
-			              s.stream_parked ? " (parked)" : "", static_cast<unsigned long long>(f.addr), f.status, FaultVmid(f.status),
+			              "oldest gfx job %.0f ms old, no progress for %.0f ms (%.0f of them not watched), tracker %u/%u, stream %u/%u dry %u%s, "
+			              "fault 0x%llx status 0x%08x (VMID %u, CID 0x%x, %s), context 0x%x%s%s",
+			              s.gfx_pending ? now - s.gfx_start_ms : 0.0, now - d.LastProgressMs(), d.MissedMs(), s.progress[0], s.progress[1], done, flag, dry,
+			              s.stream_parked ? " (parked)" : s.stream_last ? " (in the last chunk)" : "", static_cast<unsigned long long>(f.addr), f.status, FaultVmid(f.status),
 			              FaultCid(f.status), FaultWrite(f.status) ? "write" : "read", flags, err != 0 ? ", fence " : "",
 			              err != 0 ? std::strerror(-err) : "");
 			if (trig == WatchTrigger::VmFault) {
@@ -7711,7 +7765,29 @@ private:
 				VaJournal::DumpFault(f.addr, f.status, page.c_str(), stderr, !m_watch_fault_exit);
 			}
 			if (trig == WatchTrigger::StreamParkLog) {
-				std::fprintf(stderr, "native watch: CPU-side stall: the CP waits for stream chunk %u the worker owes (%s)\n", flag + 1u, detail);
+				if (s.stream_parked) {
+					std::fprintf(stderr, "native watch: CPU-side stall: the CP waits for stream chunk %u the worker owes (%s)\n", flag + 1u, detail);
+				} else {
+					std::fprintf(stderr, "native watch: the CP stands in the last stream chunk published, %u: a hang, or a wait for the CPU (%s)\n", flag, detail);
+				}
+				continue;
+			}
+			if (trig == WatchTrigger::StandstillLog) {
+				standstills++;
+				if (standstills <= 8 || (standstills & (standstills - 1u)) == 0) {
+					std::fputs(StandstillLine(d.MissedMs(), standstills, detail).c_str(), stderr);
+				}
+				continue;
+			}
+			if (trig == WatchTrigger::StreamEnd) {
+				if (const uint32_t ended = EndParkedStream(); ended != 0) {
+					chains_ended++;
+					if (chains_ended <= 8 || (chains_ended & (chains_ended - 1u)) == 0) {
+						std::fprintf(stderr, "native watch: the CPU was late with the GPU's next work: stream chain ended at chunk %u, the title goes on "
+						                     "(%llu so far; %s)\n",
+						             ended, static_cast<unsigned long long>(chains_ended), detail);
+					}
+				}
 				continue;
 			}
 			if (trig == WatchTrigger::VmFault && !m_watch_fault_exit) {
@@ -7739,7 +7815,7 @@ private:
 					continue;
 				}
 			}
-			const double deadline = d.DeadlineMs() * 1e-3;
+			const double stop_by = trig == WatchTrigger::Reset ? now + 2000.0 : d.StopByMs(now);
 			if (m_watch_mode == WatchMode::Log && trig != WatchTrigger::Reset) {
 				// Once per stall (a stall is its start and its last progress) and per fault. A reset has happened already:
 				// the title stops as in every mode.
@@ -7748,7 +7824,7 @@ private:
 					logged_start = d.StartMs();
 					logged_prog  = d.LastProgressMs();
 					std::fprintf(stderr, "native watch: would stop (%s; %s; amdgpu's reset due in %.0f ms)\n", WatchTriggerName(trig), detail,
-					             (deadline - NowSecShadow()) * 1e3 + m_watch_cfg.margin_ms);
+					             d.DeadlineMs() - NowSecShadow() * 1e3 + m_watch_cfg.margin_ms);
 				}
 				continue;
 			}
@@ -7757,7 +7833,7 @@ private:
 			}
 			// L0: what fired, and where everything stands.
 			std::fprintf(stderr, "native watch: %s: %s; stopping the title's GPU work (deadline in %.0f ms)\n", WatchTriggerName(trig), detail,
-			             (deadline - NowSecShadow()) * 1e3);
+			             stop_by - NowSecShadow() * 1e3);
 			DumpStreamJournalTry();
 			if (!m_hang_dump.empty()) {
 				std::unique_lock<std::mutex> lock(m_mutex, std::defer_lock);
@@ -7776,11 +7852,11 @@ private:
 			// the hook and before StopGpu releases any wait. Nothing when the watch is off.
 			WwatchFlush(WatchTriggerName(trig));
 			// KYTY_BLACKBOX=1 (diagnostics, nativeBlackbox.cpp; off: this one branch): at a gfx stall, and only when an agent
-			// has armed this process, a manifest and the trigger, then a hold of at most 3 s (it ends 3.5 s before `deadline`)
+			// has armed this process, a manifest and the trigger, then a hold of at most 3 s (it ends 3.5 s before amdgpu's timer, less the margin)
 			// while the agent captures the process and the GPU, before the hook and StopAndExit release anything. Not in the
 			// signal (DrainAndExit) or exit (ShadowStopGpu) paths: no stall goes through them.
 			if (trig == WatchTrigger::GfxStall && BlackboxOn()) {
-				BlackboxStall(WatchTriggerName(trig), deadline);
+				BlackboxStall(WatchTriggerName(trig), d.DeadlineMs() * 1e-3);
 			}
 			if (m_watch_hook) {
 				RunHangHook();
@@ -7788,7 +7864,7 @@ private:
 			}
 			std::fflush(stderr);
 			const bool reset = trig == WatchTrigger::Reset;
-			StopAndExit(WatchTriggerName(trig), reset || !std::isfinite(deadline) ? NowSecShadow() + 2.0 : deadline, reset);
+			StopAndExit(WatchTriggerName(trig), reset || m_watch_cfg.t_gfx_ms < 0 ? NowSecShadow() + 2.0 : stop_by * 1e-3, reset);
 		}
 #endif
 	}
@@ -7803,15 +7879,18 @@ private:
 	// 15 s in): wait (a guarded, wrapped wait nobody satisfies at a DCB's start: the watchdog stops it, no amdgpu reset),
 	// wait-nowatch (the same with the watchdog off: amdgpu's reset meets the wrap), wait-bare (unguarded, unwrapped and
 	// unregistered, refused unless CP shadowing is off: the L3 and post-reset paths), stream (the worker publishes a
-	// chunk 3.5 s late: T1s), kfd-wait (the wait at the start of the next ACB, on a KFD queue: nothing stops it unless gfx
-	// waits on it), fault (one wave of Kyty's own at a DCB's start halts on a GPU page fault: T2, then L2), spin (one
-	// such wave that never ends: T1, then L2), refuse (one submission is not made, as if amdgpu had no memory for it:
-	// OnRefusedLocked).
+	// chunk 3.5 s late: T1s), kfd-wait (the wait at the start of the next
+	// ACB, on a KFD queue: no label of the title's, so JudgeRings finds it, or T1 when gfx waits on it), fault (one wave of
+	// Kyty's own at a DCB's start halts on a GPU page fault: T2, then L2), spin (one such wave that never ends: T1, then
+	// L2), refuse (one submission is not made, as if amdgpu had no memory for it: OnRefusedLocked).
 	// Hang survival's switches, read once at Init (after the submitter's mode is known):
 	//   KYTY_NATIVE_GPU_WATCH             1 (default, async submission only) | log (detect and log, never stop) | 0
 	//   KYTY_NATIVE_GPU_WATCH_POLL_MS     20
 	//   KYTY_NATIVE_GPU_WATCH_GFX_MS      T1, clamp(0.3 x amdgpu's gfx lockup_timeout, 500, 1500)
 	//   KYTY_NATIVE_GPU_WATCH_STREAM_MS   T1s, 3000
+	//   KYTY_NATIVE_GPU_WATCH_STREAM_END  0 (default) | 1: at T1s the title is stopped | the chain ends and the title goes on
+	//   KYTY_NATIVE_GPU_WATCH_STANDSTILL  0 (default) | 1: time in which this thread did not run is not counted as a stall (with amdgpu.gpu_recovery
+	//                                     other than 0: only for as long as a stop is still done before amdgpu's timer)
 	//   KYTY_NATIVE_GPU_WATCH_MARGIN_MS   1000: the stop has to be done this long before amdgpu's timer
 	//   KYTY_NATIVE_GPU_WATCH_L1_MS       300: L1's time before L2
 	//   KYTY_NATIVE_GPU_WATCH_FAULT       exit (default) | log
@@ -7848,6 +7927,7 @@ private:
 		m_watch_cfg.stream_ms = ms("KYTY_NATIVE_GPU_WATCH_STREAM_MS", 3000.0);
 		m_watch_cfg.margin_ms = ms("KYTY_NATIVE_GPU_WATCH_MARGIN_MS", 1000.0);
 		m_watch_poll_ms       = std::max(1.0, ms("KYTY_NATIVE_GPU_WATCH_POLL_MS", 20.0));
+		m_watch_cfg.poll_ms   = m_watch_poll_ms;
 		m_watch_l1_ms         = ms("KYTY_NATIVE_GPU_WATCH_L1_MS", 300.0);
 		m_watch_fault_exit    = !EnvIs("KYTY_NATIVE_GPU_WATCH_FAULT", "log");
 		m_watch_sqkill        = !EnvIs("KYTY_NATIVE_GPU_WATCH_SQKILL", "0");
@@ -7866,9 +7946,14 @@ private:
 		if (m_inject == InjectKind::WaitNoWatch && m_watch_mode != WatchMode::Off) {
 			m_watch_mode = WatchMode::Reset; // amdgpu's reset is the test, and what follows it
 		}
+		m_watch_cfg.stream_end = m_watch_mode == WatchMode::On && EnvIs("KYTY_NATIVE_GPU_WATCH_STREAM_END", "1");
+		m_watch_cfg.chain_ms   = m_stream_max_s * 1e3;
+		m_watch_cfg.standstill = EnvIs("KYTY_NATIVE_GPU_WATCH_STANDSTILL", "1");
+		m_watch_cfg.recovery   = AmdgpuParam("gpu_recovery") != 0; // (-1: by the kind of GPU, or it cannot be read)
 		std::fprintf(stderr,
 		             "native watch: amdgpu gfx timeout %lld ms; on a GPU failure %s; watchdog %s (stall %.0f ms, stream park %.0f ms, margin "
-		             "%.0f ms, faults %s, wave kill %s); stream heads end after %.0f ms\n",
+		             "%.0f ms, faults %s, wave kill %s); stream heads end after %.0f ms; a late CPU %s, a standstill of Kyty %s, a compute queue at "
+		             "a title's wait %s\n",
 		             static_cast<long long>(m_watch_cfg.t_gfx_ms), "the title stops and exits",
 		             !m_submitter->Async()              ? "off (synchronous submission)"
 		             : m_watch_mode == WatchMode::Off   ? "off"
@@ -7876,7 +7961,8 @@ private:
 		             : m_watch_mode == WatchMode::Log   ? "log only (resets acted on)"
 		                                                : "on",
 		             m_watch_cfg.gfx_ms, m_watch_cfg.stream_ms, m_watch_cfg.margin_ms, m_watch_fault_exit ? "stop" : "logged",
-		             m_watch_sqkill ? "on" : "off", m_stream_max_s * 1e3);
+		             m_watch_sqkill ? "on" : "off", m_stream_max_s * 1e3, m_watch_cfg.stream_end ? "ends its chain" : "ends the title",
+		             !m_watch_cfg.standstill ? "counts as a stall" : m_watch_cfg.recovery ? "is not counted until amdgpu's reset is near" : "is not counted", RingWaitsOn() ? "has no limit" : "counts as stuck");
 		// Sync mode's Disable deletes the submitter, and the sync path sees every job's end itself.
 		if (m_watch_mode == WatchMode::Off) {
 			return;
@@ -7982,6 +8068,9 @@ private:
 				}
 				break;
 			default: break;
+		}
+		if (m_inject_armed) {
+			std::fprintf(stderr, "native inject: %s goes into the next buffer, dcb %llu\n", InjectName(), static_cast<unsigned long long>(m_frames));
 		}
 #else
 		(void)acb;
@@ -8428,49 +8517,28 @@ private:
 	// (Pm4Translator::SetCpShadowWaitOff) it goes off first, as at every GPU wait of a shadowing job: the worker may owe
 	// the next chunk for long, and a reset there must not find shadowing on. The next part turns it on again right
 	// after its counter write (m_stream_wait_off).
-	void AppendStreamWaitLocked(std::vector<uint32_t>& ib, uint32_t n, bool shadow_on = false) {
-		const uint64_t flag  = m_submitter->ScratchVa() + kStreamFlagOffset;
-		const uint64_t tramp = m_submitter->ScratchVa() + StreamTrampOffset(n);
-		m_stream_wait_off    = shadow_on && m_translator.CpShadowWaitWrap();
+	// `head`: the part heads a new chain (AppendStreamTail).
+	void AppendStreamWaitLocked(std::vector<uint32_t>& ib, uint32_t n, bool shadow_on, bool head) {
+		m_stream_wait_off = shadow_on && m_translator.CpShadowWaitWrap();
 		if (m_stream_wait_off) {
 			ib.insert(ib.end(), kCpShadowWaitOff.begin(), kCpShadowWaitOff.end());
 		}
-		// (superkeka's streamed DCBs) The CP is through with the part and waits for chunk n (StreamDryNow).
-		const uint64_t dry = m_submitter->ScratchVa() + kStreamDryOffset;
-		ib.push_back(StatPkt3(0x37, 4));                     // WRITE_DATA
-		ib.push_back((5u << 8u) | (1u << 30u));              // memory, PFP
-		ib.push_back(static_cast<uint32_t>(dry));
-		ib.push_back(static_cast<uint32_t>(dry >> 32u));
-		ib.push_back(n);
-		ib.push_back(StatPkt3(0x3c, 6));                     // WAIT_REG_MEM
-		ib.push_back(5u | (1u << 4u) | (1u << 8u));          // greater or equal, memory, PFP
-		ib.push_back(static_cast<uint32_t>(flag));
-		ib.push_back(static_cast<uint32_t>(flag >> 32u));
-		ib.push_back(n);
-		ib.push_back(0xffffffffu);
-		ib.push_back(4u);                                    // poll interval
-		ib.push_back(StatPkt3(0x3f, 3));                     // INDIRECT_BUFFER
-		ib.push_back(static_cast<uint32_t>(tramp));
-		ib.push_back(static_cast<uint32_t>(tramp >> 32u) & 0xffffu);
-		ib.push_back(8u | (1u << 20u) | (1u << 23u));        // 8 dwords, CHAIN, VALID
+		const uint64_t sva = m_submitter->ScratchVa();
+		AppendStreamTail(ib, {sva + kStreamFlagOffset, sva + kStreamDoneOffset, sva + kStreamDryOffset, sva + StreamTrampOffset(n)}, n, head);
 	}
 	std::vector<uint32_t> m_stream_head_dwords; // StreamFlushLocked: what goes in front of the batch
 	static uint32_t StreamTrampOffset(uint32_t n) { return kStreamTrampOffset + 32u * (n % kStreamTramps); }
 	// The first packet of chunk `n` in a stream: the CP notes it has left trampoline `n` behind
 	// (PublishStreamLocked reuses a trampoline only once the CP is past it).
 	void AppendStreamDoneLocked(std::vector<uint32_t>& ib, uint32_t n) const {
-		const uint64_t done = m_submitter->ScratchVa() + kStreamDoneOffset;
-		ib.push_back(StatPkt3(0x37, 4));                     // WRITE_DATA
-		ib.push_back((5u << 8u) | (1u << 30u));              // memory, PFP
-		ib.push_back(static_cast<uint32_t>(done));
-		ib.push_back(static_cast<uint32_t>(done >> 32u));
-		ib.push_back(n);
+		AppendStreamWrite(ib, m_submitter->ScratchVa() + kStreamDoneOffset, n);
 	}
 	// Trampoline `n` chains to `len` dwords at `va` (or is empty: the chain ends), then the counter lets the
 	// CP past the wait for it. The CPU translates far ahead of the GPU (Stray: well over kStreamTramps
 	// chunks), so first it waits until the CP has left behind the chunk that last used this trampoline;
 	// overwritten early, the CP followed the newer chain and the gfx ring hung.
-	void PublishStreamLocked(uint32_t n, uint64_t va, size_t len, bool wait_for_cp = true) {
+	// False: the watchdog has ended the chain at `n` (EndParkedStream), and the chunk did not go.
+	bool PublishStreamLocked(uint32_t n, uint64_t va, size_t len, bool wait_for_cp = true) {
 		const auto* done = reinterpret_cast<const volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDoneOffset);
 		if (n > kStreamTramps && wait_for_cp) {
 			const double t0 = NowSecShadow();
@@ -8478,7 +8546,7 @@ private:
 				if (NowSecShadow() - t0 > m_timeout_sec) {
 					if (StreamGuards() != 0) {
 						OnGpuFailureLocked("stream trampoline still in use by the CP", -ETIMEDOUT);
-						return; // not overwritten: the CP may still follow it
+						return true; // not overwritten: the CP may still follow it
 					}
 					break; // a hung ring: its timeout disables the path anyway
 				}
@@ -8491,18 +8559,14 @@ private:
 		// A stop ends the chain itself without m_mutex (EndStreamForStop): from then on nothing is published, and a
 		// publish under way finishes before the stop looks at the counter.
 		if (m_stopping.load(std::memory_order_acquire)) {
-			return;
+			return true;
 		}
-		while (m_stream_pub.test_and_set(std::memory_order_acquire)) {
-			struct timespec nap = {0, 50000};
-			nanosleep(&nap, nullptr);
-		}
-		struct PubEnd {
-			std::atomic_flag& f;
-			~PubEnd() { f.clear(std::memory_order_release); }
-		} pub_end {m_stream_pub};
+		std::lock_guard<StreamGate> gate(m_stream_gate);
 		if (m_stopping.load(std::memory_order_acquire)) {
-			return;
+			return true;
+		}
+		if (va != 0 && m_stream_gate.Ended(n)) {
+			return false;
 		}
 		NoteStream('P', n, va, len);
 		// KYTY_NATIVE_GPU_SPAN_DUMP: the gfx buffers translated so far reach the CP with this chunk.
@@ -8512,25 +8576,12 @@ private:
 				m_span_cpu[m_span_sub_next % kGpuTimesPairs].second = now;
 			}
 		}
-		auto* t = reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + StreamTrampOffset(n));
-		uint32_t k = 0;
-		if (va != 0) {
-			t[k++] = StatPkt3(0x3f, 3);
-			t[k++] = static_cast<uint32_t>(va);
-			t[k++] = static_cast<uint32_t>(va >> 32u) & 0xffffu;
-			t[k++] = static_cast<uint32_t>(len) | (1u << 20u) | (1u << 23u);
-		} else {
-			// The chain ends here, and with it the head's job: CP register shadowing off (kCpShadowOff).
-			for (; k < kCpShadowOff.size(); k++) {
-				t[k] = kCpShadowOff[k];
-			}
-		}
-		while (k < 8) {
-			t[k++] = 0xffff1000u;
-		}
-		__sync_synchronize();
-		*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamFlagOffset) = n;
-		__sync_synchronize();
+		auto*          t       = reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + StreamTrampOffset(n));
+		const uint32_t chain[] = {StatPkt3(0x3f, 3), static_cast<uint32_t>(va), static_cast<uint32_t>(va >> 32u) & 0xffffu,
+		                          static_cast<uint32_t>(len) | (1u << 20u) | (1u << 23u)};
+		// (without a chunk the chain ends here, and with it the head's job: CP register shadowing off)
+		StreamGate::Write(t, reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamFlagOffset), n,
+		                  va != 0 ? std::span<const uint32_t>(chain) : std::span<const uint32_t>(kCpShadowOff));
 		m_submitter->NoteReplayPublish(n, t);
 		if (va == 0) {
 			m_watch_stream_open.store(false, std::memory_order_release);
@@ -8538,6 +8589,7 @@ private:
 		if (va == 0 && AuditOn()) {
 			Audit().StreamClosed(NowSecShadow());
 		}
+		return true;
 	}
 	// KYTY_NATIVE_GPU_STREAM_REHEAD: whether a chain that just ended may go on as a new one from the next chunk.
 	bool ReheadPossibleLocked() const {
@@ -8682,7 +8734,7 @@ private:
 			const uint32_t n = ++m_stream_counter;
 			{
 				CpShadowBatch* hcs = CpShadowBatchLocked(0);
-				AppendStreamWaitLocked(batch, n, hcs != nullptr && hcs->EndOn(false));
+				AppendStreamWaitLocked(batch, n, hcs != nullptr && hcs->EndOn(false), true);
 			}
 			const uint64_t before = m_last_seq;
 			// KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH=2: the updates issued so far reach the VM's VMID now, so the kernel
@@ -8725,13 +8777,28 @@ private:
 		const bool closing         = m_stream_final || m_disabled || m_end_at_boundary;
 		const bool aged            = m_stream_max_s > 0.0 && !m_stream_final && NowSecShadow() - m_stream_head_t > m_stream_max_s;
 		const bool empty           = batch.empty();
-		const bool in_fence        = !empty && m_submitter->GfxInFencePending(SlotTarget(0).ring);
-		const bool va_stale        = !empty && !in_fence && (changed || deferred) && !StreamLiveFlushLocked(false);
+		const bool ended           = m_stream_gate.Ended(m_stream_pending);
+		const bool in_fence        = !empty && !ended && m_submitter->GfxInFencePending(SlotTarget(0).ring);
+		const bool va_stale        = !empty && !ended && !in_fence && (changed || deferred) && !StreamLiveFlushLocked(false);
 		const bool handles_changed = !empty && m_gem->ListedHandlesGen() != m_stream_handles_gen;
 		ReportStreamLocked();
-		const StreamContAction action = DecideStreamContFlush({empty, closing, aged, in_fence, va_stale, handles_changed});
+		const StreamContAction action = DecideStreamContFlush({empty, closing, aged, in_fence, va_stale, handles_changed, ended});
 		switch (action) {
 			case StreamContAction::Skip:
+				return;
+			case StreamContAction::BreakEnded:
+				PublishStreamLocked(m_stream_pending, 0, 0); // (only what the watchdog leaves to this thread: the notes of it)
+				m_stream       = StreamState::Off;
+				m_cp_stream_on = false;
+				m_stream_breaks++;
+				if (empty) {
+					if (!closing && ReheadPossibleLocked()) {
+						m_stream = StreamState::Head; // the buffer's next chunk heads a new one
+						m_stream_reheads++;
+					}
+				} else if (!ReheadLocked(batch)) {
+					SubmitBufferLocked(batch, 0);
+				}
 				return;
 			case StreamContAction::BreakInFence:
 				PublishStreamLocked(m_stream_pending, 0, 0);
@@ -8822,7 +8889,7 @@ private:
 		uint32_t     next    = 0;
 		if (!end) {
 			next = m_stream_counter + 1;
-			AppendStreamWaitLocked(batch, next, part_on);
+			AppendStreamWaitLocked(batch, next, part_on, false);
 		} else {
 			EmitCpShadowOff(batch); // the head's job ends with this part
 		}
@@ -8834,23 +8901,9 @@ private:
 		// the next one (KYTY_NATIVE_GPU_STREAM_SLOT_RELEASE).
 		m_submitter->SetStreamSlotRelease(StreamSlotRelease() != 0);
 		const uint64_t va = m_submitter->WriteStreamIb(head, batch, m_stream_head_seq, SlotTarget(0), m_stream_pending);
-		if (va == 0) {
-			// No free slot (or too long for one): end the chain and send this part as a CS of its own,
-			// which the ring runs after the head's. CP shadowing's front for a CS is SubmitBufferLocked's.
-			PublishStreamLocked(m_stream_pending, 0, 0);
-			m_stream       = StreamState::Off;
-			m_cp_stream_on = false;
-			batch.resize(content);
-			batch.insert(batch.begin(), head.begin(), head.begin() + static_cast<std::ptrdiff_t>(done_dw));
-			m_stream_fallbacks++;
-			// KYTY_NATIVE_GPU_STREAM_REHEAD: as that CS's head, the DCB's next chunks stream again (otherwise the caller
-			// submits `batch` as it is).
-			(void)ReheadLocked(batch);
-			return;
-		}
 		// KYTY_NATIVE_GPU_INJECT_HANG=stream: the worker owes the CP this chunk for 3.5 s, once (a CPU-side stall the
 		// watchdog's T1s sees: the CP parked on the stream counter, and the head's CS getting old).
-		if (m_inject == InjectKind::Stream && !m_inject_done && m_frames >= m_inject_dcb) {
+		if (va != 0 && m_inject == InjectKind::Stream && !m_inject_done && m_frames >= m_inject_dcb) {
 			m_inject_done = true;
 			std::fprintf(stderr, "native inject: stream at dcb %llu: chunk %u published 3.5 s late\n", static_cast<unsigned long long>(m_frames),
 			             m_stream_pending.load());
@@ -8858,8 +8911,22 @@ private:
 			struct timespec nap = {3, 500000000};
 			nanosleep(&nap, nullptr);
 		}
+		if (va == 0 || !PublishStreamLocked(m_stream_pending, va, dwords)) {
+			// No free slot (or too long for one), or the watchdog has ended the chain meanwhile: end the chain and send this
+			// part as a CS of its own, which the ring runs after the head's. CP shadowing's front for a CS is SubmitBufferLocked's.
+			PublishStreamLocked(m_stream_pending, 0, 0);
+			m_stream       = StreamState::Off;
+			m_cp_stream_on = false;
+			batch.resize(content);
+			batch.insert(batch.begin(), head.begin(), head.begin() + static_cast<std::ptrdiff_t>(done_dw));
+			m_stream_fallbacks += va == 0 ? 1u : 0u;
+			// KYTY_NATIVE_GPU_STREAM_REHEAD: as that CS's head, the DCB's next chunks stream again (otherwise the caller
+			// submits `batch` as it is).
+			(void)ReheadLocked(batch);
+			return;
+		}
 		batch.clear();
-		PublishStreamLocked(m_stream_pending, va, dwords);
+		m_ring_point[0].store(m_batch_point[0], std::memory_order_release); // (its job is the head's: m_ring_job)
 		BoundariesSubmittedLocked(0, m_stream_head_seq, SlotTarget(0), end); // the head CS's job holds this part
 		if (AuditOn()) { // the head's job goes on, and its waits are the GPU's from now on
 			Audit().StreamPart(m_audit_batch[0], NowSecShadow(), dwords, end);
@@ -8962,7 +9029,7 @@ private:
 			// A slot whose earlier job amdgpu reset, or a context amdgpu cancelled, is a GPU failure, not a refused
 			// submission: the title stops as on a hang (OnGpuFailure). Other errors end it too (OnRefusedLocked).
 			if (r.timed_out || r.err == -ECANCELED || r.err == -ENODEV) {
-				// As a ring timeout seen by WaitSlot: what the rings hold goes to the hang dump first.
+				// As a ring that failed (OnRingFailed): what the rings hold goes to the hang dump first.
 				DumpHangLocked();
 				RunHangHook();
 				OnGpuFailureLocked(r.timed_out ? "slot wait" : "submission refused after a reset", r.err);
@@ -8978,7 +9045,8 @@ private:
 		}
 		m_gfx_jobs += target.ip_type == AMDGPU_HW_IP_GFX ? 1u : 0u;
 		if (slot < kTrackerSlots) {
-			m_slot_fence[slot] = SlotFence {r.seq, target.ip_type, target.ring};
+			m_ring_job[slot].store(r.seq, std::memory_order_release);
+			m_ring_point[slot].store(m_batch_point[slot], std::memory_order_release);
 		}
 		BoundariesSubmittedLocked(slot, r.seq, target, !chains); // (a stream head goes on past its batch)
 		if (GfxSlot(slot) && target.ip_type == AMDGPU_HW_IP_GFX) {
@@ -10793,8 +10861,9 @@ private:
 	bool                  m_stopped = false;
 	std::atomic<bool>     m_stopping {false}; // nothing more is submitted, whoever holds m_mutex
 	bool                  m_stop_idle = false; // what the stop found (a second caller gets it)
-	// A stop ends a stream's chain without m_mutex (EndStreamForStop); this keeps the worker's publishing out meanwhile.
-	std::atomic_flag      m_stream_pub = ATOMIC_FLAG_INIT;
+	// A stop and the watchdog end a stream's chain without m_mutex (EndStreamForStop, EndParkedStream); this keeps the
+	// worker's publishing out meanwhile.
+	StreamGate            m_stream_gate;
 	// Hang survival (WatchLoop, OnGpuFailureLocked, StopAndExit).
 	// Off: no thread (synchronous submission). Reset: KYTY_NATIVE_GPU_WATCH=0, only
 	// amdgpu's reset of our job is acted on (part C: the title stops and exits instead of lingering), no stall or fault
@@ -10840,13 +10909,8 @@ private:
 	uint64_t              m_inject_dcb   = 900;
 	std::atomic<bool>     m_inject_armed {false};
 	bool                  m_inject_done  = false; // the stream kind's delay has happened
-	// Per-ring batches and the last fence on each (KYTY_NATIVE_GPU_ACB_RINGS). Slot 0 is gfx.
+	// Per-ring batches and the last job on each (KYTY_NATIVE_GPU_ACB_RINGS). Slot 0 is gfx.
 	uint64_t m_gfx0_seq = 0; // the last job on the first graphics ring (ExportGfxFence)
-	struct SlotFence {
-		uint64_t seq     = 0;
-		uint32_t ip_type = 0;
-		uint32_t ring    = 0;
-	};
 	bool                  m_acb_rings    = false;
 	uint32_t              m_compute_mask = 0;
 	bool                  m_kfd_queues   = false; // EnableKfdQueues succeeded
@@ -10937,7 +11001,11 @@ private:
 	std::atomic<uint32_t> m_fixed_gfx_vmid {0}; // the reserved gfx VMID for the watchdog; 0 = ask op 13
 	LabelOracle*          m_label_oracle = nullptr;
 	std::vector<uint32_t> m_ring_batch[kTrackerSlots];
-	SlotFence             m_slot_fence[kTrackerSlots];
+	// What the tracker reads of a ring without m_mutex (LookAtRing): its last job (SlotTarget says where that runs), and the last tracker point in the jobs
+	// it was given (stored after the job). m_batch_point: the last point in the ring's batch, under m_mutex.
+	std::atomic<uint64_t> m_ring_job[kTrackerSlots] {};
+	std::atomic<uint64_t> m_ring_point[kTrackerSlots] {};
+	uint64_t              m_batch_point[kTrackerSlots] {};
 	std::vector<uint64_t> m_boundary_ids[kTrackerSlots]; // NoteBoundary (KYTY_HLX_EARLY_START), at most kBoundaryIds each
 	bool                  m_end_at_boundary        = false; // NoteBoundary's end_chain (KYTY_HLX_END_AT_BOUNDARY)
 	uint64_t              m_stream_in_fence_breaks = 0;     // chains ended for SetGfxInFence (KYTY_HLX_EARLY_RELEASE)
@@ -12612,14 +12680,14 @@ private:
 	// chunk; the compute buffers go meanwhile; then the scan goes on. The parts after the first carry on in the same IB:
 	// no preamble. A part that cannot be laid out or translated once earlier ones run: the translator takes the buffer from
 	// there on (PartRest; KYTY_NATIVE_GPU_PARTS_REST=0: off), else the rest of it is dropped and counted (parts_dropped).
-	// KYTY_FRAMEGEN_GPU_TURNS=<parts> (live; 16; 0: the frame is not cut): with frame generation the title's frame goes to the graphics ring in about so
+	// KYTY_FRAMEGEN_GPU_TURNS=<parts> (live; 0: the frame is not cut; unset: 16, and not cut while no picture waits for it, ShadowPresentsApart): with frame generation the title's frame goes to the graphics ring in about so
 	// many jobs, so that a generated picture waits for a part of it and not for all of it (gpuTurns.h). It is cut where the passthrough scan can
 	// hand over a part (SafeForms::Options::turn); the next part heads a chain of its own, which loads the registers from the CP's shadow.
 	static uint32_t TurnsWanted() {
-		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", 16);
-		return NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off ? static_cast<uint32_t>(std::clamp(parts.Get(), 0, 64)) : 0u;
+		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", -1);
+		return TurnsFor(parts.Get(), NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off, g_presents_apart.load(std::memory_order_relaxed));
 	}
-	// KYTY_FRAMEGEN_GPU_TURNS_HELD (live; 1: with every generator, 0: never; else only with MAKO FG's own program): also what waits behind a piece held on the
+	// KYTY_FRAMEGEN_GPU_TURNS_HELD (live; 1: with every generator, 0: never; else only with one in a program of its own, MAKO FG's or HelixSR's): also what waits behind a piece held on the
 	// CPU, what is behind a gate, and the buffers that the translator takes in chunks. With an upscaler of HLX's the title's frame is held until the upscaled
 	// picture of the last one is there, and went to the ring as one job then. The generators of Kyty's own process have made their picture by that time,
 	// and lose nearly a frame a second by such cuts; the program's comes later, and its copy waited for all of that job. The parts wait in the queue as ever; where one
@@ -12627,7 +12695,8 @@ private:
 	static bool TurnsHeldOn() {
 		static const Common::Live::Int on("KYTY_FRAMEGEN_GPU_TURNS_HELD", -1);
 		const int v = on.Get();
-		return v == 0 || v == 1 ? v == 1 : Picture::Control::IsMako(NativeUpscaler::FrameGen()) && !Picture::Control::Mako::LocalSelected();
+		if (v == 0 || v == 1) return v == 1;
+		return Picture::Control::IsMako(NativeUpscaler::FrameGen()) ? !Picture::Control::Mako::LocalSelected() : Picture::Control::IsHelix(NativeUpscaler::FrameGen());
 	}
 	static bool AnyHeld(const std::deque<Piece>& queue) {
 		return std::any_of(queue.begin(), queue.end(), [](const Piece& p) { return p.seg.held; });
@@ -13856,7 +13925,9 @@ private:
 				packet         = point.dw;
 				p.ib[point.dw] = static_cast<uint32_t>(++m_seq);
 				m_slot_seq[slot] = m_seq;
-				if (relayed) {
+				if (point.silent) {
+					// nobody waits for it: JudgeRings reads the tracker's word, and the entry goes with the next look
+				} else if (relayed) {
 					m_relay.push_back(m_seq); // raised by the relay queue once the ring passes it
 				} else if (Shadow::Instance().IrqEvent() != 0) {
 					// RELEASE_MEM: control 3 dwords before the data, context id 2 after it.
@@ -13957,6 +14028,8 @@ private:
 				}
 				waits.insert(waits.end(), p.seg.gpu_waits.begin(), p.seg.gpu_waits.end());
 				for (WaitCond& w: waits) {
+					w.from = w.next_point > 0 && w.next_point <= point_seq.size() ? point_seq[w.next_point - 1u] : slot_prev;
+					w.to   = w.next_point < point_seq.size() ? point_seq[w.next_point] : 0u;
 					if (w.point >= 0 && static_cast<size_t>(w.point) < point_seq.size()) {
 						w.passed = point_seq[static_cast<size_t>(w.point)];
 						Shadow::Instance().NoteAfterWait(slot, w);
@@ -13989,7 +14062,6 @@ private:
 #if defined(__linux__)
 		::prctl(PR_SET_TIMERSLACK, 1ul, 0ul, 0ul, 0ul);
 #endif
-		double     stuck_since = 0.0;
 		double     busy_since  = 0.0; // GPU busy for the flip stats: while tracker points are outstanding
 		const bool audit       = AuditOn();
 		for (;;) {
@@ -14027,7 +14099,6 @@ private:
 				m_audit_scan_prev = scan_from;
 			}
 			if (!ready.empty()) {
-				stuck_since = 0.0;
 				for (auto& e: ready) {
 					Run(e);
 				}
@@ -14036,42 +14107,14 @@ private:
 					m_wake = true;
 				}
 				m_cv.notify_one();
+				if (!Shadow::RingWaitsOn()) {
+					m_judges = {}; // (a ring that moves speaks for all of them, as before)
+				}
+				(void)JudgeRings();
 				continue;
 			}
 			Shadow::Instance().AfterWaitCheck();
-			const double now = NowSecShadow();
-			stuck_since      = stuck_since == 0.0 ? now : stuck_since;
-			if (now - stuck_since > m_timeout) {
-				// The GPU has not passed a point for the whole timeout: wait for what was submitted. If
-				// that completes, the point was lost (run it anyway); if not, the path disables itself
-				// and everything outstanding runs.
-				const uint32_t stuck_slot = [&] {
-					std::lock_guard<std::mutex> lock(m_track_mutex);
-					const Entry*                oldest = m_points.First();
-					return oldest != nullptr ? oldest->slot : 0u;
-				}();
-				// This ring's own fence, not the other ring's. A compute wait must not be declared
-				// idle because the gfx ring has finished, or the other way around.
-				const bool idle = Shadow::Instance().WaitSlot(stuck_slot);
-				std::fprintf(stderr, "native shadow: tracker stuck at %u (slot %u) for %.0f s; %s\n",
-				             Shadow::Instance().TrackerValue(stuck_slot), stuck_slot, now - stuck_since,
-				             idle ? "the ring is idle, running the next point" : "draining");
-				{
-					// Every ring's outstanding points: how many, the first one's sequence, and where its
-					// tracker is, so a stall shows which ring the rest wait behind.
-					std::lock_guard<std::mutex> lock(m_track_mutex);
-					m_points.ForEachRing([](uint32_t ring, size_t count, const Entry& e) {
-						std::fprintf(stderr, "native shadow:   slot %u: %zu points outstanding, first seq %llu, tracker at %u\n", ring, count,
-						             static_cast<unsigned long long>(e.seq), Shadow::Instance().TrackerValue(ring));
-					});
-				}
-				std::lock_guard<std::mutex> lock(m_track_mutex);
-				if (Entry* oldest = m_points.First(); idle && oldest != nullptr) {
-					oldest->seq = Shadow::Instance().TrackerValue(oldest->slot);
-				} else {
-					m_drain = true;
-				}
-				stuck_since = 0.0;
+			if (JudgeRings()) {
 				continue;
 			}
 			// With EOP interrupts every tracker release raises one: sleep until the next. An interrupt that
@@ -14106,6 +14149,70 @@ private:
 				nanosleep(&nap, nullptr);
 			}
 		}
+	}
+
+	// The rings whose next point has not come for a while, each judged by itself (RingJudge) and none waited for: this is the
+	// thread that delivers every ring's completions, and one of those may be what the title needs to release the ring that
+	// stands. A point is lost after m_timeout with all of its ring's jobs ended (it is run anyway); a ring has failed after
+	// twice that, in which it neither moved nor stood at a wait for a label of the title's. True: something can be run now.
+	bool JudgeRings() {
+		const double now = m_watched.Look(NowSecShadow() * 1e3);
+		if (now - m_judged_at < 250.0) {
+			return false;
+		}
+		m_judged_at = now;
+		struct Due {
+			uint32_t slot;
+			uint64_t first;
+		};
+		std::array<Due, RingPoints<Entry>::kRings> due;
+		size_t                                     n = 0;
+		{
+			std::lock_guard<std::mutex> lock(m_track_mutex);
+			m_points.ForEachRing([&](uint32_t ring, size_t, const Entry& e) {
+				if (m_judges[ring].Due(now, Shadow::Instance().TrackerValue(ring), e.seq)) {
+					due[n++] = Due {ring, e.seq};
+				}
+			});
+		}
+		bool run = false;
+		for (size_t i = 0; i < n; i++) {
+			const auto [slot, first] = due[i];
+			WaitCond          at;
+			const RingLook    look    = Shadow::Instance().LookAtRing(slot, first, &at);
+			const RingVerdict verdict = m_judges[slot].Judge(now, look, m_timeout * 1e3, 2e3 * m_timeout);
+			if (verdict == RingVerdict::None) {
+				continue;
+			}
+			std::fprintf(stderr, "native shadow: ring slot %u stands at %u (first point %llu) for %.0f s: ", slot, Shadow::Instance().TrackerValue(slot),
+			             static_cast<unsigned long long>(first), m_judges[slot].StoodMs(now) * 1e-3);
+			switch (verdict) {
+				case RingVerdict::LogWait:
+					std::fprintf(stderr, "it waits for the title at 0x%llx (func %u, ref 0x%llx), no limit\n", static_cast<unsigned long long>(at.addr),
+					             at.function, static_cast<unsigned long long>(at.ref));
+					break;
+				case RingVerdict::LogNotGiven:
+					std::fprintf(stderr, "its next work has not been submitted yet (%s)\n", Shadow::Instance().HeldWork().c_str());
+					break;
+				case RingVerdict::Lost: {
+					std::fprintf(stderr, "all its jobs have ended, running the next point\n");
+					std::lock_guard<std::mutex> lock(m_track_mutex);
+					if (Entry* e = m_points.First(slot); e != nullptr && e->seq == first) {
+						e->seq = Shadow::Instance().TrackerValue(slot);
+						run    = true;
+					}
+					break;
+				}
+				default: {
+					std::fprintf(stderr, "%s; draining\n", verdict == RingVerdict::Reset ? "amdgpu reset its job" : "it neither moves nor waits");
+					Shadow::Instance().OnRingFailed(slot, look.fence < 0 ? look.fence : 0);
+					std::lock_guard<std::mutex> lock(m_track_mutex);
+					m_drain = true;
+					return true;
+				}
+			}
+		}
+		return run;
 	}
 
 	// A thread in sceKernelSyncOnAddressWait on a label sleeps until it is woken: the store alone, the GPU's or the CPU's,
@@ -14437,6 +14544,9 @@ private:
 	std::condition_variable                 m_track_cv;
 	RingPoints<Entry>                       m_points; // by tracker slot
 	bool                                    m_drain = false;
+	WatchedTime                             m_watched; // the tracker thread's, as the next two (JudgeRings)
+	std::array<RingJudge, RingPoints<Entry>::kRings> m_judges {};
+	double                                  m_judged_at = 0.0;
 	std::deque<std::vector<uint32_t>>       m_tails;
 	std::map<uint32_t, uint64_t>            m_flip_marks; // FlipMark token -> the EOP flip order when the GPU reached it
 	double                                     m_audit_scan_prev = 0.0; // KYTY_NATIVE_GPU_AUDIT: the previous scan began
@@ -14824,6 +14934,10 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 	// VGT_HS_OFFCHIP_PARAM: OFFCHIP_BUFFERING [8:0], OFFCHIP_GRANULARITY [10:9].
 	const auto param = static_cast<uint32_t>((offchip_buffering & 0x1ffu) | ((offchip_granularity & 0x3u) << 9u));
 	SetTessellationRings(tf_ring_base, tf_ring_bytes, param);
+}
+
+void ShadowPresentsApart(bool apart) {
+	g_presents_apart.store(apart, std::memory_order_relaxed);
 }
 
 void ShadowYieldGfxRing() {

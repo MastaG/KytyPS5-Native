@@ -76,8 +76,12 @@ class Case(unittest.TestCase):
         self.unit = os.path.join(self.home, ".config/systemd/user/kytylink.service")
         self.program(os.path.join(self.bin, "systemctl"), SYSTEMCTL)
         self.program(os.path.join(self.kyty, "kyty_emulator"), KYTY)
-        self.script = os.path.join(self.kyty, "kytyps5-link.py")
-        shutil.copy(SCRIPT, self.script)
+        self.script, self.proc = os.path.join(self.kyty, "kytyps5-link.py"), os.path.join(self.dir, "proc")
+        os.mkdir(self.proc)
+        with open(SCRIPT, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(text.count('\nPROC = "/proc"\n'), 1)  # it sees this test's processes alone, no emulator that runs on this machine
+        self.put(self.script, text.replace('\nPROC = "/proc"\n', "\nPROC = %r\n" % self.proc))
         self.env = {"HOME": self.home, "PATH": self.bin + ":" + os.environ["PATH"], "XDG_RUNTIME_DIR": self.dir}
         self.addCleanup(shutil.rmtree, self.dir, True)
 
@@ -306,6 +310,11 @@ class Service(Case):
         self.run_it("on", "--no-look")
         self.assertEqual(vr(), {"MADE00001": False, "MADE00002": False, "MADE00003": True})
         self.assertEqual(self.asked(self.kyty), [])
+        self.put(os.path.join(self.proc, "7/comm"), "kyty_emulator\n")
+        self.put(os.path.join(self.proc, "7/cmdline"), "kyty_emulator\0/games/one\0")
+        self.run_it("list")
+        self.assertEqual((vr()["MADE00001"], self.asked(self.kyty)), (False, []))  # a game runs
+        shutil.rmtree(os.path.join(self.proc, "7"))
         self.run_it("list")
         self.assertEqual(vr(), {"MADE00001": True, "MADE00002": False, "MADE00003": True})
         self.assertEqual(len(self.asked(self.kyty)), 3)
@@ -317,6 +326,15 @@ class Service(Case):
         self.run_it("list")
         self.assertTrue(vr()["MADE00002"])
         self.assertEqual(len(self.asked(self.kyty)), 1)
+
+    def test_no_title_is_asked_beside_a_game(self):
+        self.game("MADE00001", eboot="headset")
+        self.put(os.path.join(self.proc, "7/comm"), "kyty_emulator\n")
+        for words, asks in ((("--game", "x"), 0), (("--link-service",), 1)):  # the service is the same program and there all the time
+            self.put(os.path.join(self.proc, "7/cmdline"), "".join(w + "\0" for w in ("/k/kyty_emulator", *words)))
+            self.run_it("on")
+            self.assertEqual(len(self.asked(self.kyty)), asks, words)
+            self.assertEqual([t["vr"] for t in self.titles()], [bool(asks)])
 
     def test_a_thousand_titles(self):
         for i in range(1005):
