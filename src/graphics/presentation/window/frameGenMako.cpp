@@ -34,6 +34,7 @@ public:
 	[[nodiscard]] Picture::FrameGen::Ended HowEnded() const override { return generator_->HowEnded(); }
 	[[nodiscard]] bool Ready() const override { return generator_->Ready(); }
 	[[nodiscard]] bool CanDynamic() const override { return generator_->CanDynamic(); }
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return generator_->NeedsGraphicsQueue(); }
 	void               Reset() override { generator_->Reset(); }
 	Between            Generate(Frame& real) override;
 
@@ -41,7 +42,7 @@ public:
 	bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) override;
 	bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) override;
 	[[nodiscard]] CommandScheduler::Behind Behind() const override { // (the program's images go from queue to queue with the pictures for the display)
-		return generator_->NeedsGraphicsQueue() ? CommandScheduler::Behind::Named : CommandScheduler::Behind::All;
+		return NeedsGraphicsQueue() ? CommandScheduler::Behind::Named : CommandScheduler::Behind::All;
 	}
 
 protected:
@@ -69,8 +70,7 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 	real.EnsureView(parts_.graphics);
 	generated.EnsureView(parts_.graphics);
 	auto&                   scheduler = parts_.scheduler;
-	const bool              draws     = generator_->NeedsGraphicsQueue();
-	const vk::CommandBuffer input     = scheduler.BeginCommand(draws, Behind()).Handle();
+	const vk::CommandBuffer input     = scheduler.BeginCommand(NeedsGraphicsQueue(), Behind()).Handle();
 	Use(real); // (the program and the output work on copies)
 	real.Transit(input, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	SubmitInfo     in_submit;
@@ -82,7 +82,7 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 		parts_.frames.Release(&generated);
 		return {.given = recorded && !generator_->Failed()}; // (the first frame of a history only fills it)
 	}
-	const vk::CommandBuffer output = scheduler.BeginCommand(draws, Behind()).Handle();
+	const vk::CommandBuffer output = scheduler.BeginCommand(NeedsGraphicsQueue(), Behind()).Handle();
 	Use(generated);
 	generated.Transit(output, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
 	SubmitInfo out_submit;
