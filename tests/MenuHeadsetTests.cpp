@@ -7,7 +7,10 @@
 #include "MenuPicture.h"
 #include "libs/farPad.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <unistd.h>
 
@@ -493,6 +496,17 @@ static void PadWithoutTheRight() {
 }
 
 // A pad that is not plugged in here is a row like others.
+static V2Row PadRowOf(const char* label) {
+	V2Page page;
+	V2PadRows(page, {.page = Page::Pad, .pad = 7, .all_games = false});
+	for (auto& r: page.rows) {
+		if (r.label == label) {
+			return std::move(r);
+		}
+	}
+	return {};
+}
+
 static void ControllerRows() {
 	V2Page p;
 	V2ControllerRows(p, {});
@@ -505,22 +519,13 @@ static void ControllerRows() {
 	V2ControllerRows(p, {});
 	CHECK(p.rows[2].desc == "As Sense controllers." && p.rows[1].desc != "As Sense controllers.");
 	using R = std::vector<PadRow>;
-	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Grip, PadRow::HandAngle, PadRow::Mapping, PadRow::Back}) && (PadPageRows(99) == R {PadRow::Back}));
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Grip, PadRow::Mapping, PadRow::Back}) && (PadPageRows(99) == R {PadRow::Back}));
 	CHECK((PadPageRows(5) == R {PadRow::Player, PadRow::Vibration, PadRow::Triggers, PadRow::Speaker, PadRow::Mapping, PadRow::Back})); // no pad of this machine has them
 	Controller::PadProfiles::g_title = "PPSA00001";
-	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Scope, PadRow::Vibration, PadRow::Grip, PadRow::HandAngle, PadRow::Mapping, PadRow::Back}));
-	// How the grip gives L1 and R1, and where they point: a row that does nothing with these controllers is grey and says why.
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Scope, PadRow::Vibration, PadRow::Grip, PadRow::Mapping, PadRow::Back}));
+	// How the grip gives L1 and R1: a row that does nothing with these controllers is grey and says why.
 	using namespace Controller::PadProfiles;
-	const auto row = [](const char* label) {
-		V2Page page;
-		V2PadRows(page, {.page = Page::Pad, .pad = 7, .all_games = false});
-		for (auto& r: page.rows) {
-			if (r.label == label) {
-				return std::move(r);
-			}
-		}
-		return V2Row {};
-	};
+	const auto row = PadRowOf;
 	CHECK(row("Grip").value == "Default (Light)" && !row("Grip").greyed);
 	g_grip = 1;
 	CHECK(row("Grip").value == "All games: Firm" && row("Grip").greyed && row("Grip").desc.starts_with("Light is used"));
@@ -532,10 +537,21 @@ static void ControllerRows() {
 	CHECK(!row("Grip").greyed);
 	g_shipped_grip = 0;
 	CHECK(row("Grip").value == "Game default: Light");
-	g_angle = 29;
-	CHECK(row("Angle").value == "All games: -1 degree" && row("Angle").greyed && row("Angle").desc.find("KYTY_VR_HAND_POSE") != std::string::npos); // (the rule is off here)
+	CHECK(row("Angle").label.empty()); // (it is there only where it does something: Pointing)
+}
+
+// A start of its own with KYTY_VR_HAND_POSE=1, which is read once: the row Angle.
+static void Pointing() {
+	using namespace Controller::PadProfiles;
+	using R = std::vector<PadRow>;
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Grip, PadRow::HandAngle, PadRow::Mapping, PadRow::Back}));
+	CHECK((PadPageRows(5) == R {PadRow::Player, PadRow::Vibration, PadRow::Triggers, PadRow::Speaker, PadRow::Mapping, PadRow::Back}));
+	CHECK(PadRowOf("Angle").value == "Default (0)" && PadRowOf("Angle").greyed && PadRowOf("Angle").desc == "No effect: the headset does not tell where they point.");
+	Vr::g_right.points = true;
+	g_angle            = 29;
+	CHECK(PadRowOf("Angle").value == "-1 degree" && !PadRowOf("Angle").greyed);
 	g_angle = 35;
-	CHECK(row("Angle").value == "All games: +5 degrees");
+	CHECK(PadRowOf("Angle").value == "+5 degrees");
 }
 
 // The headset's controllers have A, B, X and Y: the hints name those as soon as they were used last, and only then.
@@ -689,6 +705,10 @@ static void Pictures(const char* folder) {
 
 int main(int argc, char** argv) {
 	Config::Initialize();
+	if (argc > 1 && std::strcmp(argv[1], "pointing") == 0) {
+		Libs::Graphics::Pointing();
+		_exit(0);
+	}
 	Libs::Graphics::Menu();
 	Libs::Graphics::VrHeadsetRow();
 	Libs::Graphics::ConsoleTab();
@@ -700,6 +720,8 @@ int main(int argc, char** argv) {
 	Libs::Graphics::ButtonNames();
 	Libs::Graphics::ForTheTvOnly();
 	Libs::Graphics::Pictures(argc > 1 ? argv[1] : nullptr);
+	std::fflush(stdout);
+	CHECK(std::system(("KYTY_VR_HAND_POSE=1 '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' pointing").c_str()) == 0);
 	std::puts("menu headset tests passed");
 	std::fflush(stdout);
 	_exit(0);

@@ -1184,7 +1184,9 @@ std::vector<PadRow> PadPageRows(int id) {
 	}
 	if (Profiles::IsHeadset(Profiles::PadKind(id))) {
 		rows.push_back(PadRow::Grip);
-		rows.push_back(PadRow::HandAngle);
+		if (Vr::TheHandPoseRule().what == Vr::HandPoseRule::What::Aim) { // (else it turns nothing)
+			rows.push_back(PadRow::HandAngle);
+		}
 	}
 	PadPartRows(id, &rows);
 	rows.push_back(PadRow::Mapping);
@@ -2919,10 +2921,7 @@ void V2HandRow(V2Row& r, PadRow row, int value) {
 		return;
 	}
 	r.desc = "Point higher or lower in VR games.";
-	if (Vr::TheHandPoseRule().what != Vr::HandPoseRule::What::Aim) {
-		r.greyed = true;
-		r.desc   = "No effect without KYTY_VR_HAND_POSE=1.";
-	} else if (!AnyHand([](const Vr::VrControllerInput& in) { return in.points; })) {
+	if (!AnyHand([](const Vr::VrControllerInput& in) { return in.points; })) {
 		r.greyed = true;
 		r.desc   = "No effect: the headset does not tell where they point.";
 	}
