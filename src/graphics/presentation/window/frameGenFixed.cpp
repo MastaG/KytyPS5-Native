@@ -109,7 +109,9 @@ void FixedFrameGen::NoPicture() {
 
 void FixedFrameGen::TellHold() {
 	const double held = Holds() ? m_hold.Frame(m_shortest) : 0;
-	if (held != std::exchange(m_held, held)) m_common.host.hold(held);
+	if (held == std::exchange(m_held, held)) return;
+	m_common.log.Line('L', held * 1e3);
+	m_common.host.hold(held);
 }
 
 // Whether pictures are made beside the game's frames. If not, the player reads why: the game fills the display by itself, or that takes too few to hold the
