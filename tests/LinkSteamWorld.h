@@ -7,6 +7,7 @@
 #include <spa/param/buffers.h>
 #include <spa/param/video/format-utils.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -56,11 +57,14 @@ bool Within(int ms, const std::function<bool()>& is) {
 	return is();
 }
 
-// ---- The made-up gamescope: `gamescope LOG [hdr]`. SIGUSR1: HDR is switched. Each picture has its number in its first four bytes.
+// ---- The made-up gamescope: `gamescope LOG [hdr] [one] [still]`. SIGUSR1: HDR is switched. Each picture has its number in its first four bytes.
+// one: only the pictures of now, HDR or SDR, so that each switch makes those that were agreed on impossible.
+// still: as the real one it draws only when a window has changed since the last picture that went out, to whomever that was (its paint_pipewire). SIGUSR2: one has.
 
 class MadeUp {
 public:
-	MadeUp(const char* log, bool hdr): m_log(std::fopen(log, "a")), m_hdr(hdr) { std::setvbuf(m_log, nullptr, _IOLBF, 0); }
+	MadeUp(const char* log, const std::vector<std::string>& is)
+	    : m_log(std::fopen(log, "a")), m_hdr(std::ranges::count(is, "hdr") != 0), m_one(std::ranges::count(is, "one") != 0), m_still(std::ranges::count(is, "still") != 0) { std::setvbuf(m_log, nullptr, _IOLBF, 0); }
 
 	int Run() {
 		pw_init(nullptr, nullptr);
@@ -81,6 +85,7 @@ public:
 		timespec every {0, 10000000};
 		pw_loop_update_timer(pw_main_loop_get_loop(m_loop), timer, &every, &every, false);
 		pw_loop_add_signal(pw_main_loop_get_loop(m_loop), SIGUSR1, [](void* d, int) { static_cast<MadeUp*>(d)->SwitchHdr(); }, this);
+		pw_loop_add_signal(pw_main_loop_get_loop(m_loop), SIGUSR2, [](void* d, int) { static_cast<MadeUp*>(d)->m_changes++; }, this);
 		pw_main_loop_run(m_loop);
 		return 0;
 	}
@@ -94,7 +99,7 @@ private:
 		std::vector<const spa_pod*> all;
 		for (const auto format: {SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_NV12, SPA_VIDEO_FORMAT_xBGR_210LE}) {
 			for (const bool card: {true, false}) {
-				if (format == SPA_VIDEO_FORMAT_xBGR_210LE && !m_hdr) {
+				if ((format == SPA_VIDEO_FORMAT_xBGR_210LE && !m_hdr) || (format == SPA_VIDEO_FORMAT_BGRx && m_hdr && m_one)) {
 					continue;
 				}
 				spa_pod_frame       frame {}, choice {};
@@ -163,11 +168,12 @@ private:
 		close(static_cast<int>(buffer->buffer->datas[0].fd));
 	}
 	void Draw() {
-		if (!m_flows) {
+		if (!m_flows || (m_still && m_changes == m_drawn)) {
 			return;
 		}
 		if (pw_buffer* buffer = pw_stream_dequeue_buffer(m_stream)) {
 			auto& d = buffer->buffer->datas[0];
+			m_drawn = m_changes;
 			m_number++;
 			auto* const pixels = static_cast<uint32_t*>(buffer->user_data);
 			for (uint32_t y = 0; y < HEIGHT; y++) {
@@ -190,6 +196,8 @@ private:
 
 	std::FILE*    m_log;
 	bool          m_hdr;
+	const bool    m_one, m_still;
+	uint32_t      m_changes = 1, m_drawn = 0;
 	bool          m_card = false, m_flows = false;
 	uint64_t      m_paused_at = 0;
 	uint32_t      m_number    = 0;
@@ -301,12 +309,10 @@ public:
 		fs::remove_all(folder);
 	}
 
-	pid_t Gamescope(const char* log, bool hdr = false) {
+	pid_t Gamescope(const char* log, const std::vector<std::string>& is = {}) {
 		const auto before = Nodes();
 		std::vector<std::string> words {self, "gamescope", (folder / log).string()};
-		if (hdr) {
-			words.emplace_back("hdr");
-		}
+		words.insert(words.end(), is.begin(), is.end());
 		const pid_t child = Start(words);
 		CHECK(Within(5000, [&] { return Nodes() == before + 1; }));
 		return child;

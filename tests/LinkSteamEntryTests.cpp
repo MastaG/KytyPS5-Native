@@ -62,8 +62,14 @@ int Entry(char** words) {
 	sigaddset(&ends, SIGTERM);
 	(void)pthread_sigmask(SIG_BLOCK, &ends, nullptr);
 	std::FILE* const     pads = std::fopen(words[2], "a");
-	const fs::path       may_not = std::string(words[1]) + ".may-not";
-	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .secret = Secret(), .name = "Machine", .pads = [pads] { return std::make_unique<PadInFile>(pads); }, .seen = std::string(words[1]) + ".seen"};
+	const fs::path       may_not = std::string(words[1]) + ".may-not", no_pads = std::string(words[1]) + ".no-pads", seen = std::string(words[1]) + ".seen";
+	const auto           make    = [=]() -> std::unique_ptr<PadOut> {
+        if (!IsBusy(seen)) {
+            std::fprintf(pads, "unannounced\n");
+        }
+        return fs::exists(no_pads) ? nullptr : std::make_unique<PadInFile>(pads);
+	};
+	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .secret = Secret(), .name = "Machine", .pads = make, .seen = seen};
 	return std::make_unique<SteamEntry>(std::move(settings))->Run(signalfd(-1, &ends, SFD_CLOEXEC)) ? 0 : 1;
 }
 
@@ -190,10 +196,10 @@ public:
 	pid_t                 gamescope = -1, entry = -1;
 	const fs::path        screen, pads, busy, choice, may_not;
 
-	Scene(World& w, const std::string& name, bool begins = true): world(w), screen(w.folder / (name + ".screen")), pads(w.folder / (name + ".pads")), busy(w.folder / (name + ".busy")), choice(busy.string() + ".choice"), may_not(busy.string() + ".may-not") {
+	Scene(World& w, const std::string& name, const std::vector<std::string>& gamescope_is = {}): world(w), screen(w.folder / (name + ".screen")), pads(w.folder / (name + ".pads")), busy(w.folder / (name + ".busy")), choice(busy.string() + ".choice"), may_not(busy.string() + ".may-not") {
 		std::ofstream(choice) << "on\n";
 		KytyLink::Error error;
-		gamescope = world.Gamescope((name + ".screen").c_str());
+		gamescope = world.Gamescope((name + ".screen").c_str(), gamescope_is);
 		CHECK(service.Begin({.secret = Secret(), .titles = &machine, .socket = world.folder / "title"}, error));
 		const fs::path         keys = w.folder / (name + ".keys");
 		KytyLink::KnownDevices known;
@@ -214,9 +220,7 @@ public:
 				}
 			}
 		});
-		if (begins) {
-			Begin();
-		}
+		Begin();
 	}
 	~Scene() {
 		m_over = true;
@@ -235,15 +239,32 @@ public:
 	[[nodiscard]] int  Times(const char* word) const { return Count(Read(screen), word); }
 	[[nodiscard]] bool IsSeen() const { return IsBusy(busy.string() + ".seen") && Read(busy.string() + ".seen") == "-\n"; } // (the viewer comes by the secret)
 	[[nodiscard]] bool Rests() const { return Read(screen).ends_with("rests\n") || Read(screen).ends_with("taken-at-rest\n"); }
-	// It has ended by itself, and has left gamescope as it has to.
-	void HasEndedWell(int ms = 9000) {
+	// It has ended by itself.
+	void HasEnded(int ms = 9000) {
 		int status = 0;
 		CHECK(Within(ms, [&] { return waitpid(entry, &status, WNOHANG) == entry; }));
 		entry = -1;
-		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-		CHECK(!world.IsTaken() && Times("taken-while-it-flows") == 0);
+		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0 && !world.IsTaken());
+	}
+	// And has left gamescope as it has to.
+	void HasEndedWell(int ms = 9000) {
+		HasEnded(ms);
+		CHECK(Times("taken-while-it-flows") == 0);
 		const auto pads_said = Read(pads);
-		CHECK(Count(pads_said, "made") == Count(pads_said, "gone"));
+		CHECK(Count(pads_said, "made") == Count(pads_said, "gone") && Count(pads_said, "unannounced") == 0);
+	}
+	// And it has said this of itself.
+	void HasSaid(RunEnd why, const char* text) {
+		CHECK(Within(2000, [&] { const auto now = service.Status().now; return now.last && now.last->why == why && std::strcmp(now.last->text.data(), text) == 0; }));
+	}
+	// How many threads Mesa's Vulkan for the processor has in the entry: they are there as long as what draws and codes. 0 with a graphics card.
+	[[nodiscard]] int Drawers() const {
+		int             count = 0;
+		std::error_code error;
+		for (fs::directory_iterator it("/proc/" + std::to_string(entry) + "/task", error), end; !error && it != end; it.increment(error)) {
+			count += Read(it->path() / "comm").starts_with("llvmpipe") ? 1 : 0;
+		}
+		return count;
 	}
 
 private:
@@ -288,8 +309,11 @@ void ThereAndBack(World& world) {
 	CHECK(world.IsTaken() && Within(8000, [&] { return !world.IsTaken(); }) && scene.service.Status().now.step == RunStep::Running);
 	CHECK(scene.Times("taken-while-it-flows") == 0);
 
-	Viewer again(scene.port, 320, 180); // a smaller window
+	Viewer again(scene.port, 320, 180); // a smaller window, and a pad from the first moment on: the sign is there before it (HasEndedWell)
+	again.session.Pads().Describe(Pad(0));
+	again.session.Pads().State(0, {});
 	CHECK(again.Next(8000) && Within(5000, [&] { return again.Next() && again.ShowsTheScreen(); }) && again.facts.flat_width == 320 && again.facts.flat_height == 180);
+	CHECK(Within(1000, [&] { return Count(Read(scene.pads), "made") == 2; }));
 	kill(scene.entry, SIGTERM);
 	scene.HasEndedWell();
 	CHECK(Within(3000, [&] { return !again.IsConnected(); }));
@@ -410,6 +434,19 @@ void TitleComes(World& world) {
 	scene.HasEndedWell();
 }
 
+// Whoever sits at the machine knows of it, or there is nothing: the sign is there before the first pad (HasEndedWell), and where it cannot be written nobody gets in.
+void Unannounced(World& world) {
+	Scene scene(world, "unannounced");
+	fs::create_directory(scene.busy.string() + ".seen");
+	Viewer viewer(scene.port);
+	viewer.session.Pads().Describe(Pad(0));
+	viewer.session.Pads().State(0, {});
+	CHECK(!viewer.Next(1500));
+	scene.HasEndedWell();
+	scene.HasSaid(RunEnd::Stopped, "Not announced");
+	CHECK(scene.Times("agreed") == 0 && Read(scene.pads).empty() && std::strcmp(viewer.session.Status().note.data(), "Not announced") == 0);
+}
+
 // The machine is busy: one that runs ends and says why, and one that is begun then takes nothing at all.
 void Busy(World& world) {
 	Scene  scene(world, "busy");
@@ -513,7 +550,7 @@ void NothingThere(World& world) {
 
 int main(int count, char** words) {
 	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
-		return MadeUp(words[2], count > 3).Run();
+		return MadeUp(words[2], {words + 3, words + count}).Run();
 	}
 	if (count == 2 && std::strcmp(words[1], "player") == 0) {
 		return Player();
@@ -560,6 +597,7 @@ int main(int count, char** words) {
 	run("nothing there", NothingThere);
 	run("switched off", SwitchedOff);
 	run("who may", WhoMay);
+	run("unannounced", Unannounced);
 	world.End();
 	std::printf("LinkSteamEntryTests: all passed\n");
 	return 0;

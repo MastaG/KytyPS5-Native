@@ -83,7 +83,7 @@ void Killed(World& world) {
 // HDR as soon as it is offered, and then nothing else; when it is switched off, the consumer hears of it and begins anew.
 void Hdr(World& world) {
 	const auto  log       = world.folder / "hdr";
-	const pid_t gamescope = world.Gamescope("hdr", true);
+	const pid_t gamescope = world.Gamescope("hdr", {"hdr"});
 	Capture     capture;
 	std::string why;
 	CHECK(capture.Begin(why) && capture.IsHdr());
@@ -168,7 +168,7 @@ int Consumer() {
 
 int main(int count, char** words) {
 	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
-		return MadeUp(words[2], count > 3).Run();
+		return MadeUp(words[2], {words + 3, words + count}).Run();
 	}
 	if (count == 2 && std::strcmp(words[1], "consumer") == 0) {
 		return Consumer();

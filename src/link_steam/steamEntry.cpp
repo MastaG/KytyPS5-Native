@@ -185,9 +185,6 @@ void SteamEntry::Look(uint64_t now_us) {
 	if (m_settings.sound && m_session.Status().agreed.sound && !m_sound.Begin([this](std::span<const uint8_t> samples) { m_session.SendSound(samples); })) {
 		Say("without sound");
 	}
-	if (const auto device = m_session.Status().device; !m_seen.By(device ? KytyLink::TextOf(*device).data() : "")) {
-		Say("the machine cannot be told that it is seen");
-	}
 	Say("an app sees it");
 }
 
@@ -196,7 +193,15 @@ void SteamEntry::LookAway(uint64_t now_us) {
 		return;
 	}
 	std::unique_ptr<AppPads> pads;
+	// Before the first pad, and before anything is taken: whoever sits there is to know of it.
+	const auto device = m_session.Status().device;
+	if (!m_seen.By(device ? KytyLink::TextOf(*device).data() : "")) {
+		Say("the machine cannot be told that it is seen");
+		m_over = Over {KytyLink::RunEnd::Stopped, "Not announced"};
+		return;
+	}
 	{
+		m_seen.End();
 		const std::lock_guard lock(m_mutex);
 		pads.swap(m_pads);
 	}
