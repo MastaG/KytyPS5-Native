@@ -1041,8 +1041,11 @@ MAKO_PROGRAM_FILES = dict(_mako.PROGRAM_FILES)
 # (during PPSA38500 it took the game from 31 to 27 fps and the box to 65 MB free for 25+ minutes; Kyty's menu greys HLX
 # DLSS until it is built and names this tab). kytyps5-setup-helix-dlss.sh (next to kyty_emulator, or the package's)
 # runs as the user at nice 19 in a session of its own, its progress in HLX_DLSS_STATUS ("title=", "state=", "percent=",
-# "text=" lines) and its pid next to it (the run script starts no second one beside it).
+# "text=", "left=" lines: the time left in words) and its pid next to it (the run script starts no second one beside it).
+# Cancel is a SIGTERM to that pid, as from the full-screen progress window before a game: the script ends all it started,
+# removes what is half made and writes state=cancelled with the words for it.
 HLX_DLSS_STATUS = os.path.join(SHARE, "hlx-dlss-setup.status")
+HLX_DLSS_START_STATUS = os.path.join(SHARE, ".helix-dlss-status")  # kytyps5-run.sh's, before a game
 HLX_DLSS_DLL = os.path.join(SHARE, "hlx/dlls/hlx-dlss/helixsr.dll")
 HLX_DLSS_HELPER = os.path.join(SHARE, "hlx/helper/hlx_server.exe.so")
 HLX_DLSS_LOG = os.path.join(SHARE, "hlx/logs/helix-dlss-setup.log")
@@ -1056,8 +1059,23 @@ def _hlx_dlss_script():
     return None
 
 
+_hlx_dlss_words = {}  # (script, when it and the times file were written) -> words
+
+
+def _hlx_dlss_takes(script):
+    """How long the set-up takes, in words ("about 5 minutes"), from its own clock (kytyps5-setup-progress.py, run as the user); "" not known."""
+    clock = os.path.join(os.path.dirname(script), "kytyps5-setup-progress.py")
+    times = os.path.join(SHARE, "hlx/dlss-setup-times")
+    stamp = tuple(os.path.getmtime(p) if os.path.exists(p) else 0 for p in (clock, times))
+    if (script, stamp) not in _hlx_dlss_words:
+        failed, words = _as_user("python3", clock, "--words", times, timeout=10) if stamp[0] else (1, "")
+        _hlx_dlss_words.clear()
+        _hlx_dlss_words[(script, stamp)] = "" if failed else words.partition("|")[0]
+    return _hlx_dlss_words[(script, stamp)]
+
+
 def _hlx_dlss_parse(content):
-    """The progress file's lines: job ("" for none), percent (-1: unknown) and text."""
+    """The progress file's lines: job ("" for none), percent (-1: unknown), text and the time left."""
     v = {}
     for line in (content or "").splitlines():
         k, eq, val = line.rstrip("\r").partition("=")
@@ -1069,13 +1087,13 @@ def _hlx_dlss_parse(content):
     except ValueError:
         percent = -1
     return {"job": job if job in ("running", "done", "failed", "cancelled") else "",
-            "percent": percent if 0 <= percent <= 100 else -1, "text": v.get("text", "")}
+            "percent": percent if 0 <= percent <= 100 else -1, "text": v.get("text", ""), "left": v.get("left", "")}
 
 
-def _hlx_dlss_pid():
+def _hlx_dlss_pid(status=None):
     """The running set-up's pid (its pid file names a live kytyps5-setup-helix-dlss.sh), else 0."""
     try:
-        pid = int(_read(HLX_DLSS_STATUS + ".pid").strip() or 0)
+        pid = int(_read((status or HLX_DLSS_STATUS) + ".pid").strip() or 0)
         with open("/proc/%d/cmdline" % pid, "rb") as f:
             return pid if pid > 1 and b"kytyps5-setup-helix-dlss" in f.read() else 0
     except (OSError, ValueError):
@@ -1097,19 +1115,28 @@ def _hlx_dlss_session(pid):
     return out
 
 
+def _hlx_dlss_runs():
+    """The status file and the pid of the set-up that runs: the plugin's own, or the one before a game's start (kytyps5-run.sh). Pid 0: none."""
+    for status in (HLX_DLSS_STATUS, HLX_DLSS_START_STATUS):
+        pid = _hlx_dlss_pid(status)
+        if pid:
+            return status, pid
+    return HLX_DLSS_STATUS, 0
+
+
 def _hlx_dlss_status():
-    st = _hlx_dlss_parse(_read(HLX_DLSS_STATUS))
-    pid = _hlx_dlss_pid()
+    status, pid = _hlx_dlss_runs()
+    st = _hlx_dlss_parse(_read(status))
     if st["job"] == "running" and not pid:
         st["job"] = "stopped"  # (ended without a result: killed, power off)
     try:
-        when = time.strftime("%H:%M", time.localtime(os.path.getmtime(HLX_DLSS_STATUS))) if st["job"] else ""
-        if st["job"] not in ("", "running") and time.time() - os.path.getmtime(HLX_DLSS_STATUS) > 24 * 3600:
+        when = time.strftime("%H:%M", time.localtime(os.path.getmtime(status))) if st["job"] else ""
+        if st["job"] not in ("", "running") and time.time() - os.path.getmtime(status) > 24 * 3600:
             st["job"] = ""  # (a result older than a day is not shown)
     except OSError:
         when = ""
     script = _hlx_dlss_script()
-    return {**st, "time": when, "running": bool(pid), "installed": os.path.isfile(HLX_DLSS_DLL), "game_running": _game_running(),
+    return {**st, "time": when, "takes": _hlx_dlss_takes(script) if script else "", "running": bool(pid), "installed": os.path.isfile(HLX_DLSS_DLL), "game_running": _game_running(),
             "available": bool(script) and os.path.exists(HLX_DLSS_HELPER),
             "why": "" if script and os.path.exists(HLX_DLSS_HELPER) else
             "no kytyps5-setup-helix-dlss.sh in this Kyty" if not script else
@@ -1138,25 +1165,28 @@ def _hlx_dlss_start(popen=None):
     return {"ok": True, "log": ""}
 
 
-def _hlx_dlss_cancel(kill=None):
-    pid = _hlx_dlss_pid()
+def _hlx_dlss_cancel(kill=None, patience=20.0):
+    status, pid = _hlx_dlss_runs()
     if not pid:
         return {"ok": False, "log": "no set-up runs"}
     kill = kill or os.kill
-    for p in _hlx_dlss_session(pid) or [pid]:
-        try:
-            kill(p, signal.SIGTERM)
-        except OSError:
-            pass
+    try:
+        kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
 
     def later():
-        time.sleep(3)
-        for p in _hlx_dlss_session(pid):
+        end = time.monotonic() + patience
+        while _hlx_dlss_pid(status) == pid and time.monotonic() < end:
+            time.sleep(0.2)
+        # (one that does not answer. The next set-up puts away what it leaves, kytyps5-setup-helix-dlss.sh)
+        for p in _hlx_dlss_session(pid) if status == HLX_DLSS_STATUS else []:
             try:
                 kill(p, signal.SIGKILL)
             except OSError:
                 pass
-        _write_file(HLX_DLSS_STATUS, "title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Cancelled: nothing was changed.\nnote=\n")
+        if status == HLX_DLSS_STATUS and _hlx_dlss_parse(_read(status))["job"] not in ("cancelled", "done", "failed"):
+            _write_file(status, "title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Stopped. It is tried again at the next game start.\nnote=\n")
     threading.Thread(target=later, daemon=True).start()
     return {"ok": True, "log": ""}
 
@@ -4879,7 +4909,14 @@ class Plugin:
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":
             value = "2160"  # 4K as a line: a title default's output (Demon's Souls 1440) would apply without one (G41)
         try:
-            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), key,
+            menu_file = os.path.join(MENU_DIR, title_id)
+            if key == "KYTY_UPSCALER":  # what runs for as long as HLX DLSS is not built (kytyps5-run.sh); Kyty's menu writes the same line
+                before = _keys_read(menu_file).get("KYTY_UPSCALER")
+                if value != "hlx_dlss_e":
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER_BEFORE", None)
+                elif before in UPSCALERS and before != value and not os.path.isfile(HLX_DLSS_DLL):
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER_BEFORE", before)
+            await asyncio.to_thread(_keys_write, menu_file, key,
                                     None if value in ("default", "") else value)
             if key in FLAG_FORMER:  # (both names for one release, for a player who goes back to an older Kyty: menuFile.h, FrameGenLines)
                 await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), FLAG_FORMER[key],

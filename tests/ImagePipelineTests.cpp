@@ -865,6 +865,8 @@ void FallbackBlock() {
 	CHECK(s.size() == 2 && s[0].row == "upscaler" && s[0].running == "Game's own" && s[0].why == "no Proton 11.0" && s[0].source == "start");
 	CHECK(s[1].row == "hdr");
 	CHECK(ParseFallbacks(nullptr).empty() && ParseFallbacks("").empty() && ParseFallbacks("a|b|c").empty() && ParseFallbacks("a|b|c|d|e").empty());
+	const auto waits = ParseFallbacks("upscaler|HLX DLSS (Model E)|FSR 3.1.6 (Kyty)|its set-up was stopped|waits;upscaler|a|b|c|waits|x;upscaler|a|b|c");
+	CHECK(waits.size() == 2 && waits[0].waits && !FallbackLasting(waits[0]) && waits[0].why == "its set-up was stopped" && !waits[1].waits);
 	std::string many;
 	for (int i = 0; i < 40; i++) many += "r" + std::to_string(i) + "|a|b|c;";
 	CHECK(ParseFallbacks(many.c_str()).size() == kMaxFallbacks);
@@ -1051,7 +1053,7 @@ void GreyBeforehandBlock() {
 		const Plan  pd = Resolve(c, s, DisplayState {}, MemBudget {});
 		const auto& d  = pd.Row(RowKey::Upscaler).options;
 		CHECK(d[2].ok && d[3].ok && !d[4].ok && d[4].reason == "missing:hlx_dlss");
-		CHECK(ReasonText("missing:hlx_dlss").find("at the next game start") != std::string::npos);
+		CHECK(ReasonText("missing:hlx_dlss").find("from Steam") != std::string::npos);
 	}
 	dlss          = false;
 	c.hlx_missing = "missing:proton";

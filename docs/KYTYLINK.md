@@ -105,6 +105,9 @@ at most, and go when KytyLink is switched off. A PNG with more than 3840x2160 pi
 **A start** is what the player would do at the TV: the title's Steam entry when Steam is up, else the run script, with the title shown as without Steam. Either runs in a systemd unit of its own. It waits until the title before
 is put away and Steam is back, a minute and a half at most, and the screen that tells of a crash gives way to it. "On the screen" and "In the headset" count for that one start, whatever the title's VR setting says.
 
+**HLX DLSS's one-time set-up**, which some starts do first for minutes: to the service it is the title, and loads (`src/graphics/presentation/link/setupThere.h`). So no app asks its player after two minutes whether to end it, and
+one that closes the title stops the set-up too. How far it is only the TV shows: the protocol has no words for it.
+
 **Closing** from another device: the TV says "Closing" with the device's name, and two seconds later the title ends as by the menu's Exit game. Nobody there has to agree. A title that does not
 answer can be ended from outside; then nothing is shown of it.
 

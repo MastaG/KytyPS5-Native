@@ -25,7 +25,8 @@ inline constexpr const char* kFrameGenIdle = "idle";
 inline constexpr const char* kQueueShared        = "The GPU is full. Kyty's pictures share the game's GPU queue for now";
 inline constexpr const char* kQueueSharedForGood = "The GPU is full. Kyty's pictures share the game's GPU queue until the game is closed";
 
-// The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields).
+// The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields); with "|waits" behind it
+// Fallback::waits is true: the choice stays the player's.
 // Malformed entries are skipped; at most kMaxFallbacks; source "start".
 std::vector<Fallback> ParseFallbacks(const char* v);
 // The start's and Kyty's own (fallbackStore.h), Kyty's winning for a row both name; at most kMaxFallbacks.

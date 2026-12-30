@@ -214,6 +214,14 @@ stopped() {
 	fi
 	ended_by 143 stopped
 }
+# The set-up of HLX DLSS that runs before this start (helix_dlss_first_start) ends with the script, and puts away what is half made.
+SETUP_JOB=
+stop_setup() {
+	[ -n "$SETUP_JOB" ] || return 0
+	kill "$SETUP_JOB" 2>/dev/null
+	wait "$SETUP_JOB" 2>/dev/null
+	SETUP_JOB=
+}
 # What KytyLink's service says of the next start: next_id and next_word. Whether that was not longer ago than so many seconds.
 next_says() { # <seconds>
 	local at
@@ -430,7 +438,7 @@ fi
 rm -f "$SHARE/data/.ended-$TITLE"
 [ -n "${KYTYPS5_RESTARTS:-}" ] || rm -f "$RUNTIME/kytyps5-stopped" # (of a run whose script was ended before it could take it away)
 running_is runs
-trap 'stopped; exit 143' TERM INT HUP
+trap 'stop_setup; stopped; exit 143' TERM INT HUP
 # On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.
 PLAY_ON=${KYTYPS5_PLAY_ON:-}
 if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
@@ -524,7 +532,7 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 	}
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
-	trap 'trap - EXIT; stopped; restore_steam; exit 143' TERM INT HUP
+	trap 'trap - EXIT; stop_setup; stopped; restore_steam; exit 143' TERM INT HUP
 	# A restart: Steam, mangoapp and Decky's plugins are down already (the traps above bring them back at the end).
 	if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
 		# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
@@ -724,6 +732,9 @@ fi
 # unpacked into ~/.local/share/KytyPS5-Native/hlx) and Proton 11.0 (proton-cachyos-native-bc250, or Steam's Proton 11.0). Without them an HLX upscaler falls back to the game's own.
 # Variables from the env file above win.
 EXTRA_ARGS=()
+DLSS_CHOSEN=
+mapfile -d '' SETTINGS_ENV < <(env -0) # (choose_settings_again)
+choose_settings() {
 SETUP=$(HDR=$HDR_ARGS HDR_FB=$HDR_FB HDR_FB_DETAIL=$HDR_FB_DETAIL HERE=$HERE CONFIG=$CONFIG SHARE=$SHARE TITLE=$TITLE GAME=$GAME EMU=$EMU PRESENT_SET=${#PRESENT_ARGS[@]} \
 	python3 -I - "$PARAM" 2>>"$LOG" <<'PY'
 import filecmp, glob, hashlib, json, os, shlex, shutil, subprocess, sys, time, zipfile
@@ -767,14 +778,16 @@ UPSCALER_LABEL = {
 KYTY_OUTPUTS = ('1800', '1440', '1080')  # the outputs below 4K that Kyty's upscalers can fill
 # END image-options
 FALLBACKS = []
-def fallback(row, asked, running, why, detail=''):
+def fallback(row, asked, running, why, detail='', waits=False):  # waits: it comes by itself at another start, so the choice stays the player's
     print('kytyps5-run: %s: asked %s, running %s: %s%s' % (row, asked, running, why, ' (%s)' % detail if detail else ''), file=sys.stderr)
     clean = lambda s: ' '.join(str(s).replace('|', '/').replace(';', ',').split())[:120]
-    if len(FALLBACKS) < 16: FALLBACKS.append('|'.join(clean(x) for x in (row, asked, running, why)))
+    if len(FALLBACKS) < 16: FALLBACKS.append('|'.join(clean(x) for x in (row, asked, running, why)) + ('|waits' if waits else ''))
 def load(path):
     try:
         with open(path, encoding='utf-8') as f: return json.load(f)
     except (OSError, ValueError): return None
+# Of HLX DLSS's set-up, from the menu file: that the player has asked for it, and the upscaler that ran when HLX DLSS was chosen
+dlss_asked, dlss_before = False, ''
 # The in-game menu's last choice of upscaler, FSR 3.1.6 sharpening, frame generation and flip rate cap (Kyty writes $CONFIG/menu/<title id> when they are
 # switched there): it wins over title-defaults and over the env file's line for the same name (below). KYTY_UPSCALE_PRESET (render resolution) and
 # KYTY_UPSCALE_OUTPUT (output resolution) lines there are the player's choices, from the menu's rows for the next start
@@ -811,6 +824,8 @@ try:
             k, _, v = line.strip().partition('=')
             if FORMER_NAMES.get(k) in menu_set: continue  # (both names: the new one counts)
             k = FORMER_NAMES.get(k, k)
+            if k == 'KYTY_DLSS_SETUP_ASKED': dlss_asked = v == '1'
+            if k == 'KYTY_UPSCALER_BEFORE' and v in UPSCALER_LABEL: dlss_before = v
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
                      'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION',
                      'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
@@ -858,6 +873,34 @@ for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title
         print('kytyps5-run: %s is not readable JSON: this title runs without its defaults' % path, file=sys.stderr)
     if defaults is not None: break
 if defaults is None: defaults = {}  # (a title with a profile or a PSSR route and no file: the helper is set up for it below too)
+# HLX DLSS is built on this PC before a start of the game (helix_dlss_first_start, after this). Here: what the shell needs for that,
+# DLSS_CHOSEN=1 when the player has chosen what is not built (then also where it does not come by itself), =now when it is
+# to be tried whatever became of the last try.
+# KYTYPS5_DLSS_SETUP: this is the second time (choose_settings_again), for it has not come about; the value says why. Then this start gets what ran
+# before, the size and the output of that too, and the choice stays in the menu file for the next one.
+def start_of(key, default): return E.get(key) or (defaults.get(default) if isinstance(defaults, dict) else '') or ''
+dlss_built = os.path.isfile(os.path.join(share, 'hlx/dlls/hlx-dlss/helixsr.dll'))
+try:
+    with open(os.path.join(share, 'hlx', 'dlls', 'hlx-dlss', 'helixsr_setup.json'), encoding='utf-8', errors='replace') as f:
+        hlx_vk_built = '"vulkan": true' in f.read()
+except OSError: hlx_vk_built = False
+hlx_vk_built = hlx_vk_built and dlss_built
+dlss_due = start_of('KYTY_UPSCALER', 'upscaler') == 'hlx_dlss_e' and not dlss_built
+dlss_vk_due = (E.get('KYTYPS5_HLX_BACKEND') or E.get('KYTY_HLX_BACKEND')) == 'vulkan' and not hlx_vk_built
+if not (dlss_due or dlss_vk_due): dlss_chosen = ''
+elif dlss_asked: dlss_chosen = 'now'
+else: dlss_chosen = '1' if dlss_due and 'KYTY_UPSCALER' in menu_set or dlss_vk_due and 'KYTY_HLX_BACKEND' in menu_set else ''
+out.append('DLSS_CHOSEN=' + dlss_chosen)
+dlss_why = E.get('KYTYPS5_DLSS_SETUP')
+if dlss_why and dlss_due:
+    runs = next(u for u in (dlss_before, defaults.get('upscaler') if isinstance(defaults, dict) else '', 'game') if u in UPSCALER_LABEL and u != 'hlx_dlss_e')
+    fallback('upscaler', UPSCALER_LABEL['hlx_dlss_e'], UPSCALER_LABEL[runs], dlss_why, waits=True)
+    export('KYTY_UPSCALER', runs, force=True)
+    user_upscaler = dlss_before
+if dlss_why and dlss_vk_due:
+    if not dlss_due: fallback('hlx_backend', 'Vulkan', 'D3D12', dlss_why, waits=True)
+    for k in ('KYTYPS5_HLX_BACKEND', 'KYTY_HLX_BACKEND'):
+        if E.get(k): export(k, 'd3d12', force=True)
 # A choice that another one of the player's is in the way of stays in the menu file and does nothing at this start (I109): the
 # Home menu greys it with the reason, so nothing is told here, and it is back once the other choice allows it.
 # - PSSR beside the game's own upscaler: the route feeds Kyty's upscalers only.
@@ -865,7 +908,6 @@ if defaults is None: defaults = {}  # (a title with a profile or a PSSR route an
 #   depth and motion): Kyty's runtime. Without a profile (_route is True) the program goes with the game's own upscaler only: MAKO FG is off.
 # - An output below 4K that only the game's own upscaler takes: at KYTY_VIDEO_OUT_RESOLUTION below.
 # Lines of the menu file only: one from the env file is not kept anywhere the player sees it, so what runs instead is told as before.
-def start_of(key, default): return E.get(key) or (defaults.get(default) if isinstance(defaults, dict) else '') or ''
 on_kytys = kyty_upscaler(start_of('KYTY_UPSCALER', 'upscaler'))
 on_route = _route is not None and on_kytys and (_route or E.get('KYTY_IMAGE_SOURCE') == 'pssr')
 def unused(name, runs, why):
@@ -1416,15 +1458,27 @@ eng_out = eng_prof and E.get('KYTY_RENDER_DRS_UPSAMPLING') != '0' and E.get('KYT
 out_kyty = KYTY_OUTPUTS if hlx_out or _route is not None or eng_out else ()
 export('KYTY_MENU_OUTPUT_HLX', ','.join(out_kyty), force=True)
 # The menu's HLX DLSS backend row (next start) needs a helper with the Vulkan route: 1, or "built" when HelixSR's
-# Vulkan kernels are built already (helixsr_setup.json beside the DLL, as helix_dlss_first_start checks below).
+# Vulkan kernels are built already (hlx_vk_built, above).
 try:
     with open(os.path.join(share, 'hlx', 'helper', 'hlx_server.exe.so'), 'rb') as f: hlx_vk = b'HLX_SERVER backend vulkan' in f.read()
 except OSError: hlx_vk = False
-try:
-    with open(os.path.join(share, 'hlx', 'dlls', 'hlx-dlss', 'helixsr_setup.json'), encoding='utf-8', errors='replace') as f:
-        hlx_vk_built = '"vulkan": true' in f.read()
-except OSError: hlx_vk_built = False
 export('KYTY_MENU_HLX_VULKAN', ('built' if hlx_vk_built else '1') if hlx_vk else '', force=True)
+# What a start could still build of HLX DLSS, for the menu's question (src/graphics/presentation/dlssSetup.h): how long it takes, in the words
+# of the set-up's own clock, or why it cannot. Nothing: all is built.
+def dlss_setup():
+    script = next((p for p in (os.path.join(here, 'kytyps5-setup-helix-dlss.sh'), '/usr/lib/kytyps5-native/kytyps5-setup-helix-dlss.sh') if os.access(p, os.X_OK)), None)
+    if script is None: return 'missing:dlss_setup'
+    # (HelixSR's release 0.6 GB unpacked, its tools 1 GB, once; then the shaders and the DLL)
+    there = glob.glob(os.path.join(share, 'helixsr-release/*/helixsr-setup.sh')) and os.path.isdir(os.path.join(os.path.dirname(share), 'HelixSR/dxc-win'))
+    try:
+        if shutil.disk_usage(share).free < (500 << 20 if there else 2 << 30): return 'missing:dlss_space'
+    except OSError: pass
+    try:
+        words = subprocess.run([sys.executable, os.path.join(os.path.dirname(script), 'kytyps5-setup-progress.py'), '--words', os.path.join(share, 'hlx/dlss-setup-times')],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError): words = ''
+    return (words or '|') + ('|auto' if E.get('KYTYPS5_HLX_DLSS_AUTO') != '0' else '')
+export('KYTY_MENU_DLSS_SETUP', '' if dlss_built and (hlx_vk_built or not hlx_vk) else dlss_setup(), force=True)
 # The player's output resolution with the game's own upscaler: the title is told of a 1080p output
 # (KYTY_VIDEO_OUT_RESOLUTION, videoOut.cpp) and sizes its frame for it. Only for a title checked at 1080; the env file's
 # KYTY_VIDEO_OUT_RESOLUTION wins. With HLX the emulator reads KYTY_UPSCALE_OUTPUT itself (KYTY_OUTPUTS; 2160 = 4K).
@@ -1447,13 +1501,13 @@ elif out_h == '1080' and out_h not in out_kyty:  # (else it is Kyty's upscaler's
 if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'], E.get('HDR_FB_DETAIL', ''))
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)
 for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
-    row, asked, running, why = f.split('|')
+    row, asked, running, why, waits = (f + '|').split('|')[:5]
     label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
              'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
     # (picture/control/fallbacks.cpp FallbackText: a size does not "run")
     text = "%s is used instead of %s: %s." % (running[:1].upper() + running[1:], asked, why) if row in ('render', 'output') else \
            "%s isn't running. Using %s instead: %s." % (asked, running, why)
-    for k, v in (('KYTY_NOTICE_TITLE', label + ' changed'), ('KYTY_NOTICE_TEXT', text)):
+    for k, v in (('KYTY_NOTICE_TITLE', label if waits else label + ' changed'), ('KYTY_NOTICE_TEXT', text)):
         export(k, (E[k] + '\n' if E.get(k) else '') + v, force=True)
 print('\n'.join(out))
 PY
@@ -1463,57 +1517,131 @@ PY
 # needs. On by default for Kyty's process only, for wider testing (2026-12-17); after the env file, env-default and the
 # title defaults, so RADV_BC250_KYTY_DCC_IMPORT=0 in any of them turns it off. Stock RADV ignores the variable.
 export RADV_BC250_KYTY_DCC_IMPORT=${RADV_BC250_KYTY_DCC_IMPORT:-1}
+}
+# Once more from the environment before it, with these added: what was exported for another upscaler goes.
+choose_settings_again() { # <NAME=VALUE>...
+	local e
+	for e in $(compgen -e); do unset "$e" 2>/dev/null; done
+	for e in "${SETTINGS_ENV[@]}" "$@"; do export "$e" 2>/dev/null; done
+	choose_settings
+}
+choose_settings
 # HLX DLSS, once per PC, before the game: HelixSR's own setup builds its network here from NVIDIA's DLSS DLL (its
 # files are never shipped). Unattended, behind a full-screen progress window (kyty_emulator --progress-screen; under
-# gamescope in front like the videos), so nobody looks at a black screen. A failure (no network, ...) is shown for a
-# few seconds, the game starts anyway, and the next start tries again. KYTYPS5_HLX_DLSS_AUTO=0 (the env file) skips it.
+# gamescope in front like the videos), so nobody looks at a black screen. The player can stop it there (Circle, then Cross): the
+# screen makes the file <status>.stop, on which the set-up is ended here (its exit 3).
+# It is due when it is not built, for everybody (KYTYPS5_HLX_DLSS_AUTO=0 in the env file: only for a player who has chosen it), and once more for
+# KYTY_HLX_BACKEND=vulkan. A failure or a stop is shown for a few seconds, the game starts anyway, and the next start tries again; only a
+# rebuild for Vulkan that failed by itself waits a day (the file $VULKAN_FAILED, with the reason). KYTY_DLSS_SETUP_ASKED=1 in the menu
+# file (Kyty's menu, "Set up HLX DLSS?") is for one try without that wait.
+# When it has not come about and this start was to run it, the settings are chosen once more (KYTYPS5_DLSS_SETUP, in the Python above): the
+# upscaler of before runs, the choice stays, and Kyty's menu says why it waits.
+# The game never starts beside a set-up: one that the Decky plugin runs, or that a killed run of this script has left, is
+# waited for on the same screen.
+
+# A line of the status file.
+setup_says() { sed -n "s/^$1=//p" "$status" 2>/dev/null | head -1; }
+# The menu file without these lines.
+menu_without() { # <name>...
+	local f=$CONFIG/menu/$TITLE names
+	names=$(IFS='|'; echo "$*")
+	grep -qsE "^($names)=" "$f" || return 0
+	sed -E "/^($names)=/d" "$f" > "$f.new" && mv -f "$f.new" "$f"
+}
+# The full-screen progress window until the set-up <pid> has ended, and the player's stop.
+watch_setup() { # <pid>
+	local screen i link=${KYTY_KYTYLINK:-}
+	# (KytyLink's switch, as for the game below: who has started it from another device sees there that it goes on, link/setupThere.h)
+	[ -n "$link" ] || [ "$(head -1 "$CONFIG/kytylink" 2>/dev/null | tr -d '[:space:]')" != network ] || link=1
+	rm -f "$status.stop"
+	touch "$VIDEO_FLAG"
+	front "$VIDEO_APPID"
+	SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_GAMESCOPE_APPID=$VIDEO_APPID KYTY_KYTYLINK=$link KYTY_SETUP_TITLE=$TITLE "$EMU" --progress-screen "$status" >> "$LOG" 2>&1 9>&- &
+	screen=$!
+	while kill -0 "$1" 2>/dev/null; do
+		[ -e "$status.stop" ] && rm -f "$status.stop" && kill "$1" 2>/dev/null
+		sleep 0.5
+	done
+	# The screen closes by itself on done, a few seconds after failed and cancelled; it never outlives this.
+	for ((i = 0; i < 30; i++)); do kill -0 $screen 2>/dev/null || break; sleep 0.5; done
+	kill $screen 2>/dev/null
+	wait $screen 2>/dev/null
+	rm -f "$status.stop" "$VIDEO_FLAG"
+}
+# DLSS_WHY: why this start does not have what it was to run; empty: it has it, or was not to.
 helix_dlss_first_start() {
-	[ "${KYTYPS5_HLX_DLSS_AUTO:-1}" = 0 ] && return 0
-	local hlx=$SHARE/hlx script status rc
+	local hlx=$SHARE/hlx script status pid rc=0 args=() due=1 again='at the next game start' reason
+	local dll=$hlx/dlls/hlx-dlss/helixsr.dll json=$hlx/dlls/hlx-dlss/helixsr_setup.json VULKAN_FAILED=$hlx/.vulkan-build-failed
+	DLSS_WHY=
 	[ -f "$hlx/helper/hlx_server.exe.so" ] || return 0     # HLX is not set up here (no helper, release or Proton)
-	# The Decky plugin's Setup tab builds it (pid next to its status file): not a second one beside it
-	local pid; pid=$(cat "$SHARE/hlx-dlss-setup.status.pid" 2>/dev/null) || pid=
-	if [ -n "$pid" ] && grep -qs kytyps5-setup-helix-dlss "/proc/$pid/cmdline"; then
-		echo "== $(date) HLX DLSS: the Decky plugin's set-up runs (pid $pid): not started here" >> "$LOG"
+	for status in "$SHARE/hlx-dlss-setup.status" "$SHARE/.helix-dlss-status"; do
+		pid=$(cat "$status.pid" 2>/dev/null)
+		if [ -n "$pid" ] && grep -qs kytyps5-setup-helix-dlss "/proc/$pid/cmdline"; then
+			echo "== $(date) HLX DLSS: a set-up runs already (pid $pid): the game waits for it" >> "$LOG"
+			watch_setup "$pid"
+			case $(setup_says state) in done) ;; cancelled) rc=3 ;; *) rc=1 ;; esac
+			break
+		fi
+	done
+	local vulkan=0 title='Setting up HLX DLSS (one time)'
+	[ "${KYTYPS5_HLX_BACKEND:-${KYTY_HLX_BACKEND:-}}" = vulkan ] && vulkan=1
+	if [ -f "$dll" ] && { [ $vulkan = 0 ] || grep -qs '"vulkan": true' "$json"; }; then # all is built
+		menu_without KYTY_DLSS_SETUP_ASKED KYTY_UPSCALER_BEFORE
+		rm -f "$VULKAN_FAILED"
 		return 0
 	fi
-	local args=() stamp=$hlx/.vulkan-build-failed title='Setting up HLX DLSS (one time)'
-	if [ -f "$hlx/dlls/hlx-dlss/helixsr.dll" ]; then        # built already
-		# KYTY_HLX_BACKEND=vulkan needs HelixSR's Vulkan kernels: built once more with --vulkan when its
-		# helixsr_setup.json (copied beside the DLL) does not say so. After a failed try, the next waits a day.
-		[ "${KYTYPS5_HLX_BACKEND:-${KYTY_HLX_BACKEND:-}}" = vulkan ] || return 0
-		grep -qs '"vulkan": true' "$hlx/dlls/hlx-dlss/helixsr_setup.json" && return 0
-		[ -n "$(find "$stamp" -mmin -1440 2>/dev/null)" ] && return 0
-		args=(--rebuild --vulkan) title='Building HLX DLSS for Vulkan (one time)'
-	elif [ "${KYTYPS5_HLX_BACKEND:-${KYTY_HLX_BACKEND:-}}" = vulkan ]; then   # the first setup builds them too
+	if [ $vulkan = 1 ]; then # (HelixSR's Vulkan kernels too, which its helixsr_setup.json names; the first set-up builds them with the rest)
 		args=(--vulkan) title='Building HLX DLSS for Vulkan (one time)'
+		[ -f "$dll" ] && args=(--rebuild --vulkan)
+	fi
+	if [ -f "$dll" ] && [ "$DLSS_CHOSEN" != now ] && [ -n "$(find "$VULKAN_FAILED" -mmin -1440 2>/dev/null)" ]; then
+		due=0
+		reason=$(head -1 "$VULKAN_FAILED")
+		DLSS_WHY="its set-up failed${reason:+: $reason}. Kyty tries again a day after that"
+	elif [ "${KYTYPS5_HLX_DLSS_AUTO:-1}" = 0 ] && [ -z "$DLSS_CHOSEN" ]; then
+		due=0 DLSS_WHY='it is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set'
 	fi
 	for script in "$HERE/kytyps5-setup-helix-dlss.sh" /usr/lib/kytyps5-native/kytyps5-setup-helix-dlss.sh; do
 		[ -x "$script" ] && break
 	done
-	[ -x "$script" ] || return 0
-	status=$SHARE/.helix-dlss-status
-	printf 'title=%s\nstate=running\npercent=-1\ntext=Starting...\nnote=The game starts by itself when it is done.\n' "$title" > "$status"
-	touch "$VIDEO_FLAG"
-	front "$VIDEO_APPID"
-	KYTY_GAMESCOPE_APPID=$VIDEO_APPID "$EMU" --progress-screen "$status" >> "$LOG" 2>&1 &
-	local screen=$!
-	echo "== $(date) HLX DLSS: first-time setup ($hlx/logs/helix-dlss-setup.log)" >> "$LOG"
-	rc=0
-	"$script" --auto --status "$status" "${args[@]}" || rc=$?
-	if [ ${#args[@]} -gt 0 ]; then
-		if [ $rc = 0 ]; then rm -f "$stamp"; else touch "$stamp"; fi
+	[ -x "$script" ] || due=0 DLSS_WHY='it is not set up, and this Kyty has no set-up for it'
+	if [ $rc = 0 ] && [ $due = 1 ]; then # (not again right after another one was stopped or failed)
+		status=$SHARE/.helix-dlss-status
+		printf 'title=%s\nstate=running\npercent=-1\ntext=Starting...\nnote=The game starts by itself when it is done.\n' "$title" > "$status"
+		echo "== $(date) HLX DLSS: first-time setup ($hlx/logs/helix-dlss-setup.log), $([ -n "$DLSS_CHOSEN" ] && echo "chosen by the player" || echo "not chosen, for later")" >> "$LOG"
+		# In the background, so that a stop is taken at once: the player's, and one of this script, whose traps end it (Ctrl-C does not
+		# reach what a script has in the background). Without the lock, which a leftover of it must not hold.
+		"$script" --auto --status "$status" "${args[@]}" 9>&- &
+		SETUP_JOB=$!
+		watch_setup "$SETUP_JOB"
+		wait "$SETUP_JOB" || rc=$?
+		SETUP_JOB=
+		[ $rc = 143 ] && rc=3 # (stopped before it had begun)
 	fi
-	echo "== $(date) HLX DLSS setup: $([ $rc = 0 ] && echo ready || echo "failed (exit $rc), tried again at the next start")" >> "$LOG"
-	# The screen closes by itself on done, a few seconds after failed; it never outlives this.
-	( sleep 15; kill $screen 2>/dev/null ) 9>&- & # (without the lock: its sleep outlives the kill below)
-	local guard=$!
-	wait $screen 2>/dev/null
-	kill $guard 2>/dev/null
-	rm -f "$status" "$VIDEO_FLAG"
+	if [ $rc != 0 ]; then
+		reason=$(setup_says reason)
+		if [ $rc = 3 ]; then
+			DLSS_WHY='its set-up was stopped'
+		else
+			DLSS_WHY="its set-up failed${reason:+: $reason}"
+			[ "$(setup_says retry)" = day ] && echo "$reason" > "$VULKAN_FAILED" && again='in a day'
+		fi
+		echo "== $(date) HLX DLSS: $DLSS_WHY (exit $rc), tried again $again" >> "$LOG"
+		DLSS_WHY="$DLSS_WHY. Kyty tries again $again"
+	elif [ $due = 1 ]; then
+		echo "== $(date) HLX DLSS setup: ready" >> "$LOG"
+		rm -f "$VULKAN_FAILED"
+		menu_without KYTY_UPSCALER_BEFORE
+	fi
+	rm -f "$SHARE/.helix-dlss-status"
+	menu_without KYTY_DLSS_SETUP_ASKED
+	# (it has all it needs after all, or was not to run it)
+	{ [ -f "$dll" ] || [ "${KYTY_UPSCALER:-}" != hlx_dlss_e ]; } && { [ $vulkan = 0 ] || grep -qs '"vulkan": true' "$json"; } && DLSS_WHY=
 	return 0
 }
 helix_dlss_first_start
+[ -z "$DLSS_WHY" ] || choose_settings_again "KYTYPS5_DLSS_SETUP=$DLSS_WHY"
+unset KYTYPS5_DLSS_SETUP
 # Per-launch flip traces: with KYTY_NATIVE_GPU_FLIP_TRACE Kyty writes flips.csv into its working directory and each
 # launch starts it anew. Before a launch and after the game exits, a flips.csv there goes to
 # logs/flips-<title>-<start>.csv, named from flips.owner (written at each launch; a launch stopped with its unit leaves

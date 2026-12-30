@@ -100,7 +100,7 @@ PICTURE_TEST(StatusOfTheRun) {
             set(f);
             return f;
 		};
-		CHECK(Is(with([](auto& f) { f.not_built = f.frame_failed = true; }), instead, "at the next game start", Lasts::Waits));
+		CHECK(Is(with([](auto& f) { f.not_built = f.frame_failed = true; }), instead, "not set up on this PC yet", Lasts::Waits));
 		CHECK(Is(with([](auto& f) { f.frame_failed = f.start_failed = f.files_missing = true; }), instead, "stopped by itself"));
 		CHECK(Is(with([](auto& f) { f.frame_failed = f.no_memory = true; }), instead, "not enough memory"));
 		CHECK(Is(with([](auto& f) { f.start_failed = f.files_missing = f.no_memory = true; }), instead, "files are missing"));

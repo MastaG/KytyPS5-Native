@@ -361,7 +361,7 @@
           "key": "vulkan",
           "value": "vulkan",
           "label": "Vulkan",
-          "description": "The first start with it takes about 25 minutes longer, once."
+          "description": "Built on this PC once, before the game starts."
         }
       ]
     },
@@ -549,7 +549,19 @@
     },
     {
       "code": "missing:hlx_dlss",
-      "text": "Not set up yet. Kyty does it at the next game start: about 5 minutes, needs internet"
+      "text": "Not set up yet. Start the game from Steam or Kyty's launcher: then Kyty can do it"
+    },
+    {
+      "code": "missing:dlss_setup",
+      "text": "Not set up, and this Kyty has no set-up for it"
+    },
+    {
+      "code": "missing:dlss_space",
+      "text": "Not set up yet: there is too little free space on this PC's drive"
+    },
+    {
+      "code": "setup_at_start",
+      "text": "Set up at the next game start"
     },
     {
       "code": "missing:hlx_helper",
