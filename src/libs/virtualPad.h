@@ -61,8 +61,9 @@ public:
 	VirtualPad(const VirtualPad&)            = delete;
 	VirtualPad& operator=(const VirtualPad&) = delete;
 
-	// False: SDL has no pads (yet).
-	bool Plug(const VirtualPadKind& kind, std::shared_ptr<FarPad> pad);
+	// False: SDL has no pads (yet). What was pressed on it before this is old, but not on a `fresh` one, which nobody has read yet: a pad may come with its first press, as an app's
+	// keyboard does, and that is a press like any other.
+	bool Plug(const VirtualPadKind& kind, std::shared_ptr<FarPad> pad, bool fresh = false);
 	// Afterwards SDL asks it nothing any more. Somebody who found it before may still have it.
 	void Unplug();
 

@@ -84,7 +84,7 @@ void Pads::Look() {
 		}
 		Leave(seat);
 		auto made = std::make_shared<AppPad>(m_pads, number, pad, &m_chosen, m_no_place);
-		if (!seat.plug.Plug(kind, made)) {
+		if (!seat.plug.Plug(kind, made, std::exchange(seat.met, pad.plugged) != pad.plugged)) {
 			continue; // (SDL has no pads: asked again)
 		}
 		seat.pad       = std::move(made);

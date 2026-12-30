@@ -33,6 +33,7 @@ public:
 private:
 	struct Seat {
 		uint32_t                   plugged = 0, described = 0; // as HostPad
+		uint32_t                   met = 0;                    // the `plugged` that was here last, whether SDL took it or not
 		Controller::VirtualPadKind kind;
 		std::shared_ptr<AppPad>    pad; // null: free
 		Controller::VirtualPad     plug;

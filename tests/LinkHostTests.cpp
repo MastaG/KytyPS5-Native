@@ -2117,9 +2117,20 @@ void ThePads(Gpu& gpu) {
 	std::strcpy(sense.name.data(), "DualSense");
 	PadDescription xbox {.pad = 1, .maker = 0x045e, .product = 0x0b12, .type = SDL_GAMEPAD_TYPE_XBOXONE, .can = PAD_HAPTICS | PAD_MOTORS};
 	std::strcpy(xbox.name.data(), "Xbox pad");
-	pads.Describe(sense);
-	pads.Describe(xbox);
 	PadState first, second;
+	// The press with which a pad comes, over before Kyty has looked: Kyty's menu opens by it, and the next one closes it.
+	pads.Describe(sense);
+	const auto tap = [&](PadButton button) {
+		first.Set(button, true);
+		pads.State(0, first);
+		first.Set(button, false);
+		pads.State(0, first);
+	};
+	tap(PadButton::Guide);
+	CHECK(until([] { return GameMenuOpen(); }) && !until([] { return !GameMenuOpen(); }, 300));
+	tap(PadButton::Guide);
+	CHECK(until([] { return !GameMenuOpen(); }));
+	pads.Describe(xbox);
 	first.battery = PadState::Battery {.percent = 55};
 	pads.State(0, first);
 	pads.State(1, second);
