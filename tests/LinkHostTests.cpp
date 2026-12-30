@@ -2165,6 +2165,22 @@ struct Here final: Controller::FarPad {
 	}
 };
 
+// The app's end of its connection to that port breaks off, as when a network goes: neither end has said a word.
+bool CutAt(uint16_t port) {
+	bool cut = false;
+	for (const auto& entry: std::filesystem::directory_iterator("/proc/self/fd")) {
+		const int        fd = std::atoi(entry.path().filename().c_str());
+		sockaddr_storage to {};
+		socklen_t        size = sizeof(to);
+		if (getpeername(fd, reinterpret_cast<sockaddr*>(&to), &size) != 0) {
+			continue;
+		}
+		const uint16_t at = to.ss_family == AF_INET ? reinterpret_cast<const sockaddr_in&>(to).sin_port : to.ss_family == AF_INET6 ? reinterpret_cast<const sockaddr_in6&>(to).sin6_port : uint16_t {0};
+		cut               = (ntohs(at) == port && shutdown(fd, SHUT_RDWR) == 0) || cut;
+	}
+	return cut;
+}
+
 // Which player the one at the app is: as he has chosen there, in a title that is not in VR, with somebody at this machine.
 void TheChosenPlayer(Gpu& gpu) {
 	using namespace KytyLink;
@@ -2269,9 +2285,23 @@ void TheChosenPlayer(Gpu& gpu) {
 	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, true);
 	CHECK(until([] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS; }));
 	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, false);
-	// "Watch" from the start, and back after a lost connection or not: nobody here notices.
+	// "Watch" from the start: whoever plays here goes on.
 	come(0);
 	CHECK(there(-1) && Controller::PadPlayer(one) == 0 && Pad(1).left_stick_x == 0);
+	// The connection is lost without a word, and the app is back by itself: he still watches, and once he has joined he still plays.
+	const auto lost = [&] {
+		const auto was = std::exchange(id, -1);
+		const auto old = app.session.Status().connection;
+		CHECK(CutAt(Link::Asked().port));
+		CHECK(until([&] { return app.IsConnected() && app.session.Status().connection != old && Controller::PadPlayer(was) == -1; }, 10000));
+		pads.Describe(xbox);
+		pads.State(1, state);
+	};
+	lost();
+	CHECK(there(-1) && Controller::PadWatches(id) && Controller::PadPlayer(one) == 0);
+	CHECK(Controller::PadJoin(id, 0) && Controller::PadPlayer(one) == -1);
+	lost();
+	CHECK(there(0) && !Controller::PadWatches(id) && Controller::PadPlayer(one) == -1);
 	gone();
 	// Player 1 takes his place back while the app is there, and keeps it when that goes. "Play" once more is the newer word.
 	come(1);
