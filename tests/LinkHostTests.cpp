@@ -3030,7 +3030,10 @@ void TheChosenPlayer(Gpu& gpu) {
 		const auto was = std::exchange(id, -1);
 		const auto old = app.session.Status().connection;
 		CHECK(CutAt(Link::Asked().port));
-		CHECK(until([&] { return app.IsConnected() && app.session.Status().connection != old && Controller::PadPlayer(was) == -1; }));
+		CHECK(until([&] {
+			const auto now = app.session.Status().connection; // (0 for a moment while the old one ends, and what is said of the pad then goes nowhere)
+			return app.IsConnected() && now != 0 && now != old && Controller::PadPlayer(was) == -1;
+		}));
 		plug();
 	};
 	lost();
