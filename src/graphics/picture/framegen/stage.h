@@ -91,7 +91,9 @@ public:
 	// This grant's generator has ended and makes no picture any more: it has failed now. The player reads whether it stopped or never started, the
 	// grant is over, and with it goes the generator, at the next Allowed; nobody makes it again before the player chooses. One that was Late is
 	// paused instead, and started again after a while: 5 s, which each run shorter than a minute doubles, up to 80 s. One of a minute leaves it as it is, and
-	// each further minute halves it again (memory/returnRule.h). One that Refused has failed for the frames there are: others get another try (FramesAre).
+	// each further minute halves it again (memory/returnRule.h). It was not told to go for lack of memory, so it is asked for no more than
+	// its end gives back (mako/memoryNeed.h) and what any first start leaves, until it has started. One that Refused has failed for the frames there are: others
+	// get another try (FramesAre).
 	void Lost(const Grant& grant, Ended how = Ended::ForGood);
 	// The game's frames have another look, and this size: a generator's images are as large, so for larger ones it asks again, and what failed
 	// with the last ones may work with these.
@@ -140,7 +142,7 @@ private:
 		Size output;   // for pictures of this size
 		[[nodiscard]] long All() const { return generator + guides; }
 	};
-	[[nodiscard]] Need NeedOf(const Plan& plan) const; // with nothing there yet
+	[[nodiscard]] Need NeedOf(const Plan& plan, bool again) const; // with nothing there yet. `again`: after one that was late
 	void               Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need);
 	void               Watch(const Facts& facts, const Seen& seen);
 	void               NotThisFormat();
@@ -218,6 +220,7 @@ private:
 	Choice            late_choice_;          // whose runs it counts
 	uint32_t          lates_seen_   = 0;     // of lates_
 	bool              late_waits_   = false; // ... the last one's time is not over
+	bool              after_late_   = false; // ... and none has started since
 	double            looked_       = -1;
 	double            other_until_  = 0;     // it waited for something else than memory until then
 	bool              to_measure_   = false; // Facts::measuring at the last look

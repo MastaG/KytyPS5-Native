@@ -72,7 +72,7 @@ long Stage::HeldMiB() const {
 }
 
 long Stage::CostMiB(const Choice& choice) const {
-	return choice.maker == Maker::None ? 0 : NeedOf(hooks_.plan(choice, UnpackSize(output_.load()))).All();
+	return choice.maker == Maker::None ? 0 : NeedOf(hooks_.plan(choice, UnpackSize(output_.load())), false).All();
 }
 
 void Stage::Revoke() {
@@ -306,7 +306,7 @@ bool Stage::WaitsForLate(const Seen& seen) {
 void Stage::Ask(const Facts& facts, const Seen& seen) {
 	if (std::exchange(lates_seen_, seen.lates) != seen.lates) {
 		late_.Lost();
-		late_waits_ = true;
+		late_waits_ = after_late_ = true;
 	}
 	const auto hold = [&](Why why) {
 		rule_.NotYet();
@@ -343,10 +343,11 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	if ((guard_ || late) && !first && !RuleIsDue()) return;
 	if (WaitsForLate(seen)) return;
 	if (plan.generator.program && errands_.HasLeft()) return hold(Why::LastRun); // (it has that memory, and a second one that hangs would have as much)
-	Need need = NeedOf(plan);
+	after_late_ &= seen.choice == late_choice_; // (the same chosen again meanwhile is no larger than it was)
+	Need need = NeedOf(plan, after_late_);
 	if (IsThere(images_.State()) && Suits(plan)) need.guides = 0; // (it is there)
 	const auto now = hooks_.memory();
-	if (const Why why = WhyNot(first || late, now, need.All()); why != Why::None) {
+	if (const Why why = WhyNot(first || after_late_, now, need.All()); why != Why::None) {
 		// (what it waited for is over but for the last seconds: no other reason for the player to read)
 		const bool nearly = (why == Why::Settling || why == Why::Pressure) && MonoSec() - other_until_ < kNearlySec;
 		if (nearly && !OfMemory(seen.machine.why)) return;
@@ -356,8 +357,9 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	Start(seen, plan, now, need);
 }
 
-Stage::Need Stage::NeedOf(const Plan& plan) const {
+Stage::Need Stage::NeedOf(const Plan& plan, bool again) const {
 	GeneratorAsk generator = plan.generator;
+	generator.again        = again;
 	long         guides    = 0;
 	if (const Size shown = UnpackSize(shown_.load()); shown != Size {}) generator.output = shown;
 	if (plan.guides) {
@@ -368,7 +370,7 @@ Stage::Need Stage::NeedOf(const Plan& plan) const {
 	return {.generator = MiB(GeneratorBytes(generator) + plan.more), .guides = guides, .output = generator.output};
 }
 
-// `first`: it has not waited for memory yet.
+// `first`: it has not waited for memory yet, or not for that alone.
 Why Stage::WhyNot(bool first, const Memory::SystemMemory& now, long need) {
 	if (!guard_) return Why::None;
 	if (first) return ReasonOf(Memory::Judge(now, need, 0));
@@ -398,6 +400,7 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 		(void)Tell(seen, Event::Broke, Why::None, nullptr, 0);
 		return;
 	}
+	after_late_ = false;
 	std::lock_guard lock(mutex_);
 	if (asked_ != seen.asked) return; // (another choice meanwhile: KeepsGuides looks at the buffer)
 	if (TooSmallNow()) return StartAnew(); // (they grew while it was asked)

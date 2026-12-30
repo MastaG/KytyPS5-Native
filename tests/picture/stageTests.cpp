@@ -566,6 +566,98 @@ PICTURE_TEST(StageRefusedSize) {
 	}
 }
 
+// The game has filled the memory since the start (PPSA21564, 2026-12-30: 131 MiB left beside the program, 380 to 427 without it, and 468 is what it is counted at).
+// What was only late comes back into the memory that it ran in, and no further.
+PICTURE_TEST(StageLateInAFullGame) {
+	constexpr long kTakes = 325, kAgain = 328, kEnough = kAgain + Memory::kKeepMiB;
+	const auto     late_in_a_full_game = [](World& w) {
+        w.program = kTakes;
+        w.Choose(kProgram);
+        w.Look(3);
+        w.free = kTakes + 131;
+        w.Look(3);
+        CHECK(w.Is(State::Running));
+        w.stage.Lost(w.made, Ended::Late);
+        w.Look(3);
+        CHECK(w.Is(State::Paused, Why::Late) && w.HasNothing());
+	};
+	{
+		World w;
+		late_in_a_full_game(w);
+		w.free = kEnough - 1; // the game has taken some of it
+		w.Look(60 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory) && w.HasNothing());
+		w.stall = 3; // (a full game always waits a little for memory)
+		w.free++;
+		w.Look(2);
+		CHECK(w.Is(State::Running) && KeepLog::Count("\"need_mib\":328") > 0);
+		// It has started. Given back for lack of memory, it is asked for all that it is counted at, and the margin, as ever.
+		w.stall = 0;
+		w.free  = kTakes + 10;
+		w.Look(3);
+		CHECK(w.Is(State::Paused, Why::Memory));
+		w.free = World::NeedOf(kProgram) + Memory::kKeepMiB + Memory::ReturnRule::kFrameGen.margin_mib - 1;
+		w.Look(60 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory));
+		w.free++;
+		w.Look(12 * kLooksASecond);
+		CHECK(w.Is(State::Running));
+	}
+	{
+		World w; // one that hangs again at its start gets the same, after its longer wait
+		late_in_a_full_game(w);
+		w.works = false;
+		w.free  = 5000;
+		w.Look(12 * kLooksASecond);
+		CHECK(w.Is(State::Starting));
+		w.stage.Lost(w.made, Ended::Late);
+		w.free = kEnough;
+		w.Look(18 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Late));
+		w.Look(4 * kLooksASecond);
+		CHECK(w.Is(State::Starting));
+	}
+	{
+		World w; // chosen again meanwhile, it does not wait, and is no larger than it was
+		late_in_a_full_game(w);
+		w.free = kEnough;
+		w.Choose(kProgram);
+		w.Look(2);
+		CHECK(w.Is(State::Running));
+	}
+	{
+		World w; // the frames have grown meanwhile: so has it
+		late_in_a_full_game(w);
+		w.free = kEnough;
+		w.stage.FramesAre({5120, 2880});
+		w.Look(60 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory));
+	}
+	World w; // another one has nothing to do with it, and then the program's own next start is a first one
+	late_in_a_full_game(w);
+	w.free = 5000;
+	w.Choose(kRuntime);
+	w.Look(3);
+	CHECK(w.Is(State::Running) && w.made.choice == kRuntime);
+	w.Choose({});
+	w.Look(4 * kLooksASecond);
+	w.free = kEnough;
+	w.Choose(kProgram);
+	w.Look(60 * kLooksASecond);
+	CHECK(w.stage.Now().why == Why::Memory && !w.stage.Runs());
+	w.Choose({});
+	w.Look();
+	World x; // nor when that other one never got its memory
+	late_in_a_full_game(x);
+	x.free = kEnough;
+	x.Choose(kRuntime);
+	x.Look(12);
+	CHECK(x.stage.Now().why == Why::Memory);
+	x.Choose(kProgram);
+	x.Look(12 * kLooksASecond);
+	CHECK(x.stage.Now().why == Why::Memory && !x.stage.Runs());
+}
+
 PICTURE_TEST(StageLeavesNoSecondProgram) { // the last one hangs, and has its memory still
 	for (const bool guard: {true, false}) {
 		World       w(guard);

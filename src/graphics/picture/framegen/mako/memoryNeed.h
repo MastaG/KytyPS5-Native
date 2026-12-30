@@ -13,6 +13,11 @@ uint64_t RuntimeBytesFor(const RuntimeSettings& settings, Size frame, Size guide
 // MAKO FG's own program: the three images it shares with Kyty, and what the program itself was measured to hold (PPSA38500 at 4K, 2026-12-18:
 // 327 to 356 MB resident). Nothing tells how that goes with the frames' size, so it counts in full at every size.
 uint64_t ProgramBytesFor(Size frame);
+// The same, started again where one has just ended: what such an end gives back, and so what the next one takes. Less, for of what is resident a part is files, which
+// are no memory that is lacking. 43 ends in play (PPSA38500 at 4K, 2026-12-29 and 30) gave at most 293 MiB back to the GPU's window, the three images among them,
+// and 20 together with the title (PPSA21564, PPSA03671, PPSA38500) at most 296; more only where an upscaler went with it. All were at the usual motion settings and
+// with one picture between two: other sizes and settings were not measured.
+uint64_t ProgramAgainBytesFor(Size frame);
 
 // The HUD mask as MAKO FG's compositor reads it: one byte a pixel, then two planes of one bit a pixel; rows of whole 4-byte words.
 constexpr uint64_t MaskBytes(Size frame) {
