@@ -510,6 +510,19 @@ void HandsOfANewerApp() {
 	want                       = below;
 	want.position[0]           = 0.5f;
 	CHECK(near_to(step(on), want));
+	// Other controllers on the same pad, which do not tell where they point: nothing is left of the ones before, also when a last state of those comes late.
+	pad.described = 7;
+	CHECK(near_to(step(on), PoseOf(headset.hands[1])) && !out[1].points);
+	headset.aims[1] = pose(aim);
+	CHECK(!near_to(step(on), PoseOf(headset.hands[1])) && out[1].points);
+	headset.aims[1].reset();
+	CHECK(near_to(step(on), PoseOf(headset.hands[1])) && !out[1].points);
+	headset.aims[1] = pose(aim); // these tell it: kept, once it is their own
+	for (int i = 0; i < 6; i++) {
+		(void)step(on);
+	}
+	headset.aims[1].reset();
+	CHECK(!near_to(step(on), PoseOf(headset.hands[1])) && out[1].points);
 	pad.plugged = 2;
 	(void)step(on);
 	(void)step(on);

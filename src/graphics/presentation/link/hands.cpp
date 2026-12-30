@@ -94,6 +94,11 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 		m_plugged    = pad.plugged;
 		m_plugged_ms = now_ms;
 	}
+	if (pad.described != m_described) {
+		m_described    = pad.described;
+		m_described_ms = now_ms;
+		m_aim[0] = m_aim[1] = {};
+	}
 	const auto& s     = pad.state;
 	const auto& about = pad.about;
 	const bool  says  = about.hand_buttons != std::array<uint32_t, 2> {};
@@ -147,6 +152,8 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 		// Kept: for a moment in which the runtime tells only how it is held the direction must not jump.
 		if (const auto aim = PoseOf(headset.aims[i]); aim.valid && hand.pose.valid) {
 			m_aim[i] = Vr::Compose(Vr::Inverse(hand.pose), aim);
+		} else if (now_ms - m_described_ms < STATE_MS) { // (a last state of those before may have come after the new description)
+			m_aim[i] = {};
 		}
 		hand.points = m_aim[i].valid;
 		hand.pose   = Vr::HandPoseFor(rule, hand.pose, m_aim[i], up);
