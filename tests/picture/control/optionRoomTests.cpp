@@ -228,7 +228,7 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 				for (const auto& code: with.memory) CHECK(ReasonText(code) != code && ReasonText(code).find('{') == std::string::npos);
 			}
 		}
-		for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) {
+		for (int u = 1; u < static_cast<int>(Picture::Upscale::kInTheRow); u++) {
 			const auto  up   = static_cast<UpscalerKind>(u);
 			const auto& said = Up(p, up).memory;
 			const auto  need = [&](Sizes at) { return UpscalerNeedMiB(up, at.render_h, at.output_h, b.fit); };

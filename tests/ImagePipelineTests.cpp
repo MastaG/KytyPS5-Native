@@ -187,7 +187,7 @@ void CatalogMatchesJson() {
 	for (size_t i = 0; i < std::size(C::kUpscalerMiBAs) && i < j["memory"]["upscaler_as"].size(); i++) {
 		CHECK(Str(C::kUpscalerMiBAs[i].option, j["memory"]["upscaler_as"][i]["option"]) && Str(C::kUpscalerMiBAs[i].as, j["memory"]["upscaler_as"][i]["as"]));
 	}
-	for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) { // whether it fits can be asked of every one, at every size
+	for (int u = 1; u < static_cast<int>(Picture::Upscale::kInTheRow); u++) { // whether it fits can be asked of every one, at every size
 		for (const int out: {1080, 1440, 1800, 2160}) CHECK(UpscalerNeedMiB(static_cast<UpscalerKind>(u), 1080, out, true) > 0);
 	}
 	CHECK(C::kPssrMiB == j["memory"]["pssr"].get<int>());
@@ -200,7 +200,7 @@ void CatalogMatchesJson() {
 	                       "real_pace_lead", "pro_mode"};
 	CHECK(std::size(names) == static_cast<size_t>(kRowCount));
 	for (int k = 0; k < kRowCount; k++) CHECK(std::strcmp(RowName(static_cast<RowKey>(k)), names[k]) == 0);
-	for (int u = 0; u < static_cast<int>(UpscalerKind::Count); u++) {
+	for (int u = 0; u < static_cast<int>(Picture::Upscale::kInTheRow); u++) {
 		CHECK(std::strcmp(OptionValue(RowKey::Upscaler, u), UpscalerKey(static_cast<UpscalerKind>(u))) == 0);
 	}
 	// Decided labels (image-pipeline-design.md section 5).

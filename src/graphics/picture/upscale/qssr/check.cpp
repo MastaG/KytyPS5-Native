@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "graphics/picture/upscale/qssr/dispatchLook.h"
 #include "graphics/picture/upscale/qssr/module.h"
 
 namespace Picture::Upscale::Qssr {
@@ -75,12 +76,13 @@ int Check(const Store& store, const Loader::SymbolDatabase& functions, const cha
 
 	ContextSizes answers {kColorSpace, kProfile, kyty, {}};
 	const bool   asked = AskSizes(*loaded.module, out, &answers.sizes), looked = SayWeights(*loaded.module, out);
+	answers.dispatch_checked = LookAtDispatch(*loaded.module, out);
 	loaded.module.reset();
 	std::fprintf(out, "end: done\n");
-	if (!asked || !looked) return 1;
-	if (const std::string error = store.KeepContextSizes(build.checksum, answers); !error.empty()) return Failed(out, "context sizes in state.json", error);
-	std::fprintf(out, "context sizes in state.json: kept\n");
-	return 0;
+	// (a no is kept too: an earlier yes would let it run)
+	if (const std::string error = store.KeepContextSizes(build.checksum, answers); !error.empty()) return Failed(out, "answers in state.json", error);
+	std::fprintf(out, "answers in state.json: kept\n");
+	return asked && looked && answers.dispatch_checked ? 0 : 1;
 }
 
 } // namespace Picture::Upscale::Qssr

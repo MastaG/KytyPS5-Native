@@ -168,7 +168,8 @@ void UpscalerOption(const Ask& a, const OptionRoom& room, UpscalerKind u, Option
 }
 void UpscalerRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	const When when = a.pssr_only && !a.caps.pssr_runs ? When::NextStart : When::Apply; // (the PSSR path is opened at start)
-	auto&      r    = SetRow(p, RowKey::Upscaler, a.caps.profile || a.pssr_only, when, static_cast<int>(a.want.upscaler));
+	const auto at   = static_cast<size_t>(a.want.upscaler);
+	auto&      r    = SetRow(p, RowKey::Upscaler, a.caps.profile || a.pssr_only, when, at < Upscale::kInTheRow ? static_cast<int>(at) : -1);
 	for (size_t i = 0; i < r.options.size(); i++) UpscalerOption(a, room, static_cast<UpscalerKind>(i), r.options[i]);
 	if (a.pssr_only) Option(p, {RowKey::Upscaler, "game"}).when = When::NextStart; // (nothing else writes the picture there)
 }

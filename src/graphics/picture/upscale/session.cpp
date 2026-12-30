@@ -233,6 +233,44 @@ void Session::NoteEnd(const HelperEnd& end, bool failed) {
 	if (EndedForMemory(end.status)) RefuseForMemory();
 }
 
+// ---- One that works in the game's frame ----
+
+bool Session::StartInFrame(const InFrame::Ask& ask, const std::function<std::string(uint64_t bytes)>& room) {
+	const double      began  = MonoSec();
+	InFrame* const    server = parts_.in_frame();
+	uint64_t          taken  = 0; // what it has asked for
+	const std::string why    = server == nullptr ? "this build of Kyty cannot run it" : server->Start(ask, [&](uint64_t bytes) { return room(taken = bytes); });
+	{
+		std::lock_guard lock(mutex_);
+		runs_ = {.why = why};
+	}
+	LogJson("{\"event\":\"in_frame_start\",\"ok\":%d,\"why\":\"%s\",\"output\":[%u,%u],\"color_space\":%u,\"mib\":%.1f,\"ms\":%.0f}", why.empty() ? 1 : 0, why.c_str(),
+	        ask.output.w, ask.output.h, ask.color_space, static_cast<double>(taken) / static_cast<double>(kMiB), Ms(began, MonoSec()));
+	return why.empty();
+}
+
+void Session::EndInFrame(std::string why) {
+	LogJson("{\"event\":\"in_frame_ends\",\"why\":\"%s\"}", why.c_str());
+	{
+		std::lock_guard lock(mutex_);
+		runs_ = {.why = std::move(why)};
+	}
+	(void)Tell(Event::FrameFailed); // (whatever memory there is: that has nothing to do with it)
+	parts_.wake_worker();
+}
+
+// It counts itself what the GPU still has of it. No time is enough for a frame whose end does not come: the GPU may get to it after all, so the run stays.
+void Session::StopInFrame() {
+	const auto   before = Memory::ReadSystemMemory(false);
+	const double began  = MonoSec();
+	if (!parts_.in_frame()->Stop()) return;
+	(void)Tell(Event::Drained);
+	parts_.images_gone();
+	(void)Tell(Event::StopDone);
+	LogJson("{\"event\":\"in_frame_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before.available,
+	        Memory::ReadSystemMemory(false).available);
+}
+
 // ---- Another size ----
 
 void Session::AskBuild(const FrameNumbers& numbers) {
@@ -287,6 +325,7 @@ void Session::Build(const FrameNumbers& numbers) {
 void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	parts_.images.Reap();
 	if (phase_.load(std::memory_order_acquire) != Phase::Draining) return;
+	if (Of(Now().kind).server == Server::InFrame) return StopInFrame();
 	const ImageUse now = use();
 	if (Now().no_room && !server_gone_) {
 		// A server that has not answered the last frame answers none of the others. Without the connection each of them fails at once, and its gate opens: the

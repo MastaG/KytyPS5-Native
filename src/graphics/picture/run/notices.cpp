@@ -57,6 +57,10 @@ Control::UpscalerFacts Notices::Facts() {
 	f.size_moves   = upscaler_.SizeMoves();
 	f.build_seconds = upscaler_.Session().BuildsForSec();
 	f.pssr         = title_.PssrRoute();
+	if (Upscale::Of(up).server == Upscale::Server::InFrame) {
+		f.only_packets = true;
+		f.why_not      = upscaler_.Session().RunsOn().why;
+	}
 	if (f.pssr) {
 		const auto now         = frames_.Packets().Now();
 		f.packets.upscaled     = title_.PssrSession();

@@ -11,6 +11,7 @@
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "graphics/picture/control/optionValues.h"
+#include "graphics/picture/control/switches.h"
 #include "kernel/memory.h"
 #include "loader/elf.h"
 #include "loader/pssrUnlock.h"
@@ -170,7 +171,7 @@ inline bool Install(Program* p) {
 	// (Every upscaler of Kyty's is served through the native boundary. With the game's own nothing would take the PSSR inputs.)
 	namespace Choice = Picture::Control;
 	const char* up = std::getenv("KYTY_UPSCALER");
-	if (up == nullptr || Choice::UpscalerOfKey(up) == Choice::UpscalerKind::Game) {
+	if (Choice::StartUpscalerOfThisProcess() == Choice::UpscalerKind::Game) {
 		return refuse("the upscaler is not one the native boundary serves: ", up != nullptr ? up : "(unset)", "it needs one of Kyty's upscalers");
 	}
 	if (std::getenv("KYTY_NATIVE_GPU_NULL") != nullptr) {

@@ -84,6 +84,7 @@
 
 namespace Picture::Run {
 extern GameRun& g_run; // (nativeUpscaler.cpp)
+Upscale::InFrame* MakeQssr(std::string) { return nullptr; } // (run/qssr/ is not linked: it needs archives and a loader)
 } // namespace Picture::Run
 namespace NU = NativeUpscaler;
 

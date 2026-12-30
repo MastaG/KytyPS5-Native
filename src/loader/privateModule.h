@@ -48,17 +48,19 @@ public:
 	[[nodiscard]] uint64_t Function(std::string_view code) const; // that it exports; 0: none
 	[[nodiscard]] uint64_t Base() const { return m_base; }
 	[[nodiscard]] uint64_t Size() const { return m_size; }
+	struct Range {
+		uint64_t from, to;
+	};
+	// All of it that is not code, whole pages: what the GPU may read of it, for its shaders and their tables lie there.
+	[[nodiscard]] const std::vector<Range>& Data() const { return m_data; }
 	// Whether all pages that these bytes lie in are the module's own data that it may write.
 	[[nodiscard]] bool OwnsWritable(uint64_t address, uint64_t size) const;
 
 private:
 	PrivateModule() = default;
 
-	struct Range {
-		uint64_t from, to;
-	};
 	uint64_t                                  m_base = 0, m_size = 0, m_start = 0;
-	std::vector<Range>                        m_writable;
+	std::vector<Range>                        m_data, m_writable;
 	std::unordered_map<std::string, uint64_t> m_functions;
 };
 

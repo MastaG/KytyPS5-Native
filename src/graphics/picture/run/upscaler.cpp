@@ -72,6 +72,7 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .images      = images_,
                 .fsr31_start = [this] { return fsr31_.Start(); },
                 .fsr31_join  = [this](double seconds) { return fsr31_.Join(seconds); },
+                .in_frame    = [this] { return in_frame_.Get([this] { return emulator_.qssr(emulator_.title_id()); }); },
                 .network_new = [this] { BeginHistory(); },
                 .images_gone = [this] { ImagesGone(); },
                 .memory_back = [this](long mib, bool short_of_memory) { BroughtBack(mib, short_of_memory); },
@@ -92,6 +93,7 @@ Admission Upscaler::Ask(const CapturedFrame& frame, const AdmissionFacts& facts)
 	if (answer == Admission::Starts) {
 		(void)session_.Start([this] { return Chosen(); }, [this, copy = frame] {
 			if (choices_.Upscales()) WatchFrom(copy); // (a diagnostic mode takes none of the memory that this is about)
+			if (Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame) return SetUpInFrame(copy);
 			return MakeRoom(copy) && SetUp(copy);
 		});
 	}
@@ -214,7 +216,7 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 	const bool own_fsr3 = !title_.Profile().taa && !packet;
 	if (own_fsr3 && title_.Switches().game_fsr3.lend_memory) { // (its images are located some 60 frames after the check that lets a start happen)
 		const double until = MonoSec() + 5.0;
-		while (!game_memory_.Located() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		while (!game_memory_.Located() && MonoSec() < until && !game_ends_) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 	const auto [render_h, output_h] = LinesFor(s);
 	const auto fits = [&, r = render_h, o = output_h](long frames) { return RoomFor(up, r, o, game_memory_.MiB() + frames) == Memory::Room::Fits; };
@@ -226,7 +228,7 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 		return false;
 	}
 	takes_.store(session_.Now().generation, std::memory_order_release);
-	for (int i = 0; i < 150 && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = stage.Holds()}); i++) {
+	for (int i = 0; i < 150 && !game_ends_ && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = stage.Holds()}); i++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
 	if (!fits(0)) {
@@ -299,6 +301,38 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	        static_cast<unsigned long long>(bytes));
 	return true;
 }
+// One without images or a server of its own. It says itself how much memory it takes, so there is room to be made only once it is asked.
+bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
+	if (game_ends_) return false;
+	layout_ = {};
+	packet_output_w_.store(s.n.output.w);
+	packet_output_h_.store(s.n.output.h);
+	color_space_.store(s.pssr_color_space);
+	const auto room = [&](uint64_t bytes) -> std::string {
+		in_frame_mib_.store(static_cast<long>((bytes + kMiB - 1) / kMiB));
+		const bool there = MakeRoom(s);
+		return game_ends_ ? "the game ends" : there ? "" : "there is too little memory for it";
+	};
+	if (!session_.StartInFrame({.output = s.n.output, .color_space = s.pssr_color_space, .although = title_.Switches().qssr.again}, room)) return false;
+	BeginHistory();
+	const int full = static_cast<int>(s.n.output.h), asked = Control::TargetLines(choices_.Now(), full);
+	if (asked != full) LogJson("{\"event\":\"in_frame_output\",\"asked\":%d,\"makes\":%d,\"why\":\"it writes the game's own output, and has no smaller one yet\"}", asked, full);
+	return true;
+}
+void Upscaler::GameEnds() {
+	game_ends_ = true; // (a start that has not looked yet starts nothing; one that has is seen here)
+	const auto run = [this] { return session_.Now(); };
+	if (Upscale::Of(run().kind).server != Upscale::Server::InFrame) return;
+	session_.AskStop();
+	const auto over = [&] { return Upscale::MayStart(run()) || run().phase == Upscale::Phase::Failed || run().phase == Upscale::Phase::Waiting; };
+	for (int i = 0; i < 100 && !over(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	if (over()) return;
+	LogJson("{\"event\":\"in_frame_not_stopped\",\"why\":\"%s\"}", run().phase == Upscale::Phase::Starting ? "it is still starting" : "the GPU has not finished its pictures");
+}
+void Upscaler::EndsWithTheGpuIdle() {
+	game_ends_ = true;
+	if (auto* const server = InFrame(); server != nullptr) server->EndsWithTheGpuIdle();
+}
 bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, or dumps. One that is there is used again: it is never freed, so a restart must not add one)
 	if (bytes == 0 || (staging_.Size() < bytes && !staging_.Create(bytes, false))) {
 		LogJson("{\"event\":\"error\",\"what\":\"staging buffer\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
@@ -319,6 +353,7 @@ void Upscaler::ImagesGone() {
 
 // ---- Memory ----
 long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const {
+	if (Upscale::Of(upscaler).server == Upscale::Server::InFrame) return in_frame_mib_.load();
 	return Memory::CountedAgain(Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On()), LastTook(upscaler));
 }
 void Upscaler::BroughtBack(long mib, bool short_of_memory) {

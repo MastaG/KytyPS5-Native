@@ -42,7 +42,7 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 	const std::string games     = OptionLabel(RowKey::Upscaler, static_cast<int>(UpscalerKind::Game));
 	const Fallback*   instead   = Find(plan, "upscaler");
 	const std::string runs      = instead != nullptr ? UpscalerRunning(*instead)
-	                              : offered          ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler))
+	                              : offered          ? UpscalerName(s.upscaler)
 	                                                 : games;
 	const std::string output    = std::to_string(plan.output_h) + "p";
 

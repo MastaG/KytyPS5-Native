@@ -65,6 +65,8 @@ constexpr struct {
     {"titles/", "loader/renderModeTable.h"},
     {"control/", "loader/renderResolution.h"},
     {"run/qssr/", "common/shippedFile.h"},                          // the table of the known builds
+    {"run/qssr/", "common/singleton.h"},                            // Kyty's own functions, for the library's imports
+    {"run/qssr/", "loader/runtimeLinker.h"},
     {"run/qssr/", "kytyGitVersion.h"},                              // which build asked the library for its sizes
 };
 

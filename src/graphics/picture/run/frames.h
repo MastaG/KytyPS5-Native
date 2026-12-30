@@ -9,6 +9,7 @@
 // It is held for emitting words and for bookkeeping: under it nobody touches a file or waits, but for the reads of a last pass's inputs, which give up after
 // some 1.5 ms (Gpu::TryRead). A line of the log that is made under it, here or in whatever is called, is written after it (QuietLock). What takes long
 // goes to a thread that is made under it: the upscaler's start, what follows the check of the first frames, the way back of the game's memory.
+// An upscaler that works in the game's own frame writes its commands outside of it, though not outside of the translator's own lock (upscale/inFrame.h; CallInFrame); under it is only told what the GPU has passed (InFrame::Passed).
 // Out of the picture path, and to HudPicture, go only these calls under it, each of which stores or reads a few words: of Run::Emulator picture_made,
 // pssr_session, pro_mode and mako_variant, and HudPicture::CopyUpscaled and LastPassShows. The golden test ends at most others, and at a line written under the lock.
 // It is taken before the locks of Session, FrameWorker, LentMemory, RoleImages and the adapters, never after one of them. Nothing outside this class can
@@ -51,6 +52,7 @@
 #include "graphics/picture/control/turns.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/run/answers.h"
+#include "graphics/picture/run/callsInFrame.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/dump.h"
 #include "graphics/picture/run/emulator.h"
@@ -65,6 +67,7 @@
 #include "graphics/picture/run/written.h"
 #include "graphics/picture/titles/drsWatch.h"
 #include "graphics/picture/titles/resolutionTable.h"
+#include "graphics/picture/upscale/inFrame.h"
 
 namespace Picture::Run {
 
@@ -209,6 +212,14 @@ private:
 	Adapters::Pssr::Reason       PacketsClosed() const;
 	FramePtr                     FrameOfPacket(const Adapters::Pssr::Arrival& p, uint64_t packet, uint64_t id);
 	Adapters::Pssr::Reason       UpscalePacket(const Adapters::Pssr::Arrival& p, const FramePtr& s, Boundary* out);
+	struct AskedInFrame { // of an upscaler that works in the game's own frame, for one packet
+		uint64_t                          frame = 0; // 0: nothing
+		Upscale::InFramePicture           picture;
+		bool                              reset = false;
+		Adapters::Pssr::PacketRoute::Step step;
+	};
+	Adapters::Pssr::Reason       AskInFrame(const Adapters::Pssr::Arrival& p, const Frame& s, AskedInFrame* asked);
+	Adapters::Pssr::Reason       CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu::Call>* call);
 	void                         InsertPacketGuides(const Adapters::Pssr::Arrival& p, const FramePtr& s, Adapters::FrameTables& at, Boundary* out);
 	// compositeRoute.cpp
 	void     NoteLastPass(Adapters::Composite::LastPass pass);
@@ -259,6 +270,7 @@ private:
 	std::deque<FramePtr>         pending_;  // until the pass comes that their work goes before
 	std::deque<Stray>            strays_;   // jobs of the game's FSR 3 that belong to no frame: they too must not run without its memory
 	Adapters::Pssr::OutputSlots  packet_outputs_;
+	CallsInFrame                 calls_in_frame_;
 	uint64_t                     sequence_ = 0;          // the last frame's id
 	InFlight                     flight_;
 	Adapters::Fsr3Images         fsr3_images_;           // what is known of its memory, until Upscaler::GameMemory is located

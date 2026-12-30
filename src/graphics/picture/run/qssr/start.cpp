@@ -8,11 +8,14 @@
 #include <utility>
 
 #include "common/shippedFile.h"
+#include "common/singleton.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/upscale/qssr/check.h"
+#include "graphics/picture/upscale/qssr/host.h"
 #include "graphics/picture/upscale/qssr/library.h"
 #include "kytyGitVersion.h"
+#include "loader/runtimeLinker.h"
 
 namespace Picture::Run {
 namespace {
@@ -42,6 +45,12 @@ void TakeQssr(const fs::path& game) {
 	// It reads two files of a megabyte and waits for the disk: not at the cost of the game's start. A process that ends meanwhile leaves at most an unfinished
 	// file, which the next one deletes.
 	std::thread([game, folder = qssr.folder] { TakeAndLog(game, folder); }).detach();
+}
+Upscale::InFrame* MakeQssr(std::string title) {
+	auto known = Known();
+	if (!known.error.empty()) LogJson("{\"event\":\"qssr_builds\",\"error\":\"%s\"}", known.error.c_str()); // (then no copy is of a known one, and the start says so)
+	return new Qssr::Host(Qssr::Store(Control::QssrOfThisProcess().folder, std::move(known.builds)), *Common::Singleton<Loader::RuntimeLinker>::Instance()->Symbols(),
+	                      std::move(title));
 }
 // It is asked for in so many words, so KYTY_QSSR does not matter; the store's own switch does.
 int CheckQssr(const Loader::SymbolDatabase& functions) {

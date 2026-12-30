@@ -1,0 +1,163 @@
+// The check of a buffer of commands that a library in this process wrote and that is to run in the title's frame (Picture::Gpu::Call): the kinds of packets, the
+// registers and the memory that are allowed, and nothing else. The list is what QSSR was seen to write in its own title (KYTY_QSSR_MEASURE), plain and reset
+// dispatches alike; the forms are those of libSceAgc's builders. What a program does with the memory it is given no check of commands can see.
+// Pure: it reads the words, and the register tables in the memory the caller names.
+#pragma once
+#include "graphics/native_gpu/libraryMeasure.h"
+#include "graphics/native_gpu/nativePm4.h"
+#include "graphics/picture/gpu/call.h"
+
+#include <algorithm>
+#include <bitset>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace Libs::Graphics::NativeGpu {
+
+struct CallCheck {
+	Picture::Gpu::CallAnswer answer; // Taken or Refused
+	std::bitset<0x400>       sh;     // Taken: the compute registers it sets, itself or from a table
+	std::bitset<8>           waits;  // and the compare functions of its waits
+};
+
+inline constexpr uint32_t kCallMostWords = 1u << 14u; // (QSSR's have 12288)
+
+inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::Call& call) {
+	using Picture::Gpu::CallAnswer;
+	using Picture::Gpu::Memory;
+	// NUM_THREAD, the program, RSRC1 and RSRC2: a dispatch without all of them would run with the title's. RSRC3, SHADER_CHKSUM and USER_DATA_0..4 may be set too.
+	constexpr uint32_t kNeeded[] = {0x207u, 0x208u, 0x209u, 0x20cu, 0x20du, 0x212u, 0x213u};
+	constexpr uint32_t kMay[]    = {0x228u, 0x22au, 0x240u, 0x241u, 0x242u, 0x243u, 0x244u};
+
+	CallCheck               r;
+	std::vector<Memory>     own = call.writes;
+	own.push_back({call.va, 4ull * call.dwords});
+	std::vector<LabelWrite> written; // in the buffer's order
+	uint64_t                program_lo = 0, program_hi = 0;
+	uint32_t                dw = 0, packet = 0, op = 0, size = 0, dispatches = 0;
+
+	const auto refuse = [&](const char* why) {
+		r.answer = {.kind = CallAnswer::Kind::Refused, .reason = why, .at_packet = true, .packet = packet, .dword = dw, .op = op};
+		return r;
+	};
+	const auto set = [&](uint32_t reg, uint32_t value) {
+		if (std::ranges::find(kNeeded, reg) == std::end(kNeeded) && std::ranges::find(kMay, reg) == std::end(kMay)) return false;
+		r.sh.set(reg);
+		if (reg == 0x20cu) program_lo = static_cast<uint64_t>(value) << 8u;
+		if (reg == 0x20du) program_hi = static_cast<uint64_t>(value & 0xffu) << 40u;
+		return true;
+	};
+	for (; dw < words.size(); dw += size, packet++) {
+		const uint32_t header = words[dw];
+		op                    = (header >> 8u) & 0xffu;
+		if ((header >> 30u) != 3u) return refuse("these words are no command");
+		size = CommandSize(header);
+		if (size > words.size() - dw) return refuse("a command goes past the end of the buffer");
+		const uint32_t* const b   = words.data() + dw + 1;
+		const uint32_t        n   = size - 1u;
+		const auto            va  = [b](uint32_t i) { return b[i] | (static_cast<uint64_t>(b[i + 1]) << 32u); };
+		// Of the header's low bits (a condition, the compute bit, Kyty's marker numbers) libSceAgc sets the third, in a tag; the second does no harm in the two
+		// packets that Kyty itself writes with it.
+		const uint32_t allowed = op == 0x79u ? 4u : (op == 0x76u || op == 0x15u ? 2u : 0u);
+		if ((header & 0xffu & ~allowed) != 0) return refuse("a command under a condition, for another engine, or a marker of Kyty's");
+		switch (op) {
+			case 0x10u: break; // NOP
+			case 0x15u: {      // DISPATCH_DIRECT
+				if (n != 4u || (b[3] & 1u) == 0 || (b[3] & ~0xa079u) != 0) return refuse("a dispatch in a form that is not known");
+				if (std::max({b[0], b[1], b[2]}) > 0xffffu) return refuse("a dispatch of more groups than there can be");
+				if (std::ranges::any_of(kNeeded, [&](uint32_t reg) { return !r.sh[reg]; })) return refuse("a dispatch before its program and registers were set");
+				if (!Memory::Holds(call.library, program_hi | program_lo, 4)) return refuse("a dispatch of a program outside of the library");
+				dispatches++;
+				break;
+			}
+			case 0x76u: // SET_SH_REG
+				if (n < 2u) return refuse("a command without a body");
+				for (uint32_t i = 1; i < n; i++) {
+					if (!set(b[0] + i - 1u, b[i])) return refuse("it sets a register that is not allowed");
+				}
+				break;
+			case 0x63u: { // LOAD_SH_REG_INDEX
+				if (n != 4u || (b[0] & 3u) != 0 || b[2] != 0x80000000u || b[3] == 0 || b[3] > 0x3fffu) return refuse("a table of registers in a form that is not known");
+				if (!Memory::Holds(call.library, va(0), 8ull * b[3])) return refuse("it loads registers from outside of the library");
+				const auto* const pairs = reinterpret_cast<const uint32_t*>(va(0));
+				for (uint32_t i = 0; i < b[3]; i++) {
+					if (!set(pairs[2u * i], pairs[2u * i + 1u])) return refuse("it loads a register that is not allowed");
+				}
+				break;
+			}
+			case 0x79u: // SET_UCONFIG_REG: libSceAgc's tags around a wait (SQ_THREAD_TRACE_USERDATA_2 and _3), which nothing reads
+				if (b[0] != 0x342u || n < 2u || n > 3u) return refuse("it sets a register that is not allowed");
+				break;
+			case 0x49u: { // RELEASE_MEM
+				constexpr uint32_t kEvents[] = {0x14u, 0x28u, 0x2bu, 0x2du, 0x2fu, 0x30u};
+				const uint32_t     index     = (n != 0 ? b[0] >> 8u : 0u) & 0xfu;
+				if (n != 7u || std::ranges::find(kEvents, b[0] & 0x3fu) == std::end(kEvents) || (index != 5u && index != 6u) || (b[0] & ~0x7ffff3fu) != 0) {
+					return refuse("an end mark of a kind that is not known");
+				}
+				if ((b[1] & (7u << 24u)) != 0 || b[6] != 0) return refuse("it raises an interrupt");
+				const uint32_t data = b[1] >> 29u;
+				if (data == 0) break;
+				if (data > 2u || ((b[1] >> 16u) & 3u) > 1u) return refuse("an end mark that writes something other than a number");
+				if ((b[2] & (4u * data - 1u)) != 0 || !Memory::Holds(own, va(2), 4ull * data)) return refuse("it writes outside of its memory");
+				written.push_back({va(2), data == 2u ? va(4) : b[4], true, true, data == 2u});
+				break;
+			}
+			case 0x93u: { // WAIT_REG_MEM_64
+				WaitCond w;
+				if (n != 8u || !ReadMemoryWait(words.subspan(dw, size), &w) || w.function < 1u || w.function > 6u || (b[0] & ~0x6000117u) != 0) {
+					return refuse("a wait in a form that is not known");
+				}
+				if (!Memory::Holds(own, w.addr, 8)) return refuse("it waits for memory that is not its own");
+				uint64_t value = 0;
+				int      found = 0;
+				for (auto it = written.rbegin(); it != written.rend() && found == 0; ++it) found = it->Covers(w.addr, true, &value, w.mask);
+				if (found != 1 || !w.Met(value)) return refuse("it waits for something that no command before it writes");
+				r.waits.set(w.function);
+				break;
+			}
+			case 0x58u: // ACQUIRE_MEM
+				if (n != 7u) return refuse("a cache command in a form that is not known");
+				break;
+			case 0x46u: // EVENT_WRITE: CS_PARTIAL_FLUSH, PS_PARTIAL_FLUSH, FLUSH_AND_INV_DB_META, FLUSH_AND_INV_CB_META
+				if (n != 1u || (b[0] != 0x407u && b[0] != 0x410u && b[0] != 0x2cu && b[0] != 0x2eu)) return refuse("an event that is not known");
+				break;
+			case 0x37u: { // WRITE_DATA
+				const uint32_t to = (n != 0 ? b[0] >> 8u : 0u) & 0xfu;
+				if (n < 4u || (to != 1u && to != 2u && to != 5u) || (b[0] & ~0x6100f00u) != 0) return refuse("a write in a form that is not known");
+				const uint32_t count = n - 3u;
+				if ((b[1] & 3u) != 0 || !Memory::Holds(own, va(1), 4ull * count)) return refuse("it writes outside of its memory");
+				if (count == 2u && (b[1] & 7u) == 0) { // (one label, as the translator takes it)
+					written.push_back({va(1), va(3), true, true, true});
+				} else if (count <= 2u) {
+					for (uint32_t i = 0; i < count; i++) written.push_back({va(1) + 4ull * i, b[3 + i], true, true, false});
+				} else {
+					written.push_back({.addr = va(1), .span_dw = count, .data = b + 3});
+				}
+				break;
+			}
+			case 0x50u: { // DMA_DATA
+				if (n != 6u) return refuse("a copy in a form that is not known");
+				const uint32_t from = (b[0] >> 29u) & 3u, to = (b[0] >> 20u) & 3u;
+				const uint64_t bytes = b[5] & 0x3ffffffu;
+				if ((from != 0 && from != 2u && from != 3u) || (to != 0 && to != 3u) || (b[0] & 1u) != 0 || (b[5] & (0xfu << 26u)) != 0 || bytes == 0) {
+					return refuse("a copy in a form that is not known");
+				}
+				if (!Memory::Holds(own, va(3), bytes)) return refuse("it writes outside of its memory");
+				if (from != 2u && !Memory::Holds(own, va(1), bytes) && !Memory::Holds(call.library, va(1), bytes)) return refuse("it copies from memory that is not its own");
+				// (a label it goes over: what is there then nobody knows here)
+				std::erase_if(written, [&](const LabelWrite& w) { return w.addr < va(3) + bytes && va(3) < w.addr + 8u; });
+				break;
+			}
+			default: return refuse("a kind of command that is not allowed");
+		}
+	}
+	if (dispatches == 0) {
+		r.answer = {.kind = CallAnswer::Kind::Refused, .reason = "no work is in it"};
+	} else {
+		r.answer = {.kind = CallAnswer::Kind::Taken};
+	}
+	return r;
+}
+
+} // namespace Libs::Graphics::NativeGpu

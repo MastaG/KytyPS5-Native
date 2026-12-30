@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -55,6 +56,7 @@
 #include "graphics/picture/run/written.h"
 #include "graphics/picture/run/menuRoom.h"
 #include "graphics/picture/titles/renderSize.h"
+#include "graphics/picture/upscale/inFrame.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/upscalers.h"
 #include "picture/check.h"
@@ -79,6 +81,7 @@ std::atomic<int>      g_sharpen {-1};
 std::atomic<bool>     g_filter_sharpens {false}; // the filter after the picture, and not the upscaler
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
+std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
 std::atomic<Run::GameRun*> g_shares {nullptr}; // what the frame generation of this one holds is missing in the system
 thread_local int      t_looks = 0;    // how often this thread has read what memory there is
 std::atomic<int>      g_looks {0};    // how often anybody has read what memory there is
@@ -142,6 +145,7 @@ constexpr Run::Emulator kEmulator {
     .graphics_waits_for  = [](int) { return false; },
     .lend                = {.give = [](uint64_t, uint64_t) { g_own_there = false; return uint64_t {224} << 20u; }, // (14 of its blocks: PPSA26344's 253 MiB)
                             .take = [](uint64_t, uint64_t) { g_own_there = true; return Memory::LentMemory::Ops::Taken {1, true}; }},
+    .qssr                = [](std::string) { return g_in_frame.load(); },
     .call_began          = [](uint64_t) {},
     .output_written      = [](const uint32_t (&)[8]) {},
     .picture_made        = [](const Adapters::CapturedFrame&) {},
@@ -1224,8 +1228,9 @@ void PassesTheImages(Run::GameRun& run, const Run::Boundary& out) {
 struct Packets {
 	Run::GameRun& run;
 	uint64_t      sent = 0;
+	std::function<void(Libs::Graphics::Pssr::Request&, Libs::Graphics::Pssr::Extension&)> change = {}; // of the next ones
 
-	void Send() {
+	Run::Boundary Take(std::shared_ptr<Run::Written>* written) {
 		namespace P = Libs::Graphics::Pssr;
 		P::Request   r {};
 		P::Extension e {};
@@ -1252,16 +1257,25 @@ struct Packets {
 		e.context_height     = 2160;
 		e.context_generation = 1;
 		e.dispatch_id        = static_cast<uint32_t>(100 + ++sent);
+		if (change) change(r, e);
 		uint32_t body[P::PacketBodyV2];
 		std::memcpy(body, &r, sizeof(r));
 		std::memcpy(body + P::RequestDwords, &e, sizeof(e));
-		Run::Boundary                 out;
-		std::shared_ptr<Run::Written> written;
-		CHECK(run.frames.TakePacket(0x9000 + sent, body, static_cast<uint32_t>(std::size(body)), {}, &out, Run::WrittenNow(&written)));
+		Run::Boundary out;
+		CHECK(run.frames.TakePacket(0x9000 + sent, body, static_cast<uint32_t>(std::size(body)), {}, &out, Run::WrittenNow(written)));
+		return out;
+	}
+	void Passes(const Run::Boundary& out) { // the GPU, and the game's next flip
 		if (out.id != 0) run.frames.InputsPassed(out.id, true);
 		PassesTheImages(run, out);
 		if (out.retire_id != 0) run.frames.OutputPassed(out.retire_id, true);
 		run.guides.Stage().FlipPassed();
+	}
+	void Send() {
+		std::shared_ptr<Run::Written> written;
+		const auto                    out = Take(&written);
+		if (out.call) out.call->answer.kind = Gpu::CallAnswer::Kind::Taken; // (the translator's)
+		Passes(out);
 	}
 	template <class Done>
 	bool Until(Done done, int ms = 12000) { // a packet every 5 ms
@@ -1395,6 +1409,370 @@ PICTURE_TEST(RunFrameGenDoesNotGiveWayForNothing) {
 		CHECK(until([&] { return !Upscale::IsUp(session.Now()); }));
 	}
 	g_pssr = false;
+}
+
+// ---- An upscaler that works in the game's own frame (upscale/inFrame.h) ----
+namespace {
+// Made up: its commands are a few numbers, others for a first picture, a second and the later ones, and what it is asked and told is written down.
+struct MadeUpInFrame final: Upscale::InFrame {
+	using Answer = Upscale::Recorded::Answer;
+
+	std::string Start(const Ask& ask, const std::function<std::string(uint64_t)>& room) override {
+		starts++;
+		asked = ask;
+		if (at_start) std::exchange(at_start, nullptr)();
+		if (!refuses.empty()) return refuses;
+		if (std::string why = room(171ull << 20u); !why.empty()) return why;
+		std::lock_guard lock(mutex);
+		runs = true, pictures = 0;
+		reach = {.writes = {{0x7000000000, 0x1000}}, .library = {{0x7100000000, 0x1000}}};
+		return {};
+	}
+	Upscale::Recorded Record(const Upscale::InFramePicture& picture, uint64_t frame, bool reset) override {
+		if (meanwhile) std::exchange(meanwhile, nullptr)();
+		std::lock_guard lock(mutex);
+		records++;
+		last = picture;
+		if (!runs) return {.answer = Answer::NotRunning, .error = "it does not run"};
+		if (says != Answer::Ready) return {.answer = says, .error = "a made-up reason"};
+		const auto [there, is_new] = owed.try_emplace(frame, Commands {});
+		if (is_new) {
+			const uint32_t first = reset ? 1u : pictures == 1 ? 2u : 3u;
+			there->second        = {{first, first, static_cast<uint32_t>(frame)}, reset};
+			pictures             = reset ? 1 : pictures + 1;
+		}
+		return {.answer = Answer::Ready, .address = reinterpret_cast<uint64_t>(there->second.words.data()), .dwords = 3, .reset = there->second.reset, .error = {}};
+	}
+	void Passed(uint64_t frame, bool ran) override {
+		std::lock_guard lock(mutex);
+		if (owed.erase(frame) != 0) (ran ? ran_ : never).push_back(frame);
+	}
+	void EndsWithTheGpuIdle() override { idle_ends++; }
+	bool Stop() override {
+		std::lock_guard lock(mutex);
+		runs = false;
+		if (!owed.empty()) return false;
+		stops++;
+		return true;
+	}
+	const Upscale::Reach& MayTouch() const override { return reach; }
+	size_t                Owed() {
+        std::lock_guard lock(mutex);
+        return owed.size();
+	}
+
+	struct Commands {
+		std::array<uint32_t, 3> words {};
+		bool                    reset = false;
+	};
+	std::mutex                   mutex;
+	std::map<uint64_t, Commands> owed;
+	std::vector<uint64_t>        ran_, never;
+	Upscale::Reach               reach;
+	Upscale::InFramePicture      last;
+	Ask                          asked;
+	std::string                  refuses;
+	Answer                       says = Answer::Ready;
+	std::function<void()>        at_start, meanwhile; // once, as it is asked
+	std::atomic<int>             starts {0}, stops {0}, idle_ends {0};
+	int                          records = 0, pictures = 0;
+	bool                         runs    = false;
+};
+// A game with it, whose packets the test looks at one by one.
+struct InFrameGame {
+	MadeUpInFrame& upscaler = *new MadeUpInFrame; // (as the emulator's, never freed)
+	Run::GameRun&  run;
+	Packets        game {.run = run};
+
+	explicit InFrameGame(const Env& more = {}): run(New(&upscaler, more)) {
+		run.frames.Prepare();
+		run.frames.StartWorker();
+	}
+	~InFrameGame() { // it has gone, so that nobody looks at the memory for it in the next test
+		run.changes.SetFrameGen(FrameGenMode::Off);
+		run.changes.Apply({.upscaler = UpscalerKind::Game});
+		{
+			std::lock_guard lock(upscaler.mutex);
+			upscaler.owed.clear();
+		}
+		CHECK(Soon([&] { return !Upscale::IsUp(Session().Now()) && Session().Now().phase != Upscale::Phase::Starting; }));
+		g_pssr = false;
+	}
+	static Run::GameRun& New(MadeUpInFrame* upscaler, const Env& more) {
+		static auto& kept = *new std::vector<MadeUpInFrame*>;
+		kept.push_back(upscaler);
+		g_in_frame = upscaler;
+		g_pssr     = true;
+		Env env    = WithPackets("qssr");
+		env.emplace_back("KYTY_QSSR", "1");
+		env.insert(env.end(), more.begin(), more.end());
+		return NewRun(env, "PPSA38500", false);
+	}
+	Upscale::Session& Session() { return run.upscaler.Session(); }
+	bool              Runs() {
+        return game.Until([&] { return Session().Running(); }) && Soon([&] { return upscaler.Owed() == 0; });
+	}
+	// One packet to the translator, which lets the call in, or not.
+	Run::Boundary Take(const char* refused = nullptr, std::shared_ptr<Run::Written>* written = nullptr) {
+		std::shared_ptr<Run::Written> its;
+		auto                          out = game.Take(written != nullptr ? written : &its);
+		Answers(out, refused);
+		return out;
+	}
+	static void Answers(const Run::Boundary& out, const char* refused = nullptr) {
+		using Kind = Gpu::CallAnswer::Kind;
+		if (out.call) out.call->answer = {.kind = refused != nullptr ? Kind::Refused : Kind::Taken, .reason = refused != nullptr ? refused : ""};
+	}
+	static uint32_t First(const Run::Boundary& out) { return *reinterpret_cast<const uint32_t*>(out.call->va); }
+	std::string     Reason() const { return game.Reason(); }
+};
+} // namespace
+
+// Its packets go to the game's commands as a call, without a gate, and the plain scaling stands by. The commands of a first picture, a second and a third are its
+// own. The frames' lock is free while it writes them.
+PICTURE_TEST(RunInFrameTakesThePackets) {
+	InFrameGame g;
+	const auto  first = g.Take(); // (nothing runs yet: plain scaling, and its start)
+	CHECK(first.call == nullptr && first.gate == 0 && !first.before.empty() && first.retire_id != 0 && g.Reason() == "starting");
+	g.game.Passes(first);
+	CHECK(Soon([&] { return g.Session().Running(); }) && g.upscaler.starts == 1);
+	CHECK(g.upscaler.asked.output == Size(3840, 2160) && g.upscaler.asked.color_space == 0 && g.upscaler.asked.although.empty());
+	CHECK(g.run.upscaler.HoldsMiB() == 171);
+	uint64_t before = first.retire_id;
+	for (const uint32_t words: {1u, 2u, 3u, 3u}) {
+		bool other = false;
+		g.upscaler.meanwhile = [&] { // MARK, while RECORD waits for the commands
+			std::thread mark([&] { g.run.frames.OutputPassed(12345, true), other = true; });
+			mark.join();
+		};
+		const auto out = g.Take();
+		CHECK(other && out.call != nullptr && out.gate == 0 && out.id == 0 && out.before.empty() && out.after.empty() && out.retire_id == before + 1);
+		CHECK(InFrameGame::First(out) == words && out.call->dwords == 3);
+		CHECK(out.call->instead.size() == first.before.size()); // (the same commands, with another table)
+		CHECK(out.call->writes.size() == 1 && out.call->writes[0].va == 0x7000000000 && out.call->library[0].va == 0x7100000000);
+		CHECK(g.upscaler.last.render == Size(1920, 1080) && g.upscaler.last.reversed_depth);
+		CHECK(g.upscaler.Owed() == 1);
+		g.game.Passes(out);
+		CHECK(g.upscaler.Owed() == 0);
+		before = out.retire_id;
+	}
+	CHECK(g.run.frames.Packets().Upscaled() == 4 && RowOfUpscaler(g.run).empty() && g.run.upscaler.MadeLines() == 2160);
+
+	// The player goes back: it stops once the GPU is through its pictures, and not before.
+	const auto last = g.Take();
+	g.run.changes.Apply({.upscaler = UpscalerKind::Game});
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	CHECK(g.upscaler.stops == 0 && g.Session().Now().phase == Upscale::Phase::Draining);
+	CHECK(g.Take().call == nullptr && g.Reason() == "own");
+	g.game.Passes(last);
+	CHECK(Soon([&] { return g.Session().Off(); }) && g.upscaler.stops == 1 && g.run.upscaler.MadeLines() == 0);
+}
+
+// A stop comes while it writes its commands: it says that it does not run any more, and the picture is scaled plainly.
+PICTURE_TEST(RunInFrameStopsDuringACall) {
+	InFrameGame g;
+	CHECK(g.Runs());
+	g.upscaler.meanwhile = [&] {
+		g.run.changes.Apply({.upscaler = UpscalerKind::Game});
+		CHECK(Soon([&] { return g.Session().Off(); }));
+	};
+	const auto out = g.Take();
+	CHECK(out.call == nullptr && !out.before.empty() && g.Reason() == "unavailable" && g.upscaler.Owed() == 0);
+
+	InFrameGame during; // and one during its start
+	during.upscaler.at_start = [&] { during.run.changes.Apply({.upscaler = UpscalerKind::Game}); };
+	during.game.Send();
+	CHECK(Soon([&] { return during.upscaler.stops == 1 && during.Session().Off(); }) && during.upscaler.records == 0);
+}
+
+// Commands that are thrown away and written once more are the same ones; those that never come begin a new history. A frame whose end is not known keeps its
+// commands until a later one has passed.
+PICTURE_TEST(RunInFrameTakesItsCommandsBack) {
+	InFrameGame g;
+	CHECK(g.Runs());
+	g.game.Passes(g.Take());
+	std::shared_ptr<Run::Written> written;
+	const auto                    once = g.Take(nullptr, &written);
+	g.run.frames.TakeBack(*written);
+	CHECK(g.upscaler.never.empty() && g.upscaler.Owed() == 1);
+	written.reset(), g.game.sent--;
+	const auto again = g.Take(nullptr, &written);
+	CHECK(again.call != nullptr && again.call != once.call && again.call->va == once.call->va && again.retire_id == once.retire_id);
+	g.run.frames.BufferEnds();
+	CHECK(g.upscaler.never.empty() && g.upscaler.Owed() == 1);
+	g.game.Passes(again);
+
+	written.reset();
+	const auto gone = g.Take(nullptr, &written);
+	g.run.frames.TakeBack(*written);
+	CHECK(g.upscaler.never.empty());
+	g.run.frames.BufferEnds();
+	CHECK(g.upscaler.never == std::vector<uint64_t> {gone.retire_id} && g.upscaler.Owed() == 0);
+
+	const auto lost = g.Take(), later = g.Take();
+	g.run.frames.OutputPassed(lost.retire_id, false);
+	CHECK(g.upscaler.Owed() == 2);
+	const auto next = g.Take();
+	CHECK(InFrameGame::First(next) == 1); // (the picture before it may be missing)
+	g.game.Passes(later);
+	CHECK(g.upscaler.Owed() == 1 && g.upscaler.never.back() == lost.retire_id);
+	g.game.Passes(next);
+	CHECK(g.upscaler.Owed() == 0);
+}
+
+// The translator lets none of a call's commands in: the next picture begins anew. Refused once it is only that, by the translator, the upscaler or the packet's own
+// check; after eight in a row it stops, and the player reads why.
+PICTURE_TEST(RunInFrameStopsAfterEight) {
+	using Answer = Upscale::Recorded::Answer;
+	for (const int who: {0, 1, 2}) {
+		InFrameGame g;
+		CHECK(g.Runs());
+		uint32_t   words = 0; // of the last call
+		const auto send  = [&](bool well) {
+			g.upscaler.says = who == 1 && !well ? Answer::Refused : Answer::Ready;
+			g.game.change   = nullptr;
+			if (who == 2 && !well) g.game.change = [](auto&, auto& e) { e.title_flags |= 4u; };
+			const auto out  = g.Take(who == 0 && !well ? "a made-up check" : nullptr);
+			words           = out.call != nullptr ? InFrameGame::First(out) : 0;
+			g.game.Passes(out);
+			return out;
+		};
+		for (int i = 0; i < 7; i++) CHECK((send(false).call != nullptr) == (who == 0));
+		if (who != 0) CHECK(g.Reason() == (who == 1 ? "refused" : "contract"));
+		const auto well = send(true);
+		CHECK(well.call != nullptr && g.Session().Running() && words == 1); // (packets that were not handed over are missing, whoever is to blame)
+		for (int i = 0; i < 8; i++) (void)send(false);
+		if (who == 0) (void)send(true); // (the translator's answer is read at the next packet)
+		CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && g.upscaler.stops == 1);
+		const std::string row = RowOfUpscaler(g.run), why = who == 0 ? "a made-up check" : who == 1 ? "a made-up reason" : "motion data is at output size";
+		CHECK(row.starts_with(std::string(Control::kPlainScaling) + ": it could not make 8 pictures in a row") && row.find(why) != std::string::npos);
+		const int starts = g.upscaler.starts;
+		for (int i = 0; i < 20; i++) CHECK(send(true).call == nullptr);
+		CHECK(g.upscaler.starts == starts && g.Reason() == "unavailable");
+	}
+	// One that did what it should not is over at once; one that has no commands free leaves out a picture.
+	InFrameGame g;
+	CHECK(g.Runs());
+	g.upscaler.says = Answer::Busy;
+	for (int i = 0; i < 20; i++) g.game.Passes(g.Take());
+	CHECK(g.Reason() == "busy" && g.Session().Running());
+	g.upscaler.says = Answer::Broken;
+	g.game.Passes(g.Take());
+	CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && RowOfUpscaler(g.run).ends_with("a made-up reason"));
+}
+
+// It says how much it takes, and starts only where there is room for that; without room it waits, as every upscaler. The game's other context, HDR say, gets one of its own.
+PICTURE_TEST(RunInFrameHasItsMemory) {
+	InFrameGame g;
+	MemoryIs({.available = 171 + Memory::kKeepMiB - 1});
+	CHECK(g.game.Until([&] { return g.Session().Now().phase == Upscale::Phase::Waiting; }));
+	g.game.Send();
+	CHECK(g.Reason() == "memory" && RowOfUpscaler(g.run) == std::string(Control::kPlainScaling) + ": " + kWaits);
+	MemoryIs(kPlenty);
+	CHECK(g.game.Until([&] { return g.Session().Running(); }, 14000));
+	const int starts = g.upscaler.starts;
+	g.game.Send();
+	g.game.change = [](auto&, auto& e) { e.color_space = 1; };
+	g.game.Send();
+	CHECK(g.Reason() == "layout");
+	CHECK(g.game.Until([&] { return g.upscaler.starts == starts + 1 && g.Session().Running(); }) && g.upscaler.asked.color_space == 1);
+	const auto out = g.Take();
+	CHECK(out.call != nullptr && InFrameGame::First(out) == 1);
+	g.game.Passes(out);
+}
+
+// It fails at its start, for the last run ended badly say: the player reads its words, and it does not try again by itself. The switch for tests gets to it.
+PICTURE_TEST(RunInFrameSaysWhyItDoesNotStart) {
+	InFrameGame g;
+	g.upscaler.refuses = "the last run with QSSR did not end cleanly";
+	CHECK(g.game.Until([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }));
+	for (int i = 0; i < 20; i++) g.game.Send();
+	CHECK(g.upscaler.starts == 1 && RowOfUpscaler(g.run) == std::string(Control::kPlainScaling) + ": the last run with QSSR did not end cleanly");
+	InFrameGame again({{"KYTY_QSSR_AGAIN", "2026-01-02T03:04:05Z"}});
+	CHECK(again.Runs() && again.upscaler.asked.although == "2026-01-02T03:04:05Z");
+}
+
+// The game ends in order: it is stopped first. A GPU that does not finish leaves it as it is.
+PICTURE_TEST(RunInFrameEndsWithTheGame) {
+	InFrameGame g;
+	CHECK(g.Runs());
+	const auto  out = g.Take();
+	std::thread gpu([&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		g.run.frames.OutputPassed(out.retire_id, true);
+	});
+	g.run.upscaler.GameEnds();
+	gpu.join();
+	CHECK(g.upscaler.stops == 1 && g.Session().Off());
+	const int starts = g.upscaler.starts;
+	for (int i = 0; i < 20; i++) g.game.Send();
+	CHECK(g.upscaler.starts == starts);
+
+	InFrameGame hangs;
+	CHECK(hangs.Runs());
+	(void)hangs.Take();
+	hangs.run.upscaler.GameEnds();
+	CHECK(hangs.upscaler.stops == 0);
+	NewRun({}).upscaler.GameEnds(); // (nothing of the kind)
+	hangs.run.upscaler.EndsWithTheGpuIdle(); // a signal, and the GPU got through it after all
+	CHECK(hangs.upscaler.idle_ends == 1 && hangs.upscaler.stops == 0);
+	NewRun({}).upscaler.EndsWithTheGpuIdle();
+
+	// Amid its start, while that waits for frame generation to give way: the start is over at once, and nothing of it is left.
+	InFrameGame starts_late;
+	starts_late.upscaler.at_start = [&] { starts_late.run.upscaler.EndsWithTheGpuIdle(); };
+	CHECK(starts_late.game.Until([&] { return starts_late.Session().Now().phase == Upscale::Phase::Failed; }));
+	CHECK(starts_late.Session().RunsOn().why == "the game ends" && starts_late.upscaler.records == 0);
+}
+
+// Frame generation gets depth and motion of each picture that it makes, without a gate. The Sharpening row's steps are the filter's; "Game" leaves it to the upscaler.
+PICTURE_TEST(RunInFrameBesideFrameGen) {
+	InFrameGame g;
+	CHECK(g.Runs());
+	g.run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	CHECK(g.game.Until([&] { return g.run.guides.Stage().Runs(); }));
+	g.game.change = [](auto&, auto& e) { e.title_flags |= 8u, e.sharpness = 0.5f; }; // (which the other upscalers do not take, nor frame generation)
+	const auto asks = g.Take();
+	CHECK(asks.call != nullptr && asks.before.empty() && g.upscaler.last.sharpen);
+	g.game.Passes(asks);
+	g.game.change = nullptr;
+	const auto out = g.Take();
+	CHECK(out.call != nullptr && out.gate == 0 && !out.before.empty() && out.id == out.retire_id && !out.call->instead.empty());
+	g.game.Passes(out);
+	FrameGen::GuideFrame got;
+	bool                 there = false; // (they can be taken once)
+	CHECK(Soon([&] { return there = there || g.run.guides.Take(0, out.id, &got, out.id); }) && got.seq == out.id);
+	g.run.guides.Release(got.set);
+	g.run.changes.SetFrameGen(FrameGenMode::Off);
+
+	g.game.change = [](auto&, auto& e) { e.title_flags |= 8u, e.sharpness = 0.5f; };
+	g.run.changes.SetSharpen(6);
+	g.game.Passes(g.Take());
+	CHECK(!g.upscaler.last.sharpen && g_filter_sharpens && g_sharpen == 6);
+}
+
+// A switch does not allow it, or the game's PSSR is not its way: the game's own upscaler runs, nothing starts, and the player reads why.
+PICTURE_TEST(RunInFrameOnlyWhereItMay) {
+	const auto row = [](const Env& env, bool pssr, UpscalerKind chosen) {
+		g_in_frame = nullptr;
+		g_pssr     = pssr;
+		Env all    = {{"KYTY_NATIVE_PSSR", pssr ? "hlx-hdr" : ""}, {"KYTY_UPSCALER", "qssr"}};
+		all.insert(all.end(), env.begin(), env.end());
+		auto& run = NewRun(all);
+		CHECK(run.choices.Now().upscaler == chosen && !run.choices.Upscales() == !(pssr && chosen != UpscalerKind::Game));
+		if (!pssr) {
+			Proves(run);
+			CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = run.choices.Upscales(), .checked = true, .run = run.upscaler.Session().Now()}) == Adapters::Admission::No);
+		}
+		g_pssr = false;
+		return RowOfUpscaler(run);
+	};
+	const std::string own = std::string(Control::UpscalerName(UpscalerKind::Game)) + ": ";
+	CHECK(row({}, false, UpscalerKind::Game).starts_with(own + "it is still a test"));
+	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_QSSR_PSSR", "0"}}, false, UpscalerKind::Game).find("KYTY_QSSR_PSSR=0") != std::string::npos);
+	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_QSSR_STORE", "0"}}, false, UpscalerKind::Game).find("KYTY_QSSR_STORE=0") != std::string::npos);
+	CHECK(row({{"KYTY_QSSR", "1"}}, false, UpscalerKind::Qssr) == own + "it works only with the game's PSSR so far");
+	(void)row({{"KYTY_QSSR", "1"}}, true, UpscalerKind::Qssr);
 }
 
 namespace {
@@ -1608,7 +1986,7 @@ PICTURE_TEST(RunMenuJudgesAsTheStart) {
 		MemoryIs({.available = available});
 		const auto plan = options(want);
 		int        waits = 0;
-		for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) {
+		for (int u = 1; u < static_cast<int>(Upscale::kInTheRow); u++) {
 			const auto up   = static_cast<UpscalerKind>(u);
 			const long back = run.upscaler.GameMemory().MiB() + run.guides.Stage().HeldMiB() + run.upscaler.HoldsMiB();
 			const bool fits = run.upscaler.RoomFor(up, 1440, run.choices.LinesWith({.upscaler = up}), back) == Memory::Room::Fits;

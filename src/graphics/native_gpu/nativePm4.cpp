@@ -1,6 +1,8 @@
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativePm4.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/native_gpu/hostCallTimes.h"
+#include "graphics/native_gpu/libraryCall.h"
 #include "graphics/native_gpu/libraryMeasure.h" // KYTY_QSSR_MEASURE
 #include "graphics/native_gpu/nativePathParts.h"
 #include "graphics/native_gpu/nativeScanFeatures.h" // KYTY_NATIVE_GPU_SCAN_SHADOW feature count
@@ -4564,9 +4566,25 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	const bool passthrough   = !spans.empty();
 	// KYTY_QSSR_MEASURE: whether this buffer holds commands of the measured library, on the graphics ring (lib_marks).
 	LibraryWalk lib(g_library_ranges);
-	const bool  lib_here = g_library_ranges.On() && !m_compute_ring && !m_compute_queue &&
+	bool        lib_here = g_library_ranges.On() && !m_compute_ring && !m_compute_queue &&
 	                      (std::any_of(source.begin(), source.end(), [](const SourcePiece& p) { return g_library_ranges.In(p.va, 4ull * p.len); }) ||
 	                       std::any_of(spans.begin(), spans.end(), [](const DirectSpan& s) { return g_library_ranges.In(s.va, 4ull * s.guest_dw); }));
+	// A buffer of commands of Kyty's own that the title's frame gets at the packet the walk is at (NativeUpscaler::Boundary::call; take_call checks it). From the
+	// end of that packet's step the walk goes through it as through one the title called (enter_call): `dcb` and `dw` are the call's until its last packet is
+	// done, and then the title's again (leave_call).
+	struct Called {
+		std::shared_ptr<Picture::Gpu::Call> call;
+		std::vector<uint32_t>               words; // a copy, which nobody writes: those that were checked are those that are translated
+		std::bitset<0x400>                  sh;    // the registers it sets
+		NativeUpscaler::Boundary            boundary;
+		// The title's, while the walk is in the call.
+		std::span<const uint32_t>            dcb;
+		uint32_t                             dw = 0;
+		RegFile                              regs;
+		std::array<uint8_t, RegFile::kDense> writers {};
+	};
+	std::unique_ptr<Called> called;
+	bool                    in_call = false;
 	// By packet: each span takes its own packets' writes, and a buffer can hold thousands of both.
 	const auto by_packet = [](const DirectWrite& a, const DirectWrite& b) { return a.va < b.va; };
 	if (!std::is_sorted(dwrites.begin(), dwrites.end(), by_packet)) {
@@ -4717,6 +4735,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	std::array<uint32_t, 8> pending_pgm {};
 	uint32_t                pending_pgm_count = 0;
 	auto note_shader = [&](uint32_t off) {
+		if (in_call) {
+			return; // a call's programs are not looked at: what finds something in one logs and dumps its code
+		}
 		uint32_t lo_off;
 		if (IsShaderPgmLo(off)) {
 			lo_off = off;
@@ -6055,7 +6076,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// the CP outside a shadow region when amdgpu resets the queue (kCpShadowWaitOff). wait_on's `me_unsynced`: the
 	// last wait was the ME's and nothing after it synced the PFP, so PFP_SYNC_ME first, or the PFP would turn
 	// shadowing on again while the ME still waits.
-	const bool wait_wrap = CpShadowWaitWrap();
+	bool       wait_wrap = CpShadowWaitWrap(); // (off in a call that runs with shadowing off as a whole)
 	auto       wait_off  = [&]() {
 		body.insert(body.end(), kCpShadowWaitOff.begin(), kCpShadowWaitOff.end());
 		stats.cp_shadow_wait_wraps++;
@@ -6302,7 +6323,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// test cannot see a label that went back to its translate-time value in between: the mirror
 	// then overwrites the newer write.
 	auto mirror_store = [&](uint64_t addr, std::span<const uint32_t> words, bool one_addr) {
-		if (words.empty() || addr == 0) {
+		if (words.empty() || addr == 0 || in_call) { // (nobody but the GPU reads the labels of a call)
 			return;
 		}
 		if (!m_tracker_writes) {
@@ -6527,7 +6548,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
     };
     // SetAudit: what refuses the buffer, each opcode and reason once with how often, and the first one's dwords.
 	auto note_refusal = [&](uint32_t op, uint32_t at, RefuseWhy why) {
-		if (!m_audit || why == RefuseWhy::Collected) {
+		if (!m_audit || why == RefuseWhy::Collected || in_call) { // (a call's words are in no log)
 			return;
 		}
 		const uint32_t key = op > 0xffu ? 0x100u : op;
@@ -6568,7 +6589,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		note_refusal(op, at, why);
 		if (m_dropped_seen.insert((op << 8u) | static_cast<uint32_t>(why)).second && m_dropped_seen.size() <= 64) {
 			std::fprintf(stderr, "native shadow: left out a packet the GPU cannot run: op 0x%02x (%s):", op, RefuseWhyName(why));
-			for (uint32_t i = at; i < dcb.size() && i < at + 8u; i++) {
+			for (uint32_t i = at; !in_call && i < dcb.size() && i < at + 8u; i++) {
 				std::fprintf(stderr, " 0x%08x", dcb[i]);
 			}
 			std::fprintf(stderr, "\n");
@@ -6616,6 +6637,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	bool       direct      = direct_base; // off inside a title's COND_EXEC range (SetCondExec): its count is over our dwords
 	// The GPU VA of buffer dword `at`, and how many dwords from there sit contiguously; 0 when unknown.
 	auto source_va = [&](uint32_t at, uint32_t* left) -> uint64_t {
+		if (in_call) {
+			*left = static_cast<uint32_t>(dcb.size()) - at;
+			return called->call->va + 4ull * at;
+		}
 		auto it = std::upper_bound(source.begin(), source.end(), at,
 		                           [](uint32_t v, const SourcePiece& piece) { return v < piece.dw; });
 		if (it == source.begin()) {
@@ -7251,36 +7276,42 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	auto emit_stamp = [&]() {
 		if (emit_stamp_words()) restore_touched_sh();
 	};
-	auto emit_upscaler_boundary = [&](const NativeUpscaler::Boundary& upscaler) {
-		if (ledger != nullptr && upscaler.id != 0) LedgerRecord(LedgerCall::Other)->Named(upscaler.id);
-		physical_base_valid = false;
-		// Drain the accumulate waves and make every producer's writes visible to the pack's image loads.
-		body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
-		body.push_back((4u << 8u) | 7u); // CS_PARTIAL_FLUSH
-		emit_barrier_raw(true);
-		body.insert(body.end(), upscaler.before.begin(), upscaler.before.end());
-		body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
-		body.push_back((4u << 8u) | 7u);
-		emit_barrier_raw(true); // GL2 written back: the staging is complete in memory at the EOP
-		const uint64_t stall_stamp = upscaler.gate != 0 ? NativeUpscaler::StallStampAddr(upscaler.id, 0) : 0;
-		if (stall_stamp != 0) {
-			EmitTimestampRelease(body, stall_stamp, m_compute_ring); // (diagnostic: the boundary's end)
+	// Whether the call goes into the stream, behind the step of this packet; the answer says why not. `at_end`: nothing of this packet's own comes after what the
+	// boundary puts in. A refused one leaves nothing in the stream but references to its memory.
+	const auto take_call = [&](const NativeUpscaler::Boundary& upscaler, bool at_end) __attribute__((noinline)) {
+		Picture::Gpu::Call& call   = *upscaler.call;
+		const auto          refuse = [&](const char* why) {
+			call.answer = {.kind = Picture::Gpu::CallAnswer::Kind::Refused, .reason = why};
+			return false;
+		};
+		if (m_compute_ring || m_compute_queue) return refuse("the packet is on a compute queue");
+		if (!at_end) return refuse("the title's packet at this place runs after it");
+		if (cond.active) return refuse("the packet is in a range that the GPU may skip");
+		if (!labels || m_fence_va == 0) return refuse("nothing could wait for the work before it (no fence address)");
+		if (!m_skip_ops.empty() || !m_force_refuse.empty()) return refuse("a diagnostic switch leaves packets out");
+		if (call.va == 0 || (call.va & 3u) != 0 || call.dwords == 0 || call.dwords > kCallMostWords) return refuse("it has no words, or too many");
+		if (!label_gpu(call.va, 4ull * call.dwords) || !std::ranges::all_of(call.writes, [&](const auto& m) { return label_gpu(m.va, m.bytes); })) {
+			return refuse("the GPU cannot write the memory it was given");
 		}
-		if (upscaler.id != 0) {
-			TrackerPoint p;
-			p.kind = TrackerPoint::Kind::UpscalerBoundary;
-			p.addr = upscaler.id;
-			tracker_point(std::move(p));
-			flush_points();
+		auto        next = std::make_unique<Called>();
+		const auto* from = reinterpret_cast<const uint32_t*>(call.va);
+		next->words.assign(from, from + call.dwords);
+		const CallCheck check = CheckCall(next->words, call);
+		call.answer           = check.answer;
+		if (check.answer.kind != Picture::Gpu::CallAnswer::Kind::Taken) return false;
+		// (wait_mem would end the piece at a wait that the GPU does not get, and the next one begins with the title's registers)
+		for (uint32_t f = 0; f < check.waits.size() && !m_waits_verbatim; f++) {
+			if (check.waits[f] && !NativeWaitFunctionOk(f)) return refuse("a diagnostic switch holds its waits on the processor");
 		}
-		// Host memory, never GPU-visible: the rest of the frame stays on the CPU and the ring stays free.
-		// (No gate: frame generation's guide copies alone, which only need the EOP above.)
-		if (upscaler.gate != 0) {
-			split_at_wait(WaitCond {upscaler.gate, upscaler.gate_ref, 0xffffffffull, 3, false, false});
-			if (stall_stamp != 0) {
-				EmitTimestampRelease(body, stall_stamp + 8u, m_compute_ring); // (diagnostic: the frame resumes)
-			}
-		}
+		for (const auto& m: call.library) add_ref(m.va, m.bytes, false);
+		next->call     = upscaler.call;
+		next->sh       = check.sh;
+		next->boundary = upscaler;
+		called         = std::move(next);
+		return true;
+	};
+	// What follows a boundary's work: `after` and its marks, and the title's registers.
+	auto emit_boundary_end = [&](const NativeUpscaler::Boundary& upscaler) {
 		if (!upscaler.after.empty()) {
 			body.insert(body.end(), upscaler.after.begin(), upscaler.after.end());
 			body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
@@ -7309,6 +7340,40 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 		}
 		restore_touched_sh();
+	};
+	auto emit_upscaler_boundary = [&](const NativeUpscaler::Boundary& upscaler, bool at_end = false) { // at_end: as take_call's
+		const bool refused = upscaler.call != nullptr && !take_call(upscaler, at_end);
+		if (ledger != nullptr && upscaler.id != 0) LedgerRecord(LedgerCall::Other)->Named(upscaler.id);
+		physical_base_valid = false;
+		// Drain the accumulate waves and make every producer's writes visible to the pack's image loads.
+		body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
+		body.push_back((4u << 8u) | 7u); // CS_PARTIAL_FLUSH
+		emit_barrier_raw(true);
+		body.insert(body.end(), upscaler.before.begin(), upscaler.before.end());
+		if (refused) body.insert(body.end(), upscaler.call->instead.begin(), upscaler.call->instead.end());
+		body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
+		body.push_back((4u << 8u) | 7u);
+		emit_barrier_raw(true); // GL2 written back: the staging is complete in memory at the EOP
+		const uint64_t stall_stamp = upscaler.gate != 0 ? NativeUpscaler::StallStampAddr(upscaler.id, 0) : 0;
+		if (stall_stamp != 0) {
+			EmitTimestampRelease(body, stall_stamp, m_compute_ring); // (diagnostic: the boundary's end)
+		}
+		if (upscaler.id != 0) {
+			TrackerPoint p;
+			p.kind = TrackerPoint::Kind::UpscalerBoundary;
+			p.addr = upscaler.id;
+			tracker_point(std::move(p));
+			flush_points();
+		}
+		// Host memory, never GPU-visible: the rest of the frame stays on the CPU and the ring stays free.
+		// (No gate: frame generation's guide copies alone, which only need the EOP above.)
+		if (upscaler.gate != 0) {
+			split_at_wait(WaitCond {upscaler.gate, upscaler.gate_ref, 0xffffffffull, 3, false, false});
+			if (stall_stamp != 0) {
+				EmitTimestampRelease(body, stall_stamp + 8u, m_compute_ring); // (diagnostic: the frame resumes)
+			}
+		}
+		if (called == nullptr) emit_boundary_end(upscaler); // else behind the call (leave_call)
 	};
 #endif
 	// SetDisplayCopies: the pass that fills the plain copy of the video-out buffer a flip shows: the buffer (by its
@@ -7441,7 +7506,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// whether the packet at `at` joins the open copy; any other packet flushes it first, so body_before is right for it.
 	uint32_t copy_start = 0, copy_len = 0;
 	uint64_t copy_joined = 0; // packets that joined an open copy (RegisterOnceJoined, for the tests)
-	auto     coalesce_ok = [&]() { return register_once && !direct && !m_compute_ring && !cs_guards && !cond.active && labels_ahead.empty() && !passthrough; };
+	auto     coalesce_ok = [&]() { return register_once && !in_call && !direct && !m_compute_ring && !cs_guards && !cond.active && labels_ahead.empty() && !passthrough; };
 	auto     flush_copy  = [&]() {
         if (copy_len != 0) {
             body.insert(body.end(), dcb.begin() + copy_start, dcb.begin() + copy_start + copy_len);
@@ -7586,6 +7651,72 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			seg_effects         = true;
 		}
 	};
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+	// The walk goes on in the call. The boundary's barrier is behind the title's work already. In a direct session the call runs with CP shadowing off, as a
+	// display copy does: S keeps the title's registers, some of which the copy does not hold (leave_call), and a wait of the call that hangs is outside of a shadow region.
+	const bool call_from_s = m_direct_session && !m_compute_ring && m_cp_shadow_mode == CpShadowMode::Load && m_cp_shadow_va != 0;
+	const auto enter_call = [&]() __attribute__((noinline)) {
+		late_write_backs(~0u);
+		if (direct) end_direct();
+		resolve_shaders(); // (the title's, while its registers are there)
+		called->dcb     = dcb;
+		called->dw      = dw;
+		called->regs    = sh;
+		called->writers = wsh;
+		dcb             = called->words;
+		dw              = 0;
+		in_call         = true;
+		direct          = false;
+		if (call_from_s) {
+			body.insert(body.end(), kCpShadowWaitOff.begin(), kCpShadowWaitOff.end());
+			wait_wrap = false;
+		}
+		for (const uint32_t off: {0x204u, 0x205u, 0x206u}) EmitSet(body, IT_SET_SH_REG, off, 0u, true); // START_X..Z: it sets none and counts from 0
+		if (g_library_ranges.On()) { // KYTY_QSSR_MEASURE
+			const uint64_t va = called->call->va, bytes = 4ull * called->words.size();
+			if (!g_library_ranges.In(va, bytes)) g_library_ranges.Note(va, va + bytes, HostCallNow()); // (else a buffer that was refused has noted it)
+			lib_here = true;
+		}
+	};
+	// Behind its last packet: its work is done and visible, and every register it set has the title's value again, on the GPU and in the copy. In a direct session
+	// the copy has the title's values of kTouchedSh, for the scan hands over what the spans set there (ScanShadow::FeatureSh); any other comes from S.
+	const auto leave_call = [&]() __attribute__((noinline)) {
+		if (lib_here) (void)lib_marks(~0ull, ~0ull);
+		late_write_backs(~0u);
+		cp_dma_idle();
+		body.insert(body.end(), {Pkt3(IT_EVENT_WRITE, 1, false), (4u << 8u) | 7u}); // CS_PARTIAL_FLUSH
+		emit_barrier_raw(true);
+		// Its tags (USERDATA_2 and _3 of the thread trace) are no state: a tag stands for the packets behind it. None is left open.
+		body.insert(body.end(), {Pkt3(IT_SET_UCONFIG_REG, 3, false), 0x342u, 0u, 0u});
+		const std::unique_ptr<Called> done = std::move(called);
+		dcb                                = done->dcb;
+		dw                                 = done->dw;
+		in_call                            = false;
+		direct                             = direct_base;
+		sh                                 = done->regs;
+		wsh                                = done->writers;
+		const uint64_t s_sh                = m_cp_shadow_va + 4ull * kCpShadowShDw;
+		if (call_from_s) {
+			body.insert(body.end(), {Pkt3(IT_CONTEXT_CONTROL, 2, false), CpShadowEnablesNow(), CpShadowEnablesNow()});
+			wait_wrap = CpShadowWaitWrap();
+		}
+		for (uint32_t off = 0; off < done->sh.size(); off++) {
+			if (!done->sh[off]) continue;
+			const uint32_t* v = sh.Find(off);
+			if (v != nullptr) mark_sh(off, *v); // (collect_refs took the call's)
+			if (std::ranges::find(NativeUpscaler::kTouchedSh, off) != std::end(NativeUpscaler::kTouchedSh)) continue; // emit_boundary_end's
+			if (call_from_s) {
+				body.insert(body.end(), {Pkt3(IT_LOAD_SH_REG, 4, true), static_cast<uint32_t>(s_sh), static_cast<uint32_t>(s_sh >> 32u), off, 1u});
+			} else {
+				EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
+			}
+		}
+		physical_base_valid = false;
+		seg_effects         = true;
+		emit_boundary_end(done->boundary);
+		Picture::StampDrop();
+	};
+#endif
 	// The spans that go before dword `at` of the stream, in order: IB2s with CACHE_POLICY 3 (BYPASS: the CP fetches what
 	// the CPU wrote), VMID 0 (the job's), not chains: the CP comes back to the stream after each.
 	const auto run_spans = [&](uint32_t at) -> DirectRefusal {
@@ -7871,13 +8002,13 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			return fail(IT_COND_EXEC, cond.dw, RefuseWhy::CondExecForm);
 		}
 		// A range that ends here ends before the spans that come next.
-		if (passthrough) {
+		if (passthrough && !in_call) {
 			if (const DirectRefusal why = run_spans(dw); why != DirectRefusal::None) {
 				return refuse_direct(why, absorb_at);
 			}
 		}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-		if (ledger != nullptr) ledger_packet();
+		if (ledger != nullptr && !in_call) ledger_packet();
 #endif
 		if (lib_here) [[unlikely]] {
 			uint32_t left = 0;
@@ -8034,6 +8165,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			case IT_RELEASE_MEM: // libSceAgc's, as agc.cpp writes it: the same body as Kyty's NOP marker
 			case IT_NOP: {
 				stats.nops += op == IT_NOP ? 1 : 0;
+				if (in_call && op == IT_NOP) {
+					break; // room for a label, or the filler: what is in it is no marker
+				}
 				const uint32_t marker = op == IT_RELEASE_MEM ? R_RELEASE_MEM : (header >> 2u) & 0x3fu;
 				if (m_audit && op == IT_NOP && marker != R_ZERO) {
 					r.sync.marker_nops[marker]++;
@@ -8393,9 +8527,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						body.push_back(0x2eu); // FLUSH_AND_INV_CB_META
 						body.push_back(Pkt3(IT_EVENT_WRITE, 1, false));
 						body.push_back(0x2cu); // FLUSH_AND_INV_DB_META
-						emit_upscaler_boundary(pssr);
+						emit_upscaler_boundary(pssr, true);
 					}
-					Picture::StampDrop();
+					if (called == nullptr) Picture::StampDrop(); // (else leave_call)
 #endif
 				}
 				// A plain NOP (AgcCbNop, workload markers) runs in place with direct runs, as the PS5's CP skips
@@ -8824,7 +8958,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 
 			case IT_WAIT_REG_MEM:
 			case IT_WAIT_REG_MEM_64: {
-				if (const auto why = wait_mem(dcb.subspan(dw, size), dw, false)) {
+				if (const auto why = wait_mem(dcb.subspan(dw, size), dw, in_call)) {
 					if (drop_refused(op, dw, *why)) {
 						break;
 					}
@@ -9951,12 +10085,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				break;
 			case IT_DISPATCH_DIRECT: {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-				ledger_dispatch(labels && !cond.active);
+				if (!in_call) ledger_dispatch(labels && !cond.active);
 				// Experimental native upscaler (nativeUpscaler.h): Yotei's verified FSR3 accumulate dispatch.
 				NativeUpscaler::Boundary upscaler;
 				bool                     upscaler_hit = false;
 				bool                     stamp        = false; // KYTY_FRAME_LEDGER=stamp: no boundary, the title's own pass makes the picture
-				if (!cond.active && (NativeUpscaler::Enabled() || NativeUpscaler::TaaWanted()) && labels && inserts()) {
+				if (!in_call && !cond.active && (NativeUpscaler::Enabled() || NativeUpscaler::TaaWanted()) && labels && inserts()) {
 					uint32_t left = 0;
 					// A TAA title (taa_paths_v1 / taa_static_v1): its TAA pass is recognised here and queued for TakeBoundary,
 					// on whichever ring the title runs it (ASTRO BOT resolves on its asynchronous compute queues).
@@ -10002,7 +10136,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				cap_grid[0] = body_count >= 1 ? bptr[0] : 0;
 				cap_grid[1] = body_count >= 2 ? bptr[1] : 0;
 				cap_grid[2] = body_count >= 3 ? bptr[2] : 0;
-				log_draw(op, body_count >= 1 ? bptr[0] : 0, 0, true);
+				if (!in_call) log_draw(op, body_count >= 1 ? bptr[0] : 0, 0, true); // (nor are a call's programs captured)
 				// KYTY_NATIVE_GPU_INSPECT_PS names a compute shader too: its user data, as for a draw.
 				if (const uint64_t cs = (static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) |
 				                        (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u);
@@ -10028,7 +10162,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					emit_stamp();
 					stamp = false;
 				}
-				if (!m_compute_ring && !cond.active && !upscaler_hit) {
+				if (!m_compute_ring && !cond.active && !upscaler_hit && !in_call) {
 					NativeUpscaler::PssrObserveDispatch((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u),
 					                                    static_cast<uint64_t>(reg(sh, 0x242u)) | (static_cast<uint64_t>(reg(sh, 0x243u) & 0xffffu) << 32u));
 				}
@@ -10536,6 +10670,15 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		}
 
 		dw += size;
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+		if (called != nullptr) [[unlikely]] {
+			if (!in_call) {
+				enter_call();
+			} else if (dw >= dcb.size()) {
+				leave_call();
+			}
+		}
+#endif
 	}
 	flush_copy(); // KYTY_NATIVE_GPU_REGISTER_ONCE: the buffer's last packets, when they were a coalesced copy
 	if (copy_joined != 0) {

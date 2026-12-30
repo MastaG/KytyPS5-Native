@@ -29,6 +29,7 @@ constexpr size_t      kNameDigits       = 12;        // of the checksum, in a co
 constexpr const char* kCopyEnding       = ".prx";
 constexpr const char* kUnfinishedEnding = ".tmp";
 constexpr const char* kStateName        = "state.json";
+constexpr const char* kMark             = "in_use"; // in state.json
 constexpr const char* kTagName          = "CACHEDIR.TAG";
 constexpr const char* kTag              = "Signature: 8a477f597d28d172789f06886806bc55\n" // (the convention's own line, bford.info/cachedir)
                                           "# Kyty took these files out of a game of yours. It can do that again only while you have such a game.\n";
@@ -495,6 +496,10 @@ Loaded Store::Load() const {
 		if (copy.reason.empty()) {
 			out.state   = Is::Ready;
 			out.library = CheckedLibrary {std::move(copy.bytes), build};
+			const Json  state = ReadState(folder);
+			const Json* entry = EntryOf(state, build.checksum);
+			const Json* passed = entry != nullptr ? JGet(entry, "dispatch_checked") : nullptr;
+			out.dispatch_checked = passed != nullptr && passed->is_boolean() && passed->get<bool>();
 			return out;
 		}
 		out.state = Is::Unusable;
@@ -517,8 +522,34 @@ std::string Store::KeepContextSizes(const std::string& checksum, const ContextSi
 	Json        with  = entry != nullptr ? *entry : Json {{"checksum", build->checksum}, {"build", build->build_text}};
 	Json        list  = Json::array();
 	for (const auto& s: asked.sizes) list.push_back({{"width", s.output.w}, {"height", s.output.h}, {"bytes", s.bytes}});
+	with["dispatch_checked"] = asked.dispatch_checked;
 	with["context"] = {{"color_space", asked.color_space}, {"profile", asked.profile}, {"kyty", asked.kyty}, {"sizes", std::move(list)}};
 	PutEntry(&state, checksum, std::move(with), folder.Copies());
+	return WriteState(folder, &state);
+}
+
+std::optional<RunMark> Store::LastMark() const {
+	Folder folder;
+	if (!folder.Open(folder_, false).empty() || folder.Missing()) return std::nullopt;
+	const Json  state = ReadState(folder);
+	const Json* mark  = JGet(&state, kMark);
+	if (mark == nullptr) return std::nullopt;
+	return RunMark {JStr(JGet(mark, "title")), JStr(JGet(mark, "since"))};
+}
+std::string Store::Mark(const std::string& title) const { return WriteMark(RunMark {title, Now()}); }
+std::string Store::ClearMark() const { return WriteMark(std::nullopt); }
+
+std::string Store::WriteMark(const std::optional<RunMark>& mark) const {
+	Folder folder;
+	if (auto error = folder.Open(folder_, false); !error.empty()) return error;
+	if (folder.Missing()) return mark ? "there is no folder for it" : ""; // (without a folder there is no mark)
+	if (auto error = folder.Lock(); !error.empty()) return error;
+	Json state = ReadState(folder);
+	if (mark) {
+		state[kMark] = {{"title", mark->title}, {"since", mark->since}};
+	} else if (state.erase(kMark) == 0) {
+		return {};
+	}
 	return WriteState(folder, &state);
 }
 

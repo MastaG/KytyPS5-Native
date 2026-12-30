@@ -2333,15 +2333,16 @@ public:
 		return promoted;
 	}
 
-	// Whether every block behind guest addresses [vaddr, vaddr + size) is resident now (one with code never is, and is no miss): what
-	// PromoteGuestRange's count does not say, since a block may have been resident before and a promotion can fail for lack of memory.
-	[[nodiscard]] bool GuestRangeResident(uint64_t vaddr, uint64_t size) const {
+	// Whether every block behind guest addresses [vaddr, vaddr + size) is resident now (one with code never is, and is no miss unless `code_passes`
+	// is false: the GPU reads the dummy there): what PromoteGuestRange's count does not say, since a block may have been resident before and a
+	// promotion can fail for lack of memory.
+	[[nodiscard]] bool GuestRangeResident(uint64_t vaddr, uint64_t size, bool code_passes = true) const {
 		GemLockSite gem_lock_site(__func__);
 		std::lock_guard<TimedMutex> lock(m_lock);
 		bool resident = true;
 		ForEachViewOverlap(vaddr, size, [&](uint64_t, uint64_t, uint64_t backing, uint64_t len) {
 			for (uint64_t index = backing / BlockSize(); index <= (backing + len - 1) / BlockSize(); index++) {
-				resident = resident && (m_blocks[index].resident || m_blocks[index].code);
+				resident = resident && (m_blocks[index].resident || (code_passes && m_blocks[index].code));
 			}
 		});
 		return resident;

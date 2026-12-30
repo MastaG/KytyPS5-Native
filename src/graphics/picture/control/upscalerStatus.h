@@ -49,6 +49,8 @@ struct UpscalerFacts {
 	bool waits_for_room = false; // and it starts again by itself when there is enough (Upscale::Phase::Waiting)
 	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
+	std::string why_not;           // an upscaler that works in the game's frame: why it failed, in its own words
+	bool only_packets   = false;   // such a one: it takes the place of a PSSR packet and of nothing else
 	bool runs           = false;
 	bool size_moves     = false; // its network is for one render size, and the game changes that faster than it can be built again (upscale/networkSize.h)
 	double build_seconds = 0;    // how long it has been built again so far

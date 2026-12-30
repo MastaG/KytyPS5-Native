@@ -952,11 +952,8 @@ target_link_libraries(library_answers_tests kyty_test_gtest)
 # The QSSR library as a module, and the loader it uses (loader/privateModule.h), with modules made up in the test. Runs once more by itself with KYTY_AGC_WORDS=1.
 if(LINUX)
 	add_kyty_full_emulator_test(picture_qssr_module_tests "${KYTY_TESTS_DIR}/PictureQssrModuleTests.cpp")
-	target_sources(picture_qssr_module_tests PRIVATE
-		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/check.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/importTable.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/library.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/module.cpp")
+	file(GLOB qssr_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/*.cpp")
+	target_sources(picture_qssr_module_tests PRIVATE "${KYTY_TESTS_DIR}/PictureQssrHostTests.cpp" ${qssr_src})
 	target_link_libraries(picture_qssr_module_tests kyty_test_gtest ZArchive::zarchive)
 	target_compile_definitions(picture_qssr_module_tests PRIVATE KYTY_QSSR_KNOWN_BUILDS="${CMAKE_CURRENT_SOURCE_DIR}/beta/qssr/known-builds.json")
 endif()

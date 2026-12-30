@@ -1412,6 +1412,7 @@ void SaveMenuChoiceNow() {
 		}
 	}
 	std::vector<std::string> kept;
+	const bool in_row = static_cast<size_t>(CurrentSettings().upscaler) < Picture::Upscale::kInTheRow;
 	bool had_upscaler = false, had_framegen = false; // (menu V2: such a line is kept up to date, not dropped)
 	std::array<bool, static_cast<size_t>(PostFx::Value::Count)> had_neutral {}; // a post-processing line with the neutral value
 	if (FILE* old = std::fopen(path, "r")) {
@@ -1424,6 +1425,10 @@ void SaveMenuChoiceNow() {
 			had_upscaler = had_upscaler || key == "KYTY_UPSCALER";
 			had_framegen = had_framegen || key == "KYTY_FRAMEGEN";
 			if (key == "KYTY_UPSCALE_PRESET" || key == "KYTY_UPSCALE_OUTPUT" || key == "KYTY_HLX_BACKEND" || key == "KYTY_RENDER_RESOLUTION") continue;
+			if (supported && key == "KYTY_UPSCALER" && !in_row && next.upscaler.empty()) {
+				kept.push_back(l); // (the environment has chosen one that the player cannot: his own choice stays)
+				continue;
+			}
 			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" || key == "KYTY_HLX_DESPECKLE")) continue;
 			if (!supported && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
@@ -1456,7 +1461,7 @@ void SaveMenuChoiceNow() {
 			const unsigned user = g_user_set.load();
 			if (!next.upscaler.empty()) { // (the next start's: a title whose Upscaler row does not change during play)
 				std::fprintf(f, "KYTY_UPSCALER=%s\n", next.upscaler.c_str());
-			} else if (had_upscaler || (user & kUserUpscaler) != 0) {
+			} else if (in_row && (had_upscaler || (user & kUserUpscaler) != 0)) {
 				std::fprintf(f, "KYTY_UPSCALER=%s\n", IP::UpscalerKey(CurrentSettings().upscaler));
 			}
 			if (!next.framegen.empty()) { // (the next start's: MAKO FG or FSR 3 across the start-only switch)
@@ -2599,6 +2604,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	if (shown(RowKey::Upscaler)) {
 		V2Row r  = cat_row(RowKey::Upscaler, static_cast<int>(im.want.upscaler));
 		r.staged = st.up;
+		if (r.value.empty()) r.value = UpscalerName(im.want.upscaler); // (one that is in no row: KYTY_UPSCALER)
 		if (st.up) r.desc = staged_text(RowKey::Upscaler, running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)), static_cast<int>(im.want.upscaler)) + r.desc;
 		state_of(r, RowKey::Upscaler);
 		push(std::move(r));

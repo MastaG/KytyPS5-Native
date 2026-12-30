@@ -14,6 +14,7 @@
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/titles/renderSize.h"
+#include "graphics/picture/upscale/inFrame.h"
 
 namespace Picture::Run {
 
@@ -47,6 +48,7 @@ struct Emulator {
 	void (*wake_held)()                   = nullptr; // look at the gates again (Upscale::FrameWorker::Hooks, as the next)
 	bool (*graphics_waits_for)(int fence) = nullptr;
 	Memory::LentMemory::Ops lend;
+	Upscale::InFrame* (*qssr)(std::string title) = nullptr; // Sony's upscaler beside this title, made by this call and never freed. It may wait and read files
 
 	// ---- The frame ledger (KYTY_FRAME_LEDGER, native_gpu/frameLedgerHooks.h) ----
 	void (*call_began)(uint64_t packet)                             = nullptr; // the game's own upscaling begins here

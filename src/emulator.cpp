@@ -241,6 +241,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
 	const int status = Libs::Graphics::GameExitStatus();
 	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0);
+	NativeUpscaler::GameEnds();
 	if (status != 0) {
 		Log::WriteToConsoleAndLog(
 		    fmt::format("Restart game: exit status {}, the launch wrapper starts the game again\n", status));

@@ -53,6 +53,7 @@ std::optional<UpscalerAnswer> Answer::Gone() const {
 	const bool waits = f_.waits_for_room && !(f_.start_failed && f_.files_missing); // (without them there is nothing to wait for)
 	if (f_.start_failed && f_.gpu_stuck) return Instead("an upscaler got stuck twice. Restart the game to use one again");
 	if ((f_.frame_failed || f_.start_failed) && waits) return Instead(kWaitsForMemory, Lasts::Waits);
+	if ((f_.frame_failed || f_.start_failed) && !f_.no_memory && !f_.why_not.empty()) return Instead(f_.why_not);
 	if (f_.frame_failed) return Instead(f_.no_memory ? kNoMemory : "it stopped by itself");
 	if (f_.start_failed) return Instead(f_.files_missing ? "its files are missing" : f_.no_memory ? kNoMemory : "it could not start");
 	return std::nullopt;
@@ -62,7 +63,7 @@ std::optional<UpscalerAnswer> Answer::Gone() const {
 UpscalerAnswer PlainScaling(const Answer& answer, const char* reason) {
 	const auto is = [reason](const char* code) { return std::strcmp(reason, code) == 0; };
 	if (is("memory")) return answer.Instead(kWaitsForMemory, Lasts::Waits);
-	if (is("contract")) return answer.Instead("it can't use this game's PSSR picture");
+	if (is("contract") || is("refused")) return answer.Instead("it can't use this game's PSSR picture");
 	if (is("settings")) return answer.Instead("the chosen Frame generation does not work with PSSR");
 	if (is("layout") || is("unavailable")) return answer.Instead("it is restarting", Lasts::Waits);
 	return answer.Instead("it can't keep up with the game right now", Lasts::Waits); // busy, pack
@@ -89,6 +90,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	const Answer answer(f);
 	if (f.upscaler == UpscalerKind::Game && f.title_supported && f.own_waits) return answer.Instead(kWaitsForMemory, Lasts::Waits);
 	if (f.upscaler == UpscalerKind::Game || !f.title_supported) return answer.AsAsked();
+	if (f.only_packets) return answer.Instead("it works only with the game's PSSR so far");
 	if (!f.input_proven) {
 		if (f.packets_refused) return answer.Nothing(f.old_profile ? kOldProfile : kPacketsUnknown); // (PSSR is all the game has there)
 		return f.input_unreadable ? answer.Instead("Kyty's upscalers can't read this game's picture")

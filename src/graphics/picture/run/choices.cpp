@@ -16,6 +16,7 @@
 #include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/titles/startPlan.h"
 #include "graphics/picture/upscale/helperProcess.h"
+#include "graphics/picture/upscale/upscalers.h"
 
 namespace Picture::Run {
 
@@ -40,7 +41,10 @@ Choices::Choices(Title& title, const Emulator& emulator): title_(title), emulato
 Control::Mode Choices::Mode() const {
 	const auto fixed = title_.Switches().mode;
 	if (fixed != Control::Mode::Off && fixed != Control::Mode::Hlx) return fixed;
-	return Now().upscaler == UpscalerKind::Game ? Control::Mode::Off : Control::Mode::Hlx;
+	const auto upscaler = Now().upscaler;
+	// (one that works in the game's frame takes the place of a PSSR packet, and of nothing else yet: elsewhere the game's own runs, and Notices says so)
+	const bool nowhere = Upscale::Of(upscaler).server == Upscale::Server::InFrame && !title_.PssrSession();
+	return upscaler == UpscalerKind::Game || nowhere ? Control::Mode::Off : Control::Mode::Hlx;
 }
 
 Control::Start Choices::LoadNow() {
@@ -110,7 +114,8 @@ void Choices::PassSharpenOn() {
 		up          = c.upscaler;
 		c.sharpness = up != UpscalerKind::Game ? step : -1;
 	});
-	const bool kyty = up != UpscalerKind::Game;
+	// (one that works in the game's frame sharpens as the game asks, and leaves the row's steps to the filter)
+	const bool kyty = up != UpscalerKind::Game && Upscale::Of(up).server != Upscale::Server::InFrame;
 	emulator_.set_sharpen_step(step, kyty);
 	LogJson("{\"event\":\"sharpen\",\"step\":%d,\"to\":\"%s\",\"upscaler\":\"%s\",\"cas\":%d}", step, Control::SharpenTarget(step, kyty),
 	        UpscalerName(up), !kyty && step > 0 ? step * 10 : 0);

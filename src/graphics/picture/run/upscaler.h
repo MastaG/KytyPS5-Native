@@ -32,6 +32,7 @@
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/guides.h"
+#include "graphics/picture/run/late.h"
 #include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/upscale/frame.h"
@@ -39,6 +40,7 @@
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/inFrame.h"
 #include "graphics/picture/upscale/networkSize.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
@@ -88,6 +90,16 @@ public:
 	void                   UsesImages(Upscale::ImageWork work, uint64_t frame) { images_.Note(work, frame); }
 	void                   TakeUseBack(Upscale::ImageWork work, uint64_t frame) { images_.TakeBack(work, frame); } // these commands were thrown away
 	[[nodiscard]] uint64_t ImagesDoneAt(Upscale::ImageWork work, uint64_t frame) const { return images_.DoneAt(work, frame); }
+
+	// ---- One that works in the game's own frame (upscale/inFrame.h) ----
+	[[nodiscard]] Upscale::InFrame* InFrame() const { // null: none has been started
+		auto* const* there = in_frame_.There();
+		return there != nullptr ? *there : nullptr;
+	}
+	[[nodiscard]] bool MadeInFrame(const Adapters::CapturedFrame& s) const { return PacketOutput() == s.n.output && color_space_.load() == s.pssr_color_space; }
+	void               CalledInFrame() { made_lines_ = static_cast<int>(PacketOutput().h); } // a picture of it is in the game's commands
+	void               GameEnds(); // run/start.h, as the next
+	void               EndsWithTheGpuIdle();
 
 	// The shared images, and with them every server's context, take the job's size; with KYTY_UPSCALER_FIT=0 the largest a title of its kind
 	// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.6 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
@@ -146,6 +158,7 @@ private:
 	void                               BroughtBack(long mib, bool short_of_memory);
 	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
+	bool                               SetUpInFrame(const Adapters::CapturedFrame& s);
 	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s) const;
 	bool                               SetUpStaging(uint64_t bytes);
 
@@ -163,6 +176,10 @@ private:
 	std::atomic<Adapters::Composite::LastPass> last_pass_ {Adapters::Composite::LastPass::None};
 	std::atomic<uint32_t>                      packet_output_w_ {0}, packet_output_h_ {0};
 	std::atomic<uint32_t>                      flags_ {0};
+	std::atomic<uint32_t>                      color_space_ {0}; // of the context of one that works in the game's frame
+	std::atomic<long>                          in_frame_mib_ {-1}; // what it has asked for at its last start; -1: it has not said yet
+	std::atomic<bool>                          game_ends_ {false};
+	Late<Upscale::InFrame* const>              in_frame_;
 	Gpu::OwnedBuffer                           staging_;
 	Layout                                     layout_;
 	static const Layout                        kNoLayout;

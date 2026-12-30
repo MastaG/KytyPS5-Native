@@ -34,7 +34,9 @@ using Control::UpscalerName;
 } // namespace
 
 Changes::Changes(Title& title, Choices& choices, Guides& guides, Upscaler& upscaler, Frames& frames, const Emulator& emulator)
-    : title_(title), choices_(choices), guides_(guides), upscaler_(upscaler), frames_(frames), emulator_(emulator) {}
+    : title_(title), choices_(choices), guides_(guides), upscaler_(upscaler), frames_(frames), emulator_(emulator) {
+	if (const auto& start = title.Switches().start; start.refused_why != nullptr) refusal_.Set(start.refused, start.refused_why);
+}
 
 bool Changes::Available(UpscalerKind upscaler) const {
 	return Upscale::Of(upscaler).comes == Upscale::Library::BuiltHere || !choices_.LibraryMissing(upscaler);

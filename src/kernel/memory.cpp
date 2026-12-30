@@ -4868,6 +4868,38 @@ uint32_t MakeRuntimeMemoryGpuResident(uint64_t vaddr, uint64_t size) {
 	return 0;
 }
 
+bool IsRuntimeMemoryGpuResident(uint64_t vaddr, uint64_t size) {
+#if KYTY_GEM_BACKING_SUPPORTED
+	// (GuestRangeResident passes over what lies outside of the backing)
+	if (const auto* gem = GetGemBacking(); gem != nullptr && g_guest_address_space->IsBacked(vaddr, size)) {
+		return gem->GuestRangeResident(vaddr, size, false);
+	}
+#else
+	(void)vaddr;
+	(void)size;
+#endif
+	return false;
+}
+
+uint64_t RuntimeMemoryGpuPiece() {
+#if KYTY_GEM_BACKING_SUPPORTED
+	if (const auto* gem = GetGemBacking(); gem != nullptr) return gem->BlockSize();
+#endif
+	return 0;
+}
+
+uint64_t DropRuntimeMemory(uint64_t vaddr, uint64_t size) {
+#if KYTY_GEM_BACKING_SUPPORTED
+	if (auto* gem = GetGemBacking(); gem != nullptr && g_guest_address_space->IsBacked(vaddr, size)) {
+		return gem->DemoteGuestRange(vaddr, size, true);
+	}
+#else
+	(void)vaddr;
+	(void)size;
+#endif
+	return 0;
+}
+
 uint64_t AllocateRuntimeMemory(uint64_t search_addr, uint64_t size, VirtualMemory::Mode mode,
                                const char* name, bool fixed) {
 	return AllocateGuestRuntimeMemory(search_addr, size, mode, name, VirtualRangeType::Runtime,

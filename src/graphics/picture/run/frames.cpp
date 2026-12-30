@@ -58,7 +58,7 @@ unsigned long long Ull(uint64_t v) {
 Frames::Frames(Title& title, Choices& choices, OwnPage& page, Guides& guides, HudPicture& hud, Upscaler& upscaler, const Emulator& emulator,
                std::function<void()> first_packet)
     : title_(title), choices_(choices), page_(page), guides_(guides), hud_(hud), upscaler_(upscaler), emulator_(emulator), first_packet_(std::move(first_packet)),
-      packets_(emulator.output_written), flight_(title, choices, upscaler, guides, page, emulator, [this] { return Locked([this] { return flight_.Worker().ImagesUse(); }); }),
+      packets_(emulator.output_written), calls_in_frame_(upscaler), flight_(title, choices, upscaler, guides, page, emulator, [this] { return Locked([this] { return flight_.Worker().ImagesUse(); }); }),
       turns_(title.Switches().diagnostics.ab_seconds), dumps_(title.Switches().diagnostics), drs_(title.Switches().drs) {}
 
 bool Frames::OurTurn() {

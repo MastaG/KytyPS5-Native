@@ -58,15 +58,45 @@ Mode ReadMode(const Variables& v, std::optional<std::string>* unknown) {
 	return Mode::Off;
 }
 
+QssrSwitches ReadQssr(const Variables& v) {
+	QssrSwitches s;
+	s.on    = v.On("KYTY_QSSR");
+	s.store = v.NotOff("KYTY_QSSR_STORE");
+	s.pssr  = v.NotOff("KYTY_QSSR_PSSR");
+	s.again = v.TextOr("KYTY_QSSR_AGAIN", "");
+	if (const auto data = v.TextOr("XDG_DATA_HOME", ""); data.starts_with('/')) { // (one that is not absolute counts as not set: the XDG rule)
+		s.folder = data + "/KytyPS5-Native/qssr";
+	} else if (const auto home = v.TextOr("HOME", ""); !home.empty()) {
+		s.folder = home + "/.local/share/KytyPS5-Native/qssr";
+	}
+	return s;
+}
+
+// Why a switch does not allow this upscaler; null: none is against it.
+const char* NotAllowed(const Variables& v, UpscalerKind upscaler) {
+	if (upscaler != UpscalerKind::Qssr) return nullptr;
+	const auto qssr = ReadQssr(v);
+	return !qssr.on      ? "it is still a test, and KYTY_QSSR=1 is not set"
+	       : !qssr.store ? "Kyty's copy of it is turned off (KYTY_QSSR_STORE=0)"
+	       : !qssr.pssr  ? "it is turned off for PSSR (KYTY_QSSR_PSSR=0), and works with nothing else yet"
+	                     : nullptr;
+}
+
 StartChoices ReadStart(const Variables& v, Mode mode) {
 	StartChoices s;
+	const auto   allowed = [&](UpscalerKind upscaler) {
+        const char* why = NotAllowed(v, upscaler);
+        if (why != nullptr) s.refused = upscaler, s.refused_why = why;
+        return why == nullptr;
+	};
 	if (const auto key = v.Text("KYTY_UPSCALER")) {
-		s.upscaler  = UpscalerOfKey(*key); // (auto: the game's own, at first)
-		s.automatic = *key == "auto";
+		const auto asked = UpscalerOfKey(*key); // (auto: the game's own, at first)
+		s.upscaler       = allowed(asked) ? asked : UpscalerKind::Game;
+		s.automatic      = *key == "auto";
 	}
 	if (s.automatic) {
 		const auto then = UpscalerOfKey(v.TextOr("KYTY_UPSCALER_AUTO", ""));
-		if (then != UpscalerKind::Game) s.automatic_upscaler = then;
+		if (then != UpscalerKind::Game && allowed(then)) s.automatic_upscaler = then;
 	}
 	if (const auto lines = v.Text("KYTY_UPSCALE_OUTPUT")) s.output_h = Titles::ReducedOutput(std::atoi(lines->c_str()));
 	if (const auto key = v.Text("KYTY_UPSCALE_PRESET")) s.preset = PresetOfKey(*key);
@@ -165,18 +195,6 @@ FrameGenSwitches ReadFrameGen(const Variables& v) {
 	return s;
 }
 
-QssrSwitches ReadQssr(const Variables& v) {
-	QssrSwitches s;
-	s.on    = v.On("KYTY_QSSR");
-	s.store = v.NotOff("KYTY_QSSR_STORE");
-	if (const auto data = v.TextOr("XDG_DATA_HOME", ""); data.starts_with('/')) { // (one that is not absolute counts as not set: the XDG rule)
-		s.folder = data + "/KytyPS5-Native/qssr";
-	} else if (const auto home = v.TextOr("HOME", ""); !home.empty()) {
-		s.folder = home + "/.local/share/KytyPS5-Native/qssr";
-	}
-	return s;
-}
-
 Titles::DrsSwitches ReadDrs(const Variables& v) {
 	Titles::DrsSwitches s;
 	s.watch = v.Number("KYTY_NATIVE_UPSCALER_DRS_WATCH", 0);
@@ -242,10 +260,12 @@ const char* OfThisProcess(const char* name) { return std::getenv(name); }
 
 bool HlxVulkanAsked() { return OnVulkan(Variables(OfThisProcess)); }
 QssrSwitches QssrOfThisProcess() { return ReadQssr(Variables(OfThisProcess)); }
+UpscalerKind StartUpscalerOfThisProcess() { return ReadStart(Variables(OfThisProcess), Mode::Off).upscaler.value_or(UpscalerKind::Game); }
 
 Switches ReadSwitches() {
 	Switches s = ReadSwitches(OfThisProcess);
 	if (s.unknown_mode) std::fprintf(stderr, "[native upscaler] unknown KYTY_NATIVE_UPSCALER=%s: off\n", s.unknown_mode->c_str());
+	if (s.start.refused_why != nullptr) std::fprintf(stderr, "[native upscaler] %s is not used: %s\n", UpscalerName(s.start.refused), s.start.refused_why);
 	return s;
 }
 

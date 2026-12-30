@@ -6985,7 +6985,8 @@ private:
 		char why[32];
 		std::snprintf(why, sizeof(why), "signal %d", sig);
 		WwatchFlush(why); // KYTY_NATIVE_GPU_WWATCH=1: the records of a watch still set, before _exit
-		StopGpu(why);
+		// (after a stall the rings can be idle too, because the stop has let its waits go: that is no end in order)
+		if (StopGpu(why) && !m_stop_stalled) NativeUpscaler::EndsWithTheGpuIdle();
 		ProfileCounts::Write();
 		::_exit(128 + sig);
 	}
@@ -7331,7 +7332,8 @@ public:
 			struct timespec nap = {0, 2000000};
 			nanosleep(&nap, nullptr);
 		}
-		m_stop_idle = idle;
+		m_stop_idle    = idle;
+		m_stop_stalled = watch;
 		std::fprintf(stderr,
 		             "native shadow: stop (%s): %s%s, %u unfinished segments with GPU waits, %u guest waits released, rings %s after "
 		             "%.0f ms\n",
@@ -10810,6 +10812,7 @@ private:
 	bool                  m_stopped = false;
 	std::atomic<bool>     m_stopping {false}; // nothing more is submitted, whoever holds m_mutex
 	bool                  m_stop_idle = false; // what the stop found (a second caller gets it)
+	bool                  m_stop_stalled = false; // it was the watchdog's
 	// A stop ends a stream's chain without m_mutex (EndStreamForStop); this keeps the worker's publishing out meanwhile.
 	std::atomic_flag      m_stream_pub = ATOMIC_FLAG_INIT;
 	// Hang survival (WatchLoop, OnGpuFailureLocked, StopAndExit).

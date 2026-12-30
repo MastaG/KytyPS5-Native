@@ -1,0 +1,48 @@
+// A finished buffer of commands of Kyty's own that goes into the game's frame as if the game had called it there: how an upscaler that writes its commands itself,
+// in this process, works in the frame (Boundary::call, run/answers.h). Who asks fills a Call; the translator checks every word of it before one goes in, and answers.
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace Picture::Gpu {
+
+struct Memory { // the same address for the processor and the GPU
+	uint64_t va = 0, bytes = 0;
+	// Whether [at, at + size) lies in one of `ranges`.
+	[[nodiscard]] static bool Holds(const std::vector<Memory>& ranges, uint64_t at, uint64_t size) {
+		for (const Memory& m: ranges) {
+			if (at >= m.va && size <= m.bytes && at - m.va <= m.bytes - size) return true;
+		}
+		return false;
+	}
+};
+
+// Taken: its commands are in the translated ones. (That these go to the GPU is not said by it: a translation can be thrown away and made again, which asks again.)
+// Refused: not one is, and `Call::instead` stands in their place.
+struct CallAnswer {
+	enum class Kind : uint8_t { NotAsked, Taken, Refused };
+	Kind        kind      = Kind::NotAsked;
+	const char* reason    = "";    // Refused: why (a literal)
+	bool        at_packet = false; // Refused: for this packet, else for the call as a whole
+	uint32_t    packet = 0, dword = 0, op = 0; // its number and its place in the buffer, both from 0, and its kind
+
+	[[nodiscard]] std::string Text() const { // for the log. No word of the buffer is in it
+		if (kind != Kind::Refused) return kind == Kind::Taken ? "taken" : "not asked";
+		char where[80] = "";
+		if (at_packet) std::snprintf(where, sizeof(where), " (packet %u, kind 0x%02x, at dword %u)", packet, op, dword);
+		return std::string("refused: ") + reason + where;
+	}
+};
+
+struct Call {
+	uint64_t              va     = 0; // the first command
+	uint32_t              dwords = 0; // all of them count, the filler at the end too
+	std::vector<Memory>   writes;     // where its commands may write, and wait for what they wrote, beside the buffer itself, in which labels lie: what the upscaler keeps
+	std::vector<Memory>   library;    // where the register tables it loads and the programs it starts may lie
+	std::vector<uint32_t> instead;    // Refused: these commands in its place (they set no register outside kTouchedSh); may be empty
+	CallAnswer            answer;     // the translator's, on its thread, before the hook's caller asks for anything else
+};
+
+} // namespace Picture::Gpu

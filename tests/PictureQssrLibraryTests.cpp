@@ -459,6 +459,28 @@ PICTURE_TEST(QssrContextSizes) {
 	fs::remove_all(game);
 	CHECK(store.KeepContextSizes(build.checksum, asked).empty() && kept("\"bytes\": 5000000000") && kept(build.checksum.c_str()));
 }
+PICTURE_TEST(QssrMarkOfARun) {
+	const Place    place;
+	const Bytes    library = Library();
+	const auto     build   = BuildOf(library);
+	const Store    store(place.Folder(), {build});
+	const fs::path game = Game(place, "game", library), state = place.Folder() / "state.json";
+	CHECK(!store.LastMark() && store.ClearMark().empty() && !store.Mark("TEST00001").empty()); // no folder: no mark, and none is made for it
+	CHECK(!fs::exists(place.Folder()));
+	CHECK(store.TakeFrom(game, How::GameStart).step == Step::Stored);
+	const std::string before = ReadText(state);
+	CHECK(!store.LastMark() && store.ClearMark().empty() && ReadText(state) == before);
+	CHECK(store.Mark("TEST00001").empty());
+	const auto mark = Store(place.Folder(), {build}).LastMark(); // (another process, the next time)
+	CHECK(mark && mark->title == "TEST00001" && mark->since.size() == 20);
+	CHECK(store.TakeFrom(game, How::GameStart).step == Step::AlreadyThere && store.KeepContextSizes(build.checksum, {}).empty() && store.LastMark());
+	CHECK(store.Load().state == Is::Ready); // (it says nothing of the copy)
+	CHECK(store.ClearMark().empty() && !store.LastMark() && Holds(ReadText(state), build.checksum));
+	// One that cannot be written is an answer, for without it nobody is to start.
+	fs::remove(state);
+	fs::create_directories(state / "in the way");
+	CHECK(!store.Mark("TEST00001").empty());
+}
 
 // ---- The folder ----
 PICTURE_TEST(QssrFolder) {

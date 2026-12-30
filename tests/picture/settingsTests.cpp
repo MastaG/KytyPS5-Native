@@ -72,12 +72,14 @@ PICTURE_TEST(SettingsKeys) {
 // The keys every Kyty has written into its menu files, whatever number a kind had inside it; and a number is the option's place in its row.
 PICTURE_TEST(SettingsKeysOfOldFiles) {
 	const std::pair<const char*, UpscalerKind> upscalers[] = {{"game", UpscalerKind::Game}, {"hlx_fsr4", UpscalerKind::Hlx}, {"hlx_dlss_e", UpscalerKind::HlxDlss},
-	                                                          {"fsr3", UpscalerKind::Fsr3}, {"hlx_fsr4_full", UpscalerKind::HlxFull}};
+	                                                          {"fsr3", UpscalerKind::Fsr3}, {"hlx_fsr4_full", UpscalerKind::HlxFull}, {"qssr", UpscalerKind::Qssr}};
 	const std::pair<const char*, FrameGenMode> framegens[] = {{"off", FrameGenMode::Off}, {"fsr3", FrameGenMode::Fsr3}, {"fsr3_dynamic", FrameGenMode::Fsr3Dynamic},
 	                                                          {"mako", FrameGenMode::Mako}, {"mako_dynamic", FrameGenMode::MakoDynamic}};
 	CHECK(std::size(upscalers) == static_cast<size_t>(UpscalerKind::Count) && std::size(framegens) == static_cast<size_t>(FrameGenMode::Count));
 	for (const auto& [key, kind]: upscalers) {
-		CHECK(UpscalerOfKey(key) == kind && std::strcmp(UpscalerKey(kind), key) == 0 && OptionIndex(RowKey::Upscaler, key) == static_cast<int>(kind));
+		const int place = static_cast<int>(kind);
+		CHECK(UpscalerOfKey(key) == kind && std::strcmp(UpscalerKey(kind), key) == 0);
+		CHECK(OptionIndex(RowKey::Upscaler, key) == (place < static_cast<int>(Picture::Upscale::kInTheRow) ? place : -1));
 	}
 	for (const auto& [key, mode]: framegens) {
 		CHECK(FrameGenOfKey(key) == mode && std::strcmp(FrameGenKey(mode), key) == 0 && OptionIndex(RowKey::FrameGen, key) == static_cast<int>(mode));

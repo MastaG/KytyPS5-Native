@@ -77,6 +77,7 @@ struct Loaded {
 	State                         state = State::NoCopy;
 	std::optional<CheckedLibrary> library; // when Ready
 	std::string                   reason;  // Unusable: why. Ready: not empty when a better copy was passed over
+	bool                          dispatch_checked = false; // Ready: what ContextSizes::dispatch_checked was the last time
 };
 
 struct ContextSize {
@@ -88,6 +89,13 @@ struct ContextSizes {
 	uint32_t                 color_space = 0, profile = 0;
 	std::string              kyty; // the build that asked
 	std::vector<ContextSize> sizes;
+	bool                     dispatch_checked = false; // a dispatch does what the host takes for granted (dispatchLook.h). It is the library's: another Kyty need not ask again
+};
+
+// Which game had QSSR running, and since when. It is written before the library's code runs and taken away when QSSR has stopped or the game has ended in
+// order. So one that is there at a start is of a run that ended badly: after a hang of the GPU nothing else is left to say so.
+struct RunMark {
+	std::string title, since;
 };
 
 // The folder with the copies, `<first 12 digits of the checksum>.prx`, and what is known of them, `state.json`. A copy counts by its bytes alone:
@@ -106,7 +114,15 @@ public:
 	// Writes them to the copy of that checksum, which has to be there and whole. Empty: done; else what went wrong.
 	[[nodiscard]] std::string KeepContextSizes(const std::string& checksum, const ContextSizes& asked) const;
 
+	// The mark of a run. Mark returns only when it is on the disk; empty: done, else what went wrong. Like the rest it is one for the folder: two games at a
+	// time with QSSR are not told apart.
+	[[nodiscard]] std::optional<RunMark> LastMark() const;
+	[[nodiscard]] std::string            Mark(const std::string& title) const;
+	[[nodiscard]] std::string            ClearMark() const;
+
 private:
+	[[nodiscard]] std::string WriteMark(const std::optional<RunMark>& mark) const;
+
 	std::filesystem::path   folder_;
 	std::vector<KnownBuild> builds_;
 };

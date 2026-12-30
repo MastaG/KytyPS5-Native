@@ -138,6 +138,7 @@ constexpr Emulator kEmulator {
 	            return {blocks, gem->GuestRangeResident(va, bytes)};
             },
         },
+    .qssr           = MakeQssr,
     .call_began     = LedgerCallBegan,
     .output_written = [](const uint32_t (&output)[8]) { LedgerOutputWritten(output), StampMade(output); },
     .picture_made   = [](const Adapters::CapturedFrame& frame) { StampMade(frame); },
@@ -334,5 +335,7 @@ void ReadTitleFiles() { g_run.title.ReadFiles(); }
 void PreparePssr() { g_run.frames.Prepare(); }
 void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_run.frames.CaptureHost(pc, frame, packet); }
+void GameEnds() { g_run.upscaler.GameEnds(); }
+void EndsWithTheGpuIdle() { g_run.upscaler.EndsWithTheGpuIdle(); }
 
 } // namespace Picture::Run
