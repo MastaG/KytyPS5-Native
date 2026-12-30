@@ -1499,6 +1499,16 @@ void AtTheService(Gpu& gpu) {
 	CHECK(Within(3000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Nothing; }) && service.service.Status().now.last->why == KytyLink::RunEnd::Asked);
 	Vr::g_title_draws = false;
 
+	// How it ends is what the service hears, and only its player's own end is a quit.
+	for (const auto& [how, why]: {std::pair {Link::Ends::Quit, KytyLink::RunEnd::Quit}, {Link::Ends::Outside, KytyLink::RunEnd::Stopped}, {Link::Ends::Failed, KytyLink::RunEnd::Crashed}, {Link::Ends::NotKnown, KytyLink::RunEnd::Unknown}}) {
+		Link::Start(gpu.graphics);
+		CHECK(Within(5000, [&] { return service.service.Status().now.takes_app; }));
+		const uint32_t run = service.service.Status().now.run;
+		CHECK(Link::StopWithin(Link::LEAVE_MS, how) && Within(3000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Nothing; }));
+		const auto last = service.service.Status().now.last;
+		CHECK(last && last->run == run && last->why == why);
+	}
+
 	// Switched off while an app is there.
 	Link::Start(gpu.graphics);
 	app.Connect();
