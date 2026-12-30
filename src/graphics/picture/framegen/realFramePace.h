@@ -79,6 +79,10 @@ public:
 		const double took = std::clamp(seconds, 0.001, kLongest);
 		latency_          = latency_ == 0 ? took : 0.5 * (latency_ + took);
 	}
+	// ... and it is known by now, whatever was before.
+	void Learned(double seconds) { latency_ = std::clamp(seconds, 0.001, kLongest); }
+	// One that takes so long is there in time, and not by a hair. `held`: as below.
+	[[nodiscard]] bool Fits(double seconds, double held) const { return seconds <= 0.9 * LatestOf(std::max(interval_, held)); }
 	// They take longer than the game leaves them. (Over when they are a tenth below that.) `held`: how long each of its frames would stand if there were pictures (gameHold.h; 0: as
 	// long as now). Without them it is let go and faster, and a program that is fast enough for the held game would never be seen to be.
 	[[nodiscard]] bool TooSlow(double held) {

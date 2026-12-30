@@ -4,6 +4,7 @@
 #pragma once
 #include "graphics/picture/framegen/doubleCadence.h"
 #include "graphics/picture/framegen/gameHold.h"
+#include "graphics/picture/framegen/heldTry.h"
 #include "graphics/picture/framegen/realFramePace.h"
 #include "graphics/presentation/fixedVblank.h"
 #include "graphics/presentation/window/frameGenCommon.h"
@@ -55,6 +56,7 @@ private:
 	void DropComing(bool late);
 	void NotSeen(Frame& generated); // it goes back; how long it takes is looked at all the same
 	bool LeftBehind(Frame& real);   // the program is too slow for this game: false, as Unpaired
+	void Learn(double flip, double took); // of a picture that nobody saw
 	bool               Unpaired(); // no picture before this frame; false
 	void               NoPicture();
 	[[nodiscard]] bool Holds() const { return m_common.host.pace.On() && m_common.host.pace.hold && m_shortest > 0; }
@@ -84,12 +86,8 @@ private:
 	double                           m_unseen_from = 0;          // ... its flip
 	double                           m_try_at = 0;               // while it is too slow: when the next picture is made to see whether it still is
 	int                              m_tries  = 0;               // ... and how many frames it may take for that
-	// The same with the game held as it is for pictures: let go, it can fill the GPU, and the program waits behind the game's next frame. For a second at first, and again after
-	// a wait that doubles.
-	static constexpr double          kHeldTry = 1, kHeldWait = 2, kLongestHeldWait = 160;
-	bool                             m_behind    = false;        // since the last picture
-	double                           m_held_from = 0;
-	double                           m_held_wait = kHeldWait;
+	Picture::FrameGen::HeldTry       m_held_try;                 // the same with the game held
+	int                              m_not_taken = 0;            // so many tries in a row the generator did not take the frame
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
 	bool                             m_follows = false; // the display follows the flips: PendingIn is asked, not Tick
 	bool                             m_tell_shortest = false; // the shortest wait has changed

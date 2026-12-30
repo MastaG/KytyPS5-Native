@@ -735,17 +735,42 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 	CHECK(play(0.016, 200) > 150 && g.hold > 0);
 	// Let go, the game fills the GPU, and the program waits behind its next frame: fast enough for the held one alone (PPSA38500, the helper on the graphics queue).
 	const auto beside = [&](int frames, double held) {
+		struct Seen {
+			int shown = 0, held = 0, times = 0, longest = 0; // the game's frames that it was held for, how often, and the most in a row
+		} seen;
 		const int before = g.shown_generated;
-		int       holds  = 0;
-		PlayVrr(side, [&](int) { g.program = g.hold > 0 ? held : 0.040, holds += g.hold > 0 ? 1 : 0; return 1 / 45.0; }, frames, 60);
-		return std::pair {g.shown_generated - before, holds};
+		int       row    = 0;
+		PlayVrr(side, [&](int) {
+			g.program = g.hold > 0 ? held : 0.040;
+			row       = g.hold > 0 ? row + 1 : 0;
+			seen.held += row > 0 ? 1 : 0;
+			seen.times += row == 1 ? 1 : 0;
+			seen.longest = std::max(seen.longest, row);
+			return 1 / 45.0;
+		}, frames, 60);
+		seen.shown = g.shown_generated - before;
+		return seen;
 	};
 	(void)play(0.060, 400); // something else for a while
 	(void)beside(1200, 0.012);
-	CHECK(beside(200, 0.012).first > 150 && g.hold > 0);
-	(void)beside(1200, 0.045); // and one that is too slow for that as well does not keep the game held
-	const auto [shown, holds] = beside(4000, 0.045);
-	CHECK(shown <= 100 && holds < 400);
+	CHECK(beside(200, 0.012).shown > 150 && g.hold > 0);
+	for (const double program: {0.026, 0.045, 0.200}) { // and one that is too slow for that as well: the game is held for a few frames, seldom
+		(void)beside(100, 0.012);
+		(void)beside(100, program); // (the last pictures)
+		const auto seen = beside(2700, program); // a minute
+		std::printf("  too slow at %.0f ms: in 60 s held %d times, %d frames, at most %d in a row; %d pictures\n", program * 1e3, seen.times, seen.held, seen.longest, seen.shown);
+		CHECK(seen.shown <= 4 && seen.times <= 6 && seen.longest <= 9);
+		(void)beside(8000, 0.012);
+		CHECK(beside(200, 0.012).shown > 150);
+	}
+	// A loading screen while it is too slow: frames that the generator does not take are not the program's fault, and nothing says so.
+	(void)beside(600, 0.045);
+	g.refuse = 100;
+	(void)beside(200, 0.045);
+	g.broke.clear();
+	(void)beside(200, 0.045);
+	CHECK(g.broke.empty());
+	g.refuse = 0;
 	g.Allow({});
 	side.Flip(side.NewFrame());
 	side.Clear();

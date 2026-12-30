@@ -81,6 +81,7 @@ public:
 		holds_ = true;
 		none_  = 0;
 	}
+	void LetGo() { holds_ = false; } // at once
 	void None() {
 		if (++none_ >= kLetGo) holds_ = false;
 	}

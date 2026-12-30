@@ -36,7 +36,7 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	if (generated == nullptr) return Unpaired();
 	m_hold.Made();
 	TellHold();
-	m_behind = false;
+	m_held_try.Over();
 	if (InSlots()) {
 		m_slots.Pair(*generated, real);
 		return true;
@@ -75,18 +75,15 @@ bool FixedFrameGen::Unpaired() {
 }
 
 // The game's frames go out as they come, each at its flip. The generator gets two frames a second, for one picture that nobody sees: it tells whether that is still so. Now and
-// then it gets all of a second's, with the game held (kHeldTry).
+// then it gets a few more, with the game held (heldTry.h).
 bool FixedFrameGen::LeftBehind(Frame& real) {
-	m_common.TellTooSlow();
-	const double now = m_pace.LastFlip();
-	if (!std::exchange(m_behind, true)) {
-		m_held_from = now;
-		m_held_wait = kHeldWait;
-	} else if (now >= m_held_from + kHeldTry) {
-		m_held_from = now + m_held_wait;
-		m_held_wait = std::min(2 * m_held_wait, kLongestHeldWait);
+	const double now  = m_pace.LastFlip();
+	const bool   held = m_held_try.Flip(now, WouldStand() > 0.98 * m_pace.Interval());
+	if (held) {
+		m_hold.Made();
+	} else {
+		m_hold.LetGo();
 	}
-	const bool held = now >= m_held_from && WouldStand() > 0.98 * m_pace.Interval(); // (a game that is slower than that has nothing of it)
 	if (now >= m_try_at) {
 		m_try_at = now + 1;
 		m_tries  = 2;
@@ -98,8 +95,24 @@ bool FixedFrameGen::LeftBehind(Frame& real) {
 	} else {
 		ResetGenerators(); // (nothing is made between frames that others lie between)
 	}
-	if (held) m_hold.Made();
+	if (m_not_taken >= 4) { // (a loading screen: it is not the program now, and how fast it is will be seen anew)
+		m_not_taken = 0;
+		m_pace.Another();
+	} else {
+		m_common.TellTooSlow();
+	}
 	return Unpaired();
+}
+
+void FixedFrameGen::Learn(double flip, double took) {
+	using Says = Picture::FrameGen::HeldTry::Says;
+	m_pace.Took(took);
+	const Says says = m_held_try.Took(flip, m_pace.Fits(took, WouldStand()), m_pace.LastFlip());
+	if (says == Says::Fast) m_pace.Learned(took);
+	if (says == Says::Slow) {
+		m_hold.LetGo();
+		TellHold();
+	}
 }
 
 void FixedFrameGen::NoPicture() {
@@ -155,18 +168,19 @@ void FixedFrameGen::Rest() {
 	m_room   = {};
 	m_hold   = {};
 	m_makes  = true;
-	m_behind = false;
+	m_held_try.Over();
 	TellHold();
 }
 
 FixedFrameGen::Frame* FixedFrameGen::Generate(Frame& real) {
 	const auto made = m_common.generators.Get()->Generate(real);
 	if (made.behind) {
-		m_pace.Took(std::max(m_pace.Interval(), WouldStand())); // (or longer)
+		Learn(m_pace.LastFlip(), std::max(m_pace.Interval(), WouldStand())); // (or longer)
 		m_common.TellTooSlow();
 	}
 	if (made.picture != nullptr) made.picture->mark = FkatMark::Between(m_given, real.mark, 0.5f);
-	m_given = made.given ? real.mark : FkatMark {};
+	m_given     = made.given ? real.mark : FkatMark {};
+	m_not_taken = made.given || made.behind ? 0 : m_not_taken + 1;
 	if (made.picture == nullptr && made.given && GameWaits()) m_cadence.Unpaired();
 	return made.picture;
 }
@@ -259,7 +273,7 @@ double FixedFrameGen::PendingIn(double min_frame) {
 	if (m_unseen.coming != 0) {
 		(void)m_common.Bring();
 		if (const double took = now - m_unseen_from; took >= Picture::FrameGen::RealFramePace::kLongest || m_common.IsDone(m_unseen)) {
-			m_pace.Took(took);
+			Learn(m_unseen_from, took);
 			m_unseen = {};
 		}
 	}
