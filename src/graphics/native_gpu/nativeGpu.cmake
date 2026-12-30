@@ -224,11 +224,12 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests frame_ledger_hooks_tests)
 endif()
 
-# Hang watchdog decisions (nativeWatch.h): header-only and pure, so it runs everywhere.
+# Hang watchdog decisions (nativeWatch.h, ringWatch.h, the stream's chain in nativeStreamFlush.h): pure, so it runs everywhere.
 add_executable(native_gpu_watch_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuWatchTests.cpp"
 )
 target_include_directories(native_gpu_watch_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_watch_tests PRIVATE Threads::Threads)
 
 if(BUILD_TESTING)
 	add_test(NAME native_gpu_watch COMMAND $<TARGET_FILE:native_gpu_watch_tests>)
