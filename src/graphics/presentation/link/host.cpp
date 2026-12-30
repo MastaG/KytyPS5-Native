@@ -386,6 +386,7 @@ std::optional<Figures> Host::Seen() {
 	f.spare_in_all   = status.in_all.spare;
 	f.width          = status.agreed.width;
 	f.height         = status.agreed.height;
+	f.slow_for_full  = status.half_colour == KytyLink::HalfColour::Network;
 	if (const auto& says = status.app_says) {
 		f.app_says       = true;
 		f.display        = times(says->display);

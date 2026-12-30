@@ -46,6 +46,7 @@ struct Figures {
 
 	uint32_t longest_gap_us = 0; // between two pictures that were shown; 0: not known
 	uint32_t sound_gaps     = 0;
+	bool     slow_for_full  = false; // the app wants full colour, and the library calls the network too slow for it
 	uint32_t width = 0, height = 0; // of a picture, both eyes side by side
 	uint32_t shown = 0;             // pictures handed to the screen
 	bool     app_says = false;      // else `display`, `total`, `lost`, `late`, `damaged`, the gaps and the headset's are not known
