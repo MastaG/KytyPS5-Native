@@ -292,7 +292,7 @@ bool Helix::RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, 
 }
 
 bool Helix::RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) {
-	if (m_frame.reset != 0 || Failed()) return false;
+	if (m_frame.reset != 0 || m_fresh || Failed()) return false; // (m_fresh: started over since the pair, whose HUD has been let go)
 	const Order order = m_pair.For(t);
 	if (order == Order {}) return false;
 	Ask(order);
