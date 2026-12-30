@@ -47,7 +47,7 @@ PICTURE_TEST(StatusWithoutAProfile) {
 	StartChoices asked;
 	const auto   nothing = WithoutProfile(asked, FrameGenMode::Off, Because::NoProfile);
 	CHECK(!nothing.upscaler && !nothing.framegen);
-	CHECK(nothing.status == "Kyty's upscalers don't work here: there is no upscaler profile for this version of the game.");
+	CHECK(nothing.status == "Kyty's upscalers: not for this game");
 
 	asked.upscaler  = UpscalerKind::Fsr3;
 	asked.framegen  = FrameGenMode::Fsr3;
@@ -116,7 +116,7 @@ PICTURE_TEST(StatusOfTheRun) {
 			const auto     row = UpscalerRow(UpscalerState(a), std::nullopt, a);
 			const Fallback told = Told(*row);
 			CHECK(!FallbackLasting(told) && !BetweenScenes(told));
-			CHECK(FallbackText(told) == "HLX FSR 4.1.2 Lite is waiting: too little memory. It starts by itself.");
+			CHECK(FallbackText(told) == "HLX FSR 4.1.2 Lite paused: needs memory");
 		}
 		// The same for a server that was late: what is known of that is told, and the choice stays.
 		for (const bool at_start: {false, true}) {
@@ -200,7 +200,7 @@ PICTURE_TEST(StatusOfTheNetworksSize) {
 		f.size_moves    = true;
 		CHECK(Is(f, runs, Because::SizeMoves, Lasts::Waits));
 		f.frame_failed = true;
-		CHECK(Is(f, runs, "it stopped by itself"));
+		CHECK(Is(f, runs, "It stopped by itself"));
 	}
 }
 
@@ -212,7 +212,7 @@ PICTURE_TEST(StatusWithoutAScene) {
 		f.idle_seconds = 5;
 		CHECK(Is(f, "Game", Because::NoScene, Lasts::Waits) && UpscalerState(f).between);
 		const auto a = UpscalerState(f);
-		CHECK(FallbackText(Told(a)) == "HLX FSR 4.1.2 Lite is waiting: it finds no 3D scene in the game's picture now.");
+		CHECK(FallbackText(Told(a)) == "HLX FSR 4.1.2 Lite paused: no 3D scene");
 		CHECK(BetweenScenes(Told(a)) && !BetweenScenes(Told({.asked = a.asked, .runs = a.runs, .why = {Because::FirstScene}, .state = FallbackState::Paused})));
 		// Whatever keeps it from running is said before that, and that it learns the picture.
 		f.calibrating = true;
@@ -259,13 +259,13 @@ PICTURE_TEST(StatusOfPackets) {
 	CHECK(UpscalerState(Plain("busy", 4.9)).AsAsked());
 	CHECK(UpscalerState(Plain(nullptr, 60)).AsAsked() && UpscalerState(Plain("starting", -1)).AsAsked()); // plain scaling writes none
 	CHECK(Is(Plain("busy", 5), plain, "keep up", Lasts::Waits) && Is(Plain("pack", 5), plain, "keep up", Lasts::Waits));
-	CHECK(Is(Plain("memory", 5), plain, "too little memory", Lasts::Waits) && Is(Plain("settings", 5), plain, "Frame generation"));
+	CHECK(Is(Plain("memory", 5), plain, "free memory", Lasts::Waits) && Is(Plain("settings", 5), plain, "Frame generation"));
 	CHECK(Is(Plain("contract", 5), plain, "can't use this game's PSSR picture"));
 	CHECK(Is(Plain("layout", 5), plain, "restarting", Lasts::Waits) && Is(Plain("unavailable", 5), plain, "restarting", Lasts::Waits));
 
 	f          = Plain("own", 5);
 	f.upscaler = UpscalerKind::Game; // no upscaler at all: that lasts until one is chosen
-	CHECK(Is(f, plain, "Choose another Upscaler"));
+	CHECK(Is(f, plain, "Choose another"));
 	f.packets.plain_seconds = 4;
 	CHECK(UpscalerState(f).AsAsked());
 	f                  = Plain("busy", 60);
@@ -295,15 +295,14 @@ PICTURE_TEST(StatusRefusal) {
 
 PICTURE_TEST(StatusTextLines) {
 	CHECK(StatusText({}).empty() && StatusText({.as_asked = false, .upscaler_ms = 5}).empty() && StatusText({.as_asked = true}).empty());
-	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5.04}) == "The upscaler takes 5.0 ms a frame.");
-	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5, .old_profile = true}).find("from an older Kyty, so parts of the upscaler are missing. Update all of "
-	                                                                                 "Kyty's files together. The upscaler takes") != std::string::npos);
-	CHECK(StatusText({.output_unused = true, .sized_in_play = true}) == "Upscale to has no effect now: it needs a fixed Render resolution.");
+	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5.04}) == "Upscaler 5.0 ms");
+	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5, .old_profile = true}).find("Old upscaler profile: update all of Kyty \xc2\xb7 Upscaler 5.0 ms") != std::string::npos);
+	CHECK(StatusText({.output_unused = true, .sized_in_play = true}) == "Upscale to needs Render resolution: Fixed");
 	CHECK(StatusText({.output_unused = true}) ==
-	      "Upscale to has no effect in this start: the game must start with one of Kyty's upscalers and a fixed Render resolution.");
+	      "Upscale to needs Render resolution: Fixed, then a restart");
 	CHECK(StatusText({.sized_in_play = true}).empty());
 	const auto all = StatusText({.as_asked = true, .upscaler_ms = 5, .size_no_effect = true, .slower_shaders = true});
-	CHECK(all.find("a frame. Render resolution has no effect") != std::string::npos && all.find("not 4K. A slower version runs") != std::string::npos);
+	CHECK(all.find("ms \xc2\xb7 Render resolution works only") != std::string::npos && all.find("4K output \xc2\xb7 Slower version runs") != std::string::npos);
 }
 
 int g_lines = 0;

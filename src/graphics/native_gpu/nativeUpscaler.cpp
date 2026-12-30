@@ -322,7 +322,6 @@ int Despeckle() { return g_run.choices.Now().despeckle; }
 void SetDespeckle(int mode) { g_run.changes.SetDespeckle(mode); }
 bool DespeckleApplies(UpscalerKind u) { return u != UpscalerKind::Game && g_run.title.Profile().LastPassHasTable(); }
 void SetFrameGen(FrameGenMode m) { g_run.changes.SetFrameGen(m); }
-std::string FrameGenStatus() { return Control::WhyText({Control::FrameGenWaitsFor(g_run.guides.Stage().Now())}); }
 int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_run.guides.Stage().CostMiB(g_run.guides.ChoiceOf(m))); }
 Control::MemBudget MenuBudget(const Control::ImageSettings* staged) { return g_run.menu_room.Now(staged); }
 bool UpscalerFitsItsImages() { return g_run.upscaler.Fits(); }

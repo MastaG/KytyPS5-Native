@@ -51,6 +51,7 @@ def num(v, none):
     return none if v is None else repr(v) if isinstance(v, float) else str(int(v))
 
 
+MOST_SHORT = 18  # characters of a short reason: beside a row's value there is room for 26 today, and a translation is longer
 SIZES = {(r, o) for o in (1080, 1440, 2160) for r in (1080, 1440, 2160) if r <= o}  # (control/optionCosts.cpp, Bucket)
 
 
@@ -85,7 +86,10 @@ def faults(cat):
     codes = [x["code"] for x in cat["fallback_reasons"]]
     out += ["fallback_reasons: %s twice" % c for c in sorted(set(codes)) if codes.count(c) > 1]
     out += ["fallback_reasons: %r is no code" % c for c in codes if not re.fullmatch("[a-z][a-z0-9]*(_[a-z0-9]+)*", c)]
-    out += ["fallback_reasons: %s has no text" % x["code"] for x in cat["fallback_reasons"] if not x["text"]]
+    for x in cat["fallback_reasons"]:
+        out += ["fallback_reasons: %s has no %s" % (x["code"], k) for k in ("text", "short") if not x.get(k)]
+        if len(x.get("short", "").replace("{x}", "120")) > MOST_SHORT:
+            out.append("fallback_reasons: %s: %r is longer than %d" % (x["code"], x["short"], MOST_SHORT))
     for c in cat["costs"]:
         if c["option"] not in [o["value"] for o in rows.get(c["row"], [])]:
             out.append("costs: no option %s=%s" % (c["row"], c["option"]))
@@ -238,9 +242,10 @@ def reasons_header(cat):
             + "".join("\t%s,\n" % enumerator(x["code"]) for x in reasons)
             + "\tCount\n};\n\nnamespace Catalog {\nstruct FallbackReason {\n"
             "\tconst char* code; // in KYTY_FALLBACKS and the plan file\n"
-            "\tconst char* text; // {x}: what Cause::detail has\n};\n"
-            "inline constexpr FallbackReason kFallbackReasons[] = { // by Because\n    {\"\", \"\"},\n"
-            + "".join("    {%s, %s},\n" % (cstr(x["code"]), cstr(x["text"])) for x in reasons)
+            "\tconst char* brief; // two or three words, after a colon. {x}: what Cause::detail has\n"
+            "\tconst char* text; // the same as sentences, without the last full stop\n};\n"
+            "inline constexpr FallbackReason kFallbackReasons[] = { // by Because\n    {\"\", \"\", \"\"},\n"
+            + "".join("    {%s, %s, %s},\n" % (cstr(x["code"]), cstr(x["short"]), cstr(x["text"])) for x in reasons)
             + "};\n} // namespace Catalog\n\n} // namespace Picture::Control\n")
 
 
@@ -250,7 +255,7 @@ def run_script_lines(cat):
     outputs = tuple(sorted((o["value"] for o in options["output"] if o["value"]), key=int, reverse=True))
     return ("UPSCALER_LABEL = {\n%s}\n" % "".join("    %r: %r,\n" % (o["value"], o["label"]) for o in options["upscaler"])
             + "KYTY_OUTPUTS = %r  # the outputs below 4K that Kyty's upscalers can fill\n" % (outputs,)
-            + "FALLBACK_REASONS = {\n%s}\n" % "".join("    %r: %s,\n" % (x["code"], json.dumps(x["text"])) for x in cat["fallback_reasons"] if x.get("start")))
+            + "FALLBACK_REASONS = {\n%s}\n" % "".join("    %r: (%s, %s),\n" % (x["code"], json.dumps(x["short"]), json.dumps(x["text"])) for x in cat["fallback_reasons"] if x.get("start")))
 
 
 def plugin_lines(cat):

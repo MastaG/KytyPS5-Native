@@ -1394,7 +1394,7 @@ class RunScriptPresetTest(unittest.TestCase):
         path = os.path.join(here, "PPSA00009-01.000.000-x.json")
         with open(path) as f:
             prof = json.load(f)
-        own, why = "the game's own size", "this version of the game renders at its own size only"
+        own, why = "the game's own size", "This version of the game renders at its own size only"
         for lines in (1080, None):  # with its own height known, and not
             if lines is None:
                 del prof["runtime"]["taa"]["startup_render_presets"]["game_lines"]

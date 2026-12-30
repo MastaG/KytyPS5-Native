@@ -692,6 +692,7 @@ std::string RrValueText(const RrView& v, const RrShown& s) {
 	return "< " + t + " >";
 }
 
+constexpr const char* kSizeNotKnown = "Size not known yet"; // (the game has yet to choose its settings)
 std::string RrStatus(const RrView& v) {
 	namespace Live = Loader::LiveRenderScale;
 	if (v.unavailable) return ""; // (the row says it)
@@ -700,31 +701,29 @@ std::string RrStatus(const RrView& v) {
 		return Live::Busy() ? st + " \xc2\xb7 changing" : st;
 	}
 	if (v.backend == RrBackend::Tier) {
-		if (!Loader::RenderFixedTier::State().ready) return "Waiting for the game's settings";
+		if (!Loader::RenderFixedTier::State().ready) return kSizeNotKnown;
 		return RR::StatusLine("", v.ps5_h, true, 0, 0, v.now_h);
 	}
 	if (v.backend == RrBackend::Bounds) { // (the limits in use: the header and the Lowest row)
 		const auto i = Loader::RenderDrsBounds::State();
-		if (!i.ready) return "Waiting for the game's resolution settings";
+		if (!i.ready) return kSizeNotKnown;
 		return RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * i.game_min / 100.0)), v.ps5_h, 0);
 	}
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
 		const auto i   = Loader::RenderModeTable::State();
 		const bool gt7 = i.game == Loader::RenderModeTable::Game::Gt7;
 		if (i.height == 0) {
-			return gt7 ? "Running now: 3840x2160, as on a PS5"
-			           : "Running now: 2560x1440 in the Performance mode, 3840x2160 in the Cinematic mode, as on a PS5";
+			return gt7 ? "Now 4K, as on a PS5" : "As on a PS5: 1440p Performance, 4K Cinematic";
 		}
-		return "Running now: " + std::to_string(i.width) + "x" + std::to_string(i.height) +
-		       (gt7 ? "" : i.every_mode ? " in the Performance and Cinematic modes" : " in the Performance mode, 3840x2160 in the Cinematic mode");
+		return "Now " + std::to_string(i.height) + "p" + (gt7 ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
 	}
 	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
-		if (!v.mode_known) return "Waiting for the game's graphics mode";
+		if (!v.mode_known) return kSizeNotKnown;
 		return RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, v.now_h);
 	}
 	const auto i  = NativeUpscaler::RenderResolutionState();
 	std::string st = RR::StatusLine("", i.mode_best_h, true, i.game_lo_h, i.game_hi_h, i.now_h);
-	if (i.probing) st += std::string(st.empty() ? "" : " \xc2\xb7 ") + "finding the PS5 size of this mode";
+	if (i.probing) st += std::string(st.empty() ? "" : " \xc2\xb7 ") + "measuring";
 	return st;
 }
 
@@ -1481,7 +1480,7 @@ void SaveMenuChoiceNow() {
 	if (news) {
 		if (!said.empty()) {
 			std::fprintf(stderr, "game menu: not saved for the next start: %s\n", said.c_str());
-			NotifySystemMessage("Not saved for the next start", said);
+			NotifySystemMessage("Not saved", said);
 		}
 	}
 	std::vector<std::string> kept;
@@ -1983,7 +1982,7 @@ void ApplyStaged(MenuState after) {
 	}
 	for (const auto& o: IP::LeaveOut(im.plan, &st)) { // (greyed; said on screen, not only in the log: G47 G3)
 		std::fprintf(stderr, "game menu: %s %s left out: %s\n", IP::RowName(o.row), IP::OptionValue(o.row, o.option), o.reason.c_str());
-		NotifySystemMessage("Not applied", std::string(IP::RowLabel(o.row)) + " " + IP::OptionLabel(o.row, o.option) + ": " + IP::ReasonText(o.reason));
+		NotifySystemMessage("Not applied", std::string(IP::OptionLabel(o.row, o.option)) + ": " + IP::ReasonText(o.reason));
 	}
 	if (st.Count() == 0) {
 		SetState(after);
@@ -2638,16 +2637,17 @@ std::string V2SetupFirst() {
 	const auto facts = DlssFacts();
 	return DlssSetup::Builds(offer, facts) ? "HLX DLSS is set up first. " + DlssSetup::Takes(offer, facts) : std::string();
 }
-// The row of a choice that is not built yet. When its set-up did not come about before this start: "Its set-up failed"; the page's head has the whole of it, with the reason.
+// The row of a choice that is not built yet. When its set-up did not come about before this start: "Set-up failed", and all of it in the details.
 void V2SetupRow(V2Row& r, int what) {
 	const auto& start = StartFallbacks(); // (not Kyty's own of this row: that is about the one that runs)
 	const auto  waits = std::find_if(start.begin(), start.end(), [what](const auto& f) {
         return !IP::FallbackLasting(f) && IP::FallbackRow(f.row) == (what == 1 ? IP::RowKey::HlxBackend : IP::RowKey::Upscaler) && !StartFallbackOver(f);
     });
-	if (r.detail = waits != start.end() ? IP::WhyText({waits->code}) : std::string(); !r.detail.empty()) {
-		r.detail[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(r.detail[0])));
-	} else {
-		r.detail = IP::ReasonText("setup_at_start");
+	r.detail = IP::ReasonText("setup_at_start");
+	if (waits != start.end()) {
+		auto s   = IP::RowStateOf(*waits);
+		r.detail = std::move(s.below);
+		if (const std::string why = s.why + ". "; !r.desc.starts_with(why)) r.desc = why + r.desc; // (the row says it itself while nothing has been staged since)
 	}
 	if (RestartExitCode() == 0) return;
 	r.desc     = "Cross: set it up now. " + r.desc;
@@ -2694,9 +2694,9 @@ void V2Download(V2Page& p, V2Row& r, MakoModel::What what, bool missing, const s
 	}
 	if (s.job == MM::Job::Done && s.here) p.status.push_back(name + ", " + s.time + ": " + s.text + ".");
 	if (s.job == MM::Job::Failed) p.warn.push_back(name + ", " + s.time + ": " + s.text);
-	if (s.job == MM::Job::Stopped) p.warn.push_back("The " + name + " download stopped before it finished. Choose it again to retry.");
+	if (s.job == MM::Job::Stopped) p.warn.push_back(name + ": download stopped. Choose it again.");
 	if (missing && MM::Get(program ? MM::What::Model : MM::What::Program).job != MM::Job::Running) {
-		r.desc = std::string("Cross: see the ") + (program ? "terms" : "licence") + " and download. " + r.desc;
+		r.desc = std::string("Cross: ") + (program ? "terms" : "licence") + " and download. " + r.desc;
 		if (program) {
 			r.activate = [] {
 				g_after_program = true;
@@ -2746,7 +2746,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	const auto      shown = [&im](RowKey k) { return im.plan.Row(k).visible; };
 	if (const std::string mem = IP::MemoryLine(im.plan_now, &im.plan); !mem.empty()) p.header.push_back(mem);
 	p.header.push_back(IP::HeaderLine(im.plan_run, im.caps, im.run));
-	for (auto& l: IP::FallbackLines(im.plan_run.fallbacks)) p.header.push_back(std::move(l));
+	for (auto& l: IP::FallbackLines(im.plan_run.fallbacks, shown)) p.header.push_back(std::move(l));
 	// Kyty's memory for an option; -1: none, or not measured.
 	const auto cost_mib = [&im](RowKey k, int sel) {
 		if (k == RowKey::Upscaler) return IP::UpscalerMiB(static_cast<IP::UpscalerKind>(sel), im.want.render_h, im.plan.output_h, UpscalerFitsItsImages());
@@ -2798,6 +2798,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			auto s   = IP::RowStateOf(*f);
 			r.state  = std::move(s.word);
 			r.detail = std::move(s.below);
+			if (!s.why.empty()) r.desc = s.why + ". " + r.desc;
 			r.trouble = f->state != IP::FallbackState::NotNeeded;
 		}
 	};
@@ -2839,6 +2840,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
             }
 		};
 		m.reset = [set] { set(""); };
+		state_of(m, RowKey::Render);
 		push(std::move(m));
 		if (h > 0) {
 			const auto it = std::find(presets.begin(), presets.end(), cur);
@@ -2915,6 +2917,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 				}
 				r.desc = now_text(now) + kIconSquare + " applies. " + r.desc;
 			}
+			if (item == UpItemRenderMode) state_of(r, RowKey::Render);
 			push(std::move(r));
 		}
 	}
@@ -2932,6 +2935,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	// A next-start row whose choice is not the one that runs says what runs.
 	const auto push_next = [&](RowKey k, int sel, int runs) {
 		V2Row r = cat_row(k, sel);
+		state_of(r, k);
 		if (sel != runs && runs >= 0) r.desc = now_text(IP::OptionLabel(k, runs)) + r.desc;
 		push(std::move(r));
 	};
@@ -3005,6 +3009,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		if (k == RowKey::HlxBackend) {
 			V2Row r = cat_row(k, im.want.hlx_vulkan ? 1 : 0);
 			r.step  = [](int d) { StepUpscaling(UpItemHlxBackend, d); };
+			state_of(r, k);
 			if (im.want.hlx_vulkan && !im.caps.vulkan_built && im.caps.built_at_start) V2SetupRow(r, 1);
 			push(std::move(r));
 			continue;
@@ -3016,6 +3021,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)
 		                                             : (im.want.real_pace_lead ? 0 : 1);
 		V2Row r = cat_row(k, sel);
+		state_of(r, k);
 		if (const auto& full = V2Opt(im.plan, RowKey::HelixSize, 1); k == RowKey::HelixSize && sel == 0 && !full.ok) {
 			r.desc = std::string(IP::OptionLabel(k, 1)) + ": " + IP::ReasonText(full.reason) + ". " + r.desc;
 		}
@@ -4264,8 +4270,9 @@ V2Page V2Build(const MenuState& state) {
 		}
 		case Page::FallbackAsk: {
 			const IP::Fallback& f = g_fb_shown.f;
-			p.title = std::string(IP::RowLabel(IP::FallbackRow(f.row))) + " changed";
-			p.header.push_back(IP::FallbackText(f));
+			auto news = IP::NewsOf(f);
+			p.title   = std::move(news.title);
+			p.header.push_back(std::move(news.why));
 			for (const auto& l: g_fb_shown.lines) p.header.push_back(l);
 			p.prompts   = {{V2Icon::Cross, "OK"}};
 			p.on_accept = [] {
@@ -5504,15 +5511,14 @@ std::string PlanPath(const std::string& id) {
 std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	using namespace NativeUpscaler;
 	const IP::RowKey k     = IP::FallbackRow(f.row);
-	const std::string name = k == IP::RowKey::Count ? std::string() : IP::RowLabel(k);
 	std::vector<std::string> out;
 	if (k == IP::RowKey::Count) return out;
 	if ((IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(k))) != 0) {
-		out.push_back(name + " is fixed for this game in its settings file and stays as it is.");
+		out.push_back("Fixed in this game's settings file.");
 		return out;
 	}
 	if (f.keeps) {
-		out.push_back(name + " stays set to " + f.asked + ".");
+		out.push_back("Stays set to " + f.asked + ".");
 		return out;
 	}
 	bool       done = false;
@@ -5569,12 +5575,12 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	}
 	if (done) {
 		SaveMenuChoice();
-		out.push_back(name + " is now set to " + f.running + ".");
+		out.push_back("Now set to " + f.running + ".");
 		std::fprintf(stderr, "game menu: fallback %s: row set back to what runs (%s)\n", f.row.c_str(), f.running.c_str());
 	} else if (k == IP::RowKey::Upscaler) { // (what runs is not one of the options; with the game's own chosen the reason says what to do)
-		if (const auto u = CurrentSettings().upscaler; u != UpscalerKind::Game) out.push_back(name + " stays set to " + UpscalerName(u) + ".");
+		if (const auto u = CurrentSettings().upscaler; u != UpscalerKind::Game) out.push_back(std::string("Stays set to ") + UpscalerName(u) + ".");
 	} else {
-		out.push_back(name + " stays set to " + f.asked + ".");
+		out.push_back("Stays set to " + f.asked + ".");
 	}
 	if (k == IP::RowKey::Upscaler) ClearRefusal(); // (said: the row shows what is chosen again)
 	g_revision.fetch_add(1, std::memory_order_acq_rel);

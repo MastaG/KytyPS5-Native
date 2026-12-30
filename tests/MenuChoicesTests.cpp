@@ -229,7 +229,7 @@ static void AnotherUpscalerAndBack() {
 	Open();
 	Choose(RowKey::Upscaler, "game");
 	Apply();
-	CHECK(Row(RowKey::Output).value == "1440p" && Row(RowKey::Output).greyed && Row(RowKey::Output).desc.find("Doesn't work with Upscaler: Game. ") != std::string::npos);
+	CHECK(Row(RowKey::Output).value == "1440p" && Row(RowKey::Output).greyed && Row(RowKey::Output).desc.find("Not with Upscaler: Game. ") != std::string::npos);
 	CHECK(NextStartChanges() == 0); // (it changes nothing of the next start)
 	Close();
 	CHECK(Has("KYTY_UPSCALER=game") && Has("KYTY_UPSCALE_OUTPUT=1440") && g_message.empty());
@@ -288,14 +288,14 @@ static void WhatCannotBeUsed() {
 	Open();
 	SaveMenuChoice();
 	Close();
-	CHECK(!Has("KYTY_UPSCALE_OUTPUT=1440") && g_message == "Not saved for the next start|Upscale to 1440p: Not available for this game");
+	CHECK(!Has("KYTY_UPSCALE_OUTPUT=1440") && g_message == "Not saved|Upscale to 1440p: Not in this game");
 
 	Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_FRAMEGEN=mako\nKYTY_MAKO_FG_VARIANT=program\nKYTY_IMAGE_SOURCE=pssr\n");
 	Start({{"KYTY_UPSCALER", "hlx_dlss_e"}, {"KYTY_FRAMEGEN", "mako"}, {"KYTY_IMAGE_SOURCE", "pssr"}, {"KYTY_MAKO_FG_VARIANT", "flow"}});
 	Open(); // (PSSR is in the way of the program, but it is not there either)
 	SaveMenuChoice();
 	Close();
-	CHECK(!HasKey("KYTY_MAKO_FG_VARIANT") && Has("KYTY_IMAGE_SOURCE=pssr") && g_message.ends_with("Not downloaded yet, 22 MB"));
+	CHECK(!HasKey("KYTY_MAKO_FG_VARIANT") && Has("KYTY_IMAGE_SOURCE=pssr") && g_message.ends_with("Not downloaded (22 MB)"));
 }
 
 static void ImageSource() {
@@ -422,9 +422,9 @@ static void WhatPauses() {
 	play(1);
 	CHECK(g_messages == 0);
 	comes_and_goes(20, {Unfit::TooSlow});
-	CHECK(g_messages == 1 && g_message == "Frame generation paused|It can't keep up");
+	CHECK(g_messages == 1 && g_message == "Frame generation paused|Too slow");
 	comes_and_goes(20, {Unfit::TooSlow, Unfit::Guides});
-	CHECK(g_messages == 2 && g_message == "Frame generation paused|This game's depth and motion can't be used");
+	CHECK(g_messages == 2 && g_message == "Frame generation paused|Can't use scene");
 	CHECK(GetState().page == Page::Closed); // and no dialog
 	Open();
 	Choose(RowKey::FrameGen, "off");
@@ -563,7 +563,7 @@ static void NotSetUp() {
 		CHECK(told.size() == 1 && !IP::FallbackLasting(told[0]) && !IP::PauseIsNews(told[0]));
 		r = Row(RowKey::Upscaler);
 		CHECK(GetState().page == Page::Settings && NextStartChanges() == 1 && r.value == "HLX DLSS (Model E)" && r.next && !r.greyed); // (what a restart would change)
-		CHECK(r.detail == (std::string(why).find("stopped") != std::string::npos ? "Its set-up was stopped" : "Its set-up failed") && IP::FallbackText(told[0]).find(why) != std::string::npos);
+		CHECK(r.detail == (std::string(why).find("stopped") != std::string::npos ? "Set-up stopped" : "Set-up failed") && r.desc.find(why) != std::string::npos);
 		CHECK(r.desc.find("Cross: set it up now.") != std::string::npos && r.desc.find("FSR 3.1.6 (Kyty)") != std::string::npos);
 		// (what Kyty says of the one that runs is not the reason)
 		IP::ReportFallback("upscaler", {.asked = "FSR 3.1.6 (Kyty)", .runs = IP::RunsAs(UpscalerKind::Game), .why = {IP::Because::NoScene}, .state = IP::FallbackState::Paused});

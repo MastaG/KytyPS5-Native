@@ -8,6 +8,7 @@
 #include "graphics/picture/control/optionValues.h"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,7 +27,8 @@ struct Cause {
 	Because     code = Because::None;
 	std::string detail {};
 };
-std::string WhyText(const Cause& cause); // as text for the player, without a final full stop; "" for None
+std::string WhyText(const Cause& cause);   // as sentences, without the last full stop: a row's details, the log; "" for None
+std::string BriefText(const Cause& cause); // in two or three words, for after a colon: "no memory"
 Because     BecauseOf(const std::string& code); // None: not one of the catalog's
 
 // What runs in place of the choice: the menu-file value of an option of the row ("game", "hlx_fsr4", "off", "fixed:1080"; output: "2160" for 4K), or one of these;
@@ -51,8 +53,9 @@ struct Shortfall {
 
 struct Fallback {
 	std::string   row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud", "present_queue", "present_priority"
-	std::string   asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game"); `asked` empty: `running` says all of it, as a sentence; `running` empty: nothing runs in its place
+	std::string   asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game"); `asked` empty: `running` says all of it; `running` empty: nothing runs in its place
 	std::string   why;            // WhyText, or what the run script says
+	std::string   brief;          // BriefText; "": nothing is known
 	std::string   source;         // "start" (found by the run script) or "kyty" (reported while running)
 	FallbackState state = FallbackState::Off;
 	bool          keeps = false;  // it lasts, but the choice is right: the depth and motion of the frames so far (a loading screen's) were in its way. The menu does not set the row back
@@ -74,11 +77,16 @@ std::vector<Fallback> ParseFallbacks(const char* v);
 // The start's and Kyty's own (fallbackStore.h), Kyty's winning for a row both name; at most kMaxFallbacks.
 std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const std::vector<Fallback>& kyty);
 
-// One fallback as every place on screen says it: "X isn't running. Using Y instead: why.", with nothing in its place "X isn't running: why.",
-// a size "Y is used instead of X: why.", without a choice behind it "Y: why.", and one that does not last "X is waiting: why.", "X is paused: why." or "X is starting."
+// One fallback in a line: "B, not A: reason", with nothing in its place "A off: reason", one that does not last "A paused: reason" (or "not needed", "starting"),
+// without a choice behind it "What happens: reason".
 std::string FallbackText(const Fallback& f);
-// The first two of FallbackText, then "And N more." A frame generation that failed is not also listed as waiting.
-std::vector<std::string> FallbackLines(const std::vector<Fallback>& all);
+// The same for each that no row on the page shows (`has_row`): there the row says it.
+std::vector<std::string> FallbackLines(const std::vector<Fallback>& all, const std::function<bool(RowKey)>& has_row);
+// What the menu's dialog says of a lasting one: its title, "Upscaler: Game", and why, "Not A. Reason as sentences."
+struct FallbackNews {
+	std::string title, why;
+};
+FallbackNews NewsOf(const Fallback& f);
 // Whether it lasts: the Home menu then shows it in a dialog and sets its row back to what runs. Not one that waits, nor a paused frame generation.
 bool FallbackLasting(const Fallback& f);
 // What the fallback leaves running on the Upscaler row, by name.
@@ -87,12 +95,14 @@ std::string UpscalerRunning(const Fallback& f);
 std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen);
 // The fallback that row `k` stands under, a failure before a pause; null: it runs as asked.
 const Fallback* FallbackOf(const std::vector<Fallback>& all, RowKey k);
-// The word beside the row's value, "paused", "idle", "starting" or "not running", and the line below it, short: why, or what runs in its place.
+// The word beside the row's value, "paused", "not needed", "starting" or "off", and beside that the reason in a few words (what runs in its place where none
+// is known). `why`: the reason as sentences, for the row's details; "": none.
 struct RowState {
-	std::string word, below;
+	std::string word, below, why;
 };
 RowState RowStateOf(const Fallback& f);
-// What the performance overlay's line ends in: "FG paused", "Game's upscaler", or "FG idle", which is no trouble. Empty: both run as asked.
+// What the performance overlay's line ends in: "FG paused: limit 30", "HLX FSR 4.1.2 Lite off: files missing", or "FG not needed", which is no trouble.
+// What runs instead is in the picture line beside it. Empty: both run as asked.
 struct OverlayMark {
 	std::string text;
 	bool        trouble  = true;

@@ -654,9 +654,9 @@ PICTURE_TEST(RunTellsThatNoFrameComes) {
 	CHECK(Soon([&] { return run.upscaler.LastMs() > 0; }));
 	flips(run, 59, false);
 	later = 100; // (the game stands still, under Kyty's menu)
-	CHECK(RowOfUpscaler(run).empty() && run.notices.Line().find("ms a frame") != std::string::npos);
+	CHECK(RowOfUpscaler(run).empty() && run.notices.Line().find("Upscaler ") != std::string::npos);
 	flips(run, 100, false);
-	CHECK(RowOfUpscaler(run) == scene && run.notices.Line().find("ms a frame") == std::string::npos && !g_filter_sharpens); // (the next scene's picture is Kyty's)
+	CHECK(RowOfUpscaler(run) == scene && run.notices.Line().find("Upscaler ") == std::string::npos && !g_filter_sharpens); // (the next scene's picture is Kyty's)
 	flips(run, 1000, true); // its TAA runs, and is none that can be taken
 	CHECK(RowOfUpscaler(run) == unusable && g_filter_sharpens);
 	run.upscaler.AskStop();
@@ -970,7 +970,7 @@ PICTURE_TEST(RunSaysWhatItMakes) {
 		return NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"},
 		               {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER", "fsr3"}, {"KYTY_UPSCALE_OUTPUT", output}}, "PPSA01341");
 	};
-	const auto told = [](Run::GameRun& run) { return run.notices.Line().find("Upscale to has no effect") != std::string::npos; };
+	const auto told = [](Run::GameRun& run) { return run.notices.Line().find("Upscale to needs") != std::string::npos; };
 	auto&      other = with("1800");
 	CHECK(!told(other));
 	other.choices.OutputIs(TaaFrame().n.output);
@@ -1158,7 +1158,7 @@ PICTURE_TEST(RunEndsWithALateServer) {
 	Owes(run, 1);
 	run.frames.InputsPassed(1, true);
 	CHECK(Opens(run, 1) && Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && !session.Now().no_room);
-	CHECK(RowOfUpscaler(run) == "Game: it stopped by itself");
+	CHECK(RowOfUpscaler(run) == "Game: It stopped by itself. Choose it again to retry");
 }
 
 // With it: the server lives, so once is no failure, and it goes on after a trial. The third time within a minute each it is stopped, and comes back by itself after a time,
@@ -1181,7 +1181,7 @@ PICTURE_TEST(RunStopsForALateServer) {
 	}
 	MemoryIs({.available = 100, .stall = 2.0});
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && !session.Now().no_room);
-	CHECK(RowOfUpscaler(run) == "Game: no answer in time. It starts by itself" && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	CHECK(RowOfUpscaler(run) == "Game: It gave no answer in time. It starts again by itself" && run.choices.Now().upscaler == UpscalerKind::Fsr3);
 	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || !Control::FallbackLasting(f));
 	CHECK(Soon([&] { return session.Off(); }, 14000)); // (10 s after the first run that did not last)
 	Leaves(run);
@@ -1201,7 +1201,7 @@ PICTURE_TEST(RunGivesUpASilentServer) {
 	CHECK(Opens(run, 1) && Soon([&] { return session.Builds(); }) && Soon([&] { return !session.Builds(); }) && !session.Running()); // (2 s)
 	FakeBoard::g_server.late = FakeBoard::g_server.holds_trial = false;
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && !session.Now().no_room);
-	CHECK(RowOfUpscaler(run) == "Game: no answer in time. It starts by itself" && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	CHECK(RowOfUpscaler(run) == "Game: It gave no answer in time. It starts again by itself" && run.choices.Now().upscaler == UpscalerKind::Fsr3);
 	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || !Control::FallbackLasting(f));
 	Leaves(run);
 }
@@ -1234,7 +1234,7 @@ PICTURE_TEST(RunWithoutTheGuardWaitsForNothing) {
 	Owes(run, 1);
 	run.frames.InputsPassed(1, true);
 	CHECK(Opens(run, 1) && Soon([&] { return Upscale::StopAhead(session.Now()) || !Upscale::IsUp(session.Now()); }) && session.Now().no_room);
-	CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }) && RowOfUpscaler(run) == "Game: there was not enough memory for it");
+	CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }) && RowOfUpscaler(run) == "Game: There was not enough memory. Smaller sizes need less");
 	CHECK(session.Now().phase == Upscale::Phase::Failed);
 	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || Control::FallbackLasting(f));
 	const int looks = g_looks;

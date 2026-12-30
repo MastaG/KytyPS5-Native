@@ -777,29 +777,29 @@ UPSCALER_LABEL = {
 }
 KYTY_OUTPUTS = ('1800', '1440', '1080')  # the outputs below 4K that Kyty's upscalers can fill
 FALLBACK_REASONS = {
-    'files_missing': "its files are missing",
-    'only_sdr': "Kyty's upscalers work only without HDR in this game",
-    'other_version': "it isn't available for this version of the game",
-    'hdr_unreached': "Kyty could not reach Steam's HDR output",
-    'set_up_stopped': "its set-up was stopped",
-    'set_up_failed': "its set-up failed",
-    'set_up_off': "it is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set",
-    'no_set_up': "it is not set up, and this Kyty has no set-up for it",
-    'screen_not_hdr': "the screen is not in HDR. Turn HDR on in Steam, Settings, Display",
-    'no_proton': "Proton 11.0 is not installed. Install it from Steam",
-    'plan_failed': "the scaled plan was not generated",
-    'needs_fixed': "{x} needs one fixed size",
-    'own_size_only': "this version of the game renders at its own size only",
-    'flag_off': "a flag switches it off (Decky, Flags)",
-    'needs_game': "it works only with Upscaler: Game",
-    'not_this_game': "it is not available for this game",
+    'files_missing': ("files missing", "Its files are missing on this PC"),
+    'only_sdr': ("only without HDR", "It works only without HDR in this game. HDR: Decky, Settings"),
+    'other_version': ("other game version", "It isn't available for this version of the game"),
+    'hdr_unreached': ("no HDR from Steam", "Kyty could not reach Steam's HDR output"),
+    'set_up_stopped': ("set-up stopped", "Its set-up was stopped"),
+    'set_up_failed': ("set-up failed", "Its set-up failed"),
+    'set_up_off': ("not set up", "It is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set"),
+    'no_set_up': ("not set up", "It is not set up, and this Kyty has no set-up for it"),
+    'screen_not_hdr': ("screen not in HDR", "The screen is not in HDR. Turn HDR on in Steam, Settings, Display"),
+    'no_proton': ("no Proton 11.0", "Proton 11.0 is missing. Install it from Steam"),
+    'plan_failed': ("size not ready", "The size could not be prepared"),
+    'needs_fixed': ("needs Fixed", "{x} needs one fixed size"),
+    'own_size_only': ("only its own size", "This version of the game renders at its own size only"),
+    'flag_off': ("off by a flag", "A flag switches it off: Decky, Flags"),
+    'needs_game': ("upscaler is on", "It works only with Upscaler: Game"),
+    'not_this_game': ("not in this game", "It is not available for this game"),
 }
 # END image-options
 FALLBACKS = []
 # runs: (the menu file's value of what runs, its name). code: FALLBACK_REASONS; x is its {x}, more follows its text. waits: it comes by itself at
 # another start, so the choice stays the player's. The fields: picture/control/fallbacks.h, ParseFallbacks.
 def fallback(row, asked, runs, code, detail='', waits=False, x='', more=''):
-    why = FALLBACK_REASONS.get(code, code).replace('{x}', x) + more
+    why = FALLBACK_REASONS.get(code, ('', code))[1].replace('{x}', x) + more
     print('kytyps5-run: %s: asked %s, running %s: %s%s' % (row, asked, runs[1], why, ' (%s)' % detail if detail else ''), file=sys.stderr)
     clean = lambda s: ' '.join(str(s).replace('|', '/').replace(';', ',').split())[:120]
     if len(FALLBACKS) < 16: FALLBACKS.append('|'.join(clean(f) for f in (row, asked, runs[1], why, 'paused' if waits else 'off', runs[0], code)))
@@ -1331,8 +1331,7 @@ if isinstance(defaults, dict):
         if E.get('KYTY_UPSCALER', up).startswith('hlx_') and not hlx_ok:
             asked = E.get('KYTY_UPSCALER', up)
             detail, code = (hlx_why or [('HLX is not set up', '')])[0]
-            fallback('upscaler', UPSCALER_LABEL.get(asked, asked), upscaler_runs('game'), *(('no_proton', detail) if code == 'missing:proton' else ('files_missing', detail)),
-                     more='' if code == 'missing:proton' else ' on this PC')
+            fallback('upscaler', UPSCALER_LABEL.get(asked, asked), upscaler_runs('game'), *(('no_proton', detail) if code == 'missing:proton' else ('files_missing', detail)))
             up = 'game'; E['KYTY_UPSCALER'] = 'game'; out.append('export KYTY_UPSCALER=game')
         if up: export('KYTY_UPSCALER', up)
         # A tested title's preset and output are those of Kyty's upscalers (HLX or FSR 3.1; the menu's choice sticks, and

@@ -68,7 +68,7 @@ FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std
 
 std::optional<Shortfall> HudWithTheScene(HudMiss miss) {
 	if (miss == HudMiss::None) return std::nullopt;
-	return Shortfall {.runs = {.name = "The HUD can move with the scene in generated frames"}, .why = {miss == HudMiss::NoMemory ? Because::HudNoMemory : Because::HudUnknown}};
+	return Shortfall {.runs = {.name = "The HUD may move"}, .why = {miss == HudMiss::NoMemory ? Because::HudNoMemory : Because::HudUnknown}};
 }
 
 } // namespace Picture::Control

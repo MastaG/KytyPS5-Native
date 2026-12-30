@@ -19,11 +19,18 @@ const char* StateKey(FallbackState s) {
 	}
 	return "";
 }
-std::string WhyText(const Cause& cause) {
+namespace {
+std::string WithDetail(std::string text, const std::string& detail) {
 	constexpr std::string_view kDetail = "{x}";
-	std::string                text    = Catalog::kFallbackReasons[static_cast<size_t>(cause.code)].text;
-	if (const auto at = text.find(kDetail); at != std::string::npos) text.replace(at, kDetail.size(), cause.detail);
+	if (const auto at = text.find(kDetail); at != std::string::npos) text.replace(at, kDetail.size(), detail);
 	return text;
+}
+} // namespace
+std::string WhyText(const Cause& cause) {
+	return WithDetail(Catalog::kFallbackReasons[static_cast<size_t>(cause.code)].text, cause.detail);
+}
+std::string BriefText(const Cause& cause) {
+	return WithDetail(Catalog::kFallbackReasons[static_cast<size_t>(cause.code)].brief, cause.detail);
 }
 Because BecauseOf(const std::string& code) {
 	for (size_t i = 0; i < std::size(Catalog::kFallbackReasons); i++) {
@@ -38,7 +45,7 @@ Runs RunsAs(FrameGenMode framegen) {
 	return {FrameGenKey(framegen), FrameGenName(framegen)};
 }
 Fallback AsFallback(const std::string& row, const Shortfall& s) {
-	return {.row = row, .asked = s.asked, .running = s.runs.name, .why = WhyText(s.why), .source = "kyty", .state = s.state, .keeps = s.keeps, .code = s.why.code, .value = s.runs.value};
+	return {.row = row, .asked = s.asked, .running = s.runs.name, .why = WhyText(s.why), .brief = BriefText(s.why), .source = "kyty", .state = s.state, .keeps = s.keeps, .code = s.why.code, .value = s.runs.value};
 }
 
 std::vector<Fallback> ParseFallbacks(const char* v) {
@@ -63,8 +70,9 @@ std::vector<Fallback> ParseFallbacks(const char* v) {
 		const bool paused = f[4] == StateKey(FallbackState::Paused);
 		if (n != kFields || !(paused || f[4] == StateKey(FallbackState::Off))) continue; // (exactly these fields)
 		if (f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 600) continue;
-		out.push_back({.row = f[0], .asked = f[1], .running = f[2], .why = f[3], .source = "start", .state = paused ? FallbackState::Paused : FallbackState::Off,
-		               .code = BecauseOf(f[6]), .value = f[5]});
+		const Because code = BecauseOf(f[6]); // (none of a start's has a detail in its few words)
+		out.push_back({.row = f[0], .asked = f[1], .running = f[2], .why = f[3], .brief = code != Because::None ? BriefText({code}) : f[3], .source = "start", .state = paused ? FallbackState::Paused : FallbackState::Off,
+		               .code = code, .value = f[5]});
 	}
 	return out;
 }
@@ -96,32 +104,28 @@ std::string Capital(std::string text) {
 } // namespace
 
 std::string FallbackText(const Fallback& f) {
-	const std::string asked = f.row == "upscaler" ? Capital(Said(f, f.asked)) : f.asked;
-	if (f.why.empty() && !FallbackLasting(f)) return asked + " is starting.";
-	if (!FallbackLasting(f)) return asked + (f.state == FallbackState::NotNeeded ? " is idle: " : f.running.empty() ? " is paused: " : " is waiting: ") + f.why + ".";
-	const std::string why = f.why.empty() ? std::string(".") : ": " + f.why + ".";
-	if (f.row == "render" || f.row == "output") { // (a size does not "run")
-		return Capital(f.running + " is used instead of " + f.asked + why); // ("the game's own size")
+	const std::string asked = Capital(Said(f, f.asked)), why = f.brief.empty() ? std::string() : ": " + f.brief;
+	switch (f.state) {
+		case FallbackState::Off: break;
+		case FallbackState::Paused: return asked + " paused" + why;
+		case FallbackState::NotNeeded: return asked + " not needed" + why;
+		case FallbackState::Starting: return asked + " starting";
 	}
 	if (f.asked.empty()) return f.running + why;
-	if (Nothing(f)) return asked + " isn't running" + why;
-	return asked + " isn't running. Using " + Said(f, f.running) + " instead" + why;
+	return (Nothing(f) ? asked + " off" : Capital(Said(f, f.running)) + ", not " + Said(f, f.asked)) + why;
 }
 
-std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
-	const bool               failed = std::any_of(all.begin(), all.end(), [](const Fallback& f) { return f.row == "framegen"; });
+std::vector<std::string> FallbackLines(const std::vector<Fallback>& all, const std::function<bool(RowKey)>& has_row) {
 	std::vector<std::string> out;
-	size_t                   more = 0;
 	for (const auto& f: all) {
-		if (failed && (f.row == "framegen_pause" || f.row == "framegen_inputs" || f.row == "framegen_room")) continue;
-		if (out.size() < 2) {
-			out.push_back(FallbackText(f));
-		} else {
-			more++;
-		}
+		if (const RowKey k = FallbackRow(f.row); k == RowKey::Count || (!has_row(k) && FallbackOf(all, k) == &f)) out.push_back(FallbackText(f));
 	}
-	if (more > 0) out.push_back("And " + std::to_string(more) + " more.");
 	return out;
+}
+
+FallbackNews NewsOf(const Fallback& f) {
+	const RowKey k = FallbackRow(f.row);
+	return {(k == RowKey::Count ? f.row : std::string(RowLabel(k))) + ": " + Capital(f.running), "Not " + Said(f, f.asked) + "." + (f.why.empty() ? "" : " " + f.why + ".")};
 }
 
 bool FallbackLasting(const Fallback& f) {
@@ -151,33 +155,34 @@ const Fallback* FallbackOf(const std::vector<Fallback>& all, RowKey k) {
 	return found;
 }
 
-RowState RowStateOf(const Fallback& f) {
-	RowState s;
-	switch (f.state) {
-		case FallbackState::Off: s.word = "not running"; break;
-		case FallbackState::Paused: s.word = "paused"; break;
-		case FallbackState::NotNeeded: s.word = "idle"; break;
-		case FallbackState::Starting: s.word = "starting"; break;
+namespace {
+const char* StateWord(FallbackState s) {
+	switch (s) {
+		case FallbackState::Off: return "off";
+		case FallbackState::Paused: return "paused";
+		case FallbackState::NotNeeded: return "not needed";
+		case FallbackState::Starting: return "starting";
 	}
-	s.below = Capital(Nothing(f) ? f.why : Said(f, f.running)); // (the page's head has the whole sentence)
-	return s;
+	return "";
+}
+} // namespace
+RowState RowStateOf(const Fallback& f) {
+	return {.word = StateWord(f.state), .below = Capital(!f.brief.empty() ? f.brief : Nothing(f) ? std::string() : Said(f, f.running)), .why = f.why};
 }
 
 std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all) {
 	std::vector<OverlayMark> marks;
+	const auto               because = [](const Fallback& f) { return f.brief.empty() || f.state == FallbackState::Starting ? std::string() : ": " + f.brief; };
 	if (const auto* f = FallbackOf(all, RowKey::FrameGen); f != nullptr) {
-		if (!FallbackLasting(*f)) {
-			const bool idle = f->state == FallbackState::NotNeeded;
-			marks.push_back({f->state == FallbackState::Starting ? "FG starting" : idle ? "FG idle" : "FG paused", !idle, true});
-		} else if (f->value == kSwitchedOff) {
-			marks.push_back({"FG off", true, true});
+		const bool needed = f->state != FallbackState::NotNeeded;
+		if (FallbackLasting(*f) && f->value != kSwitchedOff) { // (the other cadence runs)
+			const bool dynamic = Picture::FrameGen::Of(FrameGenOfKey(f->value)).dynamic;
+			marks.push_back({dynamic ? "FG dynamic, not 2x" : "FG 2x, not dynamic"});
 		} else {
-			marks.push_back({f->running}); // (the other cadence, by its name)
+			marks.push_back({std::string("FG ") + StateWord(f->state) + (needed ? because(*f) : std::string()), needed, true});
 		}
 	}
-	if (const auto* f = FallbackOf(all, RowKey::Upscaler); f != nullptr) {
-		marks.push_back({f->value == kSwitchedOff ? "No upscaler" : f->value == OptionValue(RowKey::Upscaler, 0) ? "Game's upscaler" : f->running});
-	}
+	if (const auto* f = FallbackOf(all, RowKey::Upscaler); f != nullptr) marks.push_back({Capital(Said(*f, f->asked)) + " " + StateWord(f->state) + because(*f)});
 	return marks;
 }
 
@@ -193,7 +198,7 @@ RowKey FallbackRow(const std::string& row) {
 }
 
 const char* NoticeTitle(const Fallback& f) {
-	if (f.row == "hdr" && f.source == "kyty") return "HDR changed";
+	if (f.row == "hdr" && f.source == "kyty") return "HDR";
 	if (f.row == "framegen_hud") return "Frame generation";
 	if (f.row == "present_queue" || f.row == "present_priority") return "Frame pacing";
 	return nullptr;

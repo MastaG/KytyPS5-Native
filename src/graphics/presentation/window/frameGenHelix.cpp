@@ -22,7 +22,7 @@ namespace Helix = Picture::FrameGen::Helix;
 void TellSize(bool full, uint32_t made, uint32_t frame) {
 	if (!full || made >= frame) return;
 	using namespace Picture::Control;
-	if (made == 0) return ReportFallback("helix_size", {.asked = "Full size", .runs = {"", "a size that is not known"}, .why = {Because::SizeUnknown}});
+	if (made == 0) return ReportFallback("helix_size", {.asked = "Full size", .runs = {"", "unknown size"}, .why = {Because::SizeUnknown}});
 	ReportFallback("helix_size", {.asked = "Full size", .runs = {"half", "Half size"}, .why = {Because::SizeNotMade}});
 }
 Helix::Settings ReadSettings() {

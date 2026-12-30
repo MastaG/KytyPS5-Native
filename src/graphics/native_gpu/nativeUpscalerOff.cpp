@@ -127,7 +127,6 @@ int Despeckle() { return 0; }
 void SetDespeckle(int) {}
 bool DespeckleApplies(UpscalerKind) { return false; }
 void SetFrameGen(FrameGenMode) {}
-std::string FrameGenStatus() { return {}; }
 int FrameGenCostMiB(FrameGenMode) { return -1; }
 Control::MemBudget MenuBudget(const Control::ImageSettings*) { return {}; }
 bool UpscalerFitsItsImages() { return true; }

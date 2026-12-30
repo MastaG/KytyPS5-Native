@@ -146,28 +146,28 @@ NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, Beca
 	if (const auto wanted = asked.framegen.value_or(FrameGenMode::Off); wanted != FrameGenMode::Off && framegen == FrameGenMode::Off) {
 		n.framegen = {.asked = FrameGenName(wanted), .runs = RunsAs(FrameGenMode::Off), .why = {why}};
 	}
-	n.status = std::string("Kyty's upscalers don't work here: ") + WhyText({why}) + ".";
+	n.status = std::string("Kyty's upscalers: ") + BriefText({why});
 	return n;
 }
 
 std::string StatusText(const StatusFacts& facts) {
 	std::string text;
-	const auto  add = [&text](const char* sentence) { text += (text.empty() ? "" : " ") + std::string(sentence); };
+	const auto  add = [&text](const char* sentence) { text += (text.empty() ? "" : " \xc2\xb7 ") + std::string(sentence); };
 	if (facts.old_profile) {
-		add("This game's upscaler profile is from an older Kyty, so parts of the upscaler are missing. Update all of Kyty's files together.");
+		add("Old upscaler profile: update all of Kyty");
 	}
 	if (facts.as_asked && facts.upscaler_ms > 0) {
 		char line[64];
-		std::snprintf(line, sizeof(line), "The upscaler takes %.1f ms a frame.", facts.upscaler_ms);
+		std::snprintf(line, sizeof(line), "Upscaler %.1f ms", facts.upscaler_ms);
 		add(line);
 	}
 	if (facts.output_unused) {
-		add(facts.sized_in_play ? "Upscale to has no effect now: it needs a fixed Render resolution."
-		                        : "Upscale to has no effect in this start: the game must start with one of Kyty's upscalers and a fixed Render resolution.");
+		add(facts.sized_in_play ? "Upscale to needs Render resolution: Fixed"
+		                        : "Upscale to needs Render resolution: Fixed, then a restart");
 	}
-	if (facts.size_no_effect) add("Render resolution has no effect here: the game's output is not 4K.");
+	if (facts.size_no_effect) add("Render resolution works only at 4K output");
 	if (facts.slower_shaders) {
-		add("A slower version runs: a game once ended while the fast one was being prepared. To try it again: Decky, Flags, Upscaler.");
+		add("Slower version runs. Retry: Decky, Flags, Upscaler");
 	}
 	return text;
 }
