@@ -2114,6 +2114,17 @@ PICTURE_TEST(UpscalerAtTheStart1) { UpscalerAtTheStart<0>(); }
 PICTURE_TEST(UpscalerAtTheStart2) { UpscalerAtTheStart<1>(); }
 PICTURE_TEST(UpscalerAtTheStart3) { UpscalerAtTheStart<2>(); }
 
+// The choice has changed to it, and the one before it still runs: that one stops, and nobody asks an upscaler that has never been started.
+PICTURE_TEST(RunInFrameBehindAnother) {
+	PickGame g(Control::UpscalerKey(UpscalerKind::Fsr3));
+	CHECK(g.Runs(UpscalerKind::Fsr3) && g.run.upscaler.InFrame() == nullptr);
+	g.run.choices.Change([](Control::Choices& c) { c.upscaler = UpscalerKind::Qssr; }); // (without the word that Changes gives before and after)
+	const auto out = g.Take();
+	CHECK(out.call == nullptr && g.Reason() == "layout" && Upscale::StopAhead(g.Session().Now()));
+	g.game.Passes(out);
+	CHECK(g.Runs(UpscalerKind::Qssr));
+}
+
 // With the part switched off "Game" is what it was: nothing of Kyty's runs.
 PICTURE_TEST(RunPicksNothing) {
 	for (const char* off: {"KYTY_QSSR", "KYTY_QSSR_PICK"}) {

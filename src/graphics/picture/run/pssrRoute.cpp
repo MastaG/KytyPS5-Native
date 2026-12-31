@@ -112,7 +112,7 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 		return Reason::Contract;
 	}
 	if (upscaler_.Ask(s, Unchecked()) != Admission::Takes) return Reason::Starting;
-	if (!upscaler_.MadeInFrame(s)) {
+	if (!upscaler_.ReadsSceneInPlace() || !upscaler_.MadeInFrame(s)) { // (another one runs, for a choice that has just changed; or it was made for other pictures)
 		upscaler_.AskStop();
 		return Reason::Layout;
 	}
@@ -124,8 +124,10 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 }
 // Its commands for that picture. It is asked without the frames' lock: should a stop come between, it says so.
 Pssr::Reason Frames::CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu::Call>* call) {
+	auto* const server = upscaler_.InFrame();
+	if (server == nullptr) return Pssr::Reason::Unavailable; // (none of the kind has been started: what runs is another)
 	const double    began    = MonoSec();
-	const auto      recorded = upscaler_.InFrame()->Record(asked.picture, asked.frame, asked.reset);
+	const auto      recorded = server->Record(asked.picture, asked.frame, asked.reset);
 	const double    ms       = (MonoSec() - began) * 1e3;
 	const QuietLock lock(mutex_);
 	const auto      reason = calls_in_frame_.Take(recorded, asked.frame, asked.picture.render, ms, call);
@@ -135,7 +137,7 @@ Pssr::Reason Frames::CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu:
 	}
 	if (asked.step) packets_.HandedOver(*asked.step);
 	choices_.OutputIs(upscaler_.PacketOutput());
-	upscaler_.CalledInFrame(upscaler_.InFrame()->Leaves().size);
+	upscaler_.CalledInFrame(server->Leaves().size);
 	return reason;
 }
 // Of a packet that is scaled plainly, or upscaled without a gate: its depth, motion, jitter and camera say the same of the scene whoever makes the picture. (Plain
