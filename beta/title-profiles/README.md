@@ -29,11 +29,11 @@ emulator, the run script and this folder go to a PC together.
 
 | Version | New in it |
 |---|---|
-| 4 | `taa.jitter_order`. Its field `upscaler`, a fixed length for Kyty's upscalers, was there for some days of December 2026: a file that still has it is used as the others, the field has no effect any more, and the log says so |
+| 4 | `taa.fade_pattern`, which Kyty uses unless a switch turns it off, and `taa.jitter_order`. The field `upscaler` of the latter, a fixed length for Kyty's upscalers, was there for some days of December 2026: a file that still has it is used as the others, the field has no effect any more, and the log says so |
 | 3 | `pssr`, `framegen_depth`, `taa.exact_inputs`, `taa.draw_history`, `taa.hudless.ui`, `taa.hudless.hdr_ui_table`: until then Kyty knew these of single titles |
 | 1, 2 | the rest |
 
-`taa.fade_pattern` and `taa.noise_step` did not raise it: nothing uses them unless a switch is set.
+`taa.noise_step` did not raise it: nothing uses it unless a switch is set.
 
 A new field raises it when a title shipped here would be worse without the field: in all files here, in `kProfileVersion`
 (`titles/profileReader.h`) and in the scanner (`SCHEMA_VERSION`). Not for a field that the scripts alone read: they read

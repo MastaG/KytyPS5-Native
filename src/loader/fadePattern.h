@@ -103,6 +103,8 @@ struct Result {
 Result Apply(const std::optional<Pattern>& pattern, bool wanted, const LoadedCode& code);
 
 // For the title of this process, before its code runs. False: the title must not run (Failed).
+// Unlike the jitters' order this one goes by who makes the picture alone, not by the way to the upscaler: with an upscaler on the packets of the title's PSSR, and on a PS5 Pro, the title
+// draws these objects by the same table and records, always in the same pixels.
 bool Setup(Program* program);
 // Who makes the picture now (Follower::Follow). Any thread, also before Setup and without one: nothing happens then. Does next to nothing without a change.
 void Follow(bool upscaler);
