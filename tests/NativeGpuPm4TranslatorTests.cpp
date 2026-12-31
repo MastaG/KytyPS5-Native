@@ -3599,6 +3599,20 @@ void TestExitGuards() {
 		Check(r.ib[at[2] - 7] == Pkt3(0x3Cu, 6, false) && r.ib[at[2] - 6] == (3u | (1u << 4u) | (1u << 8u)), "a PFP wait's guard follows it at once");
 		Check(r.segments[0].gpu_waits.size() == 2 && r.segments[0].gpu_waits[0].ref == 1u && r.segments[0].gpu_waits[1].ref == 2u,
 		      "the segment names the waits it gives the GPU, in order");
+		// Where each lies among the segment's points (StandsAt): one interrupt between two waits.
+		std::vector<uint32_t> between;
+		AppendWait(between, addr, 1);
+		Append(between, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, false);
+		AppendReleaseMarker(between, 0, 1, 0, 0, 0x21);
+		AppendWait(between, addr, 2);
+		Append(between, IT_DISPATCH_DIRECT, {2u, 1u, 1u, 1u}, false);
+		const auto rb = t.Translate(between);
+		Check(rb.ok && rb.segments.size() == 1 && rb.segments[0].gpu_waits.size() == 2, "both waits in one segment");
+		const auto& pts   = rb.segments[0].points;
+		const auto  first = rb.segments[0].gpu_waits[0].next_point, second = rb.segments[0].gpu_waits[1].next_point;
+		Check(first == 0 && second > 0 && second < pts.size() && pts[second - 1].kind == TrackerPoint::Kind::Interrupt &&
+		          pts[second].kind == TrackerPoint::Kind::End,
+		      "each wait knows the first point behind it");
 		uint32_t bad = 0;
 		Check(ValidateNativeIb(r.ib, false, &bad, NativeIbKind::Gfx), "guarded IB passes the gfx-ring check");
 
@@ -3658,6 +3672,33 @@ void TestExitGuards() {
 				Check(!(gi - 4u >= from && gi - 4u < from + len && gi + 1u + r.ib[gi] > from + len), "no part ends inside a guard's skip");
 			}
 		}
+
+		// A dispatch in front of a wait has a point behind it, so that one that never ends is not taken for the wait (StandsAt).
+		// Nobody is woken for it. Without a dispatch since the last point, on the gfx ring, or unasked for, there is none more.
+		std::vector<uint32_t> work;
+		AppendWait(work, addr, 1);
+		Append(work, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, true);
+		AppendWait(work, addr, 2);
+		AppendWait(work, addr, 3);
+		Check(t.Translate(work).segments[0].points.size() == 1, "none unless asked for");
+		t.SetPointsBeforeWaits(true);
+		const auto rw = t.Translate(work);
+		Check(rw.ok && rw.segments.size() == 1 && rw.segments[0].gpu_waits.size() == 3 && rw.segments[0].points.size() == 2, "one point, and the end");
+		const auto& ws = rw.segments[0].gpu_waits;
+		const auto& ps = rw.segments[0].points;
+		Check(ps[0].silent && !ps[1].silent && ps[0].kind == TrackerPoint::Kind::Passed && ps[1].kind == TrackerPoint::Kind::End && rw.ib[ps[0].dw - 5u] == Pkt3(0x49u, 7, true) &&
+		          ws[0].next_point == 0 && ws[1].next_point == 1 && ws[2].next_point == 1,
+		      "between the dispatch and the wait behind it");
+		Check(ValidateNativeIb(rw.ib, false, &bad, NativeIbKind::Compute), "passes the compute-ring check");
+		Pm4Translator gfx;
+		gfx.SetNativeLabels(&o, kTrackerVa);
+		gfx.SetFenceAddress(kFenceVa);
+		gfx.SetPointsBeforeWaits(true);
+		std::vector<uint32_t> on_gfx;
+		Append(on_gfx, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, false);
+		AppendWait(on_gfx, addr, 2);
+		const auto rg = gfx.Translate(on_gfx);
+		Check(rg.ok && rg.segments[0].gpu_waits.size() == 1 && rg.segments[0].points.size() == 1, "amdgpu bounds the gfx ring's jobs");
 	}
 }
 
@@ -8851,6 +8892,70 @@ void TestPassthroughSpans() {
 			}
 		}
 		Check(wb < inv && inv < ib2 && ib2 < pkts.size(), "gate: GL2 written back before it, invalidated after it, before the span");
+	}
+	{
+		// A part that ends right behind its gate has nothing to put GL2's invalidation in front of: the next part begins with it, and only that one. So
+		// too when what came next was refused first.
+		alignas(8) static uint32_t gate_word[2] = {};
+		const uint64_t             kGate        = reinterpret_cast<uint64_t>(gate_word);
+		std::vector<uint32_t>      gated(stream);
+		Append(gated, 0x3Cu, {0x13u, static_cast<uint32_t>(kGate), static_cast<uint32_t>(kGate >> 32u), 1u, 0xffffffffu, 4u}, false);
+		const auto drops_first = [](const auto& r) {
+			for (const auto& k: Decode(r.ib)) {
+				if (k.op == IT_ACQUIRE_MEM && k.body.size() == 7 && (k.body[6] & (1u << 14u)) != 0) return true;
+				if (k.op == 0x3Fu) return false;
+			}
+			return false;
+		};
+		for (const bool refuse: {false, true}) {
+			Pm4Translator t;
+			TestOracle    o;
+			shadowing(t, o);
+			t.SetDirectSpans({{0u, seg1, kVa, 0u, 1u, 0u, 4u}}, writes, waits, regs);
+			Check(t.Translate(gated).ok, "gate: a part may end behind it");
+			t.SetBufferGoesOn(true);
+			if (refuse) {
+				Libs::Graphics::NativeGpu::DirectForms none;
+				none.held_spans = false;
+				t.SetDirectForms(none);
+				t.SetDirectBehindGate(true);
+				t.SetDirectSpans(spans, writes, waits, regs);
+				Check(!t.Translate(stream).ok, "gate: refused");
+				t.SetDirectForms({});
+			}
+			t.SetDirectBehindGate(true);
+			t.SetDirectSpans(spans, writes, waits, regs);
+			const auto next = t.Translate(stream);
+			t.SetDirectBehindGate(true);
+			t.SetDirectSpans(spans, writes, waits, regs);
+			const auto after = t.Translate(stream);
+			Check(next.ok && drops_first(next), "gate: the part behind it invalidates GL2 before its first span");
+			Check(after.ok && !drops_first(after), "gate: once is enough");
+		}
+	}
+	{
+		// The same buffer without a gate of its own. As a part behind the gate of a part before it, its spans are hashed too, for the next buffer only; and
+		// where spans behind a gate are refused, it is.
+		Pm4Translator t;
+		TestOracle    o;
+		shadowing(t, o);
+		const auto checks = [](const auto& r) {
+			size_t n = 0;
+			for (const auto& seg: r.segments) n += seg.held ? 100u : seg.span_checks.size();
+			return n;
+		};
+		t.SetDirectBehindGate(true);
+		t.SetDirectSpans(spans, writes, waits, regs);
+		const auto behind = t.Translate(stream);
+		t.SetDirectSpans(spans, writes, waits, regs);
+		const auto after = t.Translate(stream);
+		Check(behind.ok && checks(behind) >= 2 && after.ok && checks(after) == 0, "a part behind a gate: its spans are checked when the gate opens");
+		Libs::Graphics::NativeGpu::DirectForms forms;
+		forms.held_spans = false;
+		t.SetDirectForms(forms);
+		t.SetDirectBehindGate(true);
+		t.SetDirectSpans(spans, writes, waits, regs);
+		Check(t.Translate(stream).direct_refused == DirectRefusal::Held, "a part behind a gate: refused where a held segment's spans are");
 	}
 	auto refused = [&](std::vector<DirectSpan> sp, std::vector<DirectWrite> wr, std::vector<DirectWait> wt, std::vector<DirectReg> rg,
 	                   DirectRefusal want, uint64_t unwritable, const char* what, bool display = false, bool after = false) {

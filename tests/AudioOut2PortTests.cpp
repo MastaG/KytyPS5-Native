@@ -2,6 +2,7 @@
 #include "libs/audio.h"
 #include "libs/audioCounts.h"
 #include "libs/audioHeadphones.h"
+#include "libs/audioSurround.h"
 #include "libs/audio_internal.h"
 #include "libs/errno.h"
 #include "libs/padPorts.h"
@@ -1485,7 +1486,67 @@ void TestSpeakerAngles() {
 	check(2, 0x03, {30, -30});
 	check(6, 0x3f, {30, -30, 0, -360, 110, -110});
 	check(8, 0xff, {30, -30, 0, -360, 90, -90, 135, -135});
+	Libs::Audio::Surround::Set(6, 6); // an app plays the sound, and it has 5.1
+	check(2, 0x3f, {30, -30, 0, -360, 110, -110});
+	Libs::Audio::Surround::Set(8, 0); // one that only watches
+	check(2, 0x03, {30, -30});
+	Libs::Audio::Surround::Set(0, 0);
+	check(2, 0x03, {30, -30});
 	g_host_channels = 2;
+}
+
+// An app with 7.1 comes while a title with an ambisonics scene plays for a stereo TV, and goes again: the object mix becomes one for its loudspeakers, and what it was.
+void TestObjectMixFollowsTheApp() {
+	namespace Surround  = Libs::Audio::Surround;
+	using Format        = Libs::Audio::AudioInternal::Format;
+	const auto context  = CreateContext(1, 4);
+	const auto second   = CreateContext(1); // has no object ports: nothing of it changes
+	auto       param    = MakeParam(0x100);
+	param.port_type     = 0x100;
+	const auto     port = CreatePort(context, param), main_port = CreatePort(second, MakeParam());
+	const uint32_t w    = 64;
+	SetAttribute(port, 8, w);
+	const std::vector<float> pcm(512, 0.5f), stereo(1024, 0.5f);
+	const auto               play = [&](uint32_t channels) {
+        SetPcm(port, pcm.data());
+        Check(AudioOut2::AudioOut2ContextAdvance(context) == OK, "context advance failed");
+        const auto output = PushPcm(context, 512 * channels * sizeof(float));
+        Check(output.size() == 1, "the scene was not played once");
+        std::vector<float> first(channels);
+        std::memcpy(first.data(), output[0].data(), channels * sizeof(float));
+        return first;
+	};
+	const auto reroutes = [&] {
+		PortState state {};
+		Check(AudioOut2::AudioOut2PortGetState(main_port, AsState(&state)) == OK, "port state failed");
+		return state.reroute_counter;
+	};
+	const auto live = LiveDeviceCount();
+	const auto had  = g_open_formats.size();
+	const auto was  = reroutes();
+	Check(play(2) == play(2) && g_open_formats.size() == had, "a port was opened anew without an app");
+	const auto before = play(2);
+	Surround::Set(8, 8);
+	Check(reroutes() == static_cast<uint16_t>(was + 1), "the app's loudspeakers are no reroute");
+	const auto eight = play(8);
+	Check(g_open_formats.size() == had + 1 && g_open_formats.back() == Format::Float8ChStd && LiveDeviceCount() == live, "the object mix has not got a port of 8 channels in place of the other");
+	Check(eight[4] > 0.05f && eight[6] > 0.05f && eight[3] == 0.0f, "the scene is not behind the listener");
+	(void)play(8);
+	Surround::Set(6, 6);
+	(void)play(8);
+	Check(g_open_formats.size() == had + 1, "a port was opened anew for nothing");
+	SetPcm(main_port, stereo.data());
+	Check(AudioOut2::AudioOut2ContextPush(second, 0) == OK && g_open_formats.size() == had + 1, "a context without objects got a port");
+	Surround::Set(0, 0);
+	Check(play(2) == before && g_open_formats.back() == Format::FloatStereo && LiveDeviceCount() == live, "the object mix is not what it was");
+	Surround::Set(8, 8);
+	const auto late = CreateContext(1, 4); // made while the app is there
+	Check(g_open_formats.back() == Format::Float8ChStd, "a new context has no mix for the app");
+	Surround::Set(0, 0);
+	AudioOut2::AudioOut2ContextDestroy(late);
+	AudioOut2::AudioOut2ContextDestroy(second);
+	AudioOut2::AudioOut2ContextDestroy(context);
+	Check(LiveDeviceCount() == 0, "a context leaked its output device");
 }
 
 } // namespace
@@ -1562,6 +1623,10 @@ namespace Libs::Audio {
 int DetectedOutputChannels(bool) {
 	return g_host_channels;
 }
+int TitleOutputChannels() {
+	const int app = Libs::Audio::Surround::Told();
+	return app != 0 ? app : g_host_channels;
+}
 
 } // namespace Libs::Audio
 
@@ -1577,6 +1642,7 @@ int main(int, char** argv) {
 	Check(AudioOut2::AudioOut2UserCreate(1000, &g_user_handle) == OK, "test user create failed");
 	TestUserSupportedAttributes();
 	TestSpeakerAngles();
+	TestObjectMixFollowsTheApp();
 	TestSlotReuse();
 	TestObjectPortCapacityPerContext();
 	TestContextPortLimits();

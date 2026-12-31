@@ -212,7 +212,8 @@ void     TaaRasterCapture(uint64_t, const uint32_t*, uint32_t, uint64_t) {}
 bool     TakeRasterBoundary(uint64_t, uint64_t, const uint32_t*, uint32_t, uint64_t, uint64_t, uint32_t, uint32_t, Boundary*) { return false; }
 bool     TakeComposite(uint64_t, uint64_t, const uint32_t*, uint32_t, Boundary* out, uint64_t* ud) {
 	if (g_last_pass) *out = g_up.boundary, *ud = out->gate != 0 ? 0x7000000 : 0;
-	return g_last_pass;
+	if (g_up.last_pass != 0) *out = g_up.boundary, *ud = g_up.last_pass, g_up.asked++;
+	return g_last_pass || g_up.last_pass != 0;
 }
 bool     TakeEffectsPass(uint64_t, const uint32_t* ud, uint32_t have, EffectsDraw* out) {
 	if (g_effects == 0) return false;
@@ -225,12 +226,12 @@ void     TaaNoteIndirect(uint64_t, bool) {}
 void     NoteKeepTaaShader(uint64_t, bool) {}
 bool     DepthTargetWanted() { return false; }
 void     NoteDepthTarget(uint64_t, uint32_t, uint32_t, uint32_t) {}
-bool     CompositeDrawCount(uint32_t) { return g_last_pass; }
+bool     CompositeDrawCount(uint32_t) { return g_last_pass || g_up.last_pass != 0; }
 uint32_t CompositeUserData() { return 0; }
 void     PssrObserveDispatch(uint64_t, uint64_t) {}
 void     OutputComplete(uint64_t, bool) {}
 uint64_t StallStampAddr(uint64_t, unsigned) { return 0; }
-uint64_t RefDoneAddr(uint64_t id) { return g_marks != 0 ? g_marks + id * 4 : 0; }
+uint64_t RefDoneAddr(uint64_t id) { return g_up.images_done != 0 ? g_up.images_done : g_marks != 0 ? g_marks + id * 4 : 0; }
 uint64_t EarlyCopiesDoneAddr(uint64_t id) { return g_marks != 0 ? g_marks + 0x1000 + id * 4 : 0; }
 uint64_t EffectsDrawDoneAddr(uint64_t id) { return g_marks != 0 ? g_marks + 0x2000 + id * 4 : 0; }
 bool     FgDisplayRecorded() { return false; }

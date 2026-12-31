@@ -57,7 +57,7 @@ bool                     PerformanceOverlayEnabled() noexcept { return false; }
 } // namespace Libs::Graphics
 
 namespace Libs::Vr {
-bool OpenXrSwitchedOn() { return true; }
+bool HeadsetSwitchedOn() { return true; }
 } // namespace Libs::Vr
 
 VMA_CALL_PRE VkResult VMA_CALL_POST vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo* info, const VmaAllocationCreateInfo*, VkBuffer* buffer, VmaAllocation*, VmaAllocationInfo* mapped) {

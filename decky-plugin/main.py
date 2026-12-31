@@ -5,6 +5,7 @@ import asyncio
 import base64
 import collections
 import contextlib
+import datetime
 import glob
 import fcntl
 import hashlib
@@ -15,7 +16,9 @@ import os
 import re
 import shutil
 import signal
+import socket
 import ssl
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -103,6 +106,7 @@ RENDER_RES_STEP_OFFERED = RENDER_RES_STEP_HEIGHTS[2:]
 # to 100: above 2160 is its 8K path). Fixed every RENDER_RES_HEIGHTS. Value: (the game's own height, the largest Scale,
 # whether it has a Cinematic mode, which Scale leaves alone).
 RENDER_RES_MODE = {("PPSA01341", "01.007.000"): (1440, 150, True), ("PPSA01317", "01.710.000"): (2160, 100, False)}
+RENDER_RES_MODE_STEP = 8  # (loader/renderResolution.h ModeTableHeight)
 RENDER_RES_MODE_MARK = b"render mode table: %s, KYTY_RENDER_RESOLUTION="
 # Saros 01.005.002: Unreal Engine's dynamic-resolution bounds, live (loader/renderDrsBounds.h), the game's 900p..1296p:
 # Scale and Fixed set the upper bound (2160 .. 720). A Kyty with RENDER_RES_FLOOR_MARK also takes the lower bound, the
@@ -144,6 +148,8 @@ VRR_TELL_MARK = b"KYTY_VRR_TELL_TITLE=1: the title is told"
 VRR_RANGE_FILES = "/sys/kernel/debug/dri/*/*/vrr_range"
 VBLANK_FOLLOW_MARK = b"KYTY_VBLANK_FOLLOW"
 DISPLAY_PACE_MARK = b"KYTY_DISPLAY_PACE"
+FG_HOLD_MARK = b"KYTY_FRAMEGEN_HOLD"
+FG_DYNAMIC_REAL_MARK = b"KYTY_FRAMEGEN_DYNAMIC_REAL"
 PRESENT_TILED_IMPORT_MARK = b"presenter: KYTY_PRESENT_TILED_IMPORT: "
 PRESENT_IMPORT_GTT_MARK = b"presenter: KYTY_PRESENT_IMPORT_GTT=1: "
 # KYTY_FRAMEGEN=mako (makoSwitches.h): MAKO FG by Eugenio Segala in its own program; its rows need that Kyty.
@@ -155,6 +161,8 @@ PRESENT_DCC_IMPORT_MARK = b"the presenter's driver does not offer the DCC import
 STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 # Builds where fallbacks are ticked without an overlay unless KYTY_FALLBACK_TICK=0 (gameMenu.cpp GameMenuIdleTick).
 FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=0: "
+# Builds with the second performance overlay (presentation/overlayLive.h).
+OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=0: the former)"
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
 # only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="
@@ -216,11 +224,13 @@ ENV_DEFAULT = os.path.join(CONFIG_DIR, "env-default")
 # other games, comments) and writes only while no game runs.
 PAD_DIR = os.path.join(CONFIG_DIR, "controllers")
 PAD_KINDS = ("steam", "dualsense", "xbox")
-PAD_KIND = re.compile(r"steam|dualsense|xbox|headset|usb-[0-9a-f]{4}-[0-9a-f]{4}")
+PAD_KIND = re.compile(r"steam|dualsense|xbox|headset(?:-[a-z0-9_]{1,40})?|usb-[0-9a-f]{4}-[0-9a-f]{4}")
 PAD_PERCENT = {"vibration": (0, 100), "trigger_effects": (0, 100), "speaker_volume": (0, 200), "trackpad_click": (0, 200),
                "light_brightness": (10, 100), "stick_dead_zone": (0, 30), "trigger_start": (0, 50),
-               "trigger_end": (50, 100)}  # key: least, most
+               "trigger_end": (50, 100), "grip": (0, 2)}  # key: least, most
 PAD_SWITCHES = ("grip_speaker", "receiver_mono")
+PAD_ANGLE = "hand_angle"  # degrees, -30 to 30: the one that can be below 0
+PAD_KEYS = (*PAD_PERCENT, *PAD_SWITCHES, PAD_ANGLE)
 # Mappings (padProfiles.cpp kSources / kTargets): "map.<source>=<target>" for every game, "<title id>.map.<source>="
 # for one game, over the every-game line and over the shipped title-defaults' "controllers" block.
 TITLE_ID = re.compile(r"[A-Z]{4}[0-9]{5}")
@@ -247,6 +257,8 @@ PAD_GAME_STRENGTHS = b"per-game strengths and switches for"
 # Kyty that knows the light brightness and the dead zones has their keys; an older one would ignore the lines.
 PAD_SHAPING = b"stick_dead_zone"
 PAD_SHAPING_KEYS = ("light_brightness", "stick_dead_zone", "trigger_start", "trigger_end")
+# Kyty that knows how the grip of a headset's controllers gives L1 and R1 has the key of their angle, too.
+PAD_HANDS = b"hand_angle"
 
 
 def _pad_value_refused(key, value):
@@ -254,11 +266,14 @@ def _pad_value_refused(key, value):
     if key in PAD_PERCENT:
         least, most = PAD_PERCENT[key]
         ok = value is None or (isinstance(value, str) and value.isdecimal() and least <= int(value) <= most)
+    elif key == PAD_ANGLE:
+        ok = value is None or (isinstance(value, str) and re.fullmatch(r"0|-?[1-9][0-9]?", value) is not None and abs(int(value)) <= 30)
     else:
         ok = key in PAD_SWITCHES and value in (None, "0", "1")
     if not ok:
         return "not a value for that setting"
-    if key in PAD_SHAPING_KEYS and not _binary_has(_emulator(), PAD_SHAPING):
+    if (key in PAD_SHAPING_KEYS and not _binary_has(_emulator(), PAD_SHAPING)) or \
+            (key in ("grip", PAD_ANGLE) and not _binary_has(_emulator(), PAD_HANDS)):
         return "the Kyty in use does not have this setting"
     return ""
 
@@ -274,7 +289,7 @@ def _pad_game_values(path, tid):
     for line in text.splitlines():
         line = line.rstrip("\r ")
         key, eq, value = line.partition("=")
-        if eq and key.startswith(tid + ".") and key[len(tid) + 1:] in (*PAD_PERCENT, *PAD_SWITCHES):
+        if eq and key.startswith(tid + ".") and key[len(tid) + 1:] in PAD_KEYS:
             out[key[len(tid) + 1:]] = value
     return out
 
@@ -319,15 +334,53 @@ AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
 # file, and the one for every game. Without either the wrapper takes Steam's language from the shortcut.
 LANGUAGE_DIR = os.path.join(CONFIG_DIR, "language")
 LANGUAGE_DEFAULT = os.path.join(CONFIG_DIR, "language-default")
-# Whether a game finds a VR headset when one comes (the wrapper's --vr and KYTY_VR_LINK), vr/<title id>: "automatic" or
+# Whether a game finds a VR headset when one comes (the wrapper's --vr), vr/<title id>: "automatic" or
 # "off"; no file is automatic for a game that supports VR, "on" is what automatic was called before. The Home menu's
 # "VR headset" row writes it too.
 VR_DIR = os.path.join(CONFIG_DIR, "vr")
 VR_MODES = ("off", "automatic")
-# KytyLink, for the whole system: "on", or no file for off. Until there is a service the wrapper opens the link with a game
-# whose VR headset row is not off.
+# KytyLink, for the whole system: "network", or no file for off. "on" is this plugin's word of before, when it meant a link at
+# 127.0.0.1 alone: off, for the wrapper as well. The switch, the service that has the door while no game runs (a unit of the
+# player's systemd) and the list of titles that it shows belong to kytyps5-link.py beside the Kyty in use, which runs as the
+# player: root writes nothing of it. A Kyty without that program has no service: each of its games listens itself.
 KYTYLINK = os.path.join(CONFIG_DIR, "kytylink")
+# The frame limit that is set in Steam, in frames a second, 0 for none; no file: not known, or not switched on. The launch wrapper gives it
+# to gamescope for a game that runs without Steam.
+STEAM_FRAME_LIMIT = os.path.join(CONFIG_DIR, "steam-frame-limit")
 KYTYLINK_LIBRARY = "libpyrowave-shared.so.1"  # the codec of its pictures, not in every Kyty (docs/VR.md)
+KYTYLINK_MARK = b"KytyLink: ready at "  # in the log of a Kyty that is built with it (link/host.cpp)
+# Who is paired (Kyty's graphics/presentation/link/pairing.h). Kyty makes the folder. Whoever writes in it holds a lock on it (flock), for as long as
+# a game runs that is Kyty, which then answers at the socket "control" (link/control.h); else it is this plugin, for a moment.
+LINK_DIR = os.path.join(CONFIG_DIR, "kytylink.d")
+LINK_HEAD = "KytyLink 1"  # of Kyty's answers
+LINK_DEVICES_HEAD = "KytyLink devices 1"  # of the file "devices" (KytyLink's transport/devices.cpp): then a line for each and "end"
+LINK_MOST = 64  # so many devices have room there
+LINK_NEW = "new-devices"  # the file that says whether new devices may ask for a code (link/pairing.h, Asking). None: allowed
+# Allowed, with the number of wrong codes since the last right one; or blocked, "guessed" when Kyty did it because there were too many of them, "told"
+# when the player has read that. Anything else counts as blocked. That he allows them again, and nothing else, sets the number back.
+LINK_NEW_TEXT = re.compile(rb"(allowed)\n(?:wrong [1-9][0-9]?\n)?|(blocked)\n(?:guessed\n(?:told\n)?)?")
+LINK_FIRST = 1733011200  # December 2024, long before anybody was paired: a time before that is of a clock that was wrong (KytyLink's session/calendar.cpp)
+LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a device in Kyty's answer: id, connected, days, name
+LINK_CODE = re.compile(r"\d{6}")
+LINK_SCRIPT = "kytyps5-link.py"
+GPU_RIGHT = os.path.join(decky.DECKY_PLUGIN_DIR, "kyty-gpu-right.sh")  # the starter with the right to a GPU queue of high priority. As root: the plugin's own copy, not a Kyty's
+GPU_PRIORITY = "KYTY_PRESENT_QUEUE_HIGH"  # the switch the starter is for
+GPU_RIGHT_AT = ("/usr/local/bin", "/var/usrlocal/bin", "/var/lib/kyty-lodhw")  # where it is installed: kytyps5-run.sh looks there
+LINK_FIREWALL = os.path.join(decky.DECKY_PLUGIN_DIR, "kytylink-firewall.sh")  # its port in the firewall. Runs as root: the plugin's own copy, not a Kyty's
+LINK_UNIT = os.path.join(HOME, ".config/systemd/user/kytylink.service")
+LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
+# The entry "Steam" in the library of KytyLink's apps: Gaming Mode as a whole, for every paired device. "on", or no file for off; the service reads it (Kyty's
+# link_service/steamHere.h). A Kyty that was built without it does not have the name of its program (link_steam/steamProgram.cpp).
+LINK_STEAM = os.path.join(CONFIG_DIR, "kytylink-steam")
+LINK_SEEN = "/run/user/%d/kytylink-steam.seen"  # a device sees it now (link_steam/seenSign.h)
+LINK_STEAM_MARK = b"KytyLinkSteam"
+LINK_STEAM_UNIT = "kytylink-steam.service"
+LINK_LOOKS_S = 10  # so often it is looked whether the list has to be written again
+LINK_LOOKS_MOST_S = 300  # and when that fails, ever later, so often at least
+LINK_ANSWERS_S = 5  # so soon a service that was just started answers
+LINK_WAITS_S = 5  # so long the front end's question for the code waits for something new
+LINK_LEAVES_S = 2  # so long after its last one it is still taken to be there
+LINK_DEVICE = re.compile(r"([0-9a-f]{64}) (\d{1,19}) (\d{1,19}) (.*)", re.DOTALL)  # key, paired, last there (seconds since 1970), name
 # The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
 # KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
 # them at the next start, over the game's title-defaults and under its env file. The game page sets the
@@ -490,16 +543,18 @@ def _in_config(path):
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
 # The image pipeline's rows (beta/image-options.json, bundled into the game page): the menu-file key of each and its values, "" for one that has no line.
 # BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
+SWITCHES = {'KYTY_QSSR': True}  # what each is where nobody has set it
 IMAGE_ROWS = {
     "KYTY_RENDER_RESOLUTION": ("game", "scale", "fixed"),
-    "KYTY_UPSCALER": ("game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),
+    "KYTY_UPSCALER": ("game", "qssr", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),
     "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
     "KYTY_SHARPEN": ("game", "off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"),
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
-    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "mako", "mako_dynamic", "lsfg"),
+    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic", "lsfg"),
     "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
-    "KYTY_FLIP_RATE": ("title", "0", "40", "1", "2"),
+    "KYTY_FLIP_RATE": ("title", "unlocked", "0", "40", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
+    "KYTY_HELIXSR_FG_SIZE": ("half", "full"),
     "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
     "KYTY_FRAMEGEN_DRAW_AHEAD": ("1", "0"),
     "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
@@ -515,12 +570,13 @@ def _kyty_upscaler(v):
     return v != "game" and v in UPSCALERS
 
 
-# A kyty_emulator with FSR 3.1.4 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
+# A kyty_emulator with FSR 3.1.6 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
 FSR3_MARK = b"fsr3_context"
 # HLX FSR 4 Full (hlx_fsr4_full): a kyty_emulator that knows it holds its key; the wrapper unpacks it from the HelixSR
 # release's HelixSR Scaler folder (HLX_FULL_MEMBER, which a wrapper that does so names) into hlx/dlls/hlx-full. Offered
 # with both, when that DLL is there or the release the wrapper unpacks from has it.
 HLX_FULL_MARK = b"hlx_fsr4_full"
+HELIXSR_FG_MARK = b"helixsr_dynamic"  # a kyty_emulator that reads KYTY_FRAMEGEN=helixsr and helixsr_dynamic
 HLX_FULL_WRAPPER_MARK = "HLX FSR 4 Full/ffx/"
 HLX_FULL_MEMBER = "helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll"
 HLX_FULL_DLL = os.path.join(SHARE, "hlx/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll")
@@ -537,7 +593,7 @@ HLX_SKIP_WRAPPER_MARK = "def hlx_skip_guard("
 HLX_SKIP_RETRY_MARK = "def hlx_skip_retry("
 HLX_SKIP_BACKUPS = 3
 HLX_SKIP_BACKUP = re.compile(r"HLX_FSR_skip\.txt\.bak-\d{8}-\d{6}")
-# KYTY_UPSCALER_SHARPNESS (FSR 3.1.4 (Kyty) only): "off" or RCAS sharpness 0.0..1.0 in tenths, as Kyty's menu writes it;
+# KYTY_UPSCALER_SHARPNESS (FSR 3.1.6 (Kyty) only): "off" or RCAS sharpness 0.0..1.0 in tenths, as Kyty's menu writes it;
 # none: the game's own choice. The wrapper reads it from the menu file with the FSR 3.1 change.
 SHARPNESS = ("off",) + tuple(f"{i // 10}.{i % 10}" for i in range(11))
 SHARPNESS_WRAPPER_MARK = "'KYTY_UPSCALER_SHARPNESS'"
@@ -546,8 +602,9 @@ SHARPNESS_WRAPPER_MARK = "'KYTY_UPSCALER_SHARPNESS'"
 # despeckle row (2026-12-17); Kyty's menu changes it live.
 DESPECKLE = ("0", "1", "2")
 DESPECKLE_WRAPPER_MARK = "'KYTY_HLX_DESPECKLE'"
-# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third, 40 forty frames a second (VRR on a 120 Hz screen).
-FLIP_RATES = ("title", "0", "40", "1", "2")
+# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third, 40 forty frames a second (VRR on a 120 Hz screen),
+# "unlocked" up to 120 on a 120 Hz screen beside the game's 60 vblanks.
+FLIP_RATES = IMAGE_ROWS["KYTY_FLIP_RATE"]
 # Render presets that fix the render size (a profile's runtime.taa.startup_render_presets): quality is the game's own
 # size (2560x1440 for PPSA38500, as on a base PS5), balanced and performance render below it.
 RENDER_PRESETS_BASE = ("quality", "balanced", "performance")
@@ -622,6 +679,39 @@ def _plan_steps(tid, backend):
     return {"scales": scales, "heights": heights, "floors": floors} if scales or heights else None
 
 
+# What Kyty knows of its copy of QSSR and of the last run with it (picture/upscale/qssr/library.h).
+QSSR_STATE = os.path.join(SHARE, "qssr", "state.json")
+
+
+def _qssr_bad_end():
+    """When the run with QSSR began that did not end in order; "" when there was none, or while a game runs (its own mark is there)."""
+    try:
+        with open(QSSR_STATE, encoding="utf-8") as f:
+            mark = json.loads(f.read(1 << 20)).get("in_use")
+        since = mark.get("since") if isinstance(mark, dict) else ""
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return since if isinstance(since, str) and re.fullmatch(r"[0-9A-Za-z:.+-]{1,40}", since) and not _game_pids() else ""
+
+
+def _qssr(tid, menu, env):
+    """What the Upscaler row needs to know of QSSR here, as the launch wrapper sees it: "on" (KYTY_QSSR), "may_pick" (Kyty picks an upscaler with
+    Upscaling mode PS5 Pro where none is chosen; KYTY_QSSR_PICK), "picks" (it does with what is chosen now), "bad_end" (the last run with it did not
+    end in order, so that it waits for the player's word), "again" (he has given it, for that run)."""
+    every_game = _keys_read(ENV_DEFAULT)
+
+    def on(name, usual):  # (the first character counts, as in Kyty and the run script)
+        value = env.get(name) or every_game.get(name) or ""
+        return not value.startswith("0") if usual else value.startswith("1")
+
+    starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
+    switched_on = on("KYTY_QSSR", SWITCHES["KYTY_QSSR"])
+    may_pick = switched_on and on("KYTY_QSSR_PICK", True) and _canon(tid) in _flag_titles()[FLAG_TITLES_PSSR[0]]
+    picks = may_pick and starts("KYTY_IMAGE_SOURCE") == "pssr" and not starts("KYTY_UPSCALER")
+    bad_end = _qssr_bad_end() if picks or (switched_on and starts("KYTY_UPSCALER") == "qssr") else ""
+    return {"on": switched_on, "may_pick": may_pick, "picks": picks, "bad_end": bad_end, "again": bool(bad_end) and menu.get("KYTY_QSSR_AGAIN") == bad_end}
+
+
 def _image_plan(tid):
     """The game page's image pipeline rows: Kyty's plan file for the game (None before its first start with a Kyty that
     writes one), the menu file's values of the rows' keys, the ones its env file pins (which win) or starts with, and what
@@ -636,6 +726,7 @@ def _image_plan(tid):
         pass
     menu = _names_now(_keys_read(os.path.join(MENU_DIR, tid)))
     env = _names_now(_keys_read(os.path.join(ENV_DIR, tid)))
+    qssr = _qssr(tid, menu, env)
     values = {k: menu[k] for k in IMAGE_KEYS if k in menu}
     if any(k in menu for k in ("KYTY_SHARPEN", "KYTY_UPSCALER_SHARPNESS", "KYTY_POSTFX_SHARPEN")):
         values["KYTY_SHARPEN"] = _sharpen_start(menu)
@@ -649,9 +740,17 @@ def _image_plan(tid):
             except OSError:
                 return 0.0
         stale = max(mtime(os.path.join(MENU_DIR, tid)), mtime(os.path.join(ENV_DIR, tid))) > mtime(os.path.join(PLAN_DIR, tid + ".json"))
-    return {"plan": plan, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
+    # The plan is of the game that runs now: written since that Kyty began. What it says of a pause is true then, and over when no game runs.
+    running = False
+    if plan is not None:
+        pids = _game_pids()
+        if pids:
+            rc, seconds = _run("ps", "-o", "etimes=", "-p", str(pids[0]))[:2]
+            if rc == 0 and seconds.strip().isdigit():
+                running = mtime(os.path.join(PLAN_DIR, tid + ".json")) >= time.time() - int(seconds) - 1
+    return {"plan": plan, "running": running, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
             "env_starts": {k: env[k] for k in IMAGE_KEYS if k in env and not _env_pinned(env, k) and k not in menu},
-            "defaults": _image_defaults(menu, env, _title_defaults(tid), plan), "stale": stale, "title_rates": _title_rates(tid, env)}
+            "qssr": qssr, "defaults": _image_defaults(menu, env, _title_defaults(tid), plan, qssr["picks"]), "stale": stale, "title_rates": _title_rates(tid, env)}
 
 
 def _title_rates(tid, env):
@@ -670,16 +769,17 @@ def _title_rates(tid, env):
 # What Kyty starts a row with when nothing sets its key.
 IMAGE_KYTY_DEFAULTS = {
     "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
-    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12",
+    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_HELIXSR_FG_SIZE": "half",
     "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_FRAMEGEN_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_FRAMEGEN_PACE_LEAD": "1",
 }
 
 
-def _image_defaults(menu, env, defaults, plan):
+def _image_defaults(menu, env, defaults, plan, picks=False):
     """What a start without a line in the menu file uses for each image row, taken in the launch wrapper's order (as its
     export(): the first value of a name stays): the env file's unpinned lines, the title defaults, env-default, Kyty's own.
-    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the PSSR image source: so it
-    depends on what those two rows start with (menu file, else their default)."""
+    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the Upscaling mode PS5 Pro: so it
+    depends on what those two rows start with (menu file, else their default). `picks`: Kyty picks the upscaler, which is one of its own; a title's default
+    is not asked then."""
     out = {}
 
     def take(key, value):
@@ -691,11 +791,11 @@ def _image_defaults(menu, env, defaults, plan):
             take(k, v)
     for k, v in (defaults.get("env") if isinstance(defaults.get("env"), dict) else {}).items():
         take(k, v)
-    take("KYTY_UPSCALER", _upscaler_default(defaults, plan))
+    take("KYTY_UPSCALER", "game" if picks else _upscaler_default(defaults, plan))
     take("KYTY_FRAMEGEN", defaults.get("framegen"))
     starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
     upscaler = starts("KYTY_UPSCALER") or out["KYTY_UPSCALER"]
-    if _kyty_upscaler(upscaler):
+    if picks or _kyty_upscaler(upscaler):
         size = lambda name: str(defaults.get(name) or "").split("x")[-1]
         if (env.get("KYTY_PSSR_BASE") or ("1" if starts("KYTY_IMAGE_SOURCE") == "pssr" else "")) == "1":
             take("KYTY_UPSCALE_OUTPUT", size("upscale_output_pssr"))
@@ -1002,8 +1102,11 @@ MAKO_PROGRAM_FILES = dict(_mako.PROGRAM_FILES)
 # (during PPSA38500 it took the game from 31 to 27 fps and the box to 65 MB free for 25+ minutes; Kyty's menu greys HLX
 # DLSS until it is built and names this tab). kytyps5-setup-helix-dlss.sh (next to kyty_emulator, or the package's)
 # runs as the user at nice 19 in a session of its own, its progress in HLX_DLSS_STATUS ("title=", "state=", "percent=",
-# "text=" lines) and its pid next to it (the run script starts no second one beside it).
+# "text=", "left=" lines: the time left in words) and its pid next to it (the run script starts no second one beside it).
+# Cancel is a SIGTERM to that pid, as from the full-screen progress window before a game: the script ends all it started,
+# removes what is half made and writes state=cancelled with the words for it.
 HLX_DLSS_STATUS = os.path.join(SHARE, "hlx-dlss-setup.status")
+HLX_DLSS_START_STATUS = os.path.join(SHARE, ".helix-dlss-status")  # kytyps5-run.sh's, before a game
 HLX_DLSS_DLL = os.path.join(SHARE, "hlx/dlls/hlx-dlss/helixsr.dll")
 HLX_DLSS_HELPER = os.path.join(SHARE, "hlx/helper/hlx_server.exe.so")
 HLX_DLSS_LOG = os.path.join(SHARE, "hlx/logs/helix-dlss-setup.log")
@@ -1017,8 +1120,23 @@ def _hlx_dlss_script():
     return None
 
 
+_hlx_dlss_words = {}  # (script, when it and the times file were written) -> words
+
+
+def _hlx_dlss_takes(script):
+    """How long the set-up takes, in words ("about 5 minutes"), from its own clock (kytyps5-setup-progress.py, run as the user); "" not known."""
+    clock = os.path.join(os.path.dirname(script), "kytyps5-setup-progress.py")
+    times = os.path.join(SHARE, "hlx/dlss-setup-times")
+    stamp = tuple(os.path.getmtime(p) if os.path.exists(p) else 0 for p in (clock, times))
+    if (script, stamp) not in _hlx_dlss_words:
+        failed, words = _as_user("python3", clock, "--words", times, timeout=10) if stamp[0] else (1, "")
+        _hlx_dlss_words.clear()
+        _hlx_dlss_words[(script, stamp)] = "" if failed else words.partition("|")[0]
+    return _hlx_dlss_words[(script, stamp)]
+
+
 def _hlx_dlss_parse(content):
-    """The progress file's lines: job ("" for none), percent (-1: unknown) and text."""
+    """The progress file's lines: job ("" for none), percent (-1: unknown), text and the time left."""
     v = {}
     for line in (content or "").splitlines():
         k, eq, val = line.rstrip("\r").partition("=")
@@ -1030,13 +1148,13 @@ def _hlx_dlss_parse(content):
     except ValueError:
         percent = -1
     return {"job": job if job in ("running", "done", "failed", "cancelled") else "",
-            "percent": percent if 0 <= percent <= 100 else -1, "text": v.get("text", "")}
+            "percent": percent if 0 <= percent <= 100 else -1, "text": v.get("text", ""), "left": v.get("left", "")}
 
 
-def _hlx_dlss_pid():
+def _hlx_dlss_pid(status=None):
     """The running set-up's pid (its pid file names a live kytyps5-setup-helix-dlss.sh), else 0."""
     try:
-        pid = int(_read(HLX_DLSS_STATUS + ".pid").strip() or 0)
+        pid = int(_read((status or HLX_DLSS_STATUS) + ".pid").strip() or 0)
         with open("/proc/%d/cmdline" % pid, "rb") as f:
             return pid if pid > 1 and b"kytyps5-setup-helix-dlss" in f.read() else 0
     except (OSError, ValueError):
@@ -1058,19 +1176,28 @@ def _hlx_dlss_session(pid):
     return out
 
 
+def _hlx_dlss_runs():
+    """The status file and the pid of the set-up that runs: the plugin's own, or the one before a game's start (kytyps5-run.sh). Pid 0: none."""
+    for status in (HLX_DLSS_STATUS, HLX_DLSS_START_STATUS):
+        pid = _hlx_dlss_pid(status)
+        if pid:
+            return status, pid
+    return HLX_DLSS_STATUS, 0
+
+
 def _hlx_dlss_status():
-    st = _hlx_dlss_parse(_read(HLX_DLSS_STATUS))
-    pid = _hlx_dlss_pid()
+    status, pid = _hlx_dlss_runs()
+    st = _hlx_dlss_parse(_read(status))
     if st["job"] == "running" and not pid:
         st["job"] = "stopped"  # (ended without a result: killed, power off)
     try:
-        when = time.strftime("%H:%M", time.localtime(os.path.getmtime(HLX_DLSS_STATUS))) if st["job"] else ""
-        if st["job"] not in ("", "running") and time.time() - os.path.getmtime(HLX_DLSS_STATUS) > 24 * 3600:
+        when = time.strftime("%H:%M", time.localtime(os.path.getmtime(status))) if st["job"] else ""
+        if st["job"] not in ("", "running") and time.time() - os.path.getmtime(status) > 24 * 3600:
             st["job"] = ""  # (a result older than a day is not shown)
     except OSError:
         when = ""
     script = _hlx_dlss_script()
-    return {**st, "time": when, "running": bool(pid), "installed": os.path.isfile(HLX_DLSS_DLL), "game_running": _game_running(),
+    return {**st, "time": when, "takes": _hlx_dlss_takes(script) if script else "", "running": bool(pid), "installed": os.path.isfile(HLX_DLSS_DLL), "game_running": _game_running(),
             "available": bool(script) and os.path.exists(HLX_DLSS_HELPER),
             "why": "" if script and os.path.exists(HLX_DLSS_HELPER) else
             "no kytyps5-setup-helix-dlss.sh in this Kyty" if not script else
@@ -1089,37 +1216,38 @@ def _hlx_dlss_start(popen=None):
     uid, gid = _ids()
     _mkdir_user(os.path.dirname(HLX_DLSS_LOG))
     _write_file(HLX_DLSS_STATUS, "title=HLX DLSS\nstate=running\npercent=-1\ntext=Starting...\nnote=\n")
-    env = {"HOME": HOME, "USER": USER, "LOGNAME": USER, "PATH": "/usr/local/bin:/usr/bin:/bin",
-           "XDG_RUNTIME_DIR": "/run/user/%d" % uid, "LANG": os.environ.get("LANG", "C.UTF-8")}
     log = open(HLX_DLSS_LOG, "a")
     try:
         (popen or subprocess.Popen)(["nice", "-n", "19", _hlx_dlss_script(), "--auto", "--status", HLX_DLSS_STATUS],
-                                    cwd=HOME, env=env, user=uid, group=gid, extra_groups=[], start_new_session=True,
+                                    cwd=HOME, env=_user_env(), user=uid, group=gid, extra_groups=[], start_new_session=True,
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     finally:
         log.close()
     return {"ok": True, "log": ""}
 
 
-def _hlx_dlss_cancel(kill=None):
-    pid = _hlx_dlss_pid()
+def _hlx_dlss_cancel(kill=None, patience=20.0):
+    status, pid = _hlx_dlss_runs()
     if not pid:
         return {"ok": False, "log": "no set-up runs"}
     kill = kill or os.kill
-    for p in _hlx_dlss_session(pid) or [pid]:
-        try:
-            kill(p, signal.SIGTERM)
-        except OSError:
-            pass
+    try:
+        kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
 
     def later():
-        time.sleep(3)
-        for p in _hlx_dlss_session(pid):
+        end = time.monotonic() + patience
+        while _hlx_dlss_pid(status) == pid and time.monotonic() < end:
+            time.sleep(0.2)
+        # (one that does not answer. The next set-up puts away what it leaves, kytyps5-setup-helix-dlss.sh)
+        for p in _hlx_dlss_session(pid) if status == HLX_DLSS_STATUS else []:
             try:
                 kill(p, signal.SIGKILL)
             except OSError:
                 pass
-        _write_file(HLX_DLSS_STATUS, "title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Cancelled: nothing was changed.\nnote=\n")
+        if status == HLX_DLSS_STATUS and _hlx_dlss_parse(_read(status))["job"] not in ("cancelled", "done", "failed"):
+            _write_file(status, "title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Stopped. It is tried again at the next game start.\nnote=\n")
     threading.Thread(target=later, daemon=True).start()
     return {"ok": True, "log": ""}
 
@@ -1202,7 +1330,7 @@ _has_cache = {}
 
 def _binary_has(path, needle):
     """Whether the program at `path` holds the bytes `needle` (a log format only a newer Kyty has); read once per
-    size and time of the file, at most 8 entries kept."""
+    size and time of the file, at most 64 entries kept."""
     try:
         st = os.stat(path)
     except OSError:
@@ -1221,7 +1349,7 @@ def _binary_has(path, needle):
                     tail = chunk[-len(needle):]
         except OSError:
             return False
-        if len(_has_cache) >= 8:
+        if len(_has_cache) >= 64:  # (there are some 45 needles; with 8 kept each page read the program again for each of them)
             _has_cache.clear()
         _has_cache[key] = found
     return _has_cache[key]
@@ -1416,7 +1544,9 @@ def _pc_checks():
     helper = os.path.exists(HELPER_SOCKET)
     files = _helper_files()
     add("helper", "GPU helper (kyty-lodhw)", "ok" if helper else "warn",
-        "Running" if helper else
+        "Running" + (". Your programs may ask for a GPU queue of high priority (kyty-gpu-right). Kyty does with KYTY_PRESENT_QUEUE_HIGH=1 only: "
+                     "it helps beside work that fills the whole GPU and can cost pictures otherwise"
+                     if _gpu_right_there() else "") if helper else
         "Not running: LOD statistics, KFD TLB flushes, GFXOFF off while a game runs" +
         ("" if files else ". This Kyty has no copy: the AppImage's --install-helper installs it"),
         "auto" if files else "hand")
@@ -1454,8 +1584,115 @@ def _pc_helper(remove=False):
     return p.returncode, (p.stdout + p.stderr).strip()[-300:]
 
 
+_gpu_right_why = ""  # why the starter could not be set up, as said at the last try
+
+
+def _on(value):
+    """Whether a switch that is off by default is on, as Kyty and kytyps5-run.sh read it."""
+    return value not in (None, "", "0")
+
+
+def _gpu_right_wanted():
+    """The player has GPU_PRIORITY on, for every game or for one."""
+    games = [p for p in glob.glob(os.path.join(ENV_DIR, "*")) if re.fullmatch(r"[A-Za-z0-9_-]+", os.path.basename(p))]  # (not a copy put aside)
+    return any(_on(_keys_read(path).get(GPU_PRIORITY)) for path in [ENV_DEFAULT] + games)
+
+
+def _gpu_right_shipped():
+    """A title's defaults have it on: not a reason to install it unasked, but one to keep the one that is there."""
+    tids = {os.path.basename(p)[:-5] for d in _wrapper_dirs("title-defaults") for p in glob.glob(os.path.join(d, "*.json"))}
+    envs = [_title_defaults(tid).get("env") for tid in tids]
+    return any(_on(env.get(GPU_PRIORITY)) for env in envs if isinstance(env, dict))
+
+
+def _gpu_right_marks():
+    """The starters that are there, in the order of the places: [path, inode, time] of each. Another file in the same place has another mark."""
+    marks = []
+    for d in GPU_RIGHT_AT:
+        path = os.path.join(d, "kyty-gpu-right")
+        try:
+            s = os.stat(path)
+        except OSError:
+            continue
+        marks.append([path, s.st_ino, s.st_mtime_ns])
+    return marks
+
+
+def _gpu_right_ours():
+    """The path of the starter that this plugin set up, "" when there is none (any more)."""
+    mark = _load().get("gpu_right")
+    return mark[0] if mark in _gpu_right_marks() else ""
+
+
+def _gpu_right_there():
+    return any(os.path.isfile(os.path.join(d, "kyty-gpu-right")) for d in GPU_RIGHT_AT)
+
+
+def _gpu_right_said(code, out, otherwise):
+    """The script's answer as text for the row; "": all is well."""
+    if code == 0:
+        return ""
+    return (out.splitlines() or [otherwise])[-1].removeprefix("kyty-gpu-right: ").removesuffix(": Kyty runs at normal GPU priority")
+
+
+def _gpu_right():
+    """Sets the starter up for the player's group, on request alone (GPU_PRIORITY): the script leaves it alone when it is as it should be, and puts it right after an
+    update of the system or of this plugin. Why it could not, or "". Settings "gpu_right": the mark (_gpu_right_marks) of the one this plugin brought, "removed" when the player had it taken
+    away with the helper (pc_undo); a starter that somebody else set up (install-helper.sh --gpu-priority) is none of these and is not taken away."""
+    global _gpu_right_why
+    if not _ps5_apu():
+        why = "this GPU is not the PS5's"
+    elif not os.path.exists(GPU_RIGHT):
+        why = "this plugin came without the starter for it"
+    else:
+        ours, before = _gpu_right_ours(), _gpu_right_marks()
+        why = _gpu_right_said(*_run("sh", GPU_RIGHT, "install", str(_ids()[1]), *([ours] if ours else [])), "the starter for it could not be installed")
+        with _settings() as s:
+            s.pop("gpu_right", None)
+            # Its own: the one it had, as it is now, or a new one where there was none.
+            for mark in _gpu_right_marks():
+                if mark[0] == ours or mark[0] not in [m[0] for m in before]:
+                    s["gpu_right"] = mark
+    _gpu_right_why = why
+    return why
+
+
+def _gpu_right_keep():
+    """The starter follows its switch: set up or put right while that is on, and one that this plugin brought taken away when it is not."""
+    if _gpu_right_wanted():
+        if _load().get("gpu_right") != "removed":
+            _gpu_right()
+    elif _gpu_right_ours() and not _gpu_right_shipped():
+        _gpu_right_remove()
+
+
+def _gpu_right_remove():
+    """Takes away the one this plugin set up, and no other."""
+    ours = _gpu_right_ours()
+    if ours and os.path.exists(GPU_RIGHT):
+        _run("sh", GPU_RIGHT, "remove", ours)
+    with _settings() as s:
+        s.pop("gpu_right", None)
+
+
+def _gpu_right_note(env):
+    """What the row of GPU_PRIORITY says for a game that starts with the switches `env`: "", or why it runs at normal priority all the same. Looked at each time:
+    another than this plugin may have put it right, or taken it away."""
+    if not _on(env.get(GPU_PRIORITY)):
+        return ""
+    if env.get("KYTY_PRESENT_QUEUE") == "0":
+        return "KYTY_PRESENT_QUEUE=0 leaves the pictures on the game's own queue"
+    if not _gpu_right_there():
+        return _gpu_right_why or "the starter for it is not installed. Set this to Off and to On again"
+    if not os.path.exists(GPU_RIGHT):
+        return ""  # (nothing to look with: Kyty itself says it when it has no right)
+    return _gpu_right_said(*_run("sh", GPU_RIGHT, "check", str(_ids()[1])), "the starter for it does not work")
+
+
 def _helper_missing():
-    """Kyty is installed but its helper is not: no unit, or no binary where the unit runs it."""
+    """Kyty is installed but its helper is not: no unit, or no binary where the unit runs it. Not when the player had it taken away (pc_undo)."""
+    if _load().get("helper_removed"):
+        return False
     if not _ps5_apu() or not os.path.exists(os.path.join(KYTY_DIR, "kyty-lodhw")):
         return False
     m = re.search(r"^ExecStart=(\S+)", _read("/etc/systemd/system/kyty-lodhw.service"), re.M)
@@ -1485,8 +1722,29 @@ def _emulator():
     return _kyty()["emulator"]
 
 
+# What the same program does without a game: KytyLink's service, which is there all the time, and the questions of this plugin and kytyps5-link.py.
+KYTY_NO_GAME = (b"--link-service", b"--link-steam", b"--zar-cat", b"--supports-vr")
+
+
+def _game_pids():
+    """The processes of the Kyty that runs a game, the oldest first."""
+    found = []
+    for pid in map(int, filter(str.isdigit, os.listdir(PROC))):
+        try:
+            with open(os.path.join(PROC, str(pid), "comm"), "rb") as f:
+                if f.read() != b"kyty_emulator\n":
+                    continue
+            with open(os.path.join(PROC, str(pid), "cmdline"), "rb") as f:
+                words = f.read().split(b"\0")
+        except OSError:  # it has just ended
+            continue
+        if len(words) < 2 or words[1] not in KYTY_NO_GAME:
+            found.append(pid)
+    return sorted(found)
+
+
 def _game_running():
-    return _run("pgrep", "-x", "kyty_emulator")[0] == 0
+    return bool(_game_pids())
 
 
 def _channel():
@@ -1905,7 +2163,7 @@ def _sce_sys(path, name):
             return _zar_files[key]
     try:
         p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/" + name],
-                           capture_output=True, timeout=60)
+                           capture_output=True, timeout=60, **_player())
     except (OSError, subprocess.TimeoutExpired) as e:
         decky.logger.error("%s %s: %s", path, name, e)
         return None
@@ -1913,6 +2171,34 @@ def _sce_sys(path, name):
         decky.logger.error("%s %s: %s", path, name, p.stderr.decode(errors="replace").strip()[-300:])
         return None
     _zar_cache_put(key, p.stdout)
+    return p.stdout
+
+
+# A line of the program's own help: it makes a PNG of a game's picture. A Kyty from before does not.
+PICTURE_MARK = b"--zar-cat <dir|zar> <file> <w>x<h>"
+
+
+def _makes_pictures():
+    return _binary_has(_emulator(), PICTURE_MARK)
+
+
+def _picture(path, name, size):
+    """sce_sys/<name>.png of the game as it is. When there is none, its <name>.dds (BC7: all that many dumps have), which
+    Kyty makes a PNG within `size` ("1920x1080") of: nothing else here reads one. None: neither, or a Kyty from before."""
+    data = _sce_sys(path, name + ".png")
+    if data or not _makes_pictures():
+        return data
+    dds = "sce_sys/" + name + ".dds"
+    if not path.endswith(".zar") and not os.path.isfile(_overlaid(path, dds)):
+        return None
+    try:
+        p = subprocess.run([_emulator(), "--zar-cat", path, dds, size], capture_output=True, timeout=60, **_player())
+    except (OSError, subprocess.TimeoutExpired) as e:
+        decky.logger.error("%s %s: %s", path, dds, e)
+        return None
+    if p.returncode != 0:
+        decky.logger.info("%s %s: %s", path, dds, p.stderr.decode(errors="replace").strip()[-300:])
+        return None
     return p.stdout
 
 
@@ -1995,7 +2281,7 @@ def _executable_pieces(path):
                 yield piece
         return
     pipe = subprocess.Popen([_emulator(), "--zar-cat", path, "eboot.bin"],
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_player())
     try:
         while piece := pipe.stdout.read(8 << 20):
             yield piece
@@ -2025,7 +2311,7 @@ def _executable_labels(path):
 def _supports_vr(path):
     """Whether the game supports VR, which Kyty says (loader/vrSupport.h); None when it cannot."""
     try:
-        p = subprocess.run([_emulator(), "--supports-vr", path], capture_output=True, text=True, errors="replace", timeout=120)
+        p = subprocess.run([_emulator(), "--supports-vr", path], capture_output=True, text=True, errors="replace", timeout=120, **_player())
     except (OSError, subprocess.SubprocessError) as e:
         decky.logger.error("VR of %s: %s", path, e)
         return None
@@ -2268,6 +2554,12 @@ def _audio_write(path, mode):
     _write_file(path, mode + "\n")
 
 
+def _frame_limit_write(limit):
+    """The file the wrapper reads; none when limit is None. One that says so already stays as it is."""
+    if limit is None or _read(STEAM_FRAME_LIMIT) != str(limit):
+        _audio_write(STEAM_FRAME_LIMIT, None if limit is None else str(limit))
+
+
 def _title_ok(tid):
     """A title id that names a file in one of the wrapper's folders, never a path."""
     return bool(tid) and os.path.basename(tid) == tid and tid not in (".", "..")
@@ -2284,7 +2576,7 @@ def _word_read(path, words):
 
 
 def _kytylink_on():
-    return _word_read(KYTYLINK, ("on",)) is not None
+    return _word_read(KYTYLINK, ("network",)) is not None
 
 
 def _kytylink_library():
@@ -2299,9 +2591,518 @@ def _kytylink_library():
     return any(line.split(" ", 1)[0] == KYTYLINK_LIBRARY for line in map(str.strip, listed.splitlines()))
 
 
-def _vr_link(tid):
-    """Whether the wrapper lets this game look for a headset: KytyLink, or a KYTY_VR_LINK of the env files, which wins over it."""
-    return _kytylink_on() or any(_keys_read(p).get("KYTY_VR_LINK") for p in (os.path.join(ENV_DIR, tid), ENV_DEFAULT))
+class _LinkError(Exception):
+    """Why something about the paired devices was not done, for the player."""
+
+
+def _link_connect():
+    """A connection to the Kyty that has the pairing, its service or a running game; None when there is none. The plugin is root and the folder the
+    user's: it speaks to a socket that lies there, and follows no link to another one."""
+    folder = _link_folder()
+    if folder is None:
+        return None
+    try:
+        at = os.open("control", os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(folder)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    s.settimeout(3)
+    try:
+        if not stat.S_ISSOCK(os.fstat(at).st_mode):
+            raise _LinkError("kytylink.d/control is not Kyty's")
+        s.connect("/proc/self/fd/%d" % at)  # (the one that was looked at, whatever lies there by now)
+    except (FileNotFoundError, ConnectionRefusedError):
+        s.close()
+        return None
+    except BaseException:
+        s.close()
+        raise
+    finally:
+        os.close(at)
+    return s
+
+
+def _link_answer(text):
+    """What Kyty has said. What is not understood is left out: a game that was started before the plugin came is another Kyty."""
+    lines = text.split("\n")
+    if lines[0] != LINK_HEAD or lines[-2:] != ["end", ""]:
+        raise _LinkError("Kyty does not answer")
+    out = {"ok": True, "running": True, "may": None, "guessed": False, "asks": None, "code": None, "devices": [], "saved": True}
+    watch_only = set()
+    for line in lines[1:-2]:
+        word, _, rest = line.partition(" ")
+        if word == "error":
+            raise _LinkError(rest)
+        if word == "new" and rest in ("allowed", "blocked", "full"):
+            out["may"] = rest
+        elif word == "guessed":
+            out["guessed"] = True
+        elif word == "asks":
+            out["asks"] = rest
+        elif word == "code" and LINK_CODE.fullmatch(rest):
+            out["code"] = rest
+        elif word == "watch-only":
+            watch_only.add(rest)
+        elif word == "not-saved":
+            out["saved"] = False
+        elif word == "device" and (found := LINK_ANSWER.fullmatch(rest)):
+            key, connected, days, name = found.groups()
+            out["devices"].append({"id": "" if key == "-" else key, "name": name, "connected": connected == "1", "days": int(days)})
+    for d in out["devices"]:
+        d["starts"] = d["id"] not in watch_only
+    return out
+
+
+def _link_ask(question):
+    """What Kyty answers; None when there is none with KytyLink on."""
+    s = _link_connect()
+    if s is None:
+        return None
+    with s:
+        try:
+            s.send(question.encode())
+            text = s.recv(1 << 16).decode("utf-8", errors="replace")
+        except OSError:
+            text = ""
+    return _link_answer(text)
+
+
+def _link_days(then):
+    """So many midnights ago; -1: not known, because the clock was wrong then or is now."""
+    try:
+        days = (datetime.date.today() - datetime.date.fromtimestamp(then)).days
+    except (OverflowError, OSError, ValueError):
+        return -1
+    return days if min(then, time.time()) >= LINK_FIRST and days >= 0 else -1
+
+
+def _link_read(folder):
+    """The lines of the file "devices" in the folder with this descriptor, as (key, paired, seen, name)."""
+    try:
+        fd = os.open("devices", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as f:
+        data = f.read(1 << 16)
+    try:
+        lines = data.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        lines = [""]
+    found = [LINK_DEVICE.fullmatch(line) for line in lines[1:-2]]
+    if lines[0] != LINK_DEVICES_HEAD or lines[-2:] != ["end", ""] or not all(found):
+        raise _LinkError("the list of devices is damaged")
+    return [m.groups() for m in found]
+
+
+def _link_folder():
+    """The folder's descriptor; None when there is none."""
+    try:
+        return os.open(LINK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+
+
+def _link_new(folder):
+    """Whether new devices may ask, by the file in the folder with this descriptor. One that Kyty would not trust, or with something else in it, is "blocked"."""
+    try:
+        fd = os.open(LINK_NEW, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return "allowed"
+    except OSError as e:
+        decky.logger.error("kytylink: new devices are blocked: %s", e)
+        return "blocked"
+    try:
+        about = os.fstat(fd)
+        own = stat.S_ISREG(about.st_mode) and about.st_uid == _ids()[0] and not about.st_mode & 0o077
+        text = os.read(fd, 64) if own else b""
+    except OSError:
+        text = b""
+    finally:
+        os.close(fd)
+    found = LINK_NEW_TEXT.fullmatch(text)
+    if not found:
+        decky.logger.error("kytylink: new devices are blocked: the file %s is of no use", LINK_NEW)
+    return "allowed" if found and found[1] else "blocked"
+
+
+def _link_lock(folder):
+    """Until the folder is closed."""
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:  # a game is starting or ending
+        raise _LinkError("Kyty is busy: try again") from None
+
+
+def _link_write(folder, name, text):
+    """As Kyty writes it: whole or not at all, and for the user alone, or Kyty does not trust it. With the folder's lock."""
+    new = name + ".new"
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(new, dir_fd=folder)
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    with os.fdopen(fd, "wb") as f:
+        os.fchown(f.fileno(), *_ids())
+        f.write(text.encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(new, name, src_dir_fd=folder, dst_dir_fd=folder)
+    os.fsync(folder)
+
+
+def _link_state():
+    """Who is paired and whether new devices may ask: from the running Kyty, else from the file."""
+    out = {"ok": True, "running": False, "may": None, "guessed": False, "asks": None, "code": None, "devices": [], "saved": True}
+    try:
+        now = _link_ask("list")
+        if now:
+            return now
+        folder = _link_folder()
+        if folder is None:
+            out["may"] = "allowed"
+            return out
+        try:
+            out["may"] = _link_new(folder)
+            for key, _, seen, name in sorted(_link_read(folder), key=lambda d: d[3]):
+                out["devices"].append({"id": key, "name": name, "connected": False, "days": _link_days(int(seen)), "starts": None})
+            if len(out["devices"]) >= LINK_MOST:
+                out["may"] = "full"
+        finally:
+            os.close(folder)
+    except (_LinkError, OSError) as e:
+        decky.logger.error("kytylink devices: %s", e)
+        out["error"] = str(e)
+    return out
+
+
+def _link_unpair(key):
+    """By the running Kyty, which ends the device's connection as well; else in the file, with the folder's lock."""
+    if not re.fullmatch("[0-9a-f]{64}", key):
+        raise _LinkError("not a device")
+    now = _link_ask("unpair " + key)
+    if now:
+        return now
+    folder = _link_folder()
+    if folder is None:
+        return _link_state()
+    try:
+        _link_lock(folder)
+        devices = _link_read(folder)
+        left = [d for d in devices if d[0] != key]
+        if len(left) != len(devices):
+            _link_write(folder, "devices", "".join(line + "\n" for line in [LINK_DEVICES_HEAD, *(" ".join(d) for d in left), "end"]))
+    finally:
+        os.close(folder)  # (and with it the lock)
+    return _link_state()
+
+
+def _link_allow(on):
+    """New devices may ask for a code, or not: by the running Kyty, else in the file."""
+    word = "allowed" if on else "blocked"
+    now = _link_ask("new " + word)
+    if now:
+        return now
+    try:
+        folder = _link_folder()
+        if folder is None:  # no Kyty has made it yet
+            _mkdir_user(os.path.dirname(LINK_DIR))
+            os.mkdir(LINK_DIR, 0o700)
+            folder = os.open(LINK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            os.fchown(folder, *_ids())
+        try:
+            _link_lock(folder)
+            if on or _link_new(folder) != "blocked":  # (blocked already: why stays)
+                _link_write(folder, LINK_NEW, word + "\n")
+        finally:
+            os.close(folder)
+    except OSError as e:
+        decky.logger.error("kytylink: new devices were to be %s: %s", word, e)
+        raise _LinkError("Cannot be saved") from None
+    return _link_state()
+
+
+def _link_steam():
+    """Whether the entry "Steam" is on; None: this Kyty has none."""
+    return _word_read(LINK_STEAM, ("on",)) is not None if _binary_has(_emulator(), LINK_STEAM_MARK) else None
+
+
+def _link_seen():
+    """The id of the device that sees the entry "Steam" now, "-" for one without; None: nobody does. The file counts only while its writer has the lock."""
+    try:
+        fd = os.open(LINK_SEEN % _ids()[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return None
+        except BlockingIOError:
+            word = os.read(fd, 80).decode("ascii", errors="replace").strip()
+        return word if re.fullmatch("-|[0-9a-f]{64}", word) else None  # (else: it is just being written)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _link_seen_by(devices):
+    """The same by its name; "" for one that is not in the list, or has none."""
+    key = _link_seen()
+    return None if key is None else next((d["name"] for d in devices if d["id"] == key.strip("-")), "")
+
+
+def _link_steam_turn(on):
+    if on and not _binary_has(_emulator(), LINK_STEAM_MARK):
+        raise _LinkError("Not in this Kyty")
+    _audio_write(LINK_STEAM, "on" if on else None)
+    if not on:  # who is in there is sent out by the program itself, which looks at that file. This is for one that does not get to it
+        # (not "stop": that kills it after some seconds, and one that is killed while gamescope hangs can take gamescope and the game with it (src/link_steam/capture.h))
+        _as_user("systemctl", "--user", "kill", "--kill-whom=main", "--signal=TERM", LINK_STEAM_UNIT, timeout=30)
+    return {**_link_state(), "steam": _link_steam()}
+
+
+def _link_starts(key, on):
+    """Whether this device may start and close games. Only Kyty changes that."""
+    if not re.fullmatch("[0-9a-f]{64}", key):
+        raise _LinkError("not a device")
+    return _link_ask("starts %s %s" % (key, "allowed" if on else "blocked"))
+
+
+class _LinkWatch:
+    """Who asks for a code, said at once: a connection to Kyty with "watch". Whoever has one promises that the player sees the code, and without anybody
+    Kyty lets no new device ask. So it is there only while Steam's side of the plugin asks for news, which it does all the time: with Steam gone nobody
+    would show it. The code is in no log."""
+
+    def __init__(self):
+        self.number = 1  # of what is known, another one at each change
+        self.asks = self.code = None
+        self.devices = []
+        self.seen_by = None  # the device that sees the entry "Steam", by its name
+        self.guessed = False  # Kyty has blocked new devices, as it said last
+        self.blocked = False  # and the player is to be told
+        self.waiting = 0
+        self.left = 0.0
+        self.why = ""
+        self.task = None
+        self.news = asyncio.Event()
+
+    async def _tells(self, now):
+        """Whether it is this plugin that tells the player of a block by Kyty: once for each time that it comes, not at each start of Steam, and not when
+        a game has done it. Kyty knows."""
+        new, self.guessed = now["guessed"] and not self.guessed, now["guessed"]
+        if not new:
+            return False
+        try:
+            return await asyncio.to_thread(_link_ask, "told") is not None
+        except (_LinkError, OSError):
+            return False
+
+    def _set(self, now, blocked=False):
+        asks, code = (now["asks"], now["code"]) if now else (None, None)
+        self.devices = now["devices"] if now else []
+        seen_by = _link_seen_by(self.devices) if now else None
+        if (asks, code, seen_by) != (self.asks, self.code, self.seen_by) or blocked:
+            self.asks, self.code, self.seen_by, self.blocked = asks, code, seen_by, self.blocked or blocked
+            self.number += 1
+            self.news.set()
+
+    async def next(self, seen):
+        """For the front end: what there is, as soon as it is another than that with the number `seen`, else after a while."""
+        self.waiting += 1
+        try:
+            if self.task is None or self.task.done():
+                self.task = asyncio.get_running_loop().create_task(self._watch())
+            if seen == self.number:
+                self.news.clear()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self.news.wait(), LINK_WAITS_S)
+        finally:
+            self.waiting -= 1
+            self.left = time.monotonic()
+        blocked, self.blocked = self.blocked, False
+        return {"number": self.number, "asks": self.asks, "code": self.code, "seen_by": self.seen_by, "blocked": blocked}
+
+    def _wanted(self):
+        return (self.waiting > 0 or time.monotonic() - self.left < LINK_LEAVES_S) and _kytylink_on()
+
+    async def _watch(self):
+        while self._wanted():
+            again = 1
+            try:
+                s = await asyncio.to_thread(_link_connect)
+                if s is not None:
+                    with s:
+                        await self._listen(s)
+                    self.why = ""
+            except (_LinkError, OSError) as e:
+                if isinstance(e, _LinkError):  # a game that was started before "watch" was there, for instance
+                    again = 10
+                if str(e) != self.why:  # (once, and not every ten seconds)
+                    self.why = str(e)
+                    decky.logger.error("kytylink: no codes: %s", e)
+            finally:
+                self._set(None)
+            until = time.monotonic() + again
+            while self._wanted() and time.monotonic() < until:
+                await asyncio.sleep(0.5)
+
+    async def _listen(self, s):
+        s.setblocking(False)
+        loop = asyncio.get_running_loop()
+        await loop.sock_sendall(s, b"watch")
+        now = None
+        while True:
+            packet = loop.create_task(loop.sock_recv(s, 1 << 16))
+            try:
+                while not packet.done():
+                    if not self._wanted():
+                        return
+                    await asyncio.wait({packet}, timeout=0.5)
+                    if now is not None and _link_seen_by(self.devices) != self.seen_by:
+                        self._set(now)
+            finally:
+                if not packet.done():  # (it lets go of the socket before that is closed)
+                    packet.cancel()
+                    await asyncio.wait({packet})
+            data = packet.result()
+            if not data:
+                return  # it has ended
+            now = _link_answer(data.decode("utf-8", errors="replace"))
+            self._set(now)  # (the code does not wait for that)
+            if await self._tells(now):
+                self._set(now, True)
+
+    def end(self):
+        if self.task is not None:
+            self.task.cancel()
+
+
+_link_watch = _LinkWatch()
+
+
+def _user_env():
+    """For a program that runs as the player."""
+    run = "/run/user/%d" % _ids()[0]
+    return {"HOME": HOME, "USER": USER, "LOGNAME": USER, "PATH": "/usr/local/bin:/usr/bin:/bin", "XDG_RUNTIME_DIR": run,
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=%s/bus" % run, "LANG": os.environ.get("LANG", "C.UTF-8")}
+
+
+def _player():
+    """For subprocess: as the player, with his groups, and not as root. So too for Kyty where it reads a game's files."""
+    who = {"cwd": "/", "env": _user_env()}
+    if os.geteuid() == 0:
+        uid, gid = _ids()
+        who.update(user=uid, group=gid, extra_groups=os.getgrouplist(USER, gid))
+    return who
+
+
+def _as_user(*cmd, text="", timeout=None):
+    """Runs a program as the player: (exit status, the last line that it said)."""
+    try:
+        p = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout, **_player())
+    except (OSError, subprocess.TimeoutExpired) as e:
+        decky.logger.error("%s: %s", " ".join(cmd), e)
+        return 1, str(e)
+    last = (p.stdout.strip().splitlines() or [""])[-1]
+    decky.logger.info("%s -> %d %s", " ".join(cmd), p.returncode, last)
+    return p.returncode, last
+
+
+def _link_script():
+    """What switches the service of the Kyty in use; None: that Kyty has none."""
+    k = _kyty()
+    path = os.path.join(PACKAGE_DIR if k.get("source") == "package" else k["dir"], LINK_SCRIPT)
+    return path if os.path.isfile(path) else None
+
+
+def _link_run(script, word, *more):
+    """kytyps5-link.py on, off or list, with what the plugin knows of the games."""
+    s = _load()
+    known = {"folder": s.get("games_dir") or os.path.join(HOME, "Games"),
+             "games": {t: {"appid": g.get("appid", 0), "keep_steam": bool(g.get("keep_steam"))} for t, g in s.get("games", {}).items()},
+             "shortcuts": s.get("shortcut_games", [])}
+    return _as_user("python3", script, word, "--decky", *more, text=json.dumps(known))
+
+
+def _link_clear():
+    """Removes the service of another Kyty than the one in use, which has none. The switch and the devices stay."""
+    if os.path.lexists(LINK_UNIT):
+        _as_user("systemctl", "--user", "disable", "--now", os.path.basename(LINK_UNIT), timeout=30)
+        _as_user("rm", "-f", "--", LINK_UNIT)
+        _as_user("systemctl", "--user", "daemon-reload", timeout=30)
+    if os.path.lexists(LINK_TITLES):
+        _as_user("rm", "-f", "--", LINK_TITLES)
+
+
+def _link_facts():
+    """(all that the unit and the list are made of, they themselves): when either is another one, they are looked at again. None: KytyLink is off, and
+    nothing of it is there."""
+    def stamp(path):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return None
+        return st.st_ino, st.st_size, st.st_mtime_ns
+    ours = [stamp(LINK_UNIT), stamp(LINK_TITLES)]
+    on = _kytylink_on()
+    if not on and ours == [None, None]:
+        return None
+    s = _load()
+    folder = s.get("games_dir") or os.path.join(HOME, "Games")
+    steam = sorted(glob.glob(os.path.join(glob.escape(HOME), ".local/share/Steam/userdata/*/config/shortcuts.vdf")))
+    return json.dumps([on, _link_script(), folder, s.get("games"), s.get("shortcut_games"),
+                       [stamp(p) for p in (os.path.join(folder, "."), _emulator(), *steam)]]), ours
+
+
+def _link_renew():
+    """The unit and the list as they have to be now. False: it did not work."""
+    script = _link_script()
+    if script:
+        return _link_run(script, "list")[0] == 0
+    _link_clear()
+    return True
+
+
+def _link_switch(on):
+    """KytyLink on or off, its service with it. Why not, for the player; "" when it was done."""
+    script = _link_script()
+    if script is None:
+        _audio_write(KYTYLINK, "network" if on else None)
+        _link_clear()
+        return ""
+    code, said = _link_run(script, "on" if on else "off", "--no-look")
+    if code != 0 or not on:
+        return "" if code == 0 else said or "failed"
+    until = time.monotonic() + LINK_ANSWERS_S
+    while not _link_answers():
+        if time.monotonic() > until:
+            return "Service not running"
+        time.sleep(0.2)
+    return ""
+
+
+def _link_turn(on):
+    """The switch, and the port in the firewall with it: open while KytyLink is on. Why not, for the player; "" when all was done."""
+    why = _link_switch(on)
+    if _kytylink_on() != on:
+        return why
+    try:
+        code = _run("sh", LINK_FIREWALL, "open" if on else "close")[0]
+    except OSError as e:
+        decky.logger.error("%s: %s", LINK_FIREWALL, e)
+        code = 1
+    return why or ("" if code == 0 else "Firewall: port not opened" if on else "Firewall: port not closed")
+
+
+def _link_answers():
+    try:
+        s = _link_connect()
+    except (_LinkError, OSError):
+        return False
+    if s is None:
+        return False
+    s.close()
+    return True
 
 
 def _vr_mode(tid):
@@ -2402,9 +3203,8 @@ def _upscaler_versions(tid, render_presets=False):
     return sorted(v for v in versions if v)
 
 
-# The game's own upscaler by the profile's runtime adapter, as Kyty names it (nativeUpscaler.cpp UpscalerName,
-# picture/titles/profileReader.cpp): the TAA adapters, else the FSR3 one.
-_UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR3"}
+# The game's own upscaler by the profile's runtime adapter, as Kyty names it (picture/titles/ownUpscaler.cpp): the TAA adapters, else the FSR3 one.
+_UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR 3"}
 
 
 def _profile_path(tid, version):
@@ -2478,9 +3278,12 @@ def _resolution_offer(size_facts, defaults, fixed, env):
 
 
 def _upscaler_kind(tid, version):
-    """What the game's own upscaler is ("TAA", "FSR3"), from the upscaler profile Kyty would load for this title
+    """What the game's own upscaler is ("TAA", "FSR 3"): "own_upscaler" of its title-defaults file, else from the upscaler profile Kyty would load for this title
     and version (the env file's KYTY_UPSCALER_PROFILE in the user's config, else the shipped title-profiles the
     wrapper picks from); "" when there is none or the profiles found disagree."""
+    said = _title_defaults(tid).get("own_upscaler")
+    if isinstance(said, str) and re.fullmatch(r"[ -~]{1,12}", said):
+        return said
     named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_UPSCALER_PROFILE", "")
     paths = [named] if named and _in_config(named) else []
     if not paths:
@@ -2665,7 +3468,7 @@ def _flags(tid):
                      "present_dcc_import": _binary_has(_emulator(), PRESENT_DCC_IMPORT_MARK),
                      "present_import_gtt": _binary_has(_emulator(), PRESENT_IMPORT_GTT_MARK),
                      "stop_skip_kfd": _binary_has(_emulator(), STOP_SKIP_KFD_MARK),
-                     "fallback_tick": _binary_has(_emulator(), FALLBACK_TICK_MARK),
+                     "fallback_tick": _binary_has(_emulator(), FALLBACK_TICK_MARK), "overlay_new": _binary_has(_emulator(), OVERLAY_NEW_MARK),
                      "hlx_skip_guard": _wrapper_has(HLX_SKIP_WRAPPER_MARK),
                      "hlx_skip_retry": _wrapper_has(HLX_SKIP_RETRY_MARK),
                      "oom_adj": _wrapper_has(OOM_ADJ_WRAPPER_MARK),
@@ -2678,7 +3481,10 @@ def _flags(tid):
                      "pssr_cb_sil": _binary_has(_emulator(), PSSR_CB_SIL_MARK),
                      "pssr_tonemap_bridge": _binary_has(_emulator(), PSSR_TONEMAP_BRIDGE_MARK),
                      "trinity": _wrapper_has(TRINITY_WRAPPER_MARK),
-                     "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK), "fg_pace": _binary_has(_emulator(), FG_PACE_MARK)},
+                     "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK), "fg_pace": _binary_has(_emulator(), FG_PACE_MARK),
+                     "fg_hold": _binary_has(_emulator(), FG_HOLD_MARK),
+                     "fg_dynamic_real": _binary_has(_emulator(), FG_DYNAMIC_REAL_MARK),
+                     "present_queue_high": _binary_has(_emulator(), GPU_PRIORITY.encode())},
         # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
         "hlx_skip": _hlx_skip(),
         # What a row needs of the screen (flagcatalog.ts "screen"): false greys it out; None (not known) does not.
@@ -2695,6 +3501,8 @@ def _flags(tid):
         out["game"] = _flag_values(_keys_read(os.path.join(ENV_DIR, tid)))
         env = _title_defaults(tid).get("env")
         out["title_defaults"] = _flag_values(env if isinstance(env, dict) else {})
+    # Why a switch that is on does nothing; "": it is off, or it works.
+    out["not_working"] = {GPU_PRIORITY: _gpu_right_note({**out["global"], **out.get("title_defaults", {}), **out.get("game", {})})}
     return out
 
 
@@ -2742,6 +3550,21 @@ def _render_res_ok(value):
         (kind == "fixed" and (int(n) in RENDER_RES_HEIGHTS or int(n) in RENDER_RES_STEP_HEIGHTS or int(n) in RENDER_RES_TIER_HEIGHTS))
 
 
+def _pssr_route(tid, version, defaults, menu, env):
+    """The file of the game's PSSR route (title-profiles/<title id>-<version>.pssr.json) when the next start takes it: Upscaling mode PS5 Pro
+    with one of Kyty's upscalers, chosen or Kyty's pick; else {}."""
+    starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
+    if (env.get("KYTY_PSSR_BASE") or ("1" if starts("KYTY_IMAGE_SOURCE") == "pssr" else "")) != "1":
+        return {}
+    if not _qssr(tid, menu, env)["picks"] and not _kyty_upscaler(starts("KYTY_UPSCALER") or defaults.get("upscaler") or "game"):
+        return {}
+    for d in _wrapper_dirs("title-profiles"):
+        route = _json_read(os.path.join(d, "%s-%s.pssr.json" % (_canon(tid), version)))
+        if isinstance(route, dict) and route.get("schema") == "kyty-pssr-route":
+            return route
+    return {}
+
+
 def _render_resolution(tid, version, defaults, menu, env):
     """The Render resolution rows: which backend the title has ("live": PPSA38500 01.002.001 with KYTY_LIVE_RENDER_SCALE=menu
     from its title defaults or env file; "table": its profile maps the game's table of sizes; "step": Wolverine 01.001.005; "mode":
@@ -2772,6 +3595,10 @@ def _render_resolution(tid, version, defaults, menu, env):
     preset = env.get("KYTY_UPSCALE_PRESET") or menu.get("KYTY_UPSCALE_PRESET") or (
         defaults.get("upscale_preset") if _kyty_upscaler(up) else "")
     preset = preset if backend == "table" and preset in RENDER_PRESETS else ""
+    route = _pssr_route(tid, version, defaults, menu, env)
+    # A route that sets the render size at the start ("scale_code", loader/pssrUnlock.h) has its own size without a choice, and steps.
+    lines = route.get("render_lines") if route.get("render_size") == "scale_code" and isinstance(route.get("render_lines"), dict) else {}
+    lines = {k: v for k, v in lines.items() if type(v) is int and v > 0}
     d = {
         "rr_backend": backend,
         "rr_supported": bool(backend) and _binary_has(_emulator(), RENDER_RES_MARK) and _wrapper_has(RENDER_RES_WRAPPER_MARK)
@@ -2793,7 +3620,12 @@ def _render_resolution(tid, version, defaults, menu, env):
                        else list(RENDER_RES_TIER_OFFERED if _binary_has(_emulator(), RENDER_RES_TIER_RESIZE_MARK) else RENDER_RES_TIER_HEIGHTS)
                        if backend == "tier" else [h for h in RENDER_RES_HEIGHTS if not p38500 or h <= 1440]),
         "rr_ps5": 1440 if p38500 else own_h if backend == "mode" else bounds_h if backend == "bounds" else 1368 if backend == "tier" else 0,
+        # "mode": what the game renders at without a choice, and the lines that a Scale choice is rounded to.
+        "rr_game": lines.get("default", own_h) if backend == "mode" else 0,
+        "rr_step": lines.get("step", RENDER_RES_MODE_STEP) if backend == "mode" else 0,
         "rr_drs": backend in ("table", "step", "bounds"),
+        # The game's PSSR route holds no table of sizes (picture/control/imageOptions.cpp TableLeftToGame): the game chooses, and the rows say so.
+        "rr_by_game": backend == "table" and bool(route),
         "rr_default": preset,
         "rr_second_mode": second_mode,  # Scale leaves its Cinematic mode alone, Fixed changes both
     }
@@ -2833,7 +3665,7 @@ def _launch_settings(tid, version):
         "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
         "upscaler_default": _upscaler_default(defaults, _image_plan(tid)["plan"]),
         "upscaler_supported": version in versions,
-        # FSR 3.1.4 (Kyty) is offered with a Kyty that has it, its sharpening with a wrapper that passes it.
+        # FSR 3.1.6 (Kyty) is offered with a Kyty that has it, its sharpening with a wrapper that passes it.
         "fsr3_supported": _binary_has(_emulator(), FSR3_MARK),
         # HLX FSR 4 Full with a Kyty, a wrapper and a HelixSR release that have it.
         "hlx_full_supported": _hlx_full_supported(),
@@ -2842,7 +3674,7 @@ def _launch_settings(tid, version):
         # The despeckle row: a title whose profile names its final composite, with a wrapper that passes the line.
         "despeckle_supported": _wrapper_has(DESPECKLE_WRAPPER_MARK) and _has_composite(tid, version),
         "despeckle": menu.get("KYTY_HLX_DESPECKLE") if menu.get("KYTY_HLX_DESPECKLE") in DESPECKLE else "default",
-        # "TAA" or "FSR3": what the game's own upscaler ("Game default") is, as Kyty's Home menu shows it.
+        # "TAA", "FSR 3", ...: what the game's own upscaler is, as Kyty's Home menu names it; "" when not known.
         "upscaler_game_kind": _upscaler_kind(tid, version),
         "upscaler_versions": versions,
         "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",
@@ -3152,13 +3984,25 @@ def _patch_read(tid, version, again=False):
     return None, {"state": "none", "others": others, "error": why}
 
 
+_no_icon = {}  # title id: the state of the file that no icon could be made of
+
+
 def _icon(path, tid):
-    """The shortcut's icon file: the folder's own, or one taken out of the archive."""
+    """The shortcut's icon file: the folder's own, or one taken out of the archive or made of the icon0.dds."""
     if not path.endswith(".zar"):
-        return _overlaid(path, os.path.join("sce_sys", "icon0.png"))
+        own = _overlaid(path, os.path.join("sce_sys", "icon0.png"))
+        if os.path.isfile(own) or not os.path.isfile(_overlaid(path, os.path.join("sce_sys", "icon0.dds"))):
+            return own
     icon = os.path.join(ART_CACHE, f"{tid}-icon0.png")
     if not os.path.exists(icon):
-        data = _sce_sys(path, "icon0.png")
+        try:
+            stamp = [(p, os.stat(p).st_mtime_ns) for p in (_emulator(), path if path.endswith(".zar") else _overlaid(path, "sce_sys/icon0.dds"))]
+        except OSError:
+            stamp = None
+        if stamp and _no_icon.get(tid) == stamp:
+            return icon  # (it failed before: not again at each list of the games, beside a running one)
+        data = _picture(path, "icon0", "512x512")
+        _no_icon[tid] = None if data else stamp
         if data:
             os.makedirs(ART_CACHE, exist_ok=True)
             with open(icon, "wb") as f:
@@ -3339,7 +4183,7 @@ def _ucp_reader(path):
         return read, total
     try:
         p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/trophy2/trophy00.ucp"],
-                           capture_output=True, timeout=120)
+                           capture_output=True, timeout=120, **_player())
     except (OSError, subprocess.TimeoutExpired) as e:
         decky.logger.error("trophies of %s: %s", path, e)
         return None
@@ -3474,6 +4318,35 @@ class Plugin:
             decky.logger.exception("old standards")  # (tried again at the next start)
         loop = asyncio.get_event_loop()
         loop.create_task(self._repair_helper())
+        Plugin._link_task = loop.create_task(self._link_keep())
+
+    _link_task = None
+
+    async def _link_keep(self):
+        """KytyLink's list and unit follow the games, Steam's shortcuts and the Kyty in use; at the start they are looked at in any case, for a game may
+        have been played or Kyty renewed meanwhile. Not beside a game: afterwards. Decky may be there before the player's systemd: then it is tried again."""
+        done, gone, wait = None, False, LINK_LOOKS_S
+        while True:
+            again = LINK_LOOKS_S
+            try:
+                facts = await asyncio.to_thread(_link_facts)
+                if facts is None or await asyncio.to_thread(_game_running):
+                    done = None
+                elif facts != done:
+                    # A Kyty that is being replaced has none for a moment.
+                    if gone or await asyncio.to_thread(_link_script):
+                        gone = False
+                        if await asyncio.to_thread(_link_renew):
+                            # What came while it was at it is for the next time.
+                            done, wait = (facts[0], (await asyncio.to_thread(_link_facts) or facts)[1]), LINK_LOOKS_S
+                        else:
+                            done, wait = None, min(2 * wait, LINK_LOOKS_MOST_S)
+                            again = wait
+                    else:
+                        gone = True
+            except Exception:
+                decky.logger.exception("kytylink")
+            await asyncio.sleep(again)
 
     # One add-on scan at a time (it reads the whole executable).
     _addons_lock = None
@@ -3507,9 +4380,20 @@ class Plugin:
         if await asyncio.to_thread(_helper_missing):
             code, out = await asyncio.to_thread(_install_helper)
             decky.logger.info("root helper reinstalled (%d): %s", code, out)
+        await asyncio.to_thread(_gpu_right_keep)
 
     async def _unload(self):
-        pass
+        # KytyLink's service stays: Decky is stopped for a game, too.
+        if Plugin._link_task is not None:
+            Plugin._link_task.cancel()
+        _link_watch.end()
+
+    async def _uninstall(self):
+        # Nobody would keep it up to date.
+        await asyncio.to_thread(_frame_limit_write, None)
+        # (Decky does this when it updates the plugin, too: the next start brings the starter back while its switch is on.)
+        if _gpu_right_ours():
+            await asyncio.to_thread(_gpu_right_remove)
 
     # --- state ------------------------------------------------------------------------------------
 
@@ -3556,6 +4440,7 @@ class Plugin:
             "games_dir": folder,
             "games_dir_state": folder_state,
             "art_version": s.get("art_version", 1),
+            "makes_pictures": await asyncio.to_thread(_makes_pictures),
             "games": games,
             "gone": {k: v for k, v in known.items() if k not in {g["title_id"] for g in games} and v.get("appid")},
             "hdr": not os.path.exists(SDR_FLAG),
@@ -3565,8 +4450,11 @@ class Plugin:
             "audio": _audio_read(AUDIO_DEFAULT) or "auto",
             "language": _word_read(LANGUAGE_DEFAULT, TROPHY_LOCALES) or "steam",
             "kytylink": _kytylink_on(),
-            "kytylink_supported": _wrapper_has('"$CONFIG/kytylink"'),
+            "kytylink_supported": _wrapper_has('network) export KYTY_KYTYLINK='),
+            "kytylink_built": await asyncio.to_thread(_binary_has, _emulator(), KYTYLINK_MARK),
             "kytylink_library": await asyncio.to_thread(_kytylink_library),
+            # Whether its service answers; None: this Kyty has none.
+            "kytylink_running": await asyncio.to_thread(_link_answers) if _link_script() else None,
             "ps5_apu": _ps5_apu(),
             "kernel": _kernel_status(),
             "game_running": _game_running(),
@@ -3899,6 +4787,8 @@ class Plugin:
                         raise OSError(out)
                     if existed:
                         key = ""
+                    with _settings() as s:
+                        s.pop("helper_removed", None)
                     log.append("GPU helper installed")
                 elif key == "kernel_config":
                     r = await self.kernel_apply()
@@ -3944,6 +4834,9 @@ class Plugin:
                     code, out = await asyncio.to_thread(_pc_helper, True)
                     if code != 0:
                         raise OSError(out)
+                    with _settings() as s:
+                        s["helper_removed"] = True
+                        s["gpu_right"] = "removed"  # (the script took it away as well)
                     log.append("GPU helper removed")
             except OSError as e:
                 left.append(key)
@@ -4014,7 +4907,7 @@ class Plugin:
             "language": _word_read(os.path.join(LANGUAGE_DIR, title_id), TROPHY_LOCALES) or "global",
             # The VR headset row: shown for a game that supports VR (None: find_headset looks), with a wrapper that reads it.
             "vr": _vr_mode(title_id) or "automatic",
-            "vr_link": _vr_link(title_id),
+
             "vr_title": _vr_title(s, title_id, g["path"]),
             "vr_supported": _wrapper_has('--vr-auto'),
             **_launch_settings(title_id, param.get("contentVersion") or ""),
@@ -4183,17 +5076,46 @@ class Plugin:
             return {"ok": False, "log": "not an image setting of a game"}
         # (the checks of the former set_upscaler: an upscaler the Kyty or HelixSR in use has)
         if key == "KYTY_UPSCALER" and value == "fsr3" and not await asyncio.to_thread(_binary_has, _emulator(), FSR3_MARK):
-            return {"ok": False, "log": "This Kyty has no FSR 3.1.4: update it in Setup"}
+            return {"ok": False, "log": "This Kyty has no FSR 3.1.6: update it in Setup"}
+        if key == "KYTY_FRAMEGEN" and value.startswith("helixsr") and not await asyncio.to_thread(_binary_has, _emulator(), HELIXSR_FG_MARK):
+            return {"ok": False, "log": "This Kyty has no HelixSR FG: update it in Setup"}
         if key == "KYTY_UPSCALER" and value == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
-            return {"ok": False, "log": "HLX FSR 4.1.2 Full is not part of the upscaler files on this PC"}
+            return {"ok": False, "log": "Not in the upscaler files on this PC"}
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":
             value = "2160"  # 4K as a line: a title default's output (Demon's Souls 1440) would apply without one (G41)
         try:
-            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), key,
+            menu_file = os.path.join(MENU_DIR, title_id)
+            if key == "KYTY_UPSCALER":  # what runs for as long as HLX DLSS is not built (kytyps5-run.sh); Kyty's menu writes the same line
+                before = _keys_read(menu_file).get("KYTY_UPSCALER")
+                if value != "hlx_dlss_e":
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER_BEFORE", None)
+                elif before in UPSCALERS and before != value and not os.path.isfile(HLX_DLSS_DLL):
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER_BEFORE", before)
+            await asyncio.to_thread(_keys_write, menu_file, key,
                                     None if value in ("default", "") else value)
+            # PS5 Pro chosen after "Game": the game has no upscaler of its own there, so the choice of it is over and Kyty picks. (A file that has both, from
+            # before, keeps the game's: kytyps5-run.sh.) Kyty's menu does the same.
+            if key == "KYTY_IMAGE_SOURCE" and value == "pssr":
+                menu, env = _keys_read(menu_file), _keys_read(os.path.join(ENV_DIR, title_id))
+                if menu.get("KYTY_UPSCALER") == "game" and _qssr(title_id, menu, env)["may_pick"]:
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER", None)
             if key in FLAG_FORMER:  # (both names for one release, for a player who goes back to an older Kyty: menuFile.h, FrameGenLines)
                 await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), FLAG_FORMER[key],
                                         None if value in ("default", "") else value)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_qssr_again(self, title_id):
+        """The player's word that QSSR may start again after the run that did not end in order. It is for that run: after another one he is asked anew."""
+        if not _title_ok(title_id):
+            return {"ok": False, "log": "not a game"}
+        since = await asyncio.to_thread(_qssr_bad_end)
+        if not since:
+            return {"ok": False, "log": "Nothing to try again"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_QSSR_AGAIN", since)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}
@@ -4266,13 +5188,53 @@ class Plugin:
         return {"ok": True}
 
     async def set_kytylink(self, on):
-        """KytyLink for the whole system. Off leaves no file."""
+        """KytyLink for the whole system, with its service and its port in the firewall. Off leaves the pairing alone."""
         try:
-            await asyncio.to_thread(_audio_write, KYTYLINK, "on" if on is True else None)
+            why = await asyncio.to_thread(_link_turn, on is True)
         except OSError as e:
-            decky.logger.exception("kytylink file")
+            decky.logger.exception("kytylink")
+            why = str(e)
+        return {"ok": False, "log": why} if why else {"ok": True}
+
+    async def _link(self, work, *args):
+        try:
+            r = await asyncio.to_thread(work, *args)
+        except (_LinkError, OSError) as e:
+            decky.logger.error("kytylink: %s", e)
             return {"ok": False, "log": str(e)}
-        return {"ok": True}
+        return r or {"ok": False, "log": "KytyLink not running"}
+
+    async def get_link(self):
+        """KytyLink's paired devices (_link_state). "service": this Kyty has one, and with it who may start games."""
+        out = await asyncio.to_thread(_link_state)
+        if out["asks"] is not None:
+            out["code"] = _link_watch.code  # (Kyty says it to one who watches alone)
+        out["service"] = _link_script() is not None
+        out["steam"] = await asyncio.to_thread(_link_steam)
+        out["seen_by"] = _link_seen_by(out["devices"])
+        return out
+
+    async def link_steam(self, on):
+        """The entry "Steam": Gaming Mode for every paired device."""
+        return await self._link(_link_steam_turn, on is True)
+
+    async def link_watch(self, seen):
+        """Who asks for a code, for Steam's side of the plugin, wherever Steam is (_LinkWatch)."""
+        return await _link_watch.next(seen)
+
+    async def link_allow(self, on):
+        """Whether new devices may ask for a code."""
+        return await self._link(_link_allow, on is True)
+
+    async def link_starts(self, device, on):
+        """Whether this device may start and close games."""
+        return await self._link(_link_starts, str(device), on is True)
+
+    async def link_turn_away(self):
+        return await self._link(_link_ask, "turn-away")
+
+    async def link_unpair(self, device):
+        return await self._link(_link_unpair, str(device))
 
     async def find_headset(self, title_id):
         """Whether this game supports VR: its page asks once per executable, which Kyty reads for it."""
@@ -4313,11 +5275,12 @@ class Plugin:
                                    if not l.startswith("#") and re.match(r"(?:[A-Z0-9]{9}\.)?map\.", l))
                 except OSError:
                     pass
-                out.append({"kind": kind, "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys},
+                out.append({"kind": kind, "values": {k: keys[k] for k in PAD_KEYS if k in keys},
                             "mappings": maps})
             return out
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
-                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING)}
+                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING),
+                "hands": await asyncio.to_thread(_binary_has, _emulator(), PAD_HANDS)}
 
     async def get_game_controllers(self, title_id):
         """A game's mappings by kind of controller: this game's lines, the every-game lines and the shipped ones
@@ -4335,13 +5298,14 @@ class Plugin:
                 keys = _keys_read(path)
                 out.append({"kind": kind, "game": game, "every": every,
                             "shipped": {str(k): str(v) for k, v in shipped.items() if k in PAD_SOURCES},
-                            "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys},
+                            "values": {k: keys[k] for k in PAD_KEYS if k in keys},
                             "game_values": _pad_game_values(path, title_id)})
             return out
         # Strengths per game are offered only when the Kyty in use reads them; an older one would ignore the lines.
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
                 "game_strengths": await asyncio.to_thread(_binary_has, _emulator(), PAD_GAME_STRENGTHS),
-                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING)}
+                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING),
+                "hands": await asyncio.to_thread(_binary_has, _emulator(), PAD_HANDS)}
 
     async def set_game_strength(self, title_id, kind, key, value):
         """A strength or switch for one game ("<title id>.<key>=<value>", over the kind's line for every game); None
@@ -4452,6 +5416,10 @@ class Plugin:
         except OSError as e:
             decky.logger.exception("env file")
             return {"ok": False, "log": str(e)}
+        if name == GPU_PRIORITY:
+            why = await asyncio.to_thread(_gpu_right if _on(value) else _gpu_right_keep)
+            if why:
+                return {"ok": True, "log": "Games run at normal GPU priority: " + why}
         return {"ok": True}
 
     async def set_audio_default(self, mode):
@@ -4613,11 +5581,28 @@ class Plugin:
         await asyncio.to_thread(work)
 
     async def get_art(self, path):
-        """The game's icon0, pic0 and pic2 (the layer the PS5 draws over the key art: a title logo in some
-        games, a figure or nothing in others)."""
-        def b64(name):
-            return base64.b64encode(_sce_sys(path, name) or b"").decode()
-        return await asyncio.to_thread(lambda: {"icon": b64("icon0.png"), "pic": b64("pic0.png"), "over": b64("pic2.png")})
+        """The game's icon0, pic0 and pic2 (the layer the PS5 draws over the key art: a title logo in most
+        games, a figure or nothing in others), each a PNG. The sizes are for those that are made of a DDS: pic0 as wide as
+        Steam's widest picture, pic2 larger, because the logo is a part of it."""
+        def b64(name, size):
+            return base64.b64encode(_picture(path, name, size) or b"").decode()
+        return await asyncio.to_thread(lambda: {"icon": b64("icon0", "512x512"), "pic": b64("pic0", "1920x1080"), "over": b64("pic2", "2560x1440")})
+
+    # Steam's own names for a shortcut's artwork, in userdata/<account>/config/grid. SteamGridDB and Steam's "Set custom
+    # artwork" put theirs there too.
+    STEAM_ART = {"capsule": "%dp", "hero": "%d_hero", "wide": "%d", "logo": "%d_logo"}
+
+    async def art_in_steam(self, appid):
+        """The kinds that this shortcut has already, whoever set them: those stay."""
+        def work():
+            number = int(appid) & 0xffffffff
+            found = set()
+            for base in (".local/share/Steam", ".steam/steam"):
+                for grid in glob.glob(os.path.join(glob.escape(os.path.join(HOME, base)), "userdata/*/config/grid")):
+                    names = {os.path.splitext(n)[0] for n in os.listdir(grid) if not n.endswith(".json")}  # (.json: where the logo is)
+                    found |= {kind for kind, name in self.STEAM_ART.items() if name % number in names}
+            return sorted(found)
+        return await asyncio.to_thread(work)
 
     # --- display ----------------------------------------------------------------------------------
 
@@ -4636,6 +5621,17 @@ class Plugin:
         except OSError as e:
             decky.logger.error("hdr: %s", e)
             return {"ok": False, "log": str(e)}
+
+    async def set_steam_frame_limit(self, limit):
+        """The frame limit that is set in Steam: 0 for none, None when it is not known or not switched on."""
+        if limit is not None and (type(limit) is not int or not 0 <= limit <= 9999):
+            return {"ok": False, "log": "not a frame limit"}
+        try:
+            await asyncio.to_thread(_frame_limit_write, limit)
+        except OSError as e:
+            decky.logger.exception("frame limit file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
 
     async def set_user_name(self, mode, name=None):
         """The PS5 user name games see: Kyty's own, the Steam name, or a typed one (`name`; without it the one

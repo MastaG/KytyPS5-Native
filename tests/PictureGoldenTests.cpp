@@ -83,7 +83,7 @@ void MenuLooks() { // what the player is told, on the menu's page and as notices
 		NU::FallbackTick();
 		Line("  the menu's line: %s", NU::Status().c_str());
 		for (const auto& f: Picture::Control::RunningFallbacks().All()) {
-			Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.c_str(), f.why.c_str());
+			Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.empty() ? StateKey(f.state) : f.running.c_str(), f.why.c_str());
 		}
 	});
 	Advance(1000);
@@ -590,7 +590,7 @@ void NoProfile() {
 void MenuLooksOnce() { MenuLooks(); }
 void KytyUpscalerInPlay() {
 	MenuLooks();
-	Step("the player takes FSR 3.1.4 (Kyty)", [] { NU::ApplySettings({.upscaler = NU::UpscalerKind::Fsr3}); });
+	Step("the player takes FSR 3.1.6 (Kyty)", [] { NU::ApplySettings({.upscaler = NU::UpscalerKind::Fsr3}); });
 	MenuLooks();
 }
 void EngineTakesOutput() { // (loader/renderDrsBounds.h: an engine with an upscale target)
@@ -1265,6 +1265,40 @@ void CompositeFollows() {
 	}
 	small.Play(91, "the 30th in a row: the route takes that size");
 }
+// The round of the game's jitters goes by both sizes, as they are when the frame is taken; the game's own TAA has its own again.
+void CompositeJitterRound() {
+	const auto told = [](const char* when) {
+		Advance(600);
+		Step(when, [] { NU::FallbackTick(); });
+	};
+	g_own_jitter_round = 8;
+	CompositeGame g;
+	told("before the upscaler runs");
+	g.Start();
+	told("it runs, and has taken no frame");
+	g.Play(61, "the first one it takes");
+	told("behind it");
+	told("nothing new");
+	FirstAnswered();
+	CompositeGame small(1920, 1080);
+	const auto    unrecorded = [&](uint64_t n) {
+		NextFrame();
+		Unrecorded([&] {
+			small.taa.Dispatch(n);
+			small.draw.Draw(n);
+		});
+	};
+	for (uint64_t n = 62; n < 93; n++) unrecorded(n);
+	Advance(1500);
+	Step("the route has gone to another size: the worker lets the upscaler go", [] { Inside::WorkerLooksAtStop(); });
+	unrecorded(93);
+	Starts();
+	told("it runs again, and has taken no frame");
+	small.Play(94, "the first one of that size");
+	told("behind it");
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	told("behind it");
+}
 void CompositeFollowsAboveOutput() { // (an output of 1080 lines: an upscaler makes no picture smaller)
 	CompositeGame g(1280, 720);
 	g.Start();
@@ -1497,6 +1531,18 @@ void UiFreeDisplay() { // the display, copied between the game's composite and i
 		d.dcc  = true;
 		std::vector<uint32_t> ib;
 		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(d, ib), ib);
+	});
+}
+// The game's last pass scales the upscaler's 1440 lines for the display, with a filter of its own: the picture without UI is the display after it.
+void CompositeGuidesSmaller() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the guide buffer is asked for");
+	Starts();
+	g.Play(62, "guides, and no copy of the upscaler's picture");
+	Step("after the composite of frame 62", [&] {
+		std::vector<uint32_t> ib;
+		ShowCopy("copies the display", NU::FgHudlessDisplayWanted(g.draw.ps) && NU::FgHudlessDisplayCopy(Display(Hud::kChannelLayout8888), ib), ib);
 	});
 }
 // The upscaler loses its memory in play: the game's TAA is one in place then, and gives frame generation its guides.
@@ -2204,6 +2250,7 @@ const std::vector<Case>& Cases() {
 		    {"composite_stops_meanwhile", "the upscaler is stopped under the last pass", table, With(planned, With(fsr3, guides)), CompositeStopsMeanwhile},
 		    {"composite_unread", "guest memory that cannot be read for a while", table, With(planned, fsr3), CompositeUnread},
 		    {"composite_guides", "with frame generation", table, With(planned, With(fsr3, guides)), CompositeGuides},
+		    {"composite_guides_1440", "with frame generation, the helper's picture at 1440 lines", table, With(planned, With(fsr3, With(guides, at_1440))), CompositeGuidesSmaller},
 		    {"composite_waits_guides", "the upscaler loses its memory in play, with frame generation", table, With(planned, With(fsr3, guides)), CompositeWaitsWithGuides},
 		    {"composite_guides_between", "a frame with guides alone among upscaled ones", table, With(planned, With(fsr3, guides)), CompositeGuidesBetween},
 		    {"composite_turns", "turns with the game's own upscaler", table, With(planned, With(fsr3, With(guides, {"KYTY_NATIVE_UPSCALER_AB=0.02"}))),
@@ -2236,6 +2283,8 @@ const std::vector<Case>& Cases() {
 		    {"composite_taa_refused", "a last pass that does not come, then a TAA that is not taken", table, With(planned, fsr3), CompositeTaaRefused},
 		    {"composite_taa_twice", "the TAA runs for another image as well", table, With(planned, fsr3), CompositeTaaTwice},
 		    {"composite_follows", "another render size while the game runs", table, With(planned, fsr3), CompositeFollows},
+		    {"composite_jitter_round", "the round of the game's jitters, by both sizes", table, With(planned, fsr3), CompositeJitterRound},
+		    {"composite_jitter_round_1440", "the same, the helper's picture at 1440 lines", table, With(planned, With(fsr3, at_1440)), CompositeJitterRound},
 		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSizeKept},
 		    {"composite_other_size_chosen", "the same, and the player takes another upscaler", table, With(planned, fsr3), CompositeOtherSizeChosen},
 		    {"composite_old_profile", "a profile from an older Kyty: no mask, no camera, looser checks", table,
@@ -2322,7 +2371,7 @@ std::string OldProfile(const std::string& name) {
 	auto&          taa     = runtime["taa"];
 	file["schema_version"] = 2;
 	for (const char* newer: {"pssr", "framegen_depth"}) runtime.erase(newer);
-	for (const char* newer: {"exact_inputs", "draw_history"}) taa.erase(newer);
+	for (const char* newer: {"exact_inputs", "draw_history", "jitter_order"}) taa.erase(newer);
 	if (taa.contains("hudless")) {
 		for (const char* newer: {"ui", "hdr_ui_table"}) taa["hudless"].erase(newer);
 	}
@@ -2344,6 +2393,7 @@ bool Spawn(const Case& c, std::string* text, std::string* said) {
 		}
 		if (const size_t at = e.find("@profiles"); at != std::string::npos) e.replace(at, 9, KYTY_GOLDEN_PROFILES);
 	}
+	if (std::none_of(env.begin(), env.end(), [](const std::string& e) { return e.starts_with("KYTY_QSSR="); })) env.push_back("KYTY_QSSR=0"); // (whatever it is without a word)
 	if (const char* path = std::getenv("LD_LIBRARY_PATH")) env.push_back(std::string("LD_LIBRARY_PATH=") + path);
 	std::vector<char*> argv, envp;
 	for (const char* a: {"picture_golden_tests", "--child", c.name, number.c_str()}) argv.push_back(const_cast<char*>(a));

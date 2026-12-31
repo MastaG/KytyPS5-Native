@@ -38,17 +38,17 @@ void Link::End(uint64_t last_tick) {
 }
 
 void Link::RecordInHudless(VkCommandBuffer command, const HudPass::Hudless& from, uint32_t source) const {
-	m_copy.FromProgram(command, m_images[source].image, VK_ACCESS_SHADER_WRITE_BIT);
+	m_copy.FromProgram(command, m_scheduler.RecordingFamily(), m_images[source].image, VK_ACCESS_SHADER_WRITE_BIT);
 	m_hud.Take(command, from, m_images[source].view, m_extent);
-	m_copy.ToProgram(command, m_images[source].image, VK_ACCESS_SHADER_WRITE_BIT);
+	m_copy.ToProgram(command, m_scheduler.RecordingFamily(), m_images[source].image, VK_ACCESS_SHADER_WRITE_BIT);
 }
 
 // (The barrier before it also covers what RecordOut wrote. The model has given the source back: the submission waits for its frame.)
 void Link::RecordHud(VkCommandBuffer command, HudPass::Paste from, uint32_t source, VkImageView shown) const {
 	from.hudless = m_images[source].view;
-	m_copy.FromProgram(command, m_images[source].image, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+	m_copy.FromProgram(command, m_scheduler.RecordingFamily(), m_images[source].image, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 	m_hud.PutBack(command, from, shown, m_extent);
-	m_copy.ToProgram(command, m_images[source].image, VK_ACCESS_SHADER_READ_BIT);
+	m_copy.ToProgram(command, m_scheduler.RecordingFamily(), m_images[source].image, VK_ACCESS_SHADER_READ_BIT);
 }
 
 // ---- The stage's thread

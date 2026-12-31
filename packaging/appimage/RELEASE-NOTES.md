@@ -6,7 +6,7 @@ KytyPS5-Native for the **AMD BC-250**, built from the [`bc250` branch](https://g
 mkdir -p ~/Applications
 mv KytyPS5-Native-x86_64.AppImage ~/Applications/ && chmod +x ~/Applications/KytyPS5-Native-x86_64.AppImage
 ~/Applications/KytyPS5-Native-x86_64.AppImage --doctor          # checks everything below, changes nothing
-~/Applications/KytyPS5-Native-x86_64.AppImage --install-helper  # the GPU helper service, the render group, zswap's shrinker off
+~/Applications/KytyPS5-Native-x86_64.AppImage --install-helper  # the GPU helper service, the render group, zswap's shrinker off, KytyLink's port
 ~/Applications/KytyPS5-Native-x86_64.AppImage --add-shortcuts ~/Games/PS5   # your games in Steam ("KytyPS5")
 ```
 
@@ -26,6 +26,7 @@ the same name (or use AppImageUpdate / Gear Lever; the update information is emb
 | Group `render` | yes | `/dev/kfd` and the GPU helper's socket. `--install-helper` adds you; log out and back in after. |
 | GPU helper `kyty-lodhw` | recommended | A small root service (`--install-helper`): texture LOD statistics, KFD TLB flushes, PS5 GPU register settings, GPU power gating off while a game runs. |
 | zswap's shrinker off | recommended, with zswap | `--install-helper` turns it off, so zswap keeps compressed pages in RAM instead of writing them to disk in the background (streaming games stall on that). |
+| KytyLink's port | with KytyLink | `--install-helper` lets the home network in at TCP 47800 when ufw or firewalld is active; `--remove-helper` closes it. |
 | Mesa RADV | yes | For presentation (the distribution's, or linux-cachyos-bc250's `mesa-git`). |
 | GPU clock governor | recommended | [cyan-skillfish-governor](https://github.com/filippor/cyan-skillfish-governor); without one the GPU stays near 1500 MHz. |
 | `python3`, `xprop`, systemd user session, FUSE | yes | Present on SteamOS, CachyOS and Bazzite. Pillow (`python3-pillow`) for `.dds` game pictures in Steam. Without FUSE: `--appimage-extract` and run `squashfs-root/AppRun`. |

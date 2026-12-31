@@ -22,6 +22,7 @@
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
+#include "libs/qssrMeasure.h"
 #include "loader/elf.h"
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
@@ -36,7 +37,10 @@
 #include "loader/renderModeTable.h"
 #include "loader/renderStepTable.h"
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
+#include "loader/fadePattern.h"
+#include "loader/noiseOrder.h"
 #include "loader/pssrUnlockInstall.h" // KYTY_PSSR_BASE: PSSR on the base console (PPSA38500 01.002.001)
+#include "loader/taaJitterOrder.h"
 #endif
 #include "loader/selfStop.h"
 #include "loader/symbolDatabase.h"
@@ -363,7 +367,7 @@ void LiveRenderScaleSetup(const Program* program) {
 		}
 		game = s0;
 		// The Render resolution rows' choice for this start (KYTY_RENDER_RESOLUTION from the menu file), with the game's
-		// own TAA only: an HLX or FSR 3.1.4 (Kyty) start sizes its upscaler for the render preset ("auto" switches to HLX).
+		// own TAA only: an HLX or FSR 3.1.6 (Kyty) start sizes its upscaler for the render preset ("auto" switches to HLX).
 		const char* rr = std::getenv("KYTY_RENDER_RESOLUTION");
 		const auto  c  = RenderResolution::Parse(rr);
 		if (c.kind == RenderResolution::Kind::Scale || c.kind == RenderResolution::Kind::Fixed) {
@@ -393,8 +397,8 @@ void LiveRenderScaleSetup(const Program* program) {
 			if (!taa && want != ph) {
 				const std::string asked = c.kind == RenderResolution::Kind::Fixed ? std::to_string(c.value) + "p" : "Scale " + std::to_string(c.value) + " %";
 				::printf("render resolution: the start's render preset is %s (%d lines), %s was asked for\n", pre != nullptr ? pre : "not set", ph, asked.c_str());
-				Picture::Control::ReportFallback("render", asked, ph > 0 ? std::to_string(ph) + "p" : "the upscaler's own size",
-				                                 "with a Kyty upscaler the game starts only at sizes Kyty has for it");
+				const Picture::Control::Runs runs = ph > 0 ? Picture::Control::Runs {"fixed:" + std::to_string(ph), std::to_string(ph) + "p"} : Picture::Control::Runs {"", "the upscaler's own size"};
+				Picture::Control::ReportFallback("render", {.asked = asked, .runs = runs, .why = {Picture::Control::Because::NearestSize}});
 			}
 		}
 	}
@@ -947,8 +951,8 @@ bool TestModuleRelocationUsesWritableHostMapping() {
 	if (base == 0) {
 		return false;
 	}
-	Libs::LibKernel::Memory::SetProgramMemoryProtection(base, page_size,
-	                                                    Common::VirtualMemory::Mode::Read);
+	EXIT_IF(!Libs::LibKernel::Memory::SetProgramMemoryProtection(base, page_size,
+	                                                             Common::VirtualMemory::Mode::Read));
 
 	Libs::LibKernel::Memory::VirtualQueryInfo before {};
 	Libs::LibKernel::Memory::VirtualQueryInfo after {};
@@ -1512,6 +1516,7 @@ static RelocationInfo GetRelocationInfo(Elf64_Rela* r, Program* program) {
 					ret.name = names + sym.st_name;
 					program->rt->Resolve(ret.name, ret.type, program, &sr, &ret.bind_self);
 					symbol_vaddr = sr.vaddr;
+					if (Libs::QssrMeasure::On() && !ret.bind_self) symbol_vaddr = Libs::QssrMeasure::Bind(sr.name, symbol_vaddr);
 				} break;
 				default: EXIT("unknown bind: %d\n", (int)bind);
 			}
@@ -2102,6 +2107,20 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 			EXIT("Failed to apply game cheat\n");
 		}
 	}
+	GamePatch::ListUnused(game_patch);
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
+	// KYTY_TAA_JITTER_ORDER. Behind the render preset and the player's patches: whichever of them has changed the same code keeps it, and none meets bytes
+	// that it does not expect. No render size is asked for: the change is the same for all.
+	if (!TaaJitterOrder::Setup(m_programs.empty() ? nullptr : m_programs.front(), PssrUnlock::Enabled())) {
+		EXIT("Order of the TAA's jitters: instruction cache flush failed after the code was changed\n");
+	}
+	if (!FadePattern::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_FADE_PATTERN_ORDER=0 leaves it, behind the same
+		EXIT("Pattern of fading objects: instruction cache flush failed after the code was changed\n");
+	}
+	if (!NoiseOrder::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_NOISE_ORDER, behind the same
+		EXIT("Order of the noise: instruction cache flush failed after the code was changed\n");
+	}
+#endif
 	// PPSA38500 graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
 	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front());
 	// KYTY_PAD_GLYPHS (off by default; PPSA38500 01.002.001 and 01.003.001, checks its bytes): the controller-glyph switch's prompt
@@ -2728,8 +2747,8 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			}
 
 			if (!skip_protect) {
-				Libs::LibKernel::Memory::SetProgramMemoryProtection(segment_addr,
-				                                                    segment_memory_size, mode);
+				EXIT_IF(!Libs::LibKernel::Memory::SetProgramMemoryProtection(segment_addr,
+				                                                             segment_memory_size, mode));
 
 				if (Common::VirtualMemory::IsExecute(mode)) {
 					Common::VirtualMemory::FlushInstructionCache(segment_addr, segment_memory_size);

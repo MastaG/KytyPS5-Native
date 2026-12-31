@@ -122,6 +122,9 @@ void TestRefreshes() {
 	      "whole refreshes at a fixed rate");
 	Check(Vrr::RefreshesPerVblank(60, Vrr::PictureHz(120, 60, false)) == 1 && Vrr::RefreshesPerVblank(60, 82.5) == 1 && Vrr::RefreshesPerVblank(60, 119.88) == 2, "a vblank of a limited one");
 	Check(Near(Vrr::MakeTiming(60, 40).min_frame, 0.025), "the shortest frame");
+	Check(Vrr::LimitShown(120, 0, true, 120) == 0 && Vrr::LimitShown(120, 120, true, 120) == 0, "no limit to read of");
+	Check(Vrr::LimitShown(120, 60, true, 60) == 60 && Vrr::LimitShown(144, 60, false, 72) == 60, "gamescope's own number");
+	Check(Vrr::LimitShown(120, 0, true, 60) == 60 && Vrr::LimitShown(120, 90, true, 60) == 60, "a lower one that somebody else sets");
 	// How long before the display's vblank a tick comes.
 	namespace Display = Libs::VideoOut::DisplayVblank;
 	const double p = 1.0 / 120;
@@ -154,6 +157,46 @@ void TestFlipDue() {
 	const auto fast = Vrr::MakeTiming(120, 60);
 	Check(Near(Vrr::FlipDue(0.0, 0, fast), 1.0 / 60.0), "display refresh bounds the flip");
 	Check(Near(Vrr::FlipDue(0.0, 1, fast), 2.0 / 120.0), "flip rate on a faster output");
+}
+
+void TestUnlocked() {
+	using enum Vrr::Unlocked;
+	// A 120 Hz screen with VRR, nothing in the way; then one thing at a time.
+	const Vrr::UnlockedAsk vrr {.title_hz = 60, .output_hz = 120, .display_hz = 120, .vrr = true, .pictures_hz = 120};
+	auto                   fixed = vrr;
+	fixed.vrr                    = false;
+	const auto with = [](Vrr::UnlockedAsk a, auto&& change) {
+		change(a);
+		return Vrr::UnlockedActs(a);
+	};
+	for (const auto& a: {vrr, fixed}) {
+		Check(Vrr::UnlockedActs(a) == Acts, "Unlocked acts on a 120 Hz screen");
+		Check(with(a, [](auto& x) { x.display_hz = 144, x.pictures_hz = 144; }) == Acts && with(a, [](auto& x) { x.display_hz = x.output_hz = 119, x.pictures_hz = 119; }) == Acts, "119 and 144 too");
+		Check(with(a, [](auto& x) { x.title_hz = 120; }) == OwnHighRate, "not in the title's own 120 Hz mode, nor beside a headset's port");
+		Check(with(a, [](auto& x) { x.flip_group = true; }) == FlipGroup, "not while another port's flips go out with the TV's");
+		Check(with(a, [](auto& x) { x.output_hz = 60; }) == OutputRate, "not with a rate of 60 set by hand");
+		for (const uint32_t hz: {0u, 50u, 60u, 90u, 118u}) Check(with(a, [hz](auto& x) { x.display_hz = hz, x.pictures_hz = hz, x.output_hz = 60; }) == Screen, "not on a slower screen, or one not known");
+		Check(with(a, [](auto& x) { x.frame_generation = true; }) == FrameGeneration, "not with frame generation");
+		for (const double hz: {30.0, 40.0, 60.0}) Check(with(a, [hz](auto& x) { x.pictures_hz = hz; }) == FrameLimit, "not with a frame limit of 60 or less");
+	}
+	// Several at once: the one that is told first.
+	auto all = vrr;
+	all.flip_group = all.frame_generation = true;
+	Check(Vrr::UnlockedActs(all) == FlipGroup, "a second port before frame generation");
+	all.pictures_hz = 40;
+	Check(Vrr::UnlockedActs(all) == FrameLimit, "a frame limit before both: it can leave less than 60");
+	all.output_hz = 60;
+	Check(Vrr::UnlockedActs(all) == OutputRate, "the rate set by hand before a limit");
+	all.display_hz = 60;
+	Check(Vrr::UnlockedActs(all) == Screen, "the screen first");
+	Check(with(vrr, [](auto& x) { x.pictures_hz = 90; }) == Acts && with(fixed, [](auto& x) { x.pictures_hz = 90; }) == FrameLimit, "a limit between: with VRR alone");
+	Check(with(fixed, [](auto& x) { x.display_hz = 144, x.pictures_hz = 72; }) == FrameLimit, "a limit of 60 on a fixed 144 Hz screen");
+	for (const uint32_t hz: {60u, 90u, 120u}) Check(Vrr::FlipRateOfCap(Vrr::CAP_UNLOCKED, hz, true) == 0 && Vrr::FlipRateOfCap(Vrr::CAP_UNLOCKED, hz, false) == 0, "else every vblank");
+	// Its vblanks: a period after the last, whatever is flipped or waits.
+	auto t   = Vrr::MakeTiming(60, 120);
+	t.steady = true;
+	for (const double due: {0.0, 0.004, 0.012, INF}) Check(Near(Vrr::NextVblank(0.0, due, true, t), 1.0 / 60) && Near(Vrr::NextVblank(0.0, due, false, t), 1.0 / 60), "steady vblanks");
+	Check(Vrr::SteadyVblank(5.0, 5.0001) == 5.0 && Vrr::SteadyVblank(5.0, 5.09) == 5.0 && Vrr::SteadyVblank(5.0, 5.2) == 5.2, "counted from the due time, unless the process stood still");
 }
 
 void TestNextVblank() {
@@ -406,6 +449,7 @@ int main() {
 	TestStamps();
 	TestRefreshes();
 	TestFlipDue();
+	TestUnlocked();
 	TestNextVblank();
 	TestTitles();
 	TestDisplayVblank();

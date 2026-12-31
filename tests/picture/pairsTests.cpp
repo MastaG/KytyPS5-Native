@@ -6,11 +6,15 @@
 #include "picture/check.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <thread>
 #include <string>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <utility>
 #include <utility>
@@ -200,6 +204,40 @@ PICTURE_TEST(PaceLogLines) {
 	}
 	CHECK(lines() == PaceLog::kLines); // and there is no other
 	std::filesystem::remove(path);
+	{
+		PaceLog few(path, 3); // from several threads (FKAT)
+		few.Words('N', "%d real %s", 7, "x");
+		std::thread other([&few] { few.Words('V', "%d", 7); });
+		other.join();
+		few.Line('F', 1);
+		few.Words('V', "%d", 8);
+	}
+	const std::string text = FileText(path);
+	double            at   = 0;
+	CHECK(lines() == 3 && std::sscanf(text.c_str(), "N %lf 7 real x\nV ", &at) == 1 && std::abs(at - Picture::MonoSec()) < 60 && text.ends_with(" 7\nF 1.000000\n"));
+	std::filesystem::remove(path);
+	{ // what was written is on the disk soon, also when no more than that comes for a while and then the process is killed
+		PaceLog slow(path);
+		slow.Line('F', 1);
+		slow.Line('F', 2);
+		std::this_thread::sleep_for(std::chrono::duration<double>(PaceLog::kFlushSec * 1.1));
+		slow.Line('F', 3);
+		CHECK(lines() == 3);
+	}
+	std::filesystem::remove(path);
+	{ // a title that is left: quick_exit, with threads that still write
+		const pid_t child = ::fork();
+		if (child == 0) {
+			auto* const log = new PaceLog(path);
+			log->KeepToTheEnd();
+			for (int i = 0; i < 300; i++) log->Line('F', i);
+			std::quick_exit(0);
+		}
+		int status = -1;
+		CHECK(child > 0 && ::waitpid(child, &status, 0) == child && status == 0);
+		CHECK(lines() == 300 && FileText(path).ends_with("F 299.000000\n"));
+	}
+	std::filesystem::remove(path);
 	PaceLog nowhere("/nonexistent/directory/log");
 	nowhere.Line('F', 1);
 	nowhere.Line('F', 1);
@@ -208,6 +246,8 @@ PICTURE_TEST(PaceLogLines) {
 PICTURE_TEST(CadenceSwitchValues) {
 	using Picture::Control::DynamicClockSmoothFrom;
 	CHECK(DynamicClockSmoothFrom(nullptr) && DynamicClockSmoothFrom("") && DynamicClockSmoothFrom("smooth") && !DynamicClockSmoothFrom("tick"));
+	using Picture::Control::DynamicEveryRealFrom;
+	CHECK(DynamicEveryRealFrom(nullptr) && DynamicEveryRealFrom("") && DynamicEveryRealFrom("1") && !DynamicEveryRealFrom("0"));
 }
 
 namespace {
@@ -221,12 +261,23 @@ Picture::Control::PaceVariables    Pace(std::map<std::string, std::string> env) 
 }
 } // namespace
 
+PICTURE_TEST(FkatSwitch) {
+	CHECK(!Pace({}).fkat && !Pace({{"KYTY_FKAT", "0"}}).fkat && !Pace({{"KYTY_FKAT", ""}}).fkat && Pace({{"KYTY_FKAT", "1"}}).fkat);
+	CHECK(!Pace({{"KYTY_FKAT", "1"}}).fkat_pass && !Pace({{"KYTY_FKAT_PASS", "0"}}).fkat_pass && Pace({{"KYTY_FKAT_PASS", "1"}}).fkat_pass);
+	const std::string log = std::filesystem::temp_directory_path() / ("kyty-fkat-" + std::to_string(::getpid()) + ".log");
+	CHECK(Picture::Control::FkatFileBeside(log).empty() && Picture::Control::FkatFileBeside("").empty() && Picture::Control::FkatFileBeside("/dev/null").empty() && Picture::Control::FkatFileBeside("pipe:[12]").empty());
+	std::ofstream(log) << "x";
+	CHECK(Picture::Control::FkatFileBeside(log) == log.substr(0, log.size() - 4) + ".fkat.txt");
+	std::filesystem::remove(log);
+}
+
 PICTURE_TEST(PaceSwitches) {
 	using Picture::FrameGen::PaceMode;
 	using Picture::FrameGen::PaceSettings;
 	const auto usual = Pace({});
 	CHECK(usual.settings == PaceSettings {} && usual.settings.On() && usual.log_file.empty() && usual.former.empty());
-	CHECK(usual.settings.mode == PaceMode::Midway && usual.settings.lead && usual.settings.draw_ahead);
+	CHECK(usual.settings.mode == PaceMode::Midway && usual.settings.lead && usual.settings.draw_ahead && usual.settings.hold);
+	CHECK(!Pace({{"KYTY_FRAMEGEN_HOLD", "0"}}).settings.hold && Pace({{"KYTY_FRAMEGEN_HOLD", "1"}}).settings.hold && Pace({{"KYTY_MAKO_FG_HOLD", "0"}}).settings.hold);
 	// Each means the same under its name and under the former one, which counts only without the other, and is told.
 	for (const bool former: {false, true}) {
 		const std::string begins = former ? "KYTY_MAKO_FG_" : "KYTY_FRAMEGEN_", other = former ? "KYTY_FRAMEGEN_" : "KYTY_MAKO_FG_";
@@ -246,6 +297,7 @@ PICTURE_TEST(PaceSwitches) {
 			CHECK(on("") && on("1") && !on("0") && !on("off"));
 		}
 		CHECK(is("PACE_LOG", "/a").log_file == "/a" && is("PACE_LOG", "/a").settings == PaceSettings {});
+		CHECK(!is("PACE_LOG", "/a").fkat);
 		const auto both = Pace({{"KYTY_FRAMEGEN_PACE", "1"}, {"KYTY_MAKO_FG_PACE", "0"}});
 		CHECK(both.settings.mode == PaceMode::Halfway && both.former.empty());
 		CHECK(Pace({{other + "PACE", ""}, {begins + "PACE", "0"}}).settings.mode == PaceMode::Off); // an empty one is not set

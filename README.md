@@ -67,6 +67,7 @@ kept for reference only.
 | **Member of the group `render`** | yes | `/dev/kfd` and the GPU helper's socket belong to it. `--install-helper` adds you. Log out and back in afterwards. |
 | **The GPU helper `kyty-lodhw`** | recommended | A small service running as root: [below](#the-gpu-helper-kyty-lodhw). `--install-helper` installs it. |
 | **zswap's shrinker off** | recommended, with zswap | With it on, zswap writes cold pages to the swap device in the background, and the emulator's threads wait on the disk for them while a game streams. `--install-helper` turns it off (`/etc/tmpfiles.d/kytyps5-zswap.conf`, now and at every boot; `--install-helper --remove` takes it away). |
+| **[KytyLink](docs/KYTYLINK.md)'s port** | with KytyLink | A firewall (ufw, firewalld) has to let the home network in at TCP 47800. `--install-helper` opens it, and so does the Decky plugin's switch for KytyLink; `--install-helper --remove` closes it. |
 | **The BC-250 repository's Mesa** (RADV) | yes (supported setup) | Vulkan for presentation, the upscalers and frame generation, with the BC-250 patches Kyty uses (DCC import of display buffers, FSR 4, DirectMesh). |
 | **A GPU clock governor** | recommended | [cyan-skillfish-governor](https://github.com/filippor/cyan-skillfish-governor) (`cyan-skillfish-governor-smu` in the BC-250 repository; on SteamOS through [bc250-steamos](https://github.com/keyboardspecialist/bc250-steamos)). Without one the GPU stays near 1500 MHz. |
 | **`python3`, `xprop`, systemd** | yes | The game runner and `--add-shortcuts` are scripts. `xprop` (`xorg-xprop`, `x11-utils`) is needed for games started from Steam. Pillow (`python-pillow`) converts a game's `.dds` pictures for Steam. SteamOS, CachyOS and Bazzite have them. |
@@ -102,7 +103,7 @@ ttm.pages_limit=3670016 amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cws
 Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, or when a umr-based tool unlocks the compute units. Reboot, then:
 
 ```sh
-~/Applications/KytyPS5-Native-x86_64.AppImage --install-helper   # GPU helper + group render (asks for your password)
+~/Applications/KytyPS5-Native-x86_64.AppImage --install-helper   # GPU helper + group render + KytyLink's port (asks for your password)
 # log out and back in (or reboot) for the group
 ~/Applications/KytyPS5-Native-x86_64.AppImage --doctor           # every line "ok"
 ```
@@ -122,14 +123,15 @@ Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, o
   [docs/BC250-CHANGES.md](docs/BC250-CHANGES.md) for the switches). Tested games also get defaults of their own
   (`title-defaults`). Every game starts with its own upscaler (TAA) and without frame generation. The in-game menu
   (PS / HOME button) chooses the upscaler (HLX FSR 4 / DLSS only for the tested games, which have a profile), frame
-  generation and the frame rate cap (60, 30 or 20 fps, or the game's own) per game, live; the choice sticks for the next
+  generation and the frame rate cap (60, 30 or 20 fps, or the game's own; on a 120 Hz screen also Unlocked: up to 120) per game, live; the choice sticks for the next
   start. A new upscaler's render resolution needs a restart of the game.
 - **Patches**: PS Patch System `.xml` files go in `~/.config/KytyPS5-Native/patches/<title id>.xml`; turn them on in
   the in-game menu.
 - **A USB DualSense** gets speaker 50% and haptics 90% at every start (`KYTYPS5_DS_SPEAKER=…`,
   `KYTYPS5_DS_HAPTICS=…`, or `off`). While a game runs its touch pad is the game's, not the desktop's mouse, and the
   mouse cursor is hidden (`KYTYPS5_HIDE_CURSOR=0` in the env file keeps it).
-- **VR**: titles made for the PS VR2 can be played in a headset at another PC, once KytyLink is on (off by default): [docs/VR.md](docs/VR.md).
+- **KytyLink** (off by default): a title on another device in the home network. Played on a Windows PC and a Steam Frame so far: [docs/KYTYLINK.md](docs/KYTYLINK.md).
+- **VR**: titles made for the PS VR2 can be played in a headset: [docs/VR.md](docs/VR.md).
 - **`.zar` games read faster as KYL4** (LZ4 blocks instead of zstd, about 12% bigger, thanks to Cralant):
   `--kyl4conv <in.zar> <out.zar>` converts one; Kyty reads both kinds.
 - **`.pkg` / `.fpkg` games** are read directly, without extracting. Only plaintext debug/fake packages are
@@ -196,8 +198,8 @@ them and the emulator talks to it over the socket `/run/kyty-lodhw.sock` (group 
 
 It reaches the GPU registers through debugfs, so it cannot run inside the AppImage. `--install-helper` copies it out
 and installs it as the system service `kyty-lodhw.service` (to `/usr/local/bin`, `/var/usrlocal/bin` on Bazzite,
-`/var/lib/kyty-lodhw` on SteamOS), and adds you to `render`. Run it again after an update of the AppImage: it
-replaces the helper and restarts it. `--remove-helper` removes it. Without the helper games start, with the
+`/var/lib/kyty-lodhw` on SteamOS), adds you to `render` and opens [KytyLink's port](docs/KYTYLINK.md#the-firewall) for the home network. Run it again after an update of the AppImage: it
+replaces the helper and restarts it. `--remove-helper` removes it and closes the port. Without the helper games start, with the
 emulator's own fallbacks. With Secure Boot (kernel lockdown) it cannot reach the registers.
 
 ## Where things are
@@ -236,7 +238,7 @@ The only things you provide:
 
 - **Your games** (PS5 games you own, as extracted folders, `.zar` archives, or plaintext debug/fake `.pkg`/`.fpkg` packages).
 - **Optionally, your Lossless Scaling** (from Steam), only if you want Lossless Scaling frame generation. Everything
-  else, including HLX FSR 4 upscaling and native FSR 3.1.4 frame generation, works without it.
+  else, including HLX FSR 4 upscaling and native FSR 3.1.6 frame generation, works without it.
 
 > [!IMPORTANT]
 > Unaffiliated with Sony Interactive Entertainment or PlayStation. No games, firmware, keys or saves are included.
@@ -419,26 +421,32 @@ The [tested games](#tested-games) start with their tested choice.
 | Option | What it does | Needs |
 | --- | --- | --- |
 | **Upscaler → HLX FSR 4** | [HelixSR](https://github.com/lonewolf0622/HelixSR)'s FSR 4-class upscaler, run in place of the game's own FSR 3. | Nothing: included and set up automatically. |
-| **Upscaler → HLX DLSS** | HelixSR's DLSS Model E upscaler. | Built once on your PC: `--setup-helix-dlss` (below). Until then KytyPS5 uses HLX FSR 4. |
+| **Upscaler → HLX DLSS** | HelixSR's DLSS Model E upscaler. | Built once on your PC, before a game starts (below). Until then the upscaler you used before runs. |
 | **Upscaler → Auto** | HLX FSR 4 once KytyPS5 has verified the game's upscaler inputs; the game's own otherwise. | Nothing. |
 | **Upscaler → Game** | The game's own upscaler. | Nothing. |
 | **Render preset** | Render resolution the upscaler starts from: DLAA, Ultra Quality, **Quality** (2560×1440 for 4K), Balanced, Performance, or Dynamic (the game's own). | |
-| **Native frame generation → FSR 3.1.4 FG** | KytyPS5's own FSR 3.1.4 frame generation (AMD FidelityFX SDK 1.1.4, with Kyty's fixes) from the game's depth and motion vectors. **Auto** turns it on below 50 FPS. | Free RAM (it pauses itself rather than run the game out of memory). |
+| **Native frame generation → FSR 3.1.6 FG** | KytyPS5's own FSR 3.1.6 frame generation (AMD FidelityFX, with Kyty's fixes) from the game's depth and motion vectors. **Auto** turns it on below 50 FPS. | Free RAM (it pauses itself rather than run the game out of memory). |
 | **Lossless Scaling FG → Fixed 2× / Adaptive 60 FPS** | Lossless Scaling frame generation through the bundled [MAKO Renderer](https://github.com/eugeniosegala/MAKO) 4.6.0. Replaces native frame generation for that launch. | **Your** Lossless Scaling. |
 
 Only one game upscaler interface is replaced; titles KytyPS5 has no verified route for keep their own upscaler, and
 the options above have no effect there.
 
-**HLX DLSS (optional):**
+**HLX DLSS (optional):** HelixSR's own setup downloads NVIDIA's DLSS 310.7.0 DLL from NVIDIA (56 MB; the first time also
+the tools it builds with) and builds the network from it on your PC, once: about 5 minutes on a BC-250, about 25 with its Vulkan backend. The built files contain
+NVIDIA's work: they stay on your PC and must not be shared.
+
+- **Before a game starts:** KytyPS5 does it by itself, on a full screen with the time left. Circle, then Cross stops it; the
+  game starts without it. If it was stopped or failed, the next start tries again (a rebuild for Vulkan that failed by itself: a
+  day later). `KYTYPS5_HLX_DLSS_AUTO=0` in the environment file: only once you have chosen HLX DLSS.
+- **From a running game:** choose HLX DLSS in the Home menu. It offers to restart the game and set it up first. If that does not
+  come about, HLX DLSS stays your choice, the upscaler you used before runs, and the row says why.
+- **From the Decky plugin:** Setup tab, with no game running.
+- **In a terminal**, with HelixSR's questions; when it lists PC games at the end, press **Enter** on an empty line, for KytyPS5
+  does not need HelixSR in any PC game:
 
 ```sh
 ./KytyPS5-BC250-*-x86_64.AppImage --setup-helix-dlss
 ```
-
-This runs HelixSR's own setup. It asks before downloading NVIDIA's DLSS 310.7.0 DLL from NVIDIA, builds the network
-on your PC (a few minutes) and stores it with KytyPS5. When it lists PC games at the end, press **Enter** on an empty
-line: KytyPS5 does not need HelixSR in any PC game. The built files contain NVIDIA's work: they stay on your PC and must
-not be shared.
 
 **Lossless Scaling frame generation:** KytyPS5 finds `Lossless.dll` by itself when Lossless Scaling is installed
 through Steam (any Steam library, also on an SD card or second drive). Otherwise point it at your copy once:
@@ -457,7 +465,7 @@ runs takes memory from upscaling and frame generation:
 - **Native frame generation** needs about 320 MB free and pauses itself below that (`"why":"memory"` in the log),
   resuming when memory is available again.
 - **Upscaling** (HLX and FSR 3.1) gives its memory back when the system runs short, and does not start where there is too little.
-  The game goes on with its own upscaler, the menu says "too little memory. It starts by itself", and Kyty's starts
+  The game goes on with its own upscaler, the menu says "paused" and "Needs memory", and Kyty's starts
   as soon as there has been room for it for some seconds: 10 at first, longer after each time that it did not last.
 
 So for the best results play in **PS5 Minimal Mode** (or Steam Game Mode), not in a desktop with other apps open.
@@ -466,7 +474,7 @@ With the stock amdgpu, frame generation can still stay paused in the heaviest sc
 
 ### The streaming open-world title on CachyOS
 
-**Helix Performance + FSR 3.1.4 frame generation is the best-performing preset for that title on BC-250.** It renders at 1080p, upscales to 4K with Helix FSR 4, and interpolates using a 1440p working image. The CachyOS gameplay test measured about **30 rendered FPS and 60 displayed FPS** with FIFO and VRR. **Balanced and Quality have performance issues with frame generation enabled.** Balanced dipped to about 25–28 rendered FPS in the FIFO and VRR test. For either higher-resolution preset, turn off frame generation if you prefer steadier rendering.
+**Helix Performance + FSR 3.1.6 frame generation is the best-performing preset for that title on BC-250.** It renders at 1080p, upscales to 4K with Helix FSR 4, and interpolates using a 1440p working image. The CachyOS gameplay test measured about **30 rendered FPS and 60 displayed FPS** with FIFO and VRR. **Balanced and Quality have performance issues with frame generation enabled.** Balanced dipped to about 25–28 rendered FPS in the FIFO and VRR test. For either higher-resolution preset, turn off frame generation if you prefer steadier rendering.
 
 KytyPS5 automatically applies the tested profile for its version **01.002.001** when the executable matches. The frame generation fix captures depth and motion vectors during the game's TAA pass, before later passes reuse those buffers. Helix FSR 4 is bundled and sets itself up on first run. VRR depends on the active compositor and display.
 
@@ -622,7 +630,7 @@ Download the latest `KytyPS5-Native-*-Linux-x86_64.tar.gz` from
 [Releases](https://github.com/superkeka/KytyPS5-Native/releases) and unpack it.
 
 ```bash
-sudo ./install-helper.sh   # the root helper as a service (LOD statistics, KFD TLB flushes)
+sudo ./install-helper.sh   # the root helper as a service (LOD statistics, KFD TLB flushes), and KytyLink's port in the firewall
 ./kyty_launcher
 ```
 

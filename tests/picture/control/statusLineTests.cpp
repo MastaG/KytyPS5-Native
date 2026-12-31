@@ -1,20 +1,24 @@
 #include "graphics/picture/control/statusLine.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "picture/check.h"
+#include "picture/control/madeFallbacks.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <string>
 
 using namespace Picture::Control;
+using PictureTests::kGame;
+using PictureTests::kPlainly;
+using PictureTests::Paused;
 
 PICTURE_TEST(StatusLineAHeightWithoutThePs5sHasNoShare) {
 	TitleCaps     c;
 	ImageSettings s;
 	s.render_h = 1080;
-	CHECK(StatusLine(Resolve(c, s, {}, {}), c, s, {}).starts_with("Renders 1080p \xe2\x86\x92"));
+	CHECK(StatusLine(Resolve(c, s, {}, {}), c, s, {}).starts_with("1080p \xe2\x86\x92"));
 	c.ps5_h = 1440;
-	CHECK(StatusLine(Resolve(c, s, {}, {}), c, s, {}).starts_with("Renders 1080p (75 %) \xe2\x86\x92"));
+	CHECK(StatusLine(Resolve(c, s, {}, {}), c, s, {}).starts_with("1080p (75 %) \xe2\x86\x92"));
 }
 
 // The height in the line is the one that is written, whatever was asked for (G235: 2160p was said of a picture of 2560x1440).
@@ -31,7 +35,7 @@ PICTURE_TEST(StatusLineSaysTheHeightThatIsMade) {
 	const auto now  = [&](const OutputFacts& f) { return OutputNow(plan, s, f); };
 	CHECK(now({.made = 1440}) == 1440 && now({.made = 1440, .unused = true}) == 1440);
 	plan.output_h = now({.made = 1440});
-	CHECK(StatusLine(plan, c, s, {}).starts_with("Renders 1440p (PS5) \xe2\x86\x92 FSR 3.1.4 (Kyty) \xe2\x86\x92 1440p"));
+	CHECK(StatusLine(plan, c, s, {}).starts_with("1440p \xe2\x86\x92 FSR 3.1.6 (Kyty) \xe2\x86\x92 1440p"));
 	// Before its first picture, or with another in its place, by what is known.
 	CHECK(now({}) == 1440 && now({.unused = true}) == 2160 && now({.stands_in = true, .made = 1440}) == 2160);
 	CHECK(now({.engine_writes = true, .unused = true}) == 1440);
@@ -41,11 +45,16 @@ PICTURE_TEST(StatusLineSaysTheHeightThatIsMade) {
 	s.output   = 0;
 	plan       = Resolve(c, s, {}, {});
 	CHECK(now({.screen_1080 = true}) == 1080 && now({.made = 1440}) == 2160); // (Kyty's last picture is no longer shown)
+	// A size that is kept for one of Kyty's upscalers (I109): the picture is the game's, whatever it writes.
+	c.output_h = 1440;
+	s.output   = 1080;
+	plan       = Resolve(c, s, {}, {});
+	CHECK(now({}) == 1440 && now({.unused = true}) == 1440 && PictureLine(plan, c, s).ends_with("\xe2\x86\x92 1440p"));
 }
 
 PICTURE_TEST(StatusLineMemoryOfNothing) {
 	const TitleCaps c;
-	CHECK(MemoryLine(Resolve(c, {}, {}, {500}), nullptr).find("Kyty adds nothing") != std::string::npos);
+	CHECK(MemoryLine(Resolve(c, {}, {}, {500}), nullptr).find("Kyty 0 MB \xc2\xb7 500 MB left") != std::string::npos);
 	CHECK(MemoryLine(Resolve(c, {}, {}, {}), nullptr).empty()); // (no known budget)
 }
 
@@ -99,12 +108,12 @@ PICTURE_TEST(StatusLineHeaderIsOneLineWhileItWaits) {
 		for (int fg = 0; fg < static_cast<int>(FrameGenMode::Count); fg++) {
 			for (const Source from: {Source::Standard, Source::Pssr}) {
 				const ImageSettings s {.render_h = 1440, .upscaler = static_cast<UpscalerKind>(u), .source = from, .framegen = static_cast<FrameGenMode>(fg)};
-				for (const char* instead: {UpscalerName(UpscalerKind::Game), kPlainScaling}) {
+				for (const Runs& instead: {kGame, kPlainly}) {
 					Plan now      = Resolve(c, s, {}, {});
-					now.fallbacks = {{"upscaler", UpscalerName(s.upscaler), instead, kWaitsForMemory, "kyty", true}};
-					if (s.framegen != FrameGenMode::Off) now.fallbacks.push_back({"framegen_pause", FrameGenName(s.framegen), "paused", kWaitsForMemory, "kyty", true});
-					const auto lines = FallbackLines(now.fallbacks);
-					CHECK(lines.size() == now.fallbacks.size() && HeaderLine(now, c, s).find(instead) != std::string::npos);
+					now.fallbacks = {Paused("upscaler", UpscalerName(s.upscaler), instead, {Because::Memory})};
+					if (s.framegen != FrameGenMode::Off) now.fallbacks.push_back(Paused("framegen_pause", FrameGenName(s.framegen), {}, {Because::Memory}));
+					const auto lines = FallbackLines(now.fallbacks, [](RowKey) { return false; });
+					CHECK(lines.size() == now.fallbacks.size() && HeaderLine(now, c, s).find(instead.value == kGame.value ? "game's upscaler" : "plain scaling") != std::string::npos);
 					CHECK(width(HeaderLine(now, c, s)) <= kHeaderChars);
 					for (const auto& line: lines) CHECK(width(line) <= kHeaderChars);
 				}
@@ -119,12 +128,41 @@ PICTURE_TEST(StatusLineMemorySaysNowAndThen) {
 	Plan staged     = now;
 	staged.kyty_mib = 1559;
 	CHECK(MemoryLine(now, nullptr).ends_with("Kyty 1106 MB \xc2\xb7 1693 MB left") && MemoryLine(now, &now) == MemoryLine(now, nullptr));
-	CHECK(MemoryLine(now, &staged).ends_with("1693 MB left \xe2\x86\x92 1240 MB left"));
+	CHECK(MemoryLine(now, &staged).ends_with("1693 \xe2\x86\x92 1240 MB left"));
 	staged.kyty_mib = 3000;
-	CHECK(MemoryLine(now, &staged).ends_with("\xe2\x86\x92 201 MB too much"));
+	CHECK(MemoryLine(now, &staged).ends_with("1693 \xe2\x86\x92 201 MB short") && MemoryLine(staged, nullptr).ends_with("201 MB short") && MemoryLine(staged, &now).ends_with("201 MB short \xe2\x86\x92 1693 MB left"));
 }
 
 PICTURE_TEST(OptionRowsEveryWhenHasItsOwnWords) {
 	const std::string live = WhenText(When::Live), apply = WhenText(When::Apply), next = WhenText(When::NextStart);
 	CHECK(!live.empty() && !apply.empty() && !next.empty() && live != apply && apply != next && live != next);
+}
+
+PICTURE_TEST(StatusLinePictureOfTheOverlay) { // the sizes and what upscales, as it runs
+	TitleCaps c;
+	c.profile = true;
+	c.ps5_h   = 1440;
+	const ImageSettings s {.render_h = 1080, .upscaler = UpscalerKind::Hlx};
+	Plan                now = Resolve(c, s, {}, {});
+	const std::string   to  = " \xe2\x86\x92 ";
+	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + UpscalerName(UpscalerKind::Hlx) + to + "4K");
+	now.fallbacks = {Paused("upscaler", UpscalerName(UpscalerKind::Hlx), kGame, {Because::NoScene})};
+	now.output_h  = 2160;
+	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + "game's upscaler" + to + "4K");
+	// The same with the PSSR route open: "PSSR" only while the game calls it.
+	c.pssr_path        = true;
+	ImageSettings pssr = s;
+	pssr.source        = Source::Pssr;
+	CHECK(PictureLine(now, c, pssr) == "1080p (75 %)" + to + "game's upscaler" + to + "4K");
+	now.fallbacks.clear();
+	CHECK(PictureLine(now, c, pssr) == "1080p (75 %) \xc2\xb7 PSSR" + to + UpscalerName(UpscalerKind::Hlx) + to + "4K");
+	c.backend = Backend::Step;
+	CHECK(PictureLine(now, c, s).starts_with("Up to 1080p"));
+	// The packets say the size: before the first one there is none, whatever the backend or the PS5's size is.
+	c.size_by_packets = true;
+	CHECK(PictureLine(now, c, pssr).starts_with("1080p (75 %)"));
+	c.size_moves = true;
+	CHECK(PictureLine(now, c, pssr).starts_with("Up to 1080p (75 %)"));
+	pssr.render_h = 0;
+	CHECK(RenderHeight(c, pssr) == 0 && PictureLine(now, c, pssr).starts_with("The game's size \xc2\xb7 PSSR"));
 }

@@ -72,12 +72,14 @@ PICTURE_TEST(SettingsKeys) {
 // The keys every Kyty has written into its menu files, whatever number a kind had inside it; and a number is the option's place in its row.
 PICTURE_TEST(SettingsKeysOfOldFiles) {
 	const std::pair<const char*, UpscalerKind> upscalers[] = {{"game", UpscalerKind::Game}, {"hlx_fsr4", UpscalerKind::Hlx}, {"hlx_dlss_e", UpscalerKind::HlxDlss},
-	                                                          {"fsr3", UpscalerKind::Fsr3}, {"hlx_fsr4_full", UpscalerKind::HlxFull}};
+	                                                          {"fsr3", UpscalerKind::Fsr3}, {"hlx_fsr4_full", UpscalerKind::HlxFull}, {"qssr", UpscalerKind::Qssr}};
 	const std::pair<const char*, FrameGenMode> framegens[] = {{"off", FrameGenMode::Off}, {"fsr3", FrameGenMode::Fsr3}, {"fsr3_dynamic", FrameGenMode::Fsr3Dynamic},
-	                                                          {"mako", FrameGenMode::Mako}, {"mako_dynamic", FrameGenMode::MakoDynamic}, {"lsfg", FrameGenMode::Lsfg}};
+	                                                          {"helixsr", FrameGenMode::Helix}, {"helixsr_dynamic", FrameGenMode::HelixDynamic}, {"mako", FrameGenMode::Mako}, {"mako_dynamic", FrameGenMode::MakoDynamic}, {"lsfg", FrameGenMode::Lsfg}};
 	CHECK(std::size(upscalers) == static_cast<size_t>(UpscalerKind::Count) && std::size(framegens) == static_cast<size_t>(FrameGenMode::Count));
 	for (const auto& [key, kind]: upscalers) {
-		CHECK(UpscalerOfKey(key) == kind && std::strcmp(UpscalerKey(kind), key) == 0 && OptionIndex(RowKey::Upscaler, key) == static_cast<int>(kind));
+		const int place = static_cast<int>(kind);
+		CHECK(UpscalerOfKey(key) == kind && std::strcmp(UpscalerKey(kind), key) == 0);
+		CHECK(OptionIndex(RowKey::Upscaler, key) == (place < static_cast<int>(Picture::Upscale::kInTheRow) ? place : -1));
 	}
 	for (const auto& [key, mode]: framegens) {
 		CHECK(FrameGenOfKey(key) == mode && std::strcmp(FrameGenKey(mode), key) == 0 && OptionIndex(RowKey::FrameGen, key) == static_cast<int>(mode));
@@ -165,6 +167,32 @@ PICTURE_TEST(StartUpscaler) {
 	CHECK(s.choices.upscaler == UpscalerKind::Hlx);
 	s = StartWith(With(UpscalerKind::Fsr3, Preset::Quality, 10), {}, Mapped()); // nothing asked: as it was
 	CHECK(s.choices == With(UpscalerKind::Fsr3, Preset::Quality, 10));
+}
+
+// "Upscale to" that is kept beside the game's own upscaler (I109): the start renders and shows what it does without it, and so does a change of the size. One of
+// Kyty's that is chosen then takes it.
+PICTURE_TEST(StartWithAnOutputForAnotherUpscaler) {
+	const Quiet      quiet;
+	const StartFacts titles[] = {Mapped(), {.sizing = {.at_start = true}}, {.sizing = {.at_start = true}, .written_level = 10}, {}};
+	const StartChoices asked[] = {{}, {.preset = Preset::Quality}, {.row = "fixed:1440"}, {.row = "scale:75"}, {.level = 5}};
+	for (const auto& facts: titles) {
+		for (auto choice: asked) {
+			choice.upscaler      = UpscalerKind::Game;
+			const auto without   = StartWith({}, choice, facts);
+			choice.output_h      = 1440;
+			auto       with      = StartWith({}, choice, facts);
+			CHECK(with.choices.output_h == 1440 && with.find_best == without.find_best && LevelTarget(with.choices) == Titles::kFullLines);
+			const ChangeFacts change {.sizing = facts.sizing, .written_level = facts.written_level, .best_level = 3};
+			for (const Size output: {Size {3840, 2160}, Size {2560, 1440}}) CHECK(TargetSize(with.choices, output) == output);
+			const auto taken = ChangeTo(with.choices, Change {.upscaler = UpscalerKind::HlxDlss}.Of(with.choices), change);
+			CHECK(taken.next.output_h == 1440 && LevelTarget(taken.next) == 1440);
+			for (const auto row: {RenderResolution::Choice {Kind::Fixed, 1080}, RenderResolution::Choice {Kind::Scale, 50}}) {
+				CHECK(WithRow(with.choices, row, change).level == WithRow(without.choices, row, change).level);
+			}
+			with.choices.output_h = without.choices.output_h;
+			CHECK(with.choices == without.choices);
+		}
+	}
 }
 
 PICTURE_TEST(StartSize) {
@@ -298,6 +326,11 @@ PICTURE_TEST(ChangeOfTheUpscaler) {
 	CHECK(!to.other_upscaler && to.other_images && to.next.level == 17 && to.next.output_h == 1440);
 	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Quality, 10, 1200), kTable).next.output_h == 0);
 	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Custom, 11), kTable).next.level == 11);
+	auto any            = kTable; // one that takes any render size: only its output is a reason to begin again
+	any.any_render_size = true;
+	to                  = ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Balanced, 10), any);
+	CHECK(to.next.level != 10 && !to.other_images);
+	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Quality, 10, 1440), any).other_images && ChangeTo(hlx, With(UpscalerKind::Qssr, Preset::Quality, 10), any).other_images);
 	auto written          = kTable;
 	written.written_level = 15; // holds until the next start, whatever is chosen
 	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Quality, 10), written).next.level == 15);

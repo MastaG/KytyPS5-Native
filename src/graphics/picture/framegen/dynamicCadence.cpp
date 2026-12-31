@@ -1,6 +1,7 @@
 #include "graphics/picture/framegen/dynamicCadence.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace Picture::FrameGen {
@@ -64,7 +65,37 @@ double DynamicCadence::ShownTime(bool smooth) {
 	return static_cast<double>(vblanks_) - latency_;
 }
 
-DynamicCadence::Shows DynamicCadence::Now(bool smooth) {
+// The first of the queue, unless it has been: then the second, if this is the vblank nearest to its time, or a picture between the two.
+DynamicCadence::Shows DynamicCadence::EveryReal(Shows s, double shown) {
+	since_++;
+	Real&      a       = queue_[0];
+	const auto until   = [shown](const Real& r) { return static_cast<int>(std::lround(std::clamp(r.time - shown, -60.0, 60.0))); }; // vblanks to its own
+	const bool missed  = shown - a.time > 0.6 && queue_.size() >= 2 && until(queue_[1]) <= 0; // ... and the next one's is this: or all stay one late from here on
+	if (!a.on_screen && !missed) {
+		a.on_screen = true;
+		since_      = 0;
+		return s;
+	}
+	if (queue_.size() < 2) return s; // (it stays)
+	Real& b     = queue_[1];
+	s.between   = true;
+	s.apart     = b.vblank - a.vblank;
+	s.real_time = b.time;
+	s.second    = true;
+	if (until(b) <= 0) {
+		b.on_screen = true;
+		since_      = 0;
+		return s;
+	}
+	s.phase          = static_cast<float>(since_) / static_cast<float>(since_ + until(b));
+	s.generate       = true;
+	s.second         = s.phase >= 0.5f;
+	s.real_time      = s.second ? b.time : a.time;
+	s.generated_time = a.time + static_cast<double>(s.phase) * (b.time - a.time);
+	return s;
+}
+
+DynamicCadence::Shows DynamicCadence::Now(bool smooth, bool every_real) {
 	const double shown = ShownTime(smooth);
 	const auto   when  = [smooth](const Real& r) { return smooth ? r.time : static_cast<double>(r.vblank); };
 	Shows        s;
@@ -74,6 +105,7 @@ DynamicCadence::Shows DynamicCadence::Now(bool smooth) {
 	queue_.erase(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(s.passed));
 	const Real& a = queue_[0];
 	s.real_time   = a.time;
+	if (every_real) return EveryReal(s, shown);
 	if (queue_.size() < 2) return s;
 	const Real&  b    = queue_[1];
 	const double from = when(a), to = when(b);
@@ -92,6 +124,7 @@ void DynamicCadence::Clear() {
 	queue_.clear();
 	gaps_.clear();
 	needed_.clear();
+	since_ = 0;
 }
 
 } // namespace Picture::FrameGen

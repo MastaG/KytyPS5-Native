@@ -1,0 +1,110 @@
+#version 450
+// Which of the elements that hudSeek.comp has found in the frame before each one of the newest is, one group an element. It has its way only if it is not where it
+// was, that one fits it by its brightness, and the way is the scene's: that tells which of several alike is meant. All else stays unmoved. Kyty's code, GPL-2.
+//
+//   glslangValidator -V --target-env vulkan1.2 --vn kHudMatchSpv -o hudMatch.spv.h hudMatch.comp
+#extension GL_GOOGLE_include_directive : require
+#include "hudMoves.glsl"
+layout(local_size_x = 64) in;
+#define KYTY_HUD_ACCESS
+#include "hudBuffer.glsl"
+
+const float kSame    = 0.04; // cost (Cost below) of an element that has not changed where it is
+const float kFitting = 0.5;  // the most of one that fits elsewhere: a see-through icon over another part of the scene came to 0.49 ...
+const float kBetter  = 0.5;  // ... and to at most this part of what it costs where it was
+// Of the picture's width:
+const float kOff      = 1.0 / 80.0;   // how far a way may be from the scene's, or a third of it: what stands behind the element is not always what it is tied to ...
+const float kSlow     = 1.0 / 240.0;  // ... below this it may be any
+const float kOffAlike = 1.0 / 1280.0; // but where several fit: as far as the vectors were seen to be from the way of what they belong to ...
+const float kApart    = 8.0;          // ... and the next one so many times farther. A row of alike ones that slides at a way of its own could still be taken for
+                                      // its neighbours, so one in a row, at equal distances, never moves
+
+shared uint s_a[kTried + 1], s_b[kTried + 1]; // sums of a cost: 0 where it is, then each that is tried
+
+uint Quarter(uint turn, ivec2 q) { // the brightness there, 0 to 255
+	const ivec2 c = q >> 1;
+	if (q.x < 0 || q.y < 0 || !InGrid(c)) return 0;
+	return (word[ShapeAt(turn, CellAt(c))] >> (8 * ((q.x & 1) + 2 * (q.y & 1)))) & 255u;
+}
+// The frame before's at a place in quarters of cells, between the four around it, times 256.
+uint Before(vec2 q) {
+	const ivec2 at = ivec2(floor(q));
+	const uvec2 f  = uvec2((q - vec2(at)) * 16.0 + 0.5);
+	const uint  turn = pc.turn ^ 1u;
+	return (Quarter(turn, at) * (16 - f.x) + Quarter(turn, at + ivec2(1, 0)) * f.x) * (16 - f.y) +
+	       (Quarter(turn, at + ivec2(0, 1)) * (16 - f.x) + Quarter(turn, at + ivec2(1, 1)) * f.x) * f.y;
+}
+// This invocation's part of the sums for the element of `box` (in quarters) at a way: |now - before| and now + before.
+void Add(uint which, uvec4 box, vec2 way) {
+	const ivec2 from = ivec2(box.xy) - 1, sides = ivec2(box.zw) - from + 1;
+	int         step = 1;
+	while (((sides.x + step - 1) / step) * ((sides.y + step - 1) / step) > 1024) step++; // (the largest has 240 x 68 of them: 4 at most)
+	const ivec2 n = (sides + step - 1) / step;
+	const vec2  quarter = way * 2.0 / float(pc.cell);
+	uint        a = 0, b = 0;
+	for (uint i = gl_LocalInvocationIndex; i < uint(n.x * n.y); i += 64) {
+		const ivec2 q    = from + ivec2(int(i) % n.x, int(i) / n.x) * step;
+		const uint  now  = Quarter(pc.turn, q) * 256, was = Before(vec2(q) - quarter);
+		a += now > was ? now - was : was - now;
+		b += now + was;
+	}
+	atomicAdd(s_a[which], a >> 6u); // (1024 samples of 2 x 65280 stay below 32 bits so)
+	atomicAdd(s_b[which], b >> 6u);
+}
+float Cost(uint which) { return 2.0 * float(s_a[which]) / max(float(s_b[which]), 1.0); } // 0: the same; 2: nothing in common
+
+
+void main() {
+	const uint me = gl_LocalInvocationIndex, e = gl_WorkGroupID.x;
+	if (e >= count[pc.turn] || count[pc.turn] > kElements || broken[pc.turn] != 0) return;
+	const uint    at    = pc.turn * kElements + e;
+	const Element now   = element[at];
+	const uvec4   box   = uvec4(now.left, now.top, now.right, now.bottom);
+	const vec2    place = Place(now);
+	const float   width = float(pc.size.x);
+	if (me == 0) {
+		for (uint i = 0; i <= kTried; i++) s_a[i] = s_b[i] = 0;
+	}
+	barrier();
+	Add(0, box, vec2(0.0));
+	for (uint i = 0; i < kTried && now.verdict == kFits; i++) {
+		const uint key = sought[e].key[i];
+		if (key == kNoKey) break;
+		Add(i + 1, box, place - Place(element[(pc.turn ^ 1u) * kElements + NumberOf(key)]));
+	}
+	barrier();
+	if (me != 0) return;
+
+	uint        verdict   = now.verdict;
+	const float cost_here = Cost(0);
+	if (now.pixels != 0 && cost_here <= kSame) verdict = kStill;
+	if (verdict == kFits && (sought[e].found & kStands) != 0) verdict = kStill;
+	uint  before = kNone;
+	float off = 0.0, next = -1.0;
+	vec2  way = vec2(0.0);
+	if (verdict == kFits) {
+		for (uint i = 0; i < kTried && sought[e].key[i] != kNoKey; i++) {
+			const float cost = Cost(i + 1);
+			if (cost > kFitting || cost > kBetter * cost_here) continue;
+			if (before == kNone) {
+				before = NumberOf(sought[e].key[i]);
+				off    = DistanceOf(sought[e].key[i]);
+				way    = place - Place(element[(pc.turn ^ 1u) * kElements + before]);
+			} else if (next < 0.0) {
+				next = DistanceOf(sought[e].key[i]);
+			}
+		}
+		if (next < 0.0 && sought[e].key[kTried] != kNoKey) next = DistanceOf(sought[e].key[kTried]); // (not looked at: it may fit)
+		if (before == kNone) {
+			verdict = kUnlike;
+		} else if (next >= 0.0) {
+			if ((sought[e].found & kInRow) != 0 || off > max(width * kOffAlike, 1.0) || next < kApart * max(off, 1.0)) verdict = kAlike;
+		} else if (off > max(length(way) / 3.0, width * kOff) && length(way) > width * kSlow) {
+			verdict = kUnlike;
+		}
+	}
+	element[at].verdict = verdict;
+	element[at].before  = before;
+	element[at].off     = off;
+	element[at].way     = way;
+}

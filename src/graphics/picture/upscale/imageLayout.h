@@ -40,6 +40,9 @@ struct LayoutFacts {
 	bool motion_rebuilt = false; // Kyty writes the motion (two 16-bit floats)
 	// The upscaler works before the game's last pass: the TAA's output is render-sized there, so it does not size the upscaler's.
 	bool before_last_pass = false;
+	// The upscaler reads the colours where the game has them: no image for them, and no masks. Its output has this format then.
+	bool     colour_in_place = false;
+	uint32_t output_format   = 0;
 };
 
 // What the job needs beyond the frame that starts it, from frames that did not fit (FitPolicy).
@@ -61,6 +64,11 @@ struct ImageLayout {
 };
 
 ImageLayout Plan(const LayoutFacts& facts, const Fit& fit);
+
+// A height of the output at the output's own shape.
+constexpr Size AtLines(Size output, uint32_t lines) {
+	return {output.h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(output.w) * lines / output.h) : lines * 16u / 9u, lines};
+}
 
 // Counts the frames a layout was too small for, and says when to start again with a larger one. A layout only grows; after the second growth
 // the next one is the largest there is, so that a game that keeps moving cannot restart the upscaler without end.

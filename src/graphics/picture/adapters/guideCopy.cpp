@@ -5,6 +5,7 @@
 
 #if defined(__linux__)
 #include <algorithm>
+#include <bit>
 #include <iterator>
 
 namespace Picture::Adapters {
@@ -33,13 +34,14 @@ bool Readable(const CapturedFrame& frame, const TitleProfile& title) {
 	const Resource &depth = frame.res[kDepth], &motion = frame.res[kMotion];
 	if (!depth.present || !motion.present || !Gpu::Plain2D(depth.t) || !Gpu::Plain2D(motion.t)) return false;
 	if (title.calibration) return true;
-	return FormatOf(depth) == kR32f && (FormatOf(motion) == kRg16f || (title.TaaIsDraw() && FormatOf(motion) == kRgba16f));
+	const bool four = title.TaaIsDraw() || frame.stage == kPssrStage; // (a packet of four channels has passed AssessTemporal, whose rule that is)
+	return FormatOf(depth) == kR32f && (FormatOf(motion) == kRg16f || (four && FormatOf(motion) == kRgba16f));
 }
 
 // Whether depth and motion are mirrored for frame generation, which works on what the display shows: the title's last pass mirrors the picture,
 // and the frame comes from before it. The images and the numbers go by the same answer.
 bool Mirrored(const CapturedFrame& frame, const TitleProfile& title) {
-	return title.framegen.mirrored && frame.stage != kLastPassStage;
+	return frame.display_mirrored.value_or(title.framegen.mirrored) && frame.stage != kLastPassStage;
 }
 
 // A plane of the guide buffer as the programs write it.
@@ -103,10 +105,11 @@ FrameGen::GuideFrame NumbersOf(const CapturedFrame& frame, const TitleProfile& t
 	return f;
 }
 
-void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, unsigned& next_table, bool compute_ring, Gpu::Words& out) {
+GuideCopy::Took GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, unsigned& next_table, bool compute_ring, Gpu::Words& out) {
 	if (!Readable(frame, needs.title)) {
 		LogUnreadable(frame);
-		return;
+		const Resource &depth = frame.res[kDepth], &motion = frame.res[kMotion];
+		return depth.present && motion.present && Gpu::Plain2DShape(depth.t) && Gpu::Plain2DShape(motion.t) ? Took::NotTaken : Took::NotThisOne;
 	}
 	const auto&    layout  = images_.Layout();
 	const Size     full    = SizeOf(frame, kDepth);
@@ -114,10 +117,10 @@ void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, un
 	const Size     reduced = FrameGen::Reduced(full, factor);
 	if (reduced.w > layout.plane.w || reduced.h > layout.plane.h || SizeOf(frame, kMotion) != full || next_table + 2 > Gpu::kTablesPerSlot) {
 		LogSizes(frame);
-		return;
+		return Took::NotThisOne;
 	}
 	const int set = images_.sets.Reserve(frame.id);
-	if (set < 0) return;
+	if (set < 0) return Took::NotThisOne;
 
 	const uint32_t entry = slot * Gpu::kTablesPerSlot + next_table;
 	next_table += 2;
@@ -128,13 +131,16 @@ void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, un
 	table[24] = full.w - 1u;
 	table[25] = Mirrored(frame, needs.title) ? 1u : 0u;
 	table[26] = needs.depth_inverted ? 1u : 0u;
-	table[27] = needs.title.ViewDepth() && frame.stage != kPssrStage ? 1u : 0u; // (the depth of the title's TAA; a packet's is reversed)
+	table[27] = needs.title.ViewDepth() && frame.stage != kPssrStage ? 1u : 0u; // (the depth of the title's TAA; a packet's is device depth)
+	table[28] = std::bit_cast<uint32_t>(frame.n.motion_bias[0]);
+	table[29] = std::bit_cast<uint32_t>(frame.n.motion_bias[1]);
 	Gpu::Dispatch(out, page_, {.program = ProgramId::FgGuides, .table_va = page_.TableVa(SetId::Slot, entry), .w = reduced.w, .h = reduced.h,
 	                           .s4 = layout.pitch, .s5 = factor, .compute_ring = compute_ring});
 
 	const FrameGen::LuminancePlanes luminance = needs.luminance ? EmitLuminance(frame, set, factor, compute_ring, out) : FrameGen::LuminancePlanes {};
 	images_.sets.Record(NumbersOf(frame, needs.title, layout, set, factor), luminance);
 	frame.fg_set = set;
+	return Took::Copied;
 }
 
 // The colour input's luminance at the size of the guides, the output's at its own reduction: a TAA that upscales has a larger output.

@@ -202,15 +202,26 @@ void Adapter::ReadMask(const Run& run, const ExactInputs& exact, CapturedFrame* 
 }
 
 // ---- Its numbers ----
-// `read`: as the constants hold it. When it could not be read, the game's sequence may tell.
-std::optional<Jitter> Adapter::KnownJitter(const Run& run, std::optional<Jitter> read) {
+// In render pixels. `read`: as the constants hold it. When it could not be read, the title's sequence may tell: calculated where it is Kyty's, else as it was a round ago.
+std::optional<Jitter> Adapter::KnownJitter(const Run& run, std::optional<Jitter> read, const auto& in_pixels) {
 	if (read) {
 		jitter_.Add(run.number, *read);
-		return read;
+		const Jitter pixels = in_pixels(*read);
+		calculated_.Add(run.number, pixels);
+		return pixels;
 	}
-	const auto predicted = jitter_.Predict(run.number);
-	if (predicted) Count(Counter::JitterPredicted);
-	return predicted;
+	auto known = calculated_.At(run.number);
+	if (!known) {
+		if (const auto before = jitter_.Predict(run.number)) known = in_pixels(*before);
+	}
+	if (known) Count(Counter::JitterPredicted);
+	return known;
+}
+// The title is about to get these steps (loader/taaJitterOrder.h).
+void Adapter::JitterRoundBegins(Facts::JitterSteps steps) {
+	jitter_.Forget();
+	const bool halton = taa_.jitter_order && taa_.jitter_order->places && steps.spread;
+	calculated_.Begins(halton ? std::optional(steps) : std::nullopt, halton ? taa_.jitter_order->places->first : 0);
 }
 
 // False: the jitter is not known. The upscaler would put this frame's samples in the wrong places.
@@ -224,16 +235,16 @@ bool Adapter::ReadNumbers(const Run& run, const Calibration::Findings* found, Ca
 	n.motion_scale[1] = taa_.numbers.motion_sign * static_cast<float>(n.render.h);
 	Jitter jitter;
 	if (found != nullptr) {
-		const auto known = KnownJitter(run, ReadJitter(*found, run.ud));
+		const auto known = KnownJitter(run, ReadJitter(*found, run.ud), [&](Jitter j) { return InPixels(*found, j, n.render, options_.jitter_measured_at); });
 		if (!known) return false;
-		jitter            = InPixels(*found, *known, n.render, options_.jitter_measured_at);
+		jitter            = *known;
 		n.motion_scale[0] = static_cast<float>(found->motion.ScaleX(n.render.w));
 		n.motion_scale[1] = static_cast<float>(found->motion.ScaleY(n.render.h));
 		n.output_scale    = ReadOutputScale(*found, run.ud);
 	} else if (!title_.calibration) {
-		const auto known = KnownJitter(run, ReadJitter(taa_.numbers, run.ud));
+		const auto known = KnownJitter(run, ReadJitter(taa_.numbers, run.ud), [&](Jitter j) { return InPixels(taa_.numbers, j, n.render); });
 		if (!known) return false;
-		jitter         = InPixels(taa_.numbers, *known, n.render);
+		jitter         = *known;
 		n.output_scale = ReadOutputScale(taa_.numbers, run.ud);
 	} // (else it is still being measured: neither is known, and nothing is replaced)
 	n.jitter[0] = jitter.x;

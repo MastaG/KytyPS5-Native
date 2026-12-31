@@ -29,7 +29,7 @@ public:
 	// `ud`, `have`: the pixel shader's user data registers, as in guestRead.h.
 
 	// scene: before a draw of `shader`, if that is the title's pass.
-	bool CopyScene(const TitleProfile& title, uint64_t shader, const uint32_t* ud, uint32_t have, Gpu::Words& out);
+	bool CopyScene(const TitleProfile& title, uint64_t shader, const uint32_t* ud, uint32_t have, bool mirrored, Gpu::Words& out); // `mirrored`: that pass mirrors it
 
 	// replay: the registers for a draw of the title's pass into `target` with an empty HUD. The caller adds the draw, puts back the eight
 	// registers from the profile's hud_register on, and adds CopyDisplay: that draw has filled the display.

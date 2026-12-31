@@ -43,6 +43,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "common/liveFlags.h"
 #include "common/childLauncher.h"
 #include "graphics/native_gpu/gemBacking.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
@@ -83,6 +84,7 @@
 
 namespace Picture::Run {
 extern GameRun& g_run; // (nativeUpscaler.cpp)
+Upscale::InFrame* MakeQssr(std::string) { return nullptr; } // (run/qssr/ is not linked: it needs archives and a loader)
 } // namespace Picture::Run
 namespace NU = NativeUpscaler;
 
@@ -207,6 +209,8 @@ inline bool                         g_calibration_later = false; // the case has
 inline Picture::Memory::SystemMemory g_memory {6000, 500, 0.0, 5000, 14000};
 inline Loader::RenderModeTable::Info g_mode_table {.decided = true};
 inline Loader::RenderDrsBounds::Info g_drs_bounds;
+inline uint32_t                      g_own_jitter_round = 0; // 0: Kyty does not change the game's
+inline void                          Line(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 inline std::map<uint64_t, uint64_t> g_shader_hash; // shader address -> code hash
 
 } // namespace Golden
@@ -235,6 +239,9 @@ int SharpenStep() {
 }
 void SetSharpenStep(int, bool) { Golden::NotUnderTheLock("the Sharpening row"); }
 } // namespace Libs::Graphics::PostFx
+namespace Libs::Vr {
+bool TitleShowsInHeadset() { return false; } // (no case is about a headset: headset_tests, picture_run_tests)
+} // namespace Libs::Vr
 namespace Picture::Upscale::Fsr31 {
 int  Host::Start() { return ::open("/dev/null", O_RDWR | O_CLOEXEC); } // (its end of the socket: send and recvmsg answer)
 bool Host::Join(double) { return true; }
@@ -261,6 +268,22 @@ namespace RenderDrsBounds {
 void WantUpsampling(bool) { Golden::NotUnderTheLock("the engine's upsampling"); }
 Info State() { return Golden::g_drs_bounds; }
 } // namespace RenderDrsBounds
+namespace TaaJitterOrder {
+uint32_t OwnRound() {
+	Golden::NotUnderTheLock("the round of the jitters");
+	return Golden::g_own_jitter_round;
+}
+void SetRound(Picture::Facts::JitterSteps steps, const std::string& why) {
+	Golden::NotUnderTheLock("the round of the jitters");
+	Golden::Line("  the game's jitters: %u steps in %s order, %s", steps.frames, steps.spread ? "Kyty's" : "the game's", why.c_str());
+}
+} // namespace TaaJitterOrder
+namespace FadePattern {
+void Follow(bool) { Golden::NotUnderTheLock("the pattern of what fades"); }
+} // namespace FadePattern
+namespace NoiseOrder {
+void Follow(bool) { Golden::NotUnderTheLock("the order of the noise"); }
+} // namespace NoiseOrder
 namespace RenderModeTable {
 Info State() {
 	Golden::NotUnderTheLock("the table of modes");
@@ -280,7 +303,6 @@ namespace Golden {
 
 // ---- The text of a case ----
 inline std::string g_text;
-inline void        Line(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 inline void        Line(const char* fmt, ...) {
 	char    b[4096];
 	va_list ap;
@@ -335,16 +357,16 @@ OwnedBuffer&     StagingOf(Picture::Run::Upscaler&);
 Upscale::SharedImages& SharedOf(Picture::Run::Upscaler&);
 void                   WantMarks(Upscale::SharedImages&);
 bool                   Noted(const Upscale::SharedImages&, Upscale::ImageWork work, uint64_t id);
-template <auto Marks, auto Frames>
+template <auto Frames>
 struct OpenSharedImages {
-	friend void WantMarks(Upscale::SharedImages& s) { (s.*Marks).store(true); }
+	friend void WantMarks(Upscale::SharedImages& s) { for (auto& set: s.*Frames) set.marks.store(true); }
 	friend bool Noted(const Upscale::SharedImages& s, Upscale::ImageWork work, uint64_t id) {
 		return id != 0 && std::any_of((s.*Frames).begin(), (s.*Frames).end(), [&](const auto& set) {
 			return set.noted[static_cast<size_t>(work)][id % Picture::Gpu::kSlots].load() == id;
 		});
 	}
 };
-template struct OpenSharedImages<&Upscale::SharedImages::marks_, &Upscale::SharedImages::frames_>;
+template struct OpenSharedImages<&Upscale::SharedImages::frames_>;
 const FitPolicy& FitOf(const Picture::Run::Upscaler&);
 bool             HistoryBegins(const Picture::Run::Upscaler&);
 Picture::Adapters::Composite::LastPass SeenLastPass(const Picture::Run::Title&);
@@ -1003,6 +1025,8 @@ inline void MakeWorld() {
 	g_made_up = true;
 	std::thread([] { Die("a thread runs"); }).detach();
 	if (std::exchange(g_threads, 0) != 1) Die("a thread of this test is not caught");
+	(void)Common::Live::Generation(); // (the first switch that is read during play starts the watch over their file, whoever asks: not a case's thread)
+	g_threads = 0;
 	if (std::chrono::steady_clock::now().time_since_epoch() != std::chrono::nanoseconds(g_now_ns) || Picture::MonoSec() != static_cast<double>(g_now_ns) / 1e9) {
 		Die("a clock of this machine reaches the test");
 	}

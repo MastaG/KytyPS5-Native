@@ -15,13 +15,13 @@ namespace RR = RenderResolution;
 namespace {
 constexpr auto& kUpscalers = Catalog::kOptions_upscaler;
 constexpr auto& kFrameGens = Catalog::kOptions_framegen;
-// What the player sees of each, and how it runs: the same ones, in the same order.
+// What the player sees of each, and how it runs: the same ones, in the same order. `rows`: how many of these the player sees.
 template <size_t N, class Description, size_t M>
-constexpr bool SameKeys(const Catalog::Option (&options)[N], const Description (&descriptions)[M]) {
-	return std::equal(std::begin(options), std::end(options), std::begin(descriptions), std::end(descriptions),
-	                  [](const auto& o, const auto& d) { return std::string_view(o.value) == d.key; });
+constexpr bool SameKeys(const Catalog::Option (&options)[N], const Description (&descriptions)[M], size_t rows = M) {
+	return N == rows && std::equal(std::begin(options), std::end(options), std::begin(descriptions),
+	                               [](const auto& o, const auto& d) { return std::string_view(o.value) == d.key; });
 }
-static_assert(SameKeys(kUpscalers, Upscale::kUpscalers), "beta/image-options.json and upscale/upscalers.h");
+static_assert(SameKeys(kUpscalers, Upscale::kUpscalers, Upscale::kInTheRow), "beta/image-options.json and upscale/upscalers.h");
 // And where its library can be missing, the player is told so.
 static_assert(std::equal(std::begin(kUpscalers), std::end(kUpscalers), std::begin(Upscale::kUpscalers),
                          [](const auto& o, const auto& d) { return (o.missing[0] != '\0') == (d.comes != Upscale::Library::WithTheHelper); }));
@@ -44,11 +44,17 @@ Kind KindOf(const Catalog::Option (&options)[N], const std::string& key) {
 }
 } // namespace
 
-const char* UpscalerName(UpscalerKind upscaler) { return OptionOf(kUpscalers, upscaler).label; }
+const char* UpscalerName(UpscalerKind upscaler) {
+	const char* const without_row = Upscale::Of(upscaler).without_row;
+	return without_row != nullptr ? without_row : OptionOf(kUpscalers, upscaler).label;
+}
 const char* FrameGenName(FrameGenMode mode) { return OptionOf(kFrameGens, mode).label; }
-const char* UpscalerKey(UpscalerKind upscaler) { return OptionOf(kUpscalers, upscaler).value; }
+const char* UpscalerKey(UpscalerKind upscaler) { return Upscale::Of(upscaler).key; }
 const char* FrameGenKey(FrameGenMode mode) { return OptionOf(kFrameGens, mode).value; }
-UpscalerKind UpscalerOfKey(const std::string& key) { return KindOf<UpscalerKind>(kUpscalers, key); }
+UpscalerKind UpscalerOfKey(const std::string& key) {
+	const auto it = std::find_if(std::begin(Upscale::kUpscalers), std::end(Upscale::kUpscalers), [&](const auto& d) { return key == d.key; });
+	return it != std::end(Upscale::kUpscalers) ? it->kind : UpscalerKind::Game;
+}
 FrameGenMode FrameGenOfKey(const std::string& key) { return key == "auto" ? FrameGenMode::Fsr3 : KindOf<FrameGenMode>(kFrameGens, key); }
 
 int SharpenOf(const std::string& value) {

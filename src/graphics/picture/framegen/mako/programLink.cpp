@@ -13,16 +13,18 @@ namespace Picture::FrameGen::Mako {
 using Protocol::Encoding;
 
 ProgramLink::ProgramLink(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, ProgramSettings settings)
-    : m_graphics(graphics), m_scheduler(scheduler), m_errands(errands), m_settings(std::move(settings)),
+    : m_graphics(graphics), m_scheduler(scheduler), m_errands(errands), m_settings(std::move(settings)), m_copy(m_vk, m_device),
       m_latency([this](uint64_t value, uint64_t ns) { return Failed() ? Timeline::Wait::Gone : m_timeline.WaitFor(value, ns); }) {}
 
-void ProgramLink::Fail(const std::string& why) {
-	if (m_failed.exchange(true)) return;
-	std::fprintf(stderr, "[MAKO FG] off: %s\n", why.c_str());
+void ProgramLink::Fail(const std::string& why, Ended how) {
+	Over none = Over::No;
+	if (!m_end.compare_exchange_strong(none, how == Ended::Late ? Over::Late : how == Ended::Refused ? Over::Refused : Over::Failed)) return;
+	const Ended end = HowEnded();
+	std::fprintf(stderr, "[MAKO FG] %s: %s\n", end == Ended::Late ? "given up for now" : end == Ended::Refused ? "off for frames of this size" : "off", why.c_str());
 }
 // Not in Fail: a program that is alive signals its values itself, later, and a timeline takes no value twice.
-void ProgramLink::Gone(const std::string& why) {
-	Fail(why);
+void ProgramLink::Gone(const std::string& why, Ended how) {
+	Fail(why, how);
 	m_timeline.Release();
 }
 
@@ -41,7 +43,7 @@ void ProgramLink::Open(vk::Extent2D extent, Encoding encoding, uint64_t last_tic
 }
 
 void ProgramLink::AwaitAnswer(std::optional<uint64_t> frame) {
-	m_until = MonoSec() + kReplySeconds;
+	BeginWait();
 	m_ready.store(false);
 	m_errands.Add([self = shared_from_this(), frame, answered = false]() mutable { return self->StepAwait(frame, &answered); });
 }
@@ -87,11 +89,14 @@ bool ProgramLink::StepStart() {
 	std::string why;
 	const auto  progress = m_host.Start(m_gpu, &why);
 	if (progress == Progress::Later) return false;
-	if (progress == Progress::Failed) return IsOver(why);
+	if (progress == Progress::Failed) {
+		Fail(why, m_host.WasLate() ? Ended::Late : Ended::ForGood);
+		return true;
+	}
 	// (PRESENT's queue stands still behind a frame that the program has promised and does not make: 3 s, and up to one look more.)
 	m_host.Watch([this] { Gone("mako-fg-host ended"); },
 	             [this] {
-		             if (m_timeline.Stuck(static_cast<int>(kReplySeconds * 1000) / kWatchMs)) Gone("mako-fg-host did not finish a frame");
+		             if (m_timeline.Stuck(static_cast<int>(kReplySeconds * 1000) / kWatchMs)) Gone("mako-fg-host did not finish a frame", Ended::Late);
 	             });
 	std::fprintf(stderr, "MAKO FG: program %s (%s), %s, GPU %d, motion period %d\n", m_settings.host.c_str(),
 	             m_settings.host_named ? "KYTY_MAKO_FG_HOST" : "the downloaded one", m_host.Label().c_str(), m_host.Gpu(), m_settings.motion_period);
@@ -129,8 +134,15 @@ bool ProgramLink::StepOpen(vk::Extent2D extent, Encoding encoding) {
 	Protocol::Reply reply;
 	const auto      answer = m_context.Receive(&reply, 0);
 	if (answer == Channel::Answer::NotYet && MonoSec() < m_until) return false;
-	if (answer != Channel::Answer::There) return IsOver("mako-fg-host stopped responding (open)");
-	if (reply.failed != 0) return IsOver("open: " + Protocol::TextOf(reply));
+	if (answer == Channel::Answer::NotYet) {
+		Fail("mako-fg-host did not open a context", Ended::Late);
+		return true;
+	}
+	if (answer == Channel::Answer::Gone) return IsOver("mako-fg-host stopped responding (open)");
+	if (reply.failed != 0) {
+		Fail("open: " + Protocol::TextOf(reply), Ended::Refused);
+		return true;
+	}
 	std::fprintf(stderr, "[MAKO FG] context %ux%u %s, motion period %d, flow %.3f, analysis %ux%u, %.0f MB shared\n", extent.width, extent.height,
 	             encoding == Encoding::Hdr10Pq ? "HDR10 PQ" : "SDR 8-bit", m_settings.motion_period,
 	             static_cast<double>(Protocol::FlowScale(m_settings.flow_percent, extent.height)), reply.first, reply.second,
@@ -138,19 +150,48 @@ bool ProgramLink::StepOpen(vk::Extent2D extent, Encoding encoding) {
 	return HandBack();
 }
 
+constexpr double kLookSec = 0.02; // the stage's thread looks so often while there are errands (Stage::Run)
+
+void ProgramLink::BeginWait() {
+	const double now = MonoSec();
+	m_until          = now + kReplySeconds;
+	m_next_look      = now + kLookSec;
+	m_once_more      = false;
+	if (m_settings.patient) m_still.Begin(ToUs(now));
+}
+bool ProgramLink::WaitGoesOn() {
+	const double now = MonoSec();
+	if (m_settings.patient) m_still.Look(ToUs(now), ToUs(std::exchange(m_next_look, now + kLookSec)));
+	if (now < m_until) return true;
+	// (PRESENT does not wait for this, and its queue only for the watch's time.)
+	if (!m_settings.patient || m_once_more || !m_still.Since(ToUs(now)).Explains(kReplySeconds * 1e3)) return false;
+	BeginWait();
+	m_once_more = true;
+	return true;
+}
+
 bool ProgramLink::StepAwait(const std::optional<uint64_t>& frame, bool* answered) {
 	if (m_leaving.load() || Failed()) return true;
-	const bool in_time = MonoSec() < m_until;
+	const bool in_time = WaitGoesOn();
+	const auto late    = [this](const char* why) { return Fail(why, Ended::Late), true; };
 	if (!*answered) {
 		Protocol::Reply reply;
 		const auto      answer = m_context.Receive(&reply, 0);
-		if (answer == Channel::Answer::NotYet && in_time) return false;
-		if (answer != Channel::Answer::There) return IsOver("schedule: mako-fg-host stopped responding");
+		if (answer == Channel::Answer::NotYet) return in_time ? false : late("schedule: mako-fg-host stopped responding");
+		if (answer == Channel::Answer::Gone) return IsOver("schedule: mako-fg-host has gone");
 		if (reply.failed != 0) return IsOver("schedule: " + Protocol::TextOf(reply));
 		*answered = true;
 	}
 	if (!frame || m_timeline.WaitFor(*frame, 0) == Timeline::Wait::Reached) return HandBack();
-	return in_time ? false : IsOver("mako-fg-host did not finish a frame");
+	return in_time ? false : late("mako-fg-host did not finish a frame");
+}
+
+// The process is in the background, and Kyty has no hold on it. One that hangs has its images as long as it does: whether it has gone is to be seen here.
+void ProgramLink::LeaveContext() {
+	if (m_settings.patient && !m_context.TheirsIsClosed()) {
+		m_errands.LeaveBehind([context = std::make_shared<Channel>(std::move(m_context))] { return !context->TheirsIsClosed(); });
+	}
+	m_context.Close();
 }
 
 // The program closes its end once the context's GPU work has finished; for one that has failed nobody waits. Then the images go, when PRESENT's own
@@ -159,13 +200,13 @@ bool ProgramLink::StepClose(uint64_t last_tick) {
 	if (m_context.IsOpen()) {
 		if (!std::exchange(m_closing, true)) {
 			m_context.StopSending();
-			m_until = MonoSec() + kReplySeconds;
+			BeginWait();
 		}
 		if (!Failed() && !m_context.TheirsIsClosed()) {
-			if (MonoSec() < m_until) return false;
-			Fail("mako-fg-host did not close its context");
+			if (WaitGoesOn()) return false;
+			Fail("mako-fg-host did not close its context", Ended::Late);
 		}
-		m_context.Close();
+		LeaveContext();
 		m_closing = false;
 	}
 	if (!m_scheduler.IsFree(last_tick)) return false;
@@ -183,6 +224,14 @@ bool ProgramLink::StepEnd(uint64_t last_tick) {
 	m_host.Stop();
 	m_copy.Destroy();
 	return true;
+}
+
+void ProgramLink::RecordIn(VkCommandBuffer command, VkImageView real, uint32_t input, bool linear) {
+	m_copy.In(command, m_scheduler.RecordingFamily(), real, m_images[input], m_extent, linear);
+}
+
+void ProgramLink::RecordOut(VkCommandBuffer command, VkImageView shown, bool linear) {
+	m_copy.Out(command, m_scheduler.RecordingFamily(), m_images[kOutput], shown, m_extent, linear);
 }
 
 } // namespace Picture::FrameGen::Mako

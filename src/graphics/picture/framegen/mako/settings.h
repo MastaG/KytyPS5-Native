@@ -13,6 +13,7 @@ struct ProgramSettings {
 	int         motion_period = 2;     // motion is searched for every n-th pair (1 to 4)
 	int         flow_percent  = 0;     // the size of its motion analysis, 25 to 100 % of the frame; 0: as MAKO (Protocol::FlowScale)
 	bool        latency_log   = false; // print how long each frame took (latencyLog.h)
+	bool        patient       = true;  // not with KYTY_MAKO_FG_PATIENCE=0: one that was only late may come back, one that refused a size for another size, and what the machine stood still for does not count (Generator::HowEnded)
 };
 
 // The HUD, for a title with a picture without it.
@@ -44,7 +45,12 @@ struct RuntimeSettings {
 	bool         optical_flow       = true;  // the motion is measured between the frames; false: the title's motion vectors
 	bool         optical_flow_asked = false; // chosen by the player, not only the default: a build without it says so
 	HudSettings  hud;
+	bool         hud_moves = false; // HUD elements go with the scene, for the memory it takes (Generator::SetHudMoves turns it on)
 	DumpSettings dump;
+	bool         latency_log = false; // print how long each part takes on the GPU (passTimes.h)
+	// Its commands go to the presenter's own queue, a compute queue, and to the graphics queue where the presenter does: all it makes belongs to both, and a pass scales
+	// what a blit scales else. (On by default, KYTY_MAKO_FG_OWN_QUEUE; who makes the generator knows whether there is such a queue.)
+	bool         own_queue = false;
 };
 
 } // namespace Picture::FrameGen::Mako

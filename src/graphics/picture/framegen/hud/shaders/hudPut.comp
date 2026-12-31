@@ -1,0 +1,142 @@
+#version 450
+// The HUD of the newest real frame on a picture generated without it at a time t between that frame and the one before. What does not move is put on as the
+// generator itself does it; an element that moves is put where it is at t, by whole pixels, so that nothing of it is filtered. Step 0, a cell each: which moving
+// elements touch it. Step 1, a pixel each. With KYTY_FRAMEGEN_HUD_SKIP steps 2 and 3 in their place: 2 also lists where there is something to put, and 3 is step 1 for
+// the pixels there alone. Kyty's code, GPL-2; the weights 1 to 3 are those of AMD FidelityFX's inpainting pass (MIT).
+//
+//   glslangValidator -V --target-env vulkan1.2 --vn kHudPutSdrSpv -o hudPutSdr.spv.h hudPut.comp
+//   glslangValidator -V --target-env vulkan1.2 -DHDR10 --vn kHudPutHdrSpv -o hudPutHdr.spv.h hudPut.comp
+#extension GL_GOOGLE_include_directive : require
+#include "hudMoves.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+#define KYTY_HUD_ACCESS
+#include "hudBuffer.glsl"
+layout(binding = 1) uniform sampler2D u_real;
+layout(binding = 2) uniform sampler2D u_without_hud;
+#ifdef HDR10
+layout(binding = 3, rgb10_a2) uniform image2D u_out;
+#else
+layout(binding = 3, rgba8) uniform image2D u_out;
+#endif
+
+float Brightest(vec3 c) { return max(c.r, max(c.g, c.b)); }
+float Diff(ivec2 q) {
+	q = clamp(q, ivec2(0), pc.size - 1);
+	return Brightest(abs(texelFetch(u_real, q, 0).rgb - texelFetch(u_without_hud, q, 0).rgb));
+}
+// FidelityFX's RawRGBToLinear.
+vec3 Linear(vec3 c) {
+	if (pc.weigh == 1) return mix(pow(c * (1.0 / 1.055) + 0.055 / 1.055, vec3(2.4)), c / 12.92, lessThan(c, vec3(0.04045)));
+	if (pc.weigh == 3) return c * 80.0 / pc.peak;
+	const vec3 p = pow(c, vec3(0.0126833));
+	return pow(clamp(p - 0.835938, 0.0, 1.0) / (18.8516 - 18.6875 * p), vec3(6.27739)) * (10000.0 / pc.peak);
+}
+// How much of the real frame there is at a pixel of it. `least`: the difference from which one is HUD with FSR 3's weights, whose own limit takes in rounding: in SDR
+// most pixels of a scene are a step off, and none of these may lie on an element that moves, or go with it. (MAKO FG's limits are above that.)
+float Weight(ivec2 p, float least) {
+	if (pc.weigh == 0) {
+		float d = 0.0;
+		for (int y = -1; y <= 1; y++) {
+			for (int x = -1; x <= 1; x++) d = max(d, Diff(p + ivec2(x, y)));
+		}
+		return smoothstep(pc.lo, pc.hi, d);
+	}
+	const vec3 real = texelFetch(u_real, p, 0).rgb, bare = texelFetch(u_without_hud, p, 0).rgb;
+	if (!any(greaterThan(abs(bare - real), vec3(least)))) return 0.0;
+	const vec3 a = Linear(bare), b = Linear(real), most = max(a, b);
+	const vec3 alike = mix(min(a, b) / max(most, vec3(1e-30)), vec3(0.0), equal(most, vec3(0.0)));
+	return Brightest(clamp((1.0 - alike) / 0.1, 0.0, 1.0));
+}
+
+ivec2 Shift(uint slot) { return ivec2(floor((1.0 - pc.t) * element[pc.turn * kElements + mover[slot]].way + 0.5)); } // from a pixel to its place in the real frame
+uint  ElementAt(ivec2 p) { return word[LabelAt(CellAt(p / int(pc.cell)))] & 0xffffu; }
+
+// Which moving elements touch a cell, a bit each.
+uint Touched(ivec2 c) {
+	uint touched = 0;
+	for (uint slot = 0; slot < min(moving, kMoving); slot++) {
+		const Element e = element[pc.turn * kElements + mover[slot]];
+		const int     half_cell = int(pc.cell) / 2, cell = int(pc.cell);
+		const ivec2   from = ivec2(e.left, e.top) * half_cell - 2 * cell, to = ivec2(e.right, e.bottom) * half_cell + 2 * cell; // with the cells it was widened by
+		const ivec2   p = c * cell + Shift(slot);
+		if (all(greaterThan(p + cell, from)) && all(lessThan(p, to))) touched |= 1u << slot;
+	}
+	return touched;
+}
+
+// The list of step 2 has a word a block (its column, and its row in the upper half): a cell, or four of the small ones, which are one group of pixels. There is a place
+// for each, for a picture has no more blocks than cells. One of the largest cells is four groups.
+// The groups go in rows of kRow: one row of all that a picture can have is longer than Vulkan promises.
+const uint kRow = 64;
+shared uint s_blocks[2]; // of the 64 that a group can have
+shared uint s_first;     // where they begin in the list
+uint GroupsABlock() { return pc.cell == 16 ? 4u : 1u; }
+
+void List(bool wanted) {
+	const uint me   = gl_LocalInvocationIndex, side = pc.cell == 4 ? 2u : 1u; // cells a side of a block
+	const uint mine = gl_LocalInvocationID.x / side + 8u * (gl_LocalInvocationID.y / side);
+	if (me < 2) s_blocks[me] = 0;
+	barrier();
+	if (wanted) atomicOr(s_blocks[mine >> 5u], 1u << (mine & 31u));
+	barrier();
+	const uvec2 blocks = uvec2(s_blocks[0], s_blocks[1]);
+	const uint  first  = uint(bitCount(blocks.x)), n = first + uint(bitCount(blocks.y));
+	if (me == 0 && n != 0) {
+		s_first = atomicAdd(of_blocks.n, n);
+		atomicMax(of_blocks.y, ((s_first + n) * GroupsABlock() + kRow - 1u) / kRow);
+	}
+	barrier();
+	const uint bit = 1u << (me & 31u);
+	if ((blocks[me >> 5u] & bit) == 0) return;
+	const uint  before = uint(bitCount(blocks[me >> 5u] & (bit - 1u))) + (me >= 32 ? first : 0u);
+	const uvec2 block  = gl_WorkGroupID.xy * (8u / side) + uvec2(me & 7u, me >> 3u);
+	word[BlockAt(s_first + before)] = block.x | (block.y << 16u);
+}
+
+// The pixel of this invocation in step 3; outside the picture: none.
+ivec2 Listed() {
+	const uint group = gl_WorkGroupID.y * kRow + gl_WorkGroupID.x, a_block = GroupsABlock();
+	if (group >= of_blocks.n * a_block) return pc.size;
+	const uint  block = word[BlockAt(group / a_block)], part = group % a_block;
+	const uvec2 at    = uvec2(block & 0xffffu, block >> 16u) * max(pc.cell, 8u) + 8u * uvec2(part & 1u, part >> 1u);
+	return ivec2(at + gl_LocalInvocationID.xy);
+}
+
+void main() {
+	if (pc.step == 0 || pc.step == 2) {
+		const ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+		bool        wanted = false;
+		if (InGrid(c)) {
+			const uint touched = Touched(c);
+			word[PackedAt(CellAt(c))] = touched;
+			wanted = touched != 0 || (word[LabelAt(CellAt(c))] & kPasted) != 0;
+		}
+		if (pc.step == 2) List(wanted);
+		return;
+	}
+	const ivec2 p = pc.step == 3 ? Listed() : ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+	const uint cell = CellAt(p / int(pc.cell)), label = word[LabelAt(cell)], own = label & 0xffffu;
+	uint       touched = word[PackedAt(cell)];
+	if (touched == 0 && (label & kPasted) == 0) return;
+
+	// What moves lies under what does not.
+	float over = 0.0, still = 0.0;
+	vec4  moved = vec4(0.0);
+	for (uint i = 0; i < kMoving && touched != 0 && over == 0.0; i++) {
+		const uint slot = uint(findLSB(touched));
+		touched &= touched - 1u;
+		const ivec2 q = p + Shift(slot);
+		if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.size)) || ElementAt(q) != mover[slot]) continue;
+		over = Weight(q, max(pc.lo, pc.strong));
+		if (over > 0.0) moved = texelFetch(u_real, q, 0);
+	}
+	const bool moves = own < kElements && element[pc.turn * kElements + own].slot != kNone;
+	if ((label & kPasted) != 0 && !moves) still = Weight(p, over > 0.0 ? max(pc.lo, pc.strong) : pc.lo);
+	if (over <= 0.0 && still <= 0.0) return;
+	vec4 c = imageLoad(u_out, p);
+	if (over > 0.0) c = mix(c, moved, over);
+	if (still > 0.0) c = mix(c, texelFetch(u_real, p, 0), still);
+	if (pc.weigh != 0) c.a = 1.0;
+	imageStore(u_out, p, c);
+}

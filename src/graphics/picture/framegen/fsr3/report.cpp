@@ -21,7 +21,7 @@ void Health::Fail(const char* format, ...) {
 	std::vsnprintf(cause, sizeof(cause), format, args);
 	va_end(args);
 	Report("%s; off\n", cause);
-	off(made_frame ? "it stopped by itself" : "it could not start");
+	off(made_frame ? Trouble::Stopped : Trouble::NoStart);
 	failed = true;
 }
 

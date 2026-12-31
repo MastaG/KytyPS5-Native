@@ -26,8 +26,8 @@ using Titles::PresetName;
 bool TitleSupported();
 bool CompositeSdrOnly(); // the profile's composite route has no HDR pass (Kyty's upscalers: SDR only)
 bool GameStretches();    // the game's own TAA keeps the render size; its last pass stretches the picture to the output
-bool FgDynamicOnly();    // the profile takes FSR 3.1.4 FG in the dynamic mode only (G37)
-// The game's PSSR packets are what upscales its picture: by the image source PSSR (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
+bool FgDynamicOnly();    // the profile takes FSR 3.1.6 FG in the dynamic mode only (G37)
+// The game's PSSR packets are what upscales its picture: by the Upscaling mode PS5 Pro (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
 bool PssrRoute();
 
 // ---- The upscaler ----
@@ -37,7 +37,19 @@ void     ApplySettings(const Control::Change& asked); // what is not set in it s
 bool     UpscalerAvailable(UpscalerKind u);
 bool     UpscalerLibraryMissing(UpscalerKind u); // Upscale::LibraryMissing
 // The upscaler that was asked for at the start and whose library is missing (Upscale::Description::stand_in runs, G47 A3). Game: none.
-UpscalerKind UpscalerStoodInFor();
+UpscalerKind ChosenUpscaler(); // the player's choice (Choices::Chosen). CurrentSettings has what runs in its place, or what Kyty has picked where this is Game
+UpscalerKind KeptUpscaler();   // Choices::Kept: the one for the menu file
+bool         PicksUpscaler();  // Choices::Picks
+void         TryUpscalerAgain(); // Changes::TryAgain
+std::string  QssrAgain();        // Choices::AlthoughKept: KYTY_QSSR_AGAIN of the menu file, "": no line
+
+// One that works in the game's own frame, for its line in the row (Upscale::Server::InFrame).
+struct InFrameOffer {
+	bool           on = false;  // its switch
+	Control::Cause place, copy; // why this start of the game has no place for it (Choices::NoPlaceInFrame), and what is the matter with its library
+	uint32_t       last_pass = 0; // its place is the game's last pass, which takes a scene of this format: with images of Kyty's, and only in HDR
+};
+InFrameOffer UpscalerInFrame();
 
 // ---- Sizes ----
 int                           PresetLevel(Preset p); // -1 dynamic; relative to the current upscaler's output
@@ -53,8 +65,16 @@ int                           MadeLines();
 // "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size, which is another
 // one. Only once a frame has shown that.
 bool                          OutputUnused();
+// The height that the title's PSSR packets are rendered at now (Run::Frames::PacketLines).
+struct PacketSize {
+	int  lines      = 0;     // 0: none has come, or they have stopped
+	bool goes_below = false; // it is the most, and some are smaller
+};
+PacketSize                    PacketRenderSize();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
 bool                          RenderTableMapped();
+// The profile knows that table, and this start does not get at it: Kyty holds it through the title's own FSR 3, which does not run on the title's PSSR route.
+bool                          RenderTableOutOfReach();
 // The Render resolution rows on a mapped table (loader/renderResolution.h; KYTY_RENDER_RESOLUTION at start).
 // The level override applies at the 4K output only, once the title's FSR3 hook has run; the game clamps it to the
 // best level its current graphics mode allows. Scale needs that best level: a probe asks for level 0 for a few frames
@@ -73,7 +93,7 @@ void                          ModeSizesChanged(); // the loader has changed the 
 
 // ---- The picture ----
 // The Sharpening row (PostFx::SharpenStep holds it): -1 Game, 0 Off, 1..10. A Kyty upscaler in use sharpens
-// with its own (FSR 3.1.4 (Kyty)'s RCAS, the HLX helper's FSR 4 / DLSS sharpening) and CAS is off; else CAS. Never both.
+// with its own (FSR 3.1.6 (Kyty)'s RCAS, the HLX helper's FSR 4 / DLSS sharpening) and CAS is off; else CAS. Never both.
 int  Sharpen();
 void SetSharpen(int step);
 // The composite route's clean-up of the title's scene before the upscaler (the menu file's KYTY_HLX_DESPECKLE at start): 0 off (the raw scene), 1 the
@@ -83,14 +103,14 @@ void SetDespeckle(int mode);
 // Whether Despeckle does anything with upscaler `u`: an upscaler other than the title's own, on a title whose profile
 // names its final composite (PPSA38500).
 bool DespeckleApplies(UpscalerKind u);
+// The title has FSR 3 of its own, whose sharpening a Kyty upscaler does in its place (Sharpening: Game).
+bool GameSharpens();
 
 // ---- Frame generation (its choice: present.h, FrameGen) ----
 // FSR 3 needs the title's profile, and so does MAKO FG in Kyty's runtime; MAKO FG's own program needs none, but the device it was chosen for at the
 // start. Another choice is ignored.
-void        SetFrameGen(FrameGenMode m);
-// Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
-std::string FrameGenStatus();
-int         FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all of it, for frames as they are now; -1: not known. Any thread
+void SetFrameGen(FrameGenMode m);
+int  FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all of it, for frames as they are now; -1: not known. Any thread
 
 // ---- Memory ----
 // What there is for the options that would start now. While the menu is open it asks for each of its pictures: that keeps the figures fresh (menuRoom.h).

@@ -2,6 +2,7 @@
 #include "common/appOverlay.h"
 #include "common/archive.h"
 #include "common/childLauncher.h"
+#include "common/gpuPriorityRight.h"
 #include "common/common.h"
 #include "common/file.h"
 #include "common/mallocTuning.h"
@@ -11,9 +12,13 @@
 #include "common/trophies.h"
 #include "emulator.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/run/start.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/progressScreen.h"
 #include "kytyGitVersion.h"
+#include "link_service/gamePicture.h"
+#include "link_service/service.h"
+#include "link_steam/steamProgram.h"
 #include "loader/vrSupport.h"
 
 #include <algorithm>
@@ -47,7 +52,12 @@ static void PrintUsage() {
 	::printf("  --list-addon-labels <dir> <title>    List installed DLC entitlement labels and exit.\n");
 	::printf("  --list-activities <dir|elf|zar>       List activity IDs and exit.\n");
 	::printf("  --supports-vr <dir|elf|zar>          Say yes or no and exit.\n");
+	::printf("  --link-service                       KytyLink's service, until it is ended (docs/KYTYLINK.md).\n");
+	::printf("  --link-steam                         KytyLink's entry \"Steam\", begun by the service.\n");
+	::printf("  --qssr-check                         Load Kyty's copy of the QSSR library, say what it needs, and exit.\n");
 	::printf("  --zar-cat <zar> <file>               Write a file from a ZArchive to stdout and exit.\n");
+	// (The Decky plugin finds this line in the program, and so knows that it can ask for that: PICTURE_MARK in main.py.)
+	::printf("  --zar-cat <dir|zar> <file> <w>x<h>   Write a game's picture (PNG, DDS) as a PNG within that size and exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf(
 	    "  --addcont <label>[=<dir>]            Add-on (DLC) by entitlement label with its data in\n"
@@ -512,8 +522,17 @@ static int Main(int argc, char* argv[]) {
 	if (argc == 3 && std::string_view(argv[1]) == "--progress-screen") {
 		return Libs::Graphics::ShowProgressScreen(argv[2]);
 	}
+	if (argc == 2 && std::string_view(argv[1]) == "--link-service") {
+		return Libs::LinkService::Main();
+	}
+	if (argc == 2 && std::string_view(argv[1]) == "--link-steam") {
+		return Libs::LinkSteam::Main();
+	}
 	if (argc == 4 && std::string_view(argv[1]) == "--zar-cat") {
 		return ZarCat(argv[2], argv[3]);
+	}
+	if (argc == 5 && std::string_view(argv[1]) == "--zar-cat") {
+		return Libs::LinkService::WriteGamePicture(Common::PathFromUtf8(argv[2]), argv[3], argv[4], stdout);
 	}
 	if (argc == 3 && std::string_view(argv[1]) == "--supports-vr") {
 		return SupportsVr(argv[2]);
@@ -528,6 +547,12 @@ static int Main(int argc, char* argv[]) {
 		return 0;
 	}
 	InitializeThreads();
+	if (argc == 2 && std::string_view(argv[1]) == "--qssr-check") {
+		return CheckQssr(false);
+	}
+	if (argc == 3 && std::string_view(argv[1]) == "--qssr-check" && std::string_view(argv[2]) == "missing") { // (Kyty calls this one by itself)
+		return CheckQssr(true);
+	}
 
 	RunOptions options;
 	bool       show_help = false;
@@ -557,6 +582,7 @@ static int Main(int argc, char* argv[]) {
 int main(int argc, char* argv[]) {
 	// Line by line: a run that stops by a signal or a fault must not lose what is still in the buffer.
 	std::setvbuf(stdout, nullptr, _IOLBF, 0);
+	Common::GpuPriorityRight::Hide();
 	// Before any thread: a CPU-time limit from whatever started us would otherwise end the run with SIGXCPU.
 	Common::Process::LiftCpuLimits();
 	// Before any thread: the opt-in fixed mmap threshold (KYTY_MALLOC_MMAP_THRESHOLD).
@@ -565,6 +591,9 @@ int main(int argc, char* argv[]) {
 	// the short calls, --zar-cat and the like.)
 	if (std::any_of(argv, argv + argc, [](const char* a) { return a != nullptr && std::string_view(a) == "--game"; })) {
 		Common::ChildLauncher::Start(argc, argv);
+		Common::GpuPriorityRight::Keep();
+	} else {
+		Common::GpuPriorityRight::Drop();
 	}
 
     return Main(argc, argv);

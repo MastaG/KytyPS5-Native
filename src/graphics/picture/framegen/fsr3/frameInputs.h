@@ -2,6 +2,7 @@
 // the frames without their HUD (this one's and the one before it).
 #pragma once
 #include "graphics/picture/framegen/fsr3/images.h"
+#include "graphics/picture/framegen/fsr3/scaler.h"
 #include "graphics/picture/framegen/fsr3/settings.h"
 
 namespace Picture::FrameGen::Fsr3 {
@@ -19,7 +20,7 @@ public:
 
 	// The guides out of `buffer`, and optical flow's copy if `with_flow_copy`, of the frame without its HUD if there is one, else of `real`
 	// (TRANSFER_SRC_OPTIMAL). Leaves them in SHADER_READ_ONLY_OPTIMAL, the frame without HUD in TRANSFER_SRC_OPTIMAL until ReleaseWithoutHud.
-	void Copy(vk::CommandBuffer command, vk::Buffer buffer, const Target& real, const Guides& guides, bool with_flow_copy);
+	void Copy(vk::CommandBuffer command, vk::Buffer buffer, const Target& real, const Guides& guides, bool with_flow_copy, Scaler& scaler);
 	void ReleaseWithoutHud(vk::CommandBuffer command, Use after); // to SHADER_READ_ONLY_OPTIMAL
 	void NextFrame();                                             // before Copy: this frame's picture without HUD becomes the previous one's
 
@@ -33,7 +34,11 @@ public:
 	vk::Image         WithoutHudOfSize(vk::Extent2D size) const; // this frame's, for a dump: before it was scaled or after; null: none of that size
 
 private:
-	bool CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, vk::Extent2D size, const GuidePlane& plane);
+	void CopyMarked(vk::CommandBuffer command, const Target& real);
+	bool CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, vk::Extent2D size, const GuidePlane& plane, Scaler& scaler);
+
+	Queues              Where() const { return settings.own_queue ? Queues::Any : Queues::Graphics; }
+	vk::ImageUsageFlags Scaled() const { return settings.own_queue ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlags {}; } // what is scaled into has this too
 
 	GraphicContext& g;
 	const Settings& settings;

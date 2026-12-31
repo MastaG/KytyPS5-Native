@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <random>
 #include <vector>
@@ -171,6 +173,39 @@ PICTURE_TEST(DynamicCadenceSmoothMotion) { // a little under half the refresh ra
 	for (const double s: steps(true)) CHECK(s > 0.8 && s < 1.2);
 	const auto tick = steps(false);
 	CHECK(std::ranges::count_if(tick, [](double s) { return s < 0.5; }) > 5 && std::ranges::count_if(tick, [](double s) { return s > 1.5; }) > 5);
+}
+
+// Every real frame once, on the vblank nearest to its time, and generated ones only on the vblanks between.
+PICTURE_TEST(DynamicCadenceEveryRealFrame) {
+	for (const double fps: {18.0, 24.0, 28.8, 30.0, 36.2, 40.0, 45.0, 52.0, 60.0}) {
+		for (const double jitter: {0.0, 0.004}) {
+			DynamicCadence    c;
+			int               frame = 0, reals = 0, generated = 0, nothing = 0, back = 0;
+			double            before = 0, most = 0;
+			for (int v = 1; v <= 1800; v++) {
+				const double now  = kStart + v / 60.0;
+				const auto   came = [&](int f) { return kStart + f / fps + 0.001 + jitter * (static_cast<double>((f * 7919) % 101) / 100); };
+				for (; came(frame) < now; frame++) c.Arrived(came(frame));
+				c.Vblank(now);
+				const Shows  s       = c.Now(true, true);
+				const double content = s.generate ? s.generated_time : s.real_time;
+				if (v < 300) {
+					before = content;
+					continue;
+				}
+				CHECK(!s.generate || (s.phase > 0 && s.phase < 1));
+				back += content < before - 1e-9 ? 1 : 0;
+				if (content <= before + 1e-9) nothing++;
+				else (s.generate ? generated : reals)++;
+				most   = std::max(most, content - before);
+				before = content;
+			}
+			if (std::getenv("TABLE") != nullptr) std::printf("%.1f fps, jitter %.0f ms: %d real, %d generated, %d nothing new of 1501; longest step %.2f vblanks\n", fps, jitter * 1e3, reals, generated, nothing, most);
+			CHECK(back == 0 && reals > 0.985 * 1501 * std::min(fps, 60.0) / 60); // (all but one or two)
+			CHECK(nothing <= 25 && generated < 1501 * (1 - fps / 60) + 20);
+			CHECK(most < 60 / std::max(fps, 30.0) + 0.6); // no longer than from one frame to the next
+		}
+	}
 }
 
 PICTURE_TEST(DynamicCadenceQueue) {

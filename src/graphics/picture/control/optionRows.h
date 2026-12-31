@@ -19,6 +19,7 @@ enum class RowKey : uint8_t {
 	Output,
 	FpsCap,
 	HlxBackend,
+	HelixSize,
 	MakoVariant,
 	RealDrawAhead,
 	MakoHudMask,
@@ -36,6 +37,7 @@ int         OptionCount(RowKey k);
 const char* OptionValue(RowKey k, int i); // the menu-file value ("" past the end)
 const char* OptionLabel(RowKey k, int i);
 const char* OptionDescription(RowKey k, int i);
+const char* OptionKeepsSpeed(RowKey k, int i); // the description for a game that keeps its speed at any frame rate; "": it has none of its own
 const char* OptionMissing(RowKey k, int i); // the reason code when its own files are not on this PC; "": it has none of its own
 int         OptionIndex(RowKey k, const std::string& value); // -1: none
 
@@ -58,8 +60,13 @@ const char* WhenKey(When w); // as in the plan file
 //   memory_waits:+<MiB>       it starts by itself once there is that much more
 //   memory_size:+<MiB>        so does the upscaler, at this size
 //   memory_fits:<row>=<height>[,<row>=<height>]   with these there would be room now
-//   memory_instead:<row>=<value>   what runs now does not run either until then
-// The hint for a code ("Works only with Upscaler: Game's own"); an unknown code is returned as it is.
+//   memory_instead:<row>=<value>   what runs now is off too until then
+//   because:<code>[:<x>]      one of the catalog's fallback_reasons, for what would stop it once it is chosen: the player reads the same before and after
+// Or what holds the cap Unlocked:
+//   unlocked_limit:<fps>      a frame limit, that lets so many through
+// The hint for a code ("Needs Upscaler: Game"); an unknown code is returned as it is.
 std::string ReasonText(const std::string& code);
+// Whether the reason is another choice of the player's (needs, not_with, a size below the render size): the option comes back with a change there.
+bool        OfAnotherChoice(const std::string& code);
 
 } // namespace Picture::Control

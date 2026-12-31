@@ -8,7 +8,10 @@
  "from": "VI-Patch v1.9.5",
  "credits": "Patches by ZiZc3 (github.com/ZiZc3/VI-Patch) and the people credited there; most 01.003.001 addresses from Leonida Enhanced Edition 2.1.0 (github.com/lowbit/leonida-enhanced-edition), some from HEN-Cheats-Collection (github.com/TeeKay87/HEN-Cheats-Collection).",
  "leave_out": {
-  "Freecam": "black picture and 7 fps in Kyty, on 01.002.001 and 01.003.001"
+  "Freecam": "black picture and 7 fps in Kyty, on 01.002.001 and 01.003.001",
+  "Unlock FPS": "Kyty has its own frame rate setting, with normal game speed",
+  "60 FPS": "Kyty has its own frame rate setting, with normal game speed",
+  "40 FPS": "Kyty has its own frame rate setting, with normal game speed"
  },
  "patches": {
   "Unlock FPS": [

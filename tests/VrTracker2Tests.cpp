@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <gtest/gtest.h>
 
 namespace Libs {
@@ -19,24 +20,28 @@ namespace {
 VrPose head_pose;
 VrPose origin_in_stage;
 } // namespace
-HeadReading OpenXrReadHead() {
+HeadReading ReadHead() {
 	return {head_pose, {}, 5};
 }
-VrPose OpenXrGetOriginInStage() {
+VrPose OriginInStage() {
 	return origin_in_stage;
 }
-VrOptics OpenXrGetOptics() {
+VrOptics ReadOptics() {
 	return {};
 }
-VrControllerInput OpenXrGetController(int) {
+VrControllerInput ReadController(int) {
 	return {};
+}
+uint32_t recentred = 0;
+uint32_t Recentred() {
+	return recentred;
 }
 bool headset_there = false;
-bool OpenXrConnected() {
+bool HeadsetThere() {
 	return headset_there;
 }
 HeadsetState headset_state = HeadsetState::Worn;
-HeadsetState OpenXrHeadsetState() {
+HeadsetState HeadsetNow() {
 	return headset_state;
 }
 } // namespace Libs::Vr
@@ -45,16 +50,19 @@ HeadsetState OpenXrHeadsetState() {
 namespace Libs::Hmd2 {
 static int64_t         kept_flip_arg = 0;
 static Vr::HeadReading kept_head;
-void KeepHead(int64_t flip_arg, const Vr::HeadReading& head) {
+static bool            kept_to_come = false;
+void KeepHead(int64_t flip_arg, const Vr::HeadReading& head, bool to_come) {
 	kept_flip_arg = flip_arg;
 	kept_head     = head;
+	kept_to_come  = to_come;
 }
 void TraceFrame(const char*, int64_t, uint64_t) {}
 } // namespace Libs::Hmd2
 
 namespace Libs::LibKernel {
+static uint64_t process_time = 0;
 uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
-	return 0;
+	return process_time;
 }
 } // namespace Libs::LibKernel
 
@@ -263,6 +271,120 @@ TEST(VrTracker2, DevicesComeWithTheHeadset) {
 			}
 		}
 	}
+}
+
+// PPSA01556 in VR, call by call: it recentres, takes that as done when the counter has gone up, asks where the floor is, and leaves.
+TEST(VrTracker2, TheLocalSystemStartsAnewWhereTheHeadIs) {
+	Loader::SymbolDatabase symbols;
+	Libs::InitVrTracker2_1(&symbols);
+	const auto find = [&](const char* nid) {
+		return symbols.FindByNid(nid, Loader::SymbolType::Func)->vaddr;
+	};
+	const auto initialize = reinterpret_cast<int(KYTY_SYSV_ABI*)(const void*)>(find("6Jy73SRfG-o"));
+	const auto finalize   = reinterpret_cast<int(KYTY_SYSV_ABI*)()>(find("IQ3UD6SZbXo"));
+	const auto add        = reinterpret_cast<int(KYTY_SYSV_ABI*)(int, int)>(find("Dog+g25QYjw"));
+	const auto set_system = reinterpret_cast<int(KYTY_SYSV_ABI*)(int)>(find("UVCMLmS-Eas"));
+	const auto reset      = reinterpret_cast<int(KYTY_SYSV_ABI*)(int)>(find("IdI2f+xHIeA"));
+	const auto locate     = reinterpret_cast<int(KYTY_SYSV_ABI*)(int, float*)>(find("f7G97dWnEis"));
+	const auto get_result = reinterpret_cast<int(KYTY_SYSV_ABI*)(const void*, void*)>(find("J4Vh3VVX0iU"));
+	std::array<uint64_t, 9> param {};
+	param[4] = reinterpret_cast<uint64_t>(&param);
+	(void)finalize(); // (whatever the tests before left)
+	std::array<float, 16> pose;
+	EXPECT_EQ(finalize(), ERROR_NOT_INIT);
+	EXPECT_EQ(reset(7), ERROR_NOT_INIT);
+	EXPECT_EQ(locate(0, pose.data()), ERROR_NOT_INIT);
+
+	// The head's place and direction, the counter.
+	alignas(8) std::array<float, 0x1a8 / 4> result {};
+	const auto                              ask = [&](uint64_t time = 0) {
+		std::array<uint64_t, 6>                 get {};
+		get[0] = sizeof(get) | uint64_t {7} << 32u;
+		get[2] = time;
+		get[4] = 55;
+		EXPECT_EQ(get_result(get.data(), result.data()), 0);
+		uint32_t counter = 0;
+		std::memcpy(&counter, &result[2], sizeof(counter));
+		return counter;
+	};
+	const auto head_is = [&](float x, float y, float z) {
+		return std::abs(result[24] - x) < 1e-5f && std::abs(result[25] - y) < 1e-5f && std::abs(result[26] - z) < 1e-5f;
+	};
+	constexpr float s = 0.70710678f;
+	for (int round = 0; round < 2; round++) {
+		ASSERT_EQ(initialize(param.data()), 0) << "the second start failed";
+		EXPECT_EQ(set_system(1), 0);
+		EXPECT_EQ(reset(7), ERROR_ARGUMENT_INVALID) << "a device that is not registered";
+		ASSERT_EQ(add(0, 7), 0);
+		// The head is turned 90 degrees left (it looks to -x) and the tracking origin is 1.5 m above the floor.
+		Libs::Vr::head_pose       = {true, {0.0f, s, 0.0f, s}, {1.0f, 0.2f, 3.0f}};
+		Libs::Vr::origin_in_stage = {true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 1.5f, 0.0f}};
+		const uint32_t before     = ask();
+		EXPECT_TRUE(head_is(1.0f, 0.2f, 3.0f)) << "a reset of the time before is still there";
+		pose.fill(9.0f);
+		EXPECT_EQ(locate(0, pose.data()), 0);
+		EXPECT_NEAR(pose[1], -1.5f, 1e-5f) << "the floor below the tracking origin";
+		EXPECT_EQ(pose[3], 0.0f);
+		EXPECT_NEAR(pose[7], 1.0f, 1e-5f);
+		EXPECT_EQ(pose[15], 0.0f);
+
+		EXPECT_EQ(reset(8), ERROR_ARGUMENT_INVALID);
+		EXPECT_EQ(ask(), before);
+		EXPECT_EQ(reset(7), 0);
+		EXPECT_GT(ask(), before) << "the title waits for the counter";
+		EXPECT_TRUE(head_is(0.0f, 0.0f, 0.0f));
+		EXPECT_NEAR(result[28 + 3], 1.0f, 1e-5f) << "the head does not look forward";
+		// The floor keeps its place in the room: the head is 1.7 m above it, as before.
+		EXPECT_EQ(locate(0, pose.data()), 0);
+		EXPECT_NEAR(result[25] - pose[1], 1.7f, 1e-5f);
+		// One step forward, the way the head looked, is one towards -z.
+		Libs::Vr::head_pose.position[0] = 0.0f;
+		(void)ask();
+		EXPECT_TRUE(head_is(0.0f, 0.0f, -1.0f));
+		// The other systems: the local floor goes along but for its height, the stage stays.
+		EXPECT_EQ(set_system(0), 0);
+		(void)ask();
+		EXPECT_TRUE(head_is(0.0f, 1.7f, -1.0f));
+		EXPECT_EQ(set_system(2), 0);
+		(void)ask();
+		EXPECT_TRUE(head_is(0.0f, 1.7f, 3.0f));
+		EXPECT_EQ(locate(1, pose.data()), 0); // (the local one's origin on the stage: where the head was)
+		EXPECT_TRUE(std::abs(pose[0] - 1.0f) < 1e-5f && std::abs(pose[1] - 1.7f) < 1e-5f && std::abs(pose[2] - 3.0f) < 1e-5f);
+		EXPECT_EQ(locate(2, pose.data()), 0);
+		EXPECT_TRUE(std::abs(pose[0]) + std::abs(pose[1]) + std::abs(pose[2]) < 1e-5f);
+		EXPECT_EQ(locate(3, pose.data()), ERROR_ARGUMENT_INVALID);
+		EXPECT_EQ(locate(-1, pose.data()), ERROR_ARGUMENT_INVALID);
+		EXPECT_EQ(locate(0, nullptr), ERROR_ARGUMENT_INVALID);
+		// A head nobody sees: told as done, and the system stays.
+		EXPECT_EQ(set_system(1), 0);
+		const uint32_t seen       = ask();
+		Libs::Vr::head_pose.valid = false;
+		EXPECT_EQ(reset(7), 0);
+		EXPECT_GT(ask(), seen);
+		EXPECT_TRUE(head_is(0.0f, 0.0f, -1.0f));
+		// The player asks for it, in the headset: the tracking origin moves to the head, and what the title had set before is over.
+		const uint32_t own  = ask();
+		Libs::Vr::head_pose = {true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.1f, 0.0f, 0.0f}};
+		Libs::Vr::recentred++;
+		EXPECT_EQ(ask(), own + 1);
+		EXPECT_TRUE(head_is(0.1f, 0.0f, 0.0f));
+		EXPECT_EQ(ask(), own + 1);
+		EXPECT_EQ(finalize(), 0);
+		EXPECT_EQ(finalize(), ERROR_NOT_INIT);
+	}
+	Libs::Vr::head_pose       = {};
+	Libs::Vr::origin_in_stage = {};
+	// Which of two answers for one picture it is drawn for.
+	ASSERT_EQ(initialize(param.data()), 0);
+	ASSERT_EQ(add(0, 7), 0);
+	Libs::LibKernel::process_time = 1000;
+	const auto to_come            = [&](uint64_t time) {
+		(void)ask(time);
+		return Libs::Hmd2::kept_to_come;
+	};
+	EXPECT_TRUE(to_come(9342) && to_come(0));
+	EXPECT_FALSE(to_come(999) || to_come(1000));
+	Libs::LibKernel::process_time = 0;
 }
 
 } // namespace

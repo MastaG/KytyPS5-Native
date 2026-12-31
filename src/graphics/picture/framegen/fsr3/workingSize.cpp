@@ -16,17 +16,17 @@ void WorkingSize::Free() {
 }
 
 bool WorkingSize::Fit(OwnedImage& image, vk::Format format, vk::Extent2D size, bool storage) {
-	if (FitImage(g, image, format, size, storage)) return true;
+	if (FitImage(g, image, format, size, queues, storage)) return true;
 	health.Fail("no memory for the frames at %ux%u", size.width, size.height);
 	return false;
 }
 
 bool WorkingSize::Shrink(vk::CommandBuffer command, const Target& frame, vk::ImageLayout layout, OwnedImage& into, Target* small) {
 	const vk::Extent2D size = ExtentOf(ShrunkSize(SizeOf(frame.extent), height));
-	if (!Fit(into, frame.format, size)) return false;
+	if (!Fit(into, frame.format, size, queues == Queues::Any)) return false;
 	if (layout != L::eTransferSrcOptimal) Barrier(command, frame.image, layout, L::eTransferSrcOptimal, kAny, kCopyRead);
 	Barrier(command, into.Get(), into.layout, L::eTransferDstOptimal, kAny, kCopyWrite);
-	Blit(command, frame.image, frame.extent, into.Get(), size);
+	scaler.Scale(command, frame.image, frame.extent, into.Get(), size, frame.format);
 	Barrier(command, into.Get(), L::eTransferDstOptimal, layout, kCopyWrite, kAnyRead);
 	into.layout = layout;
 	if (layout != L::eTransferSrcOptimal) Barrier(command, frame.image, L::eTransferSrcOptimal, layout, kCopyRead, kAnyRead);
@@ -63,7 +63,7 @@ void WorkingSize::Close(vk::CommandBuffer command, const Target& to) {
 	// leave the generated frames softer than the real ones.
 	const vk::Extent2D size  = output.Extent();
 	const bool         whole = size.width != 0 && size.height != 0 && to.extent.width % size.width == 0 && to.extent.height % size.height == 0;
-	Blit(command, output.Get(), size, to.image, to.extent, exact && whole ? vk::Filter::eNearest : vk::Filter::eLinear);
+	scaler.Scale(command, output.Get(), size, to.image, to.extent, to.format, exact && whole ? vk::Filter::eNearest : vk::Filter::eLinear);
 	Barrier(command, to.image, L::eTransferDstOptimal, L::eGeneral, kCopyWrite, kAny);
 }
 

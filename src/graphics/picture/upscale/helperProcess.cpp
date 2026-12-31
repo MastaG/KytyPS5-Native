@@ -70,13 +70,36 @@ bool StartedWith(int pid, const std::string& variable) {
 	}
 	return false;
 }
-// As Wine names a file of this system.
+} // namespace
+
 std::string WinePath(const std::string& path) {
 	std::string out = "Z:" + path;
 	std::replace(out.begin(), out.end(), '/', '\\');
 	return out;
 }
-} // namespace
+std::string HelperProgram(const std::string& home) {
+	return home + "/helper/hlx_server.exe.so";
+}
+
+std::vector<std::string> HelperCommand(const std::string& home, const std::string& proton) {
+	// The helper goes, its half GB with it, and the game's own upscaler takes over, instead of another program going or GPU buffers being moved under the
+	// native rings. (Raising one's own oom_score_adj needs no privilege.)
+	return {"/bin/sh", "-c", "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"", proton + "/bin/wine", HelperProgram(home)};
+}
+
+std::vector<std::string> HelperEnvironment(const std::string& home, const std::vector<std::string>& environment, std::vector<std::string> more) {
+	more.insert(more.end(), {"WINEPREFIX=" + home + "/wine-prefix", "WINEDEBUG=-all",
+	                         // Off (=d): Wine's services and touch keyboard, about 40 MB the helper never uses. explorer.exe stays: DXGI waits for its desktop.
+	                         "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
+	                         "VKD3D_SHADER_CACHE_PATH=" + home + "/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=" + home + "/cache/hlx-game/mesa"});
+	std::vector<std::string> all;
+	for (const std::string& e: environment) { // no name twice, and none of Wine's
+		const std::string name = e.substr(0, e.find('=')) + "=";
+		if (!e.starts_with("WINE") && std::none_of(more.begin(), more.end(), [&](const std::string& o) { return o.starts_with(name); })) all.push_back(e);
+	}
+	all.insert(all.end(), more.begin(), more.end());
+	return all;
+}
 
 bool SocketPathFits(const std::string& path) {
 	return path.size() <= kLongestPath;
@@ -88,7 +111,7 @@ bool HelperSetUp(const HelperPaths& paths) {
 
 bool LibraryMissing(const HelperPaths& paths, Kind kind) {
 	const auto& d = Of(kind);
-	if (d.comes == Library::WithTheHelper) return false;
+	if (d.comes == Library::WithTheHelper || d.comes == Library::FromAGame) return false;
 	return paths.home ? !Readable(*paths.home + d.library) : d.comes != Library::BuiltHere;
 }
 
@@ -100,28 +123,12 @@ HelperStart PrepareHelper(const HelperPaths& paths, Kind kind, const std::vector
 	start.socket = paths.runtime_dir.value_or("/tmp") + "/kyty-hlx-" + pid + ".sock";
 
 	Common::ChildLauncher::Request& r = start.request;
-	// Through a shell, which marks itself, and so Wine and the helper after it, as what the kernel ends first should memory run out: the helper
-	// goes, its half GB with it, and the game's own upscaler takes over, instead of another program going or GPU buffers being moved under the
-	// native rings. (Raising one's own oom_score_adj needs no privilege.)
 	r.program = "/bin/sh";
-	r.args    = {"/bin/sh",
-	             "-c",
-	             "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"",
-	             *paths.proton + "/bin/wine",
-	             home + "/helper/hlx_server.exe.so"};
+	r.args    = HelperCommand(home, *paths.proton);
 	for (const char* library: LibrariesFor(d)) r.args.push_back(WinePath(home + library));
-	const std::vector<std::string> own {
-	    std::string("KYTY_UPSCALER=") + d.key, // (Kyty's is what the game started with, not the present choice)
-	    "WINEPREFIX=" + home + "/wine-prefix", "WINEDEBUG=-all",
-	    // Off (=d): Wine's services and touch keyboard, about 40 MB the helper never uses. explorer.exe stays: DXGI waits for its desktop.
-	    "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
-	    "VKD3D_SHADER_CACHE_PATH=" + home + "/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=" + home + "/cache/hlx-game/mesa",
-	    kSocket + start.socket, "KYTY_HLX_NGX_DIR=" + WinePath(home + "/logs/ngx")};
-	for (const std::string& e: environment) { // no name twice, and none of Wine's
-		const std::string name = e.substr(0, e.find('=')) + "=";
-		if (!e.starts_with("WINE") && std::none_of(own.begin(), own.end(), [&](const std::string& o) { return o.starts_with(name); })) r.env.push_back(e);
-	}
-	r.env.insert(r.env.end(), own.begin(), own.end());
+	r.env = HelperEnvironment(home, environment,
+	                          {std::string("KYTY_UPSCALER=") + d.key, // (Kyty's is what the game started with, not the present choice)
+	                           kSocket + start.socket, "KYTY_HLX_NGX_DIR=" + WinePath(home + "/logs/ngx")});
 	r.log          = home + "/logs/hlx_server-" + pid + ".log";
 	r.ends_with_us = true;
 	return start;

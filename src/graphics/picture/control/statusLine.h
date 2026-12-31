@@ -6,12 +6,19 @@
 
 namespace Picture::Control {
 
-// "Renders 1350p (75 %) → HLX FSR 4.1.2 Lite → 2160p · FG off · cap 60 fps". `s` and `plan` are the running ones; plan.fallbacks replaces the
+// The height that the game renders at, of what runs (`s`). 0: not known, and nothing is said of it.
+int RenderHeight(const TitleCaps& caps, const ImageSettings& s);
+
+// "1350p (75 %) → HLX FSR 4.1.2 Lite → 4K · FG off · cap 60 fps". `s` and `plan` are the running ones; plan.fallbacks replaces the
 // upscaler and the frame generation where another one runs.
 std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp);
+// Its first part alone, for the performance overlay: "1440p (67 %) → HLX FSR 4.1.2 Lite → 2160p".
+std::string PictureLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s);
 // The same for the menu, whose rows below it have the rest: one line of it, whatever is chosen (kHeaderChars). "... → 2160p · FG 2x".
 std::string HeaderLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s);
 constexpr int kHeaderChars = 78; // what fits beside the menu's margins in its small type
+// An upscaler's name with the title's own said by what it is, "TAA (game)", where that is known; every other one as it is.
+std::string UpscalerNamed(std::string name, const TitleCaps& caps);
 // The height that is written now, for the running plan's output_h: what an upscaler of Kyty's has made last, else what there is to go by before that.
 struct OutputFacts {
 	bool screen_1080   = false; // the game was told of a 1080p screen at its start

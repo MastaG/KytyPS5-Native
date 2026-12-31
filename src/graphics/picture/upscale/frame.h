@@ -10,6 +10,9 @@ struct FrameNumbers {
 	// In render pixels, right and down. The camera's jitter moved the picture by `jitter`: what the texel at p shows lies at p - jitter without it, which is
 	// FidelityFX's convention too. The motion image's value times the scale points from a pixel to where it was in the previous frame.
 	float jitter[2] {}, motion_scale[2] {};
+	// Added to what the motion image holds, before the scale: what takes the camera's jitter out of vectors that hold it. The copies of the image have it in them
+	// (adapters/motionInput.h, guideCopy.h), so no upscaler and no frame generator is told.
+	float motion_bias[2] {};
 	Size  render, output;
 
 	float   frame_ms     = 0;

@@ -42,12 +42,15 @@ RR::Choice Fixed(int height) { return {RR::Kind::Fixed, height}; }
 } // namespace
 
 PICTURE_TEST(OptionRoomWords) {
-	CHECK(ReasonText("memory_waits:+430") == "430 MB short right now: it waits, and starts by itself once there is room");
-	CHECK(ReasonText("memory_size:+177") == "The upscaler is 177 MB short at this size right now: it waits, and starts by itself once there is room");
+	CHECK(ReasonText("memory_waits:+430") == "430 MB short: starts when there is room");
+	CHECK(ReasonText("memory_size:+177") == "177 MB short at this size: starts when there is room");
 	CHECK(ReasonText("memory_fits:output=1440") == "Fits with Upscale to 1440p");
 	CHECK(ReasonText("memory_fits:output=1440,render=1080") == "Fits with Upscale to 1440p and Render resolution 1080p");
-	CHECK(ReasonText("memory_instead:upscaler=fsr3") == "Until then FSR 3.1.4 (Kyty) does not run either");
-	CHECK(ReasonText("needs:output=game") == "Works only with Upscale to: 4K" && ReasonText("needs:nothing=game") == "needs:nothing=game");
+	CHECK(ReasonText("memory_instead:upscaler=fsr3") == "Until then FSR 3.1.6 (Kyty) is off too");
+	for (const auto& d: Picture::Upscale::kUpscalers) { // (by its name, whether it is in the row or not)
+		CHECK(ReasonText(std::string("memory_instead:upscaler=") + d.key) == std::string("Until then ") + UpscalerName(d.kind) + " is off too");
+	}
+	CHECK(ReasonText("needs:output=game") == "Needs Upscale to: 4K" && ReasonText("needs:nothing=game") == "needs:nothing=game");
 }
 
 // The size of the next start is known where its row fixes it. (FSR 3.1 from 1440 lines: 444 to 4K, 334 to 1440; HLX FSR 4 600 and 477, from 1080 to 4K 571, to 1440 449;
@@ -152,6 +155,18 @@ PICTURE_TEST(OptionRoomOfASizeThatIsLive) {
 	CHECK(O(Resolve(c, s, {}, Room(100)), RowKey::Output, "").memory.empty());
 }
 
+// Where the game's render size makes the upscaler take the whole output, that is what it is short for.
+PICTURE_TEST(OptionRoomOfAKeptOutput) {
+	TitleCaps c        = Of(Backend::None);
+	c.output_apply     = true;
+	auto          room = Room(500, {2160, 1440});
+	ImageSettings s {.render_h = 2160, .upscaler = UpscalerKind::Hlx, .output = 1440};
+	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::Hlx).memory.empty());
+	room             = Room(500, {2160, 2160});
+	room.kept_output = 1440;
+	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::Hlx).memory == Codes({"memory_waits:+177"})); // (and no size of that row makes room)
+}
+
 // Frame generation runs beside the upscaler chosen; beside the game's own as long as that one waits.
 PICTURE_TEST(OptionRoomOfFrameGen) {
 	TitleCaps     c = Of(Backend::Table);
@@ -212,13 +227,13 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 		b.fit            = any(true, false);
 		b.own_mib        = any(0, 200);
 		b.render_counts  = c.backend == Backend::Table;
-		if (random() % 3 == 0) b.upscaler = static_cast<UpscalerKind>(1 + random() % 4);
+		if (random() % 3 == 0) b.upscaler = static_cast<UpscalerKind>(1 + random() % (static_cast<unsigned>(UpscalerKind::Count) - 1));
 		ImageSettings s;
 		s.output = any(0, 0, 1440, 1800);
 		if (random() % 2 == 0) s.render = Fixed(any(2160, 1440, 1080)), s.render_h = s.render.value;
 		if (b.render_counts && c.backend_live && s.render_h > 0) b.staged.render_h = s.render_h;
 		if (random() % 8 == 0) s.env_set = 1u << static_cast<unsigned>(any(RowKey::Output, RowKey::Render, RowKey::HlxBackend));
-		s.upscaler      = static_cast<UpscalerKind>(random() % 5);
+		s.upscaler      = any(UpscalerKind::Game, UpscalerKind::Fsr3, UpscalerKind::Hlx, UpscalerKind::HlxFull, UpscalerKind::HlxDlss); // (QSSR is off without room: OptionsQssrNeedsRoom)
 		s.framegen      = static_cast<FrameGenMode>(random() % 5);
 		const Plan p = Resolve(c, s, {}, b), without = Resolve(c, s, {}, {});
 		for (size_t k = 0; k < p.rows.size(); k++) {
@@ -228,8 +243,9 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 				for (const auto& code: with.memory) CHECK(ReasonText(code) != code && ReasonText(code).find('{') == std::string::npos);
 			}
 		}
-		for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) {
+		for (int u = 1; u < static_cast<int>(Picture::Upscale::kInTheRow); u++) {
 			const auto  up   = static_cast<UpscalerKind>(u);
+			if (Picture::Upscale::Of(up).server == Picture::Upscale::Server::InFrame) continue; // (off without room: imageOptionsTests.cpp)
 			const auto& said = Up(p, up).memory;
 			const auto  need = [&](Sizes at) { return UpscalerNeedMiB(up, at.render_h, at.output_h, b.fit); };
 			Sizes       at   = b.staged;
@@ -241,7 +257,7 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 			}
 			waits++;
 			CHECK(!said.empty() && said[0] == "memory_waits:+" + std::to_string(short_by));
-			CHECK((said.back() == std::string("memory_instead:upscaler=") + OptionValue(RowKey::Upscaler, static_cast<int>(b.upscaler))) == (b.upscaler != UpscalerKind::Game && b.upscaler != up));
+			CHECK((said.back() == std::string("memory_instead:upscaler=") + UpscalerKey(b.upscaler)) == (b.upscaler != UpscalerKind::Game && b.upscaler != up));
 			if (said.size() < 2 || !said[1].starts_with("memory_fits:")) continue;
 			ways++;
 			const auto value = [&](const char* row) {

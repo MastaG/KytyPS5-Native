@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVESHADOW_H_
 #define EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVESHADOW_H_
 
+#include "graphics/native_gpu/eyeLayers.h"
 #include "graphics/guest_gpu/guestQueues.h"
 
 #include <bitset>
@@ -158,6 +159,12 @@ struct NativeEyePicture {
 	std::span<const float>                   map;
 	uint64_t                                 map_at = 0;
 	NativeDisplaySurface                     plain;     // `plain`, `size`, `width` (of all textures), `height`, `format`, `tile_mode`
+	// What goes over it, the lowest first (eyeLayers.h): `plain` then holds both eyes side by side. `places` are the pixels of an eye, half of
+	// `plain.width` columns then `plain.height` rows, an eye after the other; `layers_at` is guest memory of EyeLayersRoom. Layers that cannot be
+	// shown are left out with a line in the log: the picture is there without them.
+	std::span<const NativeEyeLayer>          layers;
+	std::span<const EyePixelPlace>           places;
+	uint64_t                                 layers_at = 0;
 };
 // Runs the pass and waits for it (up to 1 s). Null when the picture is there, else why it is not.
 const char* ShadowCopyEyes(const NativeEyePicture& picture);
@@ -186,6 +193,10 @@ bool ShadowDisplayDccOf(uint64_t plain, NativeDisplayDcc* out);
 inline bool DisplayDccTextureReadable(uint32_t control) {
 	return ((control >> 2u) & 3u) == 2u && ((control >> 5u) & 3u) == 0u && (control & (1u << 9u)) != 0 &&
 	       (control & (1u << 20u)) == 0;
+}
+// Whether an import of the buffer has to be decompressed by the colour block before it is read, which only a queue that draws can do.
+inline bool DisplayDccNeedsColourBlock(const NativeDisplayDcc& d) {
+	return d.dcc != 0 && !DisplayDccTextureReadable(d.control);
 }
 inline bool DisplayDccImportable(uint32_t control) {
 	return ((control >> 2u) & 3u) == 2u && ((control >> 5u) & 3u) <= 2u;
@@ -274,6 +285,8 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 // KYTY_NATIVE_GPU_FLIP_STATS=1: called at each flip with the time the presenter spent preparing it;
 // logs per-flip averages (flip interval, native submission time, presenter time).
 void ShadowFlipStats(double present_seconds);
+// How long the GPU has been at the title's graphics work in all, in seconds, its waits included, since this was first asked. 0: nothing yet, or not the native way.
+[[nodiscard]] double ShadowGfxBusySeconds();
 // KYTY_NATIVE_GPU_FLIP_TRACE: the title has just submitted a DCB (agc), before the pipeline takes it.
 void ShadowNoteDcbSubmit();
 // The title set a REWIND valid (AgcRewindPatchSetRewindState): the worker waiting for it looks at once.
@@ -282,6 +295,8 @@ void ShadowRewindSet(const uint32_t* cmd);
 // present CS is about to be queued on gfx_0.0.0: lets an open native stream end cleanly at the
 // next chunk boundary instead of trapping the present copy behind the rest of the frame.
 void ShadowYieldGfxRing();
+// All that the presenter does for a picture runs beside the title's frame, on a compute queue (KYTY_PRESENT_QUEUE), or not, or not now.
+void ShadowPresentsApart(bool apart);
 
 // Stops the title's native GPU work where it stands before the process goes (the game menu's exit,
 // exec, a fatal error; SIGTERM, SIGINT and SIGHUP do it themselves), as the PS5 kernel stops a title's

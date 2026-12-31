@@ -12,6 +12,8 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <cstdlib>
 #include <vector>
 
 namespace Libs::Graphics {
@@ -320,6 +322,15 @@ inline constexpr uint64_t VIDEO_OUT_PIXEL_FORMAT_B16_G16_R16_A16_FLOAT_FOR_BT210
 		case VIDEO_OUT_PIXEL_FORMAT_B16_G16_R16_A16_FLOAT_FOR_BT2100_PQ: return pq | 8u;
 		default: return pq;
 	}
+}
+
+// The overlay shader's flag for how HDR becomes SDR on the TV (32: the former way, KYTY_HDR_TO_SDR=former; gpu_video_out_hdr10_to_sdr.inc). Read once.
+[[nodiscard]] inline uint32_t HdrToSdrFlag() {
+	static const uint32_t flag = [] {
+		const char* way = std::getenv("KYTY_HDR_TO_SDR");
+		return way != nullptr && std::strcmp(way, "former") == 0 ? 32u : 0u;
+	}();
+	return flag;
 }
 
 // Linear sources, and PQ sources on an SDR target, are drawn through the overlay shader.

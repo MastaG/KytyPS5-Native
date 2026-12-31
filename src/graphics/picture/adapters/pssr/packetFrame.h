@@ -12,15 +12,17 @@ struct FrameExtras {
 	uint64_t packet = 0;            // its address
 	bool     compress      = false; // the upscaler is a network for display colours, and the packet has an exposure image (HasExposureImage)
 	bool     shadow_repair = false;
+	bool     auto_exposure = false; // BaseSession
+	bool     exposed       = false; // Arrival
 	float    near_plane = 0, far_plane = 0, fov_y = 0; // the game's camera as its profile has it, or a stand-in
 };
-// For a packet that UpscalerContract has let through. Its place in time (new history, milliseconds) is the route's to fill in.
+// For a packet that UpscalerContract has let through, or whatever else the one who gets it asks of a packet. Its place in time (new history, milliseconds) is the route's to fill in.
 CapturedFrame FrameOf(const Request& r, const Extension& e, const FrameExtras& extras);
 
 // What the running upscaler was made for.
 struct MadeFor {
 	Size     render;        // its input images
-	Size     output;        // of the game's PSSR context
+	Size     output;        // of the packets (WrittenBy)
 	uint32_t flags = 0;
 	bool     smaller_too = false; // it takes frames of any size up to `render`
 };

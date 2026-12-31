@@ -75,7 +75,7 @@ void HudPicture::CopyUpscaled(const Gpu::Texture& picture, uint64_t frame, bool 
 bool HudPicture::CopyScene(uint64_t shader, const uint32_t* ud, uint32_t have, Gpu::Words& out) {
 	display_shader_.store(shader, std::memory_order_relaxed);
 	const Now now(*this);
-	return now.ways.scene && Made(copies_.CopyScene(title_.Profile(), shader, ud, have, out));
+	return now.ways.scene && Made(copies_.CopyScene(title_.Profile(), shader, ud, have, title_.DisplayMirrored().value_or(title_.Profile().framegen.mirrored), out));
 }
 bool HudPicture::EmptyHud(uint64_t shader, const Hud::DisplayTarget& target, const uint32_t* ud, uint32_t have, Gpu::Words& out, uint32_t* first_register) {
 	const Now now(*this);

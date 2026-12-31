@@ -176,6 +176,8 @@ typedef struct BackendContext_VK {
 
     VkDevice                device = VK_NULL_HANDLE;
     VkPhysicalDevice        physicalDevice = VK_NULL_HANDLE;
+    const uint32_t*         kytySharedFamilies = nullptr; // VkDeviceContext's
+    uint32_t                kytySharedFamilyCount = 0;
     VkFunctionTable         vkFunctionTable = {};
 
     FfxGpuJobDescription*   pGpuJobs;
@@ -962,6 +964,16 @@ FfxErrorCode allocateDeviceMemory(BackendContext_VK* backendContext, VkMemoryReq
     return FFX_OK;
 }
 
+// kyty: who uses an image or a buffer: one queue family, or those of VkDeviceContext::kytySharedFamilies by turns
+template <class CreateInfo>
+static void kytyShare(const BackendContext_VK* backendContext, CreateInfo& info)
+{
+    const bool shared          = backendContext->kytySharedFamilyCount > 1;
+    info.sharingMode           = shared ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE;
+    info.queueFamilyIndexCount = shared ? backendContext->kytySharedFamilyCount : 0;
+    info.pQueueFamilyIndices   = shared ? backendContext->kytySharedFamilies : nullptr;
+}
+
 void setVKObjectName(BackendContext_VK::VKFunctionTable& vkFunctionTable, VkDevice device, VkObjectType objectType, uint64_t object, char* name)
 {
     VkDebugUtilsObjectNameInfoEXT s{ VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT, nullptr, objectType, object, name };
@@ -1489,6 +1501,8 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
         if (vkDeviceContext->vkPhysicalDevice != VK_NULL_HANDLE) {
             backendContext->physicalDevice = vkDeviceContext->vkPhysicalDevice;
         }
+        backendContext->kytySharedFamilies    = vkDeviceContext->kytySharedFamilies;
+        backendContext->kytySharedFamilyCount = vkDeviceContext->kytySharedFamilyCount;
 
         // load vulkan functions
         backendContext->vkFunctionTable.vkSetDebugUtilsObjectNameEXT = (PFN_vkSetDebugUtilsObjectNameEXT)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkSetDebugUtilsObjectNameEXT");
@@ -1595,7 +1609,7 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
             bufferInfo.sType              = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             bufferInfo.size               = static_cast<VkDeviceSize>(backendContext->uniformBufferSize);
             bufferInfo.usage              = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            bufferInfo.sharingMode        = VK_SHARING_MODE_EXCLUSIVE;
+            kytyShare(backendContext, bufferInfo);
 
             if (backendContext->vkFunctionTable.vkCreateBuffer(backendContext->device, &bufferInfo, NULL, &backendContext->uniformBuffer) != VK_SUCCESS)
             {
@@ -1671,9 +1685,7 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
             bufferInfo.flags = 0;
             bufferInfo.size = 256;
             bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            bufferInfo.queueFamilyIndexCount = 0;
-            bufferInfo.pQueueFamilyIndices = nullptr;
+            kytyShare(backendContext, bufferInfo);
 
             VkBuffer testBuffer = VK_NULL_HANDLE;
             if (backendContext->vkFunctionTable.vkCreateBuffer(backendContext->device, &bufferInfo, nullptr, &testBuffer) != VK_SUCCESS) // kyty: no global entry points
@@ -2317,7 +2329,7 @@ FfxErrorCode CreateResourceVK(
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bufferInfo.size = createResourceDescription->resourceDescription.width;
         bufferInfo.usage = ffxGetVKBufferUsageFlagsFromResourceUsage(resourceDesc.usage);
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        kytyShare(backendContext, bufferInfo);
 
         if (initData.type != FFX_RESOURCE_INIT_DATA_TYPE_UNINITIALIZED)
             bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -2400,7 +2412,7 @@ FfxErrorCode CreateResourceVK(
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         imageInfo.usage = getVKImageUsageFlagsFromResourceUsage(resourceDesc.usage);
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-        imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        kytyShare(backendContext, imageInfo);
 
         if (FFX_CONTAINS_FLAG(resourceDesc.usage, FFX_RESOURCE_USAGE_UAV) && ffxIsSurfaceFormatSRGB(createResourceDescription->resourceDescription.format))
         {
@@ -4381,9 +4393,7 @@ FfxErrorCode BreadcrumbsAllocBlockVK(
     bufferInfo.flags = 0;
     bufferInfo.size = blockBytes;
     bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    bufferInfo.queueFamilyIndexCount = 0;
-    bufferInfo.pQueueFamilyIndices = nullptr;
+    kytyShare(backendContext, bufferInfo);
 
     VkBuffer buffer = VK_NULL_HANDLE;
     if (backendContext->vkFunctionTable.vkCreateBuffer(backendContext->device, &bufferInfo, nullptr, &buffer) == VK_SUCCESS)

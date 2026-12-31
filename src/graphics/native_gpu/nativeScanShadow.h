@@ -87,7 +87,8 @@ public:
 	// watch (ours): SafeForms::Options::watch; it outlives the buffer's last part.
 	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {},
 	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr, std::function<bool()> part = {},
-	          std::function<bool(uint32_t, uint64_t, bool)> gate_runs = {}, SafeForms::TargetWatch* watch = nullptr) {
+	          SafeForms::TargetWatch* watch = nullptr, std::function<bool()> turn = {}, bool turn_gated = false,
+	          std::function<bool(uint32_t, uint64_t, bool)> gate_runs = {}) {
 		if (buf.empty()) {
 			return;
 		}
@@ -189,6 +190,12 @@ public:
 			m_part_fn   = std::move(part);
 			opt.part    = [this] { return m_part_fn && m_part_fn(); };
 			opt.gate_runs = std::move(gate_runs); // KYTY_NATIVE_GPU_PARTS_PAST_GATES
+			opt.turn    = std::move(turn); // (SafeForms::Options::turn)
+			opt.turn_gated = turn_gated;
+			// KYTY_NATIVE_GPU_PASSTHROUGH_PART_RUNS=0 (live) turns it off: no part without something that runs (SafeForms::Options::part_runs). Without it
+			// a graphics buffer that begins with a REWIND, cut at its first chain, had an empty first part, and all of it went to the translator (I110).
+			static const Common::Live::Int part_runs("KYTY_NATIVE_GPU_PASSTHROUGH_PART_RUNS", 1);
+			opt.part_runs = part_runs.Get() != 0;
 			m_part_open = m_parts.Begin(va, static_cast<uint32_t>(buf.size()), std::move(opt));
 			m_res       = m_parts.Result();
 			if (!m_part_open) {
@@ -254,6 +261,10 @@ public:
 	// Whether the buffer or part TakeLayout gave last holds a DMA_DATA without CP_SYNC (BufferResult::dma_unsynced).
 	// The GPU writes of the buffer TakeLayout took last, with their values (Shadow's GpuReleasedWords).
 	[[nodiscard]] const std::vector<SafeForms::GpuWrite>& TakenGpuWrites() const { return m_res.gpu_writes; }
+	bool TakenBehindGate() { // (BufferResult::behind_gate)
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_take_behind_gate;
+	}
 	bool TakenDmaUnsynced() {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		return m_take_dma_unsynced;
@@ -859,6 +870,7 @@ public:
 			sources->swap(m_layout.sources);
 		}
 		m_take_dma_unsynced = m_res.dma_unsynced;
+		m_take_behind_gate  = m_res.behind_gate;
 		writes->clear();
 		writes->reserve(m_res.gpu_writes.size());
 		for (const SafeForms::GpuWrite& w: m_res.gpu_writes) {
@@ -1074,6 +1086,7 @@ private:
 	std::bitset<1024>                                         m_cut_ctx; // CutCtx
 	bool                                                      m_cut_inline_waits = false; // CutInlineWaits
 	bool                                                      m_take_dma_unsynced = false;
+	bool                                                      m_take_behind_gate  = false;
 	bool                                                      m_slot_pushed = false; // Plan::slot_pushed of the last graphics buffer
 	bool                                                      m_part_open = false;
 	uint64_t                                                  m_part_end  = 0;

@@ -45,9 +45,9 @@ public:
 	Mako::Timeline&            Shared() { return m_timeline; }
 	// The real frame, or its picture without HUD, into that source, and the output into a frame of the presenter's; with `hud` what that source lacks of the
 	// real frame goes on top.
-	void RecordIn(VkCommandBuffer command, VkImageView real, uint32_t source, bool linear) const { m_copy.In(command, real, m_images[source], m_extent, linear); }
+	void RecordIn(VkCommandBuffer command, VkImageView real, uint32_t source, bool linear) const { m_copy.In(command, m_scheduler.RecordingFamily(), real, m_images[source], m_extent, linear); }
 	void RecordInHudless(VkCommandBuffer command, const HudPass::Hudless& from, uint32_t source) const;
-	void RecordOut(VkCommandBuffer command, VkImageView shown, bool linear) const { m_copy.Out(command, m_images[kOutput], shown, m_extent, linear); }
+	void RecordOut(VkCommandBuffer command, VkImageView shown, bool linear) const { m_copy.Out(command, m_scheduler.RecordingFamily(), m_images[kOutput], shown, m_extent, linear); }
 	void RecordHud(VkCommandBuffer command, HudPass::Paste from, uint32_t source, VkImageView shown) const;
 
 private:

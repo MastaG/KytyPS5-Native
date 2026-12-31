@@ -23,14 +23,17 @@ the game's env file wins. Kyty itself reads that one file and knows no title.
 **What Kyty checks.** Before anything is replaced: with FSR 3 the `fingerprint`, with a TAA that the pass with the hash runs; then 60 frames whose images
 are what the profile says.
 
-**A file from an older Kyty.** `schema_version` says which facts the writer of a file could know. Below 3, the version of this Kyty, a file is used
+**A file from an older Kyty.** `schema_version` says which facts the writer of a file could know. Below 4, the version of this Kyty, a file is used
 with what it has; the log has a line `profile_outdated` and the menu's Upscaling page says so, since what is missing may be known by now. So the
 emulator, the run script and this folder go to a PC together.
 
 | Version | New in it |
 |---|---|
+| 4 | `taa.fade_pattern`, which Kyty uses unless a switch turns it off, and `taa.jitter_order`. The field `upscaler` of the latter, a fixed length for Kyty's upscalers, was there for some days of December 2026: a file that still has it is used as the others, the field has no effect any more, and the log says so |
 | 3 | `pssr`, `framegen_depth`, `taa.exact_inputs`, `taa.draw_history`, `taa.hudless.ui`, `taa.hudless.hdr_ui_table`: until then Kyty knew these of single titles |
 | 1, 2 | the rest |
+
+`taa.noise_step` did not raise it: nothing uses it unless a switch is set.
 
 A new field raises it when a title shipped here would be worse without the field: in all files here, in `kProfileVersion`
 (`titles/profileReader.h`) and in the scanner (`SCHEMA_VERSION`). Not for a field that the scripts alone read: they read
@@ -162,6 +165,18 @@ Without a field marked *needed* the profile is not usable.
 | `taa.camera.near`, `taa.camera.far`, `taa.camera.fov` | near and far plane and the vertical field of view, where nothing better is read | world units, radians | 0.1, 10000, 1 |
 | `taa.depth_linear` | the depth is a distance; Kyty makes reversed depth of it, with a near plane of 0.1 | true, false | false |
 | `taa.hlx_flags` | FidelityFX's creation flags for this input: 1 HDR, 8 inverted depth, 16 no far plane, 32 automatic exposure, 64 dynamic resolution | sum | 89; frame generation: `framegen_depth` |
+| `taa.jitter_order.at`, `taa.jitter_order.from` | where the game's code takes the step of its jitters in each frame, for another number of steps in another order while one of Kyty's upscalers works at its TAA (`src/loader/taaJitterOrder.h` says what for): whole instructions that run at any place, the last of them `div rdi` (`48f7f7`), the count of frames by the number of steps, with the step in rdx after it. Not where the game works that number out at a set-up: it changes while the game runs. The change is made at every start, before the game runs; where the bytes differ, or another patch has changed them, the game's own steps stay. The log says what came of it (`[taa-jitter]`). `KYTY_TAA_JITTER_ORDER=0`, the PSSR route and Pro mode leave the game's code as it is. All of `taa.jitter_order` or nothing of it | rva; the bytes there, 5 to 8, as hex digits | the game's own steps |
+| `taa.jitter_order.game` | the number of steps that the game sets its TAA up with on this route. With the game's own TAA its code keeps the number it has; this one is the least for an upscaler. While one of Kyty's upscalers makes the picture Kyty calculates it, 8 x (output / render size)^2 (`src/graphics/picture/adapters/taa/jitterRound.h`). It follows within half a second when the upscaler or the output changes, and with the render size as that settles. `KYTY_TAA_JITTER_ROUND=<steps>` sets it for a trial | steps, 1 to 72 | the game's own steps |
+| `taa.jitter_order.places.at`, `taa.jitter_order.places.from` | only where the game's code has more than one sequence of places and Halton's (2, 3) is one: the instruction that takes a frame's step into ecx, when edx has the number of the sequence already. Behind it the code sets the flags before it asks for them. While one of Kyty's upscalers works, Halton's stands in for the game's own sequence there | rva; the bytes there, 5 to 8, as hex digits: `mov ecx, [...]` that runs at any place | the game's places, in Kyty's order |
+| `taa.jitter_order.places.own`, `taa.jitter_order.places.halton` | the numbers of the game's own sequence on this route and of Halton's. When the game has chosen another one, or no jitter, its steps and places stay | 0 to 127, not the same | as above |
+| `taa.jitter_order.places.first` | the first step to use: 1 where the game's code gives a corner of the pixel for 0 | 0 or 1 | as above |
+| `taa.jitter_order.places.object`, `taa.jitter_order.places.kind_at` | the register that has the TAA's object at `taa.jitter_order.at`, by its number (rax 0, rcx 1, rbx 3, rsp 4 to rdi 7, r8 to r15), and where in the object the number of the sequence is | 0 to 15, not 2 (rdx); bytes | as above |
+| `taa.noise_step.at`, `taa.noise_step.from` | where the code has a frame's number in edx, once a frame, before it writes it into the frame's record, from which the noise of its shaders goes. While one of Kyty's upscalers makes the picture, another number is written there (`src/loader/noiseOrder.h` says why; `KYTY_NOISE_ORDER=0`: the title's own). Whole instructions that run at any place and leave edx alone, in a function that calls others (Kyty's code uses its stack); behind them edx is only written into the record | rva; the bytes there, 5 to 8, as hex digits | the noise keeps the game's order |
+| `taa.fade_pattern.table`, `taa.fade_pattern.table_hash` | which pixels of each block of 2x2 a see-through object has that fades between two detail levels: 32 words of 16 bits by the level of the fade, four bits a pixel. Kyty moves them with the frame while one of its upscalers makes the picture (`src/loader/fadePattern.h` says how); `KYTY_FADE_PATTERN_ORDER=0` leaves them. The game's code is changed at the start and its table never; where one byte differs nothing is changed. The log says what came of it (`[fade-pattern]`). All of `taa.fade_pattern` or nothing of it | rva; FNV-1a 64 over its 64 bytes, as hex digits | the game's own pattern |
+| `taa.fade_pattern.reads`, `taa.fade_pattern.after_read` | where the code takes the table's address, each time as `lea rax, [rip + table]`; and what follows there, which has to set the flags before it asks for them | one to four rvas; 1 to 8 bytes as hex digits | the same |
+| `taa.fade_pattern.frame_at`, `taa.fade_pattern.frame_code` | where the code writes the record of a frame, with the record's address in rsi and the frame's number in edx: whole instructions that run at any place, in a function that calls others (Kyty's code uses its stack) | rva; the bytes there, 5 to 8, as hex digits | the same |
+| `taa.fade_pattern.records` | the two records, as rsi has them there | two rvas | the same |
+| `taa.fade_pattern.indexes`, `taa.fade_pattern.thread_flags`, `taa.fade_pattern.thread_mask` | the number of the record, 0 or 1, that a thread works with: the second index for threads with one of the mask's bits in the byte at `thread_flags`, the first for all others | two rvas; bytes from the thread's block, with a sign; 1 to 255 | the same |
 
 ### What is measured, for `taa_static_v1`
 
@@ -229,18 +244,88 @@ A frame's picture without its HUD, so that the HUD does not move with the scene.
 this file is there. Addresses count from the executable's start, as `"0x..."`. All fields are needed but where it says so; a file with one missing or
 wrong is not used, and the log names the field (`[pssr-base]`). Before anything is written every byte is compared, and what differs refuses the route.
 
+For a game that calls the older PSSR library (`interface` `psml` or `psml_legacy`):
+
+- It says more in a packet than the newer one, and in other places. `inputs` is written from the code that fills the packet in, never from what a run looks like: each word there
+  says how a value is made. A thing whose meaning is not known is `left_out`, not guessed.
+- Its flags are the newer library's 15 bits higher. `title_flags` in the log are the game's, `flags` Kyty's.
+- It has no count of 0 in `blocks`: the games seen so far treat that as an error.
+- With `KYTY_PSSR_TRACE=1` the line of a dispatch is `psml_dispatch`. `trouble` in `pssr_packet` says in words what keeps Kyty's upscalers from it, `mask_left_out` that there was a mask.
+- `pssr_not_used` in the log: the route is open and the game runs its own TAA instead, for a setting or a scene of its own. The Upscaler row says so. With neither PSSR nor that TAA for 5 s of pictures it says that no 3D scene is there.
+
 | Field | What it says |
 |---|---|
 | `game` | `title_id` and `version`, as in the name. Another region's title id is looked up by the one that `beta/image-options.json` names for it |
 | `note` | for people, where the numbers come from. Not needed |
 | `without_profile` | no upscaler profile is shipped for the executable: a Kyty upscaler runs on this route or not at all |
-| `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least |
+| `interface` | the PSSR library that the game calls: `mfsr2`, the newer one, or `psml` or `psml_legacy`, the older one with its later or its earlier dispatch. A call of another one gets the base console's answer, and the log says so. Not needed; without it `mfsr2` |
+| `inputs` | what the older library's packets have that others do not, a word for each thing that was read in the game's code. What the file does not name is refused for Kyty's upscalers, with the reason in the log. Not needed |
+| `inputs.depth` | `standard`: near is 0 and far is 1. Not needed; without it depth is reversed |
+| `inputs.motion_offset` | `jitter_difference`: the motion offset is this picture's jitter less the one before, for the game's vectors hold the camera's jitter. Kyty compares the two in each packet. One that does not fit is a cut, and begins a new history (`pssr_cut` in the log), if it has a sign of one: the packet before was the game's own reset, the near or far plane is another, or the scene has no jitter after one that had. Any other is refused, and so are all while more than 6 in 600 packets do not fit (`pssr_offsets_unfit`), which the Upscaler row then says. Not needed; without it any offset but 0 is refused |
+| `inputs.motion_curve` | `gamma_1`: the packets' motion gamma is 1, which bends nothing. Not needed; without it only 0 is taken |
+| `inputs.reactive_mask` | `left_out`: the game gives a mask whose values' meaning is not known, and no upscaler gets it. Not needed; without it the mask's place in the older library's dispatch is not read, for only the game's code tells whether an address stands there. The log says when there is something in it |
+| `inputs.previous_depth` | `left_out`: the game gives the depth of the picture before, which no upscaler of Kyty's takes. Not needed; without it a packet with one is refused |
+| `held_back_mib` | for a game that takes all free direct memory at its start and the library's blocks after that: how much less it is told of until it has given the library its context's blocks. Not needed |
+| `display_mirror_x` | for a game with a setting that mirrors the picture in its last pass: `pointer`, where the program keeps the address of that setting, and `value`, what it is when the picture is mirrored. PSSR's output is before that pass; frame generation, which works on the picture after it, goes by this setting and not by the profile's. Not needed |
+| `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least. Copies of one version can differ in the first: then a list, with the size of each copy in which the places were read. Another size refuses the route, and the log has it |
 | `compares`, `soc` | the `cmp byte [soc], 1` that choose PSSR, and the byte they read; Kyty changes the 1 to 0. Not needed with `patches` |
 | `patches` | `at`, and the bytes there `from` and `to`, at most 8, as many as there were. Not needed with `compares` |
+| `jitter_order` | patches like those above that give the game's jitters another order on this route (`KYTY_PSSR_JITTER_ORDER=0` leaves the game's own); where the bytes differ the game's order stays and the log says so. Not needed |
 | `unchanged` | `at` and `bytes`: code around them that has to be as in the file, or another patch is in the way |
-| `render_size` | `"scale_load"`: Kyty sets the render size; `"game"`: the game's dynamic resolution does |
+| `render_size` | `"scale_load"`: Kyty sets the render size, for each PSSR call; `"scale_code"`: Kyty sets it once, before the game runs; `"game"`: the game's dynamic resolution does |
 | `scale_load` | with `"scale_load"`: where the PSSR path loads its render scale (`at`), and where Kyty's own load goes on (`resume`) |
+| `scale_code` | with `"scale_code"`: the game's code that notes its render scale. `at` and `bytes`: where, and how much of it (at most 64); `sha256`: the sum of those bytes, for the file holds none of the game's code. `writes`: Kyty's own code over parts of it, each `to` at `at`, counted from the start of that code, one after the other; the bytes between them stay the game's. `scale_at`: where in `writes` the scale goes as a 32-bit float; the file has zeros there. The rows of the Render resolution then choose the size on this route, and no other size is written |
 | `renderer` | with `"scale_load"`: what the renderer says of itself at each PSSR call. `support` with the bit `support_bit`, `mode` with `mode_value`; width and height of `render`, `post` and `display`; `pool` with `pool_pages` |
-| `render_lines` | `min`, `max` and `default` height of the render sizes on this route |
+| `output_exposed` | `true`: what the game does after PSSR takes the output as already multiplied by the exposure that it gave PSSR, as its own TAA leaves it. No upscaler here does that, nor plain scaling, so Kyty multiplies the output by the exposure image's value on the GPU, whoever wrote it. A packet without such an image goes to no upscaler, and the log says why. Found in the game's code: its TAA applies the exposure and nothing after it does. Without it the picture is far too dark, or too bright. Not needed |
+| `auto_exposure` | `true`: Kyty's upscalers that are not given the game's exposure image (all but QSSR) meter the picture themselves, for the pre-exposure in the packets does not tell them how bright it is. Not needed; without it they go by the pre-exposure |
+| `vr` | `false`: the game never uses its PSSR for a VR headset, and nothing on the route changes the headset's picture. The route is open all the same; while the game shows its picture in a headset the Upscaler row says that the upscaler rests. Not needed; without it the game's PSSR is taken to serve a headset too |
+| `render_lines` | `min`, `max` and `default` height of the render sizes on this route; `default` is the size without a choice. With `"scale_code"` also `step`, of which every height is a multiple, and `scale_of`, the lines that the choice "Scale" is a percentage of: the same as without the route |
 | `output` | width and height of the PSSR context's output |
-| `blocks` | how many blocks of 2 MiB the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece |
+| `blocks` | how many blocks the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |
+| `blocks.size_kib` | how large such a block is and how it is aligned, 64 to 2048, a power of two: for a game that has less than its blocks of 2 MiB left and takes a count of 0 for an error. Not needed; without it 2048, as on the console |
+| `blocks.memory_type` | the kind of direct memory that the game takes them with. Not needed; without it 11 |
+| `blocks.table` | how many blocks the game's own table of them holds; a file that asks for more is not used. Not needed |
+
+### A new title's PSSR route, step by step
+
+A route is title data of the upscalers: one file as above, no C++ for the title, nothing in `beta/patches` or the Patches menu. The player sees it as
+"Upscaling mode: PS5 Pro".
+
+1. **Find the console's answer.** `sceKernelIsTrinityMode`, `sceKernelGetOperationMode` (3) and `sceAgcGetIsTrinityMode` say PS5 Pro. Find where the title
+   keeps the answer and list every place that reads it.
+2. **Open only the readers that belong to PSSR:** the start of the library (`sceSysmoduleLoadModule(0x137)`) and its context, the choice of the
+   anti-aliasing or upscaler, the pass, the jitter and mip bias that go with it, and the release. Memory budgets, presets, display modes and ray tracing keep the
+   base console's answer. Never change the kept answer or what Kyty reports: that switches all of them.
+3. **`compares` or `patches`.** A `cmp byte [answer], 1` goes into `compares`. A call or another test becomes a patch of the same length, on whole
+   instructions. Check that nothing jumps into the middle of one and that the flags and registers after it are what the code goes on with.
+4. **`unchanged`** covers each of these places and the code that they rest on, so that another patch there refuses the route.
+5. **Order.** What the title decides before its library is up has to hold when the library does not come up: its own picture has to remain then.
+6. **`blocks`.** Read what the title does with the number the library asks for. A table of a fixed size needs `blocks.table`; one that takes none gets 0 and 0,
+   and keeps that memory.
+7. **`output` and render size.** `output` is the largest context the title makes; it may write a smaller picture of the same shape. For the render size: `"game"` where the
+   title has a dynamic resolution, `"scale_load"` or `"scale_code"` where it has a fixed scale. A scale is never written as a patch: the menu, the log and the
+   upscaler would not know the size. The range in `render_lines` is what the title's own checks and rounding allow.
+   Look for a smallest size in front of the PSSR call: the rows offer 720 lines, and a title that goes back to its own TAA there may write a picture of the render size
+   into the larger output.
+8. **Jitter.** The offset in the packet has to be the one that the scene, and every pass at another size, was drawn with. Where the title changes it in between,
+   `jitter_order` puts that right.
+9. **Exposure.** Is an exposure image given, and is the pre-exposure the scene's or a constant? With a constant alone the file says `auto_exposure`.
+10. **VR.** Does the title use PSSR for a headset? If not, `vr` is `false`. The route is open with a headset as well, so follow every place into a VR frame then:
+   it is not reached there, or gives what the title's own code gives. One that would change the headset's picture has to ask the title's own VR flag.
+11. **`note`** says which executable was read (the start of its sha256), what each place does, and whose finding it is.
+
+Tests to extend: `tests/NativeGpuPssrBridgeTests.cpp` (what the file says; every file there is also read and broken field by field), the lists of titles in
+`tools/kytyps5-native/tests/kyty-upscaler-test.sh` and `decky-plugin/tests/test_settings.py`.
+
+One run with `KYTY_PSSR_TRACE=1` proves a route or not. In its log:
+
+| Line | What it has to show |
+|---|---|
+| `[pssr-base] installed` | the title, the number of patches, the render size. `not installed` gives the reason |
+| `[pssr-base] shared`, `context` | the library was started and the context made. `refused` gives the size and the blocks that the title asked for |
+| `mfsr2_dispatch` | one for each picture; `rect` is the render size, `out` the output, `issues` 0, `reset` at cuts only, `jitter` below one pixel and changing |
+| `pssr_packet` | `temporal_refusals` 0 and `hlx_contract` 1: an upscaler can take it, whichever is chosen; `action` is `hlx` when one did. `linear`: the picture is only scaled, and `reason` says why |
+| `dispatch rejected`, `in_frame_refused` | none |
+
+Then look at the picture: standing still, edges must not shake (jitter's sign or order); in motion nothing trails (motion's sign or scale); at a cut nothing of
+the scene before remains.

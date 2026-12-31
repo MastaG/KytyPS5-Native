@@ -14,7 +14,7 @@ struct Behaviour {
 	bool        in_front = false;       // its first process does not end
 	Mute        mute     = Mute::Never; // it gives no answer to this, and to nothing after it but the end
 	std::string refuse_open;            // it refuses the context, with this text
-	bool        slow_to_close = false;  // it keeps its end of a context until Kyty has gone from the other, or for 5 s
+	bool        slow_to_close = false;  // it keeps its end of a context until Kyty has gone from the other, or End, or for 5 s
 	int         refuse_at     = 0;      // it refuses the request for a frame of this number, counted from 1
 	int         end_at        = 0;      // it ends at that request ...
 	std::function<void()> then_answer;  // ... and answers it all the same, after this
@@ -24,6 +24,16 @@ struct Behaviour {
 	int slow_at = 0; // it answers the request of this number, and its GPU is done with that frame only at Work; it itself goes on
 };
 void Prepare(Behaviour behaviour);
+
+// Another program than this one, which the child launcher starts from now on; null: this one again.
+class Launched {
+public:
+	virtual ~Launched()  = default;
+	virtual void Spawn()  = 0;
+	virtual bool Exited() = 0;
+	virtual bool Kill()   = 0; // false: it does not end
+};
+void Next(Launched* program);
 
 void Work();   // its GPU finishes the frame of `slow_at`
 void End();    // it ends by itself, now

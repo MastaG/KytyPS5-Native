@@ -4,13 +4,14 @@
 #pragma once
 #include "graphics/picture/framegen/fsr3/images.h"
 #include "graphics/picture/framegen/fsr3/motionCheckRules.h"
+#include "graphics/picture/framegen/fsr3/scaler.h"
 
 namespace Picture::FrameGen::Fsr3 {
 
 class MotionCheck {
 public:
 	// `from_flow_copy`: Settings::check_from_flow_copy.
-	MotionCheck(GraphicContext& graphics, bool from_flow_copy): g(graphics), from_flow_copy(from_flow_copy) {}
+	MotionCheck(GraphicContext& graphics, bool from_flow_copy, Queues queues): g(graphics), from_flow_copy(from_flow_copy), queues(queues) {}
 
 	// For frames of this format and guides up to the size of `motion` and `depth`. False: failed, and Free is due.
 	[[nodiscard]] bool Make(vk::Format format, const OwnedImage& motion, const OwnedImage& depth);
@@ -18,16 +19,17 @@ public:
 
 	// `frame` in TRANSFER_SRC_OPTIMAL, the guides and `flow_color` (optical flow's copy of that frame, if there is one) in
 	// SHADER_READ_ONLY_OPTIMAL; all are left so. Nothing when the check was not made.
-	void Record(vk::CommandBuffer command, const Target& frame, const Guides& guides, const OwnedImage& motion, const OwnedImage& flow_color);
+	void Record(vk::CommandBuffer command, const Target& frame, const Guides& guides, const OwnedImage& motion, const OwnedImage& flow_color, Scaler& scaler);
 
 private:
 	bool MakeImages(vk::Format format, const OwnedImage& motion, const OwnedImage& depth);
 	bool MakePipeline();
 	bool MakeSets();
-	void CopyFrame(vk::CommandBuffer command, const Target& frame, vk::Extent2D size, const OwnedImage& flow_color);
+	void CopyFrame(vk::CommandBuffer command, const Target& frame, vk::Extent2D size, const OwnedImage& flow_color, Scaler& scaler);
 
 	GraphicContext& g;
 	const bool      from_flow_copy;
+	const Queues    queues;
 
 	OwnedImage              small[2], mask, offsets; // the frames in turn (FramePair); pass 0's verdicts and offsets
 	vk::ImageView           small_view[2] {}, mask_view {}, motion_view {}, depth_view {}, offsets_view {};

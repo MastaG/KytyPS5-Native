@@ -113,12 +113,13 @@ PICTURE_TEST(HudWaysOfATitle) {
 	for (const Moment& m: {now, upscaled, hdr, both}) CHECK((WaysFor(none, m) == Ways {}));
 	CHECK((WaysFor(scene, now) == Ways {.scene = true}) && (WaysFor(scene, upscaled) == Ways {.scene = true, .upscaled = true}));
 	CHECK((WaysFor(replay, now) == Ways {.replay = true}) && (WaysFor(replay, hdr) == Ways {.replay = true}));
-	CHECK((WaysFor(display, now) == Ways {.display = true}) && (WaysFor(display, upscaled) == Ways {.upscaled = true}));
-	CHECK((WaysFor(display, hdr) == Ways {.display = true, .hdr = true}) && (WaysFor(display, both) == Ways {.hdr = true}));
+	// The display is copied after the pass whoever has made the scene: the upscaler's picture from before it lacks the pass's own filter and rounding.
+	CHECK((WaysFor(display, now) == Ways {.display = true}) && (WaysFor(display, upscaled) == Ways {.display = true}));
+	CHECK((WaysFor(display, hdr) == Ways {.display = true, .hdr = true}) && (WaysFor(display, both) == Ways {.display = true, .hdr = true}));
 
 	TitleProfile hud_after = display; // in HDR too, its HUD goes over the display
 	hud_after.framegen.without_hud->hdr_hud_passes.clear();
-	CHECK((WaysFor(hud_after, hdr) == Ways {.display = true}) && (WaysFor(hud_after, both) == Ways {}));
+	CHECK((WaysFor(hud_after, hdr) == Ways {.display = true}) && (WaysFor(hud_after, both) == Ways {.display = true}));
 	TitleProfile no_hdr_pass = display;
 	no_hdr_pass.framegen.without_hud->hdr_composites.clear();
 	CHECK((WaysFor(no_hdr_pass, hdr) == Ways {.display = true}));
@@ -220,7 +221,7 @@ PICTURE_TEST(HudScene) {
 	std::memcpy(table + 16, scene.fields, 32);
 	Registers registers;
 	registers.Address(0, table);
-	const auto copy = [&](uint64_t hash) { return world.hudless.CopyScene(title, Shader(hash), registers.ud, registers.have, world.out); };
+	const auto copy = [&](uint64_t hash) { return world.hudless.CopyScene(title, Shader(hash), registers.ud, registers.have, title.framegen.mirrored, world.out); };
 	CHECK(!copy(kSomething) && world.out.empty() && copy(kMain));
 	const auto ran = Runs(world.out, world.page, ProgramId::FgHudless);
 	CHECK(ran.size() == 1 && ran[0].table == world.page.TableVa(SetId::Hudless, 0) && ran[0].w == 2560 && ran[0].h == 1440 && ran[0].s4 == 2560 && !ran[0].compute_ring);

@@ -1,8 +1,11 @@
 // Between the emulator and one game's run through graphics/picture/: what the run and the modules below it need of the emulator, the one run there is, and its
 // answers to the five headers of picture/run/, in their order. nativeUpscalerOff.cpp has the same functions for a build without the upscaler.
+#include "common/shippedFile.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 
+#include <chrono>
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -11,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/liveFlags.h"
 #include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/gemBacking.h"
@@ -20,6 +24,7 @@
 #include "graphics/picture/adapters/hud/ways.h"
 #include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/control/frameGenStatus.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/framegen/stageState.h"
@@ -29,15 +34,20 @@
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/run/written.h"
+#include "graphics/picture/titles/ownUpscaler.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
+#include "graphics/presentation/vrInput.h"
 #include "kernel/memory.h"
+#include "loader/fadePattern.h"
+#include "loader/noiseOrder.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
 #include "loader/renderResolution.h"
 #include "loader/systemContent.h"
+#include "loader/taaJitterOrder.h"
 
 namespace Picture::Run {
 
@@ -80,13 +90,31 @@ Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
 Adapters::Pssr::BaseSession PssrSessionNow() {
 	const auto* s = Loader::PssrUnlock::Active();
 	if (s == nullptr) return {};
-	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .output = {s->title->output_w, s->title->output_h},
-	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk};
+	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .auto_exposure = Loader::PssrUnlock::AutoExposure(), .output = {s->title->output_w, s->title->output_h},
+	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk, .form = s->title->form};
+}
+std::optional<bool> DisplayMirrored() {
+	uint64_t at = 0, to = 0;
+	uint32_t mirrored = 0, value = 0;
+	if (!Loader::PssrUnlock::MirrorAt(&at, &mirrored) || Picture::Gpu::TryRead(at, &to, sizeof(to)) != sizeof(to) || to == 0 ||
+	    Picture::Gpu::TryRead(to, &value, sizeof(value)) != sizeof(value)) {
+		return std::nullopt;
+	}
+	return value == mirrored;
 }
 std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 	const auto table = Loader::RenderModeTable::State();
 	if (!table.decided) return std::nullopt;
 	return Emulator::ModeSizes {Titles::LevelsWritten(last_pass, start_plan, table), table.width, table.height, table.cin_width, table.cin_height, table.live};
+}
+
+// ---- The presenter ----
+// KYTY_FRAMEGEN_HUD_MOVES (live; on, 0 turns it off): in generated pictures the HUD elements that are tied to a place in the scene go with it, for a title whose
+// frames come without their HUD too.
+// KYTY_FRAMEGEN_HUD_SKIP (live; on, 0 turns it off): the GPU does that work only where there is HUD. The pictures are the same.
+FrameGen::Hud::Wish HudMoves() {
+	static const Common::Live::Int on("KYTY_FRAMEGEN_HUD_MOVES", 1), skip("KYTY_FRAMEGEN_HUD_SKIP", 1);
+	return FrameGen::Hud::WishFor(on.Get() != 0, skip.Get() != 0);
 }
 } // namespace
 
@@ -100,6 +128,7 @@ constexpr Emulator kEmulator {
         },
     .pro_mode     = Loader::SystemContentIsTrinityMode,
     .mode_sizes   = ModeSizes,
+    .pssr_open    = Loader::PssrUnlock::Enabled,
     .pssr_session = PssrSessionNow,
     .pssr_largest_render =
         [] {
@@ -108,11 +137,32 @@ constexpr Emulator kEmulator {
 	        return largest;
         },
     .pssr_undecided     = Loader::PssrUnlock::Deciding,
+    .display_mirrored   = DisplayMirrored,
+    .pssr_not_in_headset =
+        [] {
+	        const auto* s = Loader::PssrUnlock::Active();
+	        return s != nullptr && s->title->headset_without_pssr && Libs::Vr::TitleShowsInHeadset();
+        },
+    .pssr_refused =
+        [] {
+	        const auto now = Loader::PssrUnlock::StandingRefusal();
+	        if (now.why == Loader::PssrUnlock::Refused::No) return Emulator::PssrRefusal {};
+	        return Emulator::PssrRefusal {Loader::PssrUnlock::Words(now.why), std::chrono::duration<double>(std::chrono::steady_clock::now() - now.since).count()};
+        },
     .want_upsampling    = Loader::RenderDrsBounds::WantUpsampling,
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },
+    .own_jitter_round   = Loader::TaaJitterOrder::OwnRound,
+    .set_jitter_round   = Loader::TaaJitterOrder::SetRound,
+    .picture_by_kyty =
+        [](bool on) {
+	        Loader::FadePattern::Follow(on);
+	        Loader::NoiseOrder::Follow(on);
+        },
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },
+    .helix_size         = Picture::Control::HelixSizeEpoch,
+    .hud_moves          = HudMoves,
     .wake_held          = Libs::Graphics::NativeGpu::ShadowWakeHeld,
     .graphics_waits_for = Libs::Graphics::NativeGpu::ShadowSetGfxInFence,
     .lend =
@@ -128,6 +178,7 @@ constexpr Emulator kEmulator {
 	            return {blocks, gem->GuestRangeResident(va, bytes)};
             },
         },
+    .qssr           = MakeQssr,
     .call_began     = LedgerCallBegan,
     .output_written = [](const uint32_t (&output)[8]) { LedgerOutputWritten(output), StampMade(output); },
     .picture_made   = [](const Adapters::CapturedFrame& frame) { StampMade(frame); },
@@ -246,14 +297,27 @@ void FgNoteFlip(int index) {
 // ---- run/present.h: VideoOut and the presenter ----
 FrameGenMode FrameGen() { return g_run.choices.Now().framegen; }
 bool FrameGenRuns() { return g_run.guides.Stage().Now() == FrameGen::Machine {FrameGen::State::Running}; }
+FrameGen::Machine FrameGenNow() { return g_run.guides.Stage().Now(); }
+float UpscalerMs() { return g_run.upscaler.LastMs(); }
+std::string GameUpscalerLabel() {
+	static const std::string said = [] { // (asked for by the menu and the overlay: the title runs)
+		const auto  file = Common::TitleDefaultsFile(kEmulator.title_id());
+		std::string problem;
+		auto        name = Titles::ReadOwnUpscaler(file, &problem);
+		if (!problem.empty()) std::fprintf(stderr, "%s: %s\n", file.c_str(), problem.c_str());
+		return name;
+	}();
+	return Titles::OwnUpscalerLabel(Titles::FindOwnUpscaler(g_run.title.Profile(), g_run.title.PssrRoute()), said);
+}
 FrameGen::Grant FgAllowed() { return g_run.guides.Stage().Allowed(g_run.guides.Chosen()); }
 bool FgHold(const FrameGen::Grant& grant) { return g_run.guides.Stage().Hold(grant); }
 void FgLetGo() { g_run.guides.Stage().LetGo(); }
 void FgWorked() { g_run.guides.Stage().Worked(); }
 void FgWorks() { g_run.guides.Stage().Works(); }
-void FgBroke(const char* why) { g_run.guides.Stage().Broke(why); }
-void FgUnusable(const char* why) { g_run.guides.Stage().Unusable(why); }
-void FgLost(const FrameGen::Grant& grant) { g_run.guides.Stage().Lost(grant); }
+void FgBroke(FrameGen::Trouble why) { g_run.guides.Stage().Broke(why); }
+void FgUnusable(FrameGen::Unfit what) { g_run.guides.Stage().Unusable(what); }
+FrameGen::Hud::Wish FgHudMoves() { return HudMoves(); }
+void FgLost(const FrameGen::Grant& grant, FrameGen::Ended how) { g_run.guides.Stage().Lost(grant, how); }
 void FgFramesAre(Size size) { g_run.guides.Stage().FramesAre(size); }
 bool FgHasHudless() { return Adapters::Hud::HasWay(g_run.title.Profile()); }
 uint32_t FgDepthFlags() { return g_run.guides.DepthFlags(); }
@@ -274,7 +338,14 @@ Settings CurrentSettings() { return g_run.choices.Now(); }
 void ApplySettings(const Control::Change& asked) { g_run.changes.Apply(asked); }
 bool UpscalerAvailable(UpscalerKind u) { return g_run.changes.Available(u); }
 bool UpscalerLibraryMissing(UpscalerKind u) { return g_run.choices.LibraryMissing(u); }
-UpscalerKind UpscalerStoodInFor() { return g_run.choices.StoodInFor(); }
+UpscalerKind ChosenUpscaler() { return g_run.choices.Chosen(); }
+UpscalerKind KeptUpscaler() { return g_run.choices.Kept(); }
+bool PicksUpscaler() { return g_run.choices.Picks(); }
+void TryUpscalerAgain() { g_run.changes.TryAgain(); }
+std::string QssrAgain() { return g_run.choices.AlthoughKept(); }
+InFrameOffer UpscalerInFrame() {
+	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .last_pass = g_run.title.PssrSession() ? 0 : g_run.title.LastPassScene().scene_format};
+}
 int PresetLevel(Preset p) { return g_run.choices.LevelOf(p); }
 namespace {
 std::pair<uint32_t, uint32_t> Pair(Size size) { return {size.w, size.h}; }
@@ -285,7 +356,12 @@ std::pair<uint32_t, uint32_t> TargetSize() { return Pair(g_run.choices.Target())
 int PassLines() { return g_run.choices.PassLines(); }
 int MadeLines() { return g_run.upscaler.MadeLines(); }
 bool OutputUnused() { return g_run.choices.OutputUnused(); }
+PacketSize PacketRenderSize() {
+	const auto render = g_run.frames.PacketLines();
+	return {.lines = static_cast<int>(render.Largest()), .goes_below = render.GoesBelow()};
+}
 bool RenderTableMapped() { return g_run.choices.TableMapped(); }
+bool RenderTableOutOfReach() { return g_run.title.PssrRoute() && g_run.title.Profile().render_sizes && !g_run.choices.TableMapped(); }
 RenderResolutionInfo RenderResolutionState() {
 	const auto now  = g_run.choices.Now();
 	const auto seen = g_run.title.Table().Seen();
@@ -308,8 +384,8 @@ void SetSharpen(int step) { g_run.changes.SetSharpen(step); }
 int Despeckle() { return g_run.choices.Now().despeckle; }
 void SetDespeckle(int mode) { g_run.changes.SetDespeckle(mode); }
 bool DespeckleApplies(UpscalerKind u) { return u != UpscalerKind::Game && g_run.title.Profile().LastPassHasTable(); }
+bool GameSharpens() { return g_run.title.Profile().fsr3.has_value(); }
 void SetFrameGen(FrameGenMode m) { g_run.changes.SetFrameGen(m); }
-std::string FrameGenStatus() { return Control::FrameGenWaitsFor(g_run.guides.Stage().Now()); }
 int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_run.guides.Stage().CostMiB(g_run.guides.ChoiceOf(m))); }
 Control::MemBudget MenuBudget(const Control::ImageSettings* staged) { return g_run.menu_room.Now(staged); }
 bool UpscalerFitsItsImages() { return g_run.upscaler.Fits(); }
@@ -320,8 +396,15 @@ void ClearRefusal() { g_run.changes.ForgetRefusal(); }
 
 // ---- run/start.h: the start of a game and its own threads ----
 void ReadTitleFiles() { g_run.title.ReadFiles(); }
+void TakeQssr(const std::filesystem::path& game) {
+	TakeCopy(game, [](const Upscale::Qssr::CopyFacts& facts) { g_run.choices.CopyIs(facts); });
+}
 void PreparePssr() { g_run.frames.Prepare(); }
 void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_run.frames.CaptureHost(pc, frame, packet); }
+void GameWillEnd() { g_run.upscaler.GameWillEnd(); }
+void GameEnds() { g_run.upscaler.GameEnds(); }
+void EndsWithTheGpuIdle() { g_run.upscaler.EndsWithTheGpuIdle(); }
+void GameEndedWithTheGpuIdle() { g_run.upscaler.GameEndedWithTheGpuIdle(); }
 
 } // namespace Picture::Run

@@ -21,6 +21,7 @@
 #include "libs/systemService.h"
 #include "loader/symbolDatabase.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -75,8 +76,14 @@ struct SystemServiceEvent {
 static std::mutex          g_event_mutex;
 static std::deque<int32_t> g_events;
 
+// A title that never asks for its events leaves them here, so one of a kind waits at most. Nothing is lost: an event carries no more than its kind, and the
+// title looks after it what has changed. An event with data of its own is another matter, whatever its kind: none
+// of those may be left out. So far that is the game intent.
 void NotifyEvent(int32_t event_type) {
 	std::scoped_lock lock(g_event_mutex);
+	if (event_type != SYSTEM_SERVICE_EVENT_GAME_INTENT && std::find(g_events.begin(), g_events.end(), event_type) != g_events.end()) {
+		return;
+	}
 	g_events.push_back(event_type);
 }
 
@@ -283,10 +290,7 @@ static int KYTY_SYSV_ABI SystemServiceReceiveEvent(SystemServiceEvent* event) {
 // Kyty's Home menu is open the game is told the system UI covers it, as it is for a system dialog and as a console
 // tells it while its own menu is up. A title that checks this pauses itself and goes on when the menu closes; one that
 // never asks for its status is not affected. Nothing is frozen: the game's threads, sound and rendering run on, so a
-// row of the menu that applies live still shows.
-static bool MenuPauses() {
-	return Graphics::MenuPause::On();
-}
+// row of the menu that applies live still shows. The same while a menu of the system lies over the title at an app of KytyLink's that plays.
 
 static int KYTY_SYSV_ABI SystemServiceGetStatus(SystemServiceStatus* status) {
 	PRINT_NAME();
@@ -298,9 +302,13 @@ static int KYTY_SYSV_ABI SystemServiceGetStatus(SystemServiceStatus* status) {
 	const auto dialog                  = Dialog::SystemDialog::GetVisualState();
 	*status                            = SystemServiceStatus();
 	status->is_system_ui_overlaid      = dialog.active;
-	if (MenuPauses() && Graphics::GameMenuOpen()) {
+	if (const bool home = Graphics::GameMenuOpen(); Graphics::MenuPause::Covers(home)) {
 		status->is_system_ui_overlaid = true;
-		Common::Live::StatOnce("menu-pause", "[menu] pause with the Home menu: the title asked for its status with the Home menu open and was told the system UI covers it");
+		if (home) {
+			Common::Live::StatOnce("menu-pause", "[menu] pause with the Home menu: the title asked for its status with the Home menu open and was told the system UI covers it");
+		} else {
+			Common::Live::StatOnce("menu-pause-app", "[menu] pause with a menu at the app: the title asked for its status meanwhile and was told the system UI covers it");
+		}
 	}
 	status->is_in_background_execution = dialog.background;
 	{
@@ -343,30 +351,33 @@ SystemServiceGetHdrToneMapLuminance(SystemServiceHdrToneMapLuminance* luminance)
 	// values instead, as the console's adjustment would; read once. Without them: what the Home menu's Adjust HDR
 	// page saved (libs/hdrCalibrationStore.h: in this run, else its file, read once). None: the answer above, with no
 	// log line.
-	static const HdrCalibration::Luminance at_start = [] {
-		const bool  pinned = HdrCalibration::Store::PinnedBySettings();
-		std::string notes;
-		const auto  l = pinned ? HdrCalibration::Resolve(std::getenv("KYTY_HDR_PEAK_NITS"), std::getenv("KYTY_HDR_FRAME_NITS"),
-		                                               std::getenv("KYTY_HDR_MIN_NITS"), &notes)
-		                       : HdrCalibration::Store::Load(HdrCalibration::Store::FileFor(std::getenv("KYTY_MENU_SETTINGS")), &notes);
-		if (l.set || !notes.empty()) {
-			char line[512];
-			std::snprintf(line, sizeof(line), "[hdr] calibration answered to the game: peak %.2f, full frame %.2f, minimum %.4f nits (%s)%s%s",
-			              static_cast<double>(l.peak), static_cast<double>(l.frame), static_cast<double>(l.min),
-			              !l.set ? "the defaults" : pinned ? "from the KYTY_HDR_*_NITS settings" : "from the Adjust HDR page's file",
-			              notes.empty() ? "" : "; ", notes.c_str());
-			Common::Live::StatOnce("hdr-calibration", line);
-			std::fprintf(stderr, "%s\n", line);
-		}
-		return l;
+	// While KytyLink's app shows the game in HDR, its screen comes before what was saved here.
+	struct Start {
+		HdrCalibration::Luminance l;
+		std::string               notes;
+	};
+	static const Start at_start = [] {
+		Start start;
+		start.l = HdrCalibration::Store::PinnedBySettings()
+		              ? HdrCalibration::Resolve(std::getenv("KYTY_HDR_PEAK_NITS"), std::getenv("KYTY_HDR_FRAME_NITS"), std::getenv("KYTY_HDR_MIN_NITS"), &start.notes)
+		              : HdrCalibration::Store::Load(HdrCalibration::Store::FileFor(std::getenv("KYTY_MENU_SETTINGS")), &start.notes);
+		return start;
 	}();
-	HdrCalibration::Luminance calibration = at_start;
-	if (uint32_t generation = 0; !HdrCalibration::Store::PinnedBySettings() && HdrCalibration::Store::Live(&calibration, &generation)) {
-		char key[40], line[256];
-		std::snprintf(key, sizeof(key), "hdr-calibration:%u", generation);
-		std::snprintf(line, sizeof(line), "[hdr] calibration answered to the game: peak %.2f, full frame %.2f, minimum %.4f nits (Adjust HDR page, this run)",
-		              static_cast<double>(calibration.peak), static_cast<double>(calibration.frame), static_cast<double>(calibration.min));
-		Common::Live::StatOnce(key, line);
+	using From = HdrCalibration::Store::From;
+	const auto [calibration, from] = HdrCalibration::Store::AnswerNow(at_start.l);
+	static std::atomic_bool said {false};
+	if (HdrCalibration::Store::Give(calibration) && (said || from != From::Start || calibration.set || !at_start.notes.empty())) {
+		said = true;
+		const bool        noted = (from == From::Start || from == From::Settings) && !at_start.notes.empty();
+		const char* const where = from == From::App    ? "the app's screen"
+		                          : from == From::Page ? "Adjust HDR page, this run"
+		                          : !calibration.set   ? "the defaults"
+		                          : from == From::Settings ? "from the KYTY_HDR_*_NITS settings" : "from the Adjust HDR page's file";
+		char              line[512];
+		std::snprintf(line, sizeof(line), "[hdr] calibration answered to the game: peak %.2f, full frame %.2f, minimum %.4f nits (%s)%s%s", static_cast<double>(calibration.peak),
+		              static_cast<double>(calibration.frame), static_cast<double>(calibration.min), where, noted ? "; " : "", noted ? at_start.notes.c_str() : "");
+		Common::Live::Stat(line);
+		std::fprintf(stderr, "%s\n", line);
 	}
 	luminance->max_full_frame_tone_map_luminance = calibration.frame;
 	luminance->max_tone_map_luminance            = calibration.peak;

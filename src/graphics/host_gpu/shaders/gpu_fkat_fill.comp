@@ -1,0 +1,16 @@
+#version 450
+
+// One rectangle in one colour: a mark of KYTY_FKAT (presentation/window/markPass.h).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform writeonly image2D target;
+layout(push_constant) uniform Fill {
+	int left, top, width, height;
+	vec4 colour;
+};
+
+void main() {
+	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+	if (all(lessThan(at, ivec2(width, height)))) {
+		imageStore(target, ivec2(left, top) + at, colour);
+	}
+}

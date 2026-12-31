@@ -449,6 +449,43 @@ TEST_F(LibraryAnswers, SystemStatusAndNoEvent) {
 	EXPECT_EQ(event[8196], 0xa1);
 }
 
+// A title that does not ask for its events for a while: one of a kind waits, in the order in which they came, but every game intent.
+TEST_F(LibraryAnswers, SystemEventsWaitOnceOfAKind) {
+	namespace Events = Libs::SystemService;
+	Libs::InitSystemService_1(&m_symbols);
+	const auto get_status = Find<int(KYTY_SYSV_ABI*)(void*)>("rPo6tV8D9bM");
+	const auto receive    = Find<int(KYTY_SYSV_ABI*)(void*)>("656LMQSrg6U");
+	const auto waiting    = [&] {
+		std::array<int32_t, 34> status {};
+		EXPECT_EQ(get_status(status.data()), OK);
+		return status[0];
+	};
+	const auto next = [&] {
+		std::vector<uint8_t> event(8196);
+		int32_t              type = 0;
+		EXPECT_EQ(receive(event.data()), OK);
+		std::memcpy(&type, event.data(), sizeof(type));
+		return type;
+	};
+	for (int i = 0; i < 100; i++) {
+		Events::NotifyEvent(Events::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+	}
+	EXPECT_EQ(waiting(), 1);
+	Events::NotifyEvent(Events::SYSTEM_SERVICE_EVENT_GAME_INTENT);
+	Events::NotifyEvent(Events::SYSTEM_SERVICE_EVENT_ENTITLEMENT_UPDATE);
+	Events::NotifyEvent(Events::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+	Events::NotifyEvent(Events::SYSTEM_SERVICE_EVENT_GAME_INTENT);
+	EXPECT_EQ(waiting(), 4);
+	EXPECT_EQ(next(), Events::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+	// Fetched: the next one of its kind is news again.
+	Events::NotifyEvent(Events::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+	EXPECT_EQ(next(), Events::SYSTEM_SERVICE_EVENT_GAME_INTENT);
+	EXPECT_EQ(next(), Events::SYSTEM_SERVICE_EVENT_ENTITLEMENT_UPDATE);
+	EXPECT_EQ(next(), Events::SYSTEM_SERVICE_EVENT_GAME_INTENT);
+	EXPECT_EQ(next(), Events::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+	EXPECT_EQ(waiting(), 0);
+}
+
 // obSCEne's log of a PS5 (12.40).
 TEST_F(LibraryAnswers, OpenWithoutAPath) {
 	Libs::InitLibKernel_1(&m_symbols);

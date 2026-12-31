@@ -47,6 +47,9 @@ public:
 	// Draws the swapchain image of a main-layer flip that is still to be shown, so that its pass is queued
 	// with the copy; Present then only hands the image over.
 	void                         RenderAhead(Frame& frame);
+	// To KytyLink's app, before it is drawn for the display. `ahead`: the title's work on the frame may still be under way. Then a frame that goes there by the presenter's own queue is left
+	// alone, for that queue would wait for the title: it is to come here once more when it is finished.
+	void                         Stream(Frame& frame, bool ahead = false);
 	// Whether PrepareFrame would read this surface on the GPU (in place, as the native path rendered it),
 	// not through the CPU.
 	[[nodiscard]] bool           SourceOnGpu(const ImageInfo& info) const;
@@ -75,6 +78,8 @@ public:
 	// Frame generation: the native upscaler boundary whose guides belong to `frame` (0: not known; kNoGuides: it has none).
 	void                         SetFrameGuides(Frame& frame, uint64_t boundary);
 	void                         Discard(Frame& frame);
+	// KYTY_FKAT, GPU thread: `frame` is the title's next one. The ground of its strip and the bar that moves in it go into it, by `command` behind the frame's own copy (fkat.h).
+	void                         Mark(CommandBuffer& command, Frame& frame);
 	// KYTY_FRAME_LEDGER=stamp, GPU thread: small squares of `frame`'s picture (graphics/picture/ledger/stamp.h, the ways `ways`), copied by
 	// `command` behind the frame's own copy. Those of earlier flips that the GPU has finished are handed to StampRead first. Nobody waits;
 	// what became of this flip's goes to StampCopied.

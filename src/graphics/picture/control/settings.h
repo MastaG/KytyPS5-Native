@@ -4,6 +4,7 @@
 // it never sees a new upscaler with the old render size.
 #pragma once
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/optionValues.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "loader/renderResolution.h"
@@ -88,6 +89,9 @@ private:
 // What the menu file and the environment ask for. Not set: the choice stays as it is.
 struct StartChoices {
 	std::optional<UpscalerKind> upscaler {};
+	// It was asked for, and a switch does not allow it: the game's own is `upscaler` then. Because::None: none was refused.
+	UpscalerKind                refused     = UpscalerKind::Game;
+	Cause                       refused_why {};
 	bool                        automatic          = false; // the game's own until its input is proven, then `automatic_upscaler`
 	UpscalerKind                automatic_upscaler = UpscalerKind::Hlx; // (only with `automatic`)
 	std::optional<int>          output_h {};
@@ -129,6 +133,7 @@ struct ChangeFacts {
 	Titles::Sizing sizing {};
 	int            written_level = Titles::kNoLevel;
 	int            best_level    = Titles::kNoLevel;
+	bool           any_render_size = false; // the upscaler that runs takes pictures of any (Run::Upscaler::TakesAnyRenderSize): a level is no reason to begin it again
 };
 struct Changed {
 	Choices next;                   // sharpness is not touched: it depends on who sharpens

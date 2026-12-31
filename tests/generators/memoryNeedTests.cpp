@@ -33,23 +33,26 @@ PICTURE_TEST(BackendTakesWhatItSays) {
 PICTURE_TEST(Fsr3TakesWhatItSays) {
 	const auto run = [](const Picture::FrameGen::Fsr3::Settings& settings, vk::Extent2D size, vk::Extent2D guides, bool hudless, bool dynamic) {
 		Fsr3World w(settings);
+		w.hud_moves        = settings.hud_moves;
 		w.size = w.hudless = size;
 		w.output_h         = size.height;
 		w.guides           = guides;
 		w.title_hudless = w.hud_free = hudless;
-		for (int i = 0; i < 3; i++) (void)(dynamic ? w.Dynamic() : w.Fixed());
+		for (int i = 0; i < 4; i++) (void)(dynamic ? w.Dynamic() : w.Fixed());
 		CHECK(!w.off);
 		Compare("FSR 3", BytesFor(settings, {size.width, size.height}, {1280, 720}, hudless, dynamic), FakeVulkan::Bytes() + Bookkeeping(3));
 	};
-	Picture::FrameGen::Fsr3::Settings copies, plain, small;
+	Picture::FrameGen::Fsr3::Settings copies, plain, small, moves;
 	copies.flow_from_frame      = false;
 	copies.flow_divisor         = 4;
 	copies.motion_check_dynamic = true;
 	plain.motion_check          = false;
 	small.working_height        = 1080;
+	moves.working_height        = 1440;
+	moves.hud_moves             = true;
 	for (const bool dynamic: {false, true}) {
 		for (const bool hudless: {false, true}) {
-			for (const auto& settings: {Picture::FrameGen::Fsr3::Settings {}, copies, plain, small}) {
+			for (const auto& settings: {Picture::FrameGen::Fsr3::Settings {}, copies, plain, small, moves}) {
 				run(settings, {3840, 2160}, {1280, 720}, hudless, dynamic);
 				run(settings, {1920, 1080}, {960, 540}, hudless, dynamic);
 			}
@@ -59,15 +62,17 @@ PICTURE_TEST(Fsr3TakesWhatItSays) {
 }
 
 PICTURE_TEST(MakoTakesWhatItSays) {
-	Picture::FrameGen::Mako::RuntimeSettings title, no_hud;
+	Picture::FrameGen::Mako::RuntimeSettings title, no_hud, moves;
 	title.optical_flow = false;
 	no_hud.hud.on      = false;
-	for (const auto& settings: {Picture::FrameGen::Mako::RuntimeSettings {}, title, no_hud}) {
+	moves.hud_moves    = true;
+	for (const auto& settings: {Picture::FrameGen::Mako::RuntimeSettings {}, title, no_hud, moves}) {
 		for (const bool hudless: {false, true}) {
 			for (const auto size: {vk::Extent2D {3840, 2160}, vk::Extent2D {1920, 1080}, vk::Extent2D {3439, 1441}}) {
 				MakoWorld w(settings, hudless);
-				w.size = size;
-				for (int i = 0; i < 3; i++) (void)w.Fixed();
+				w.size      = size;
+				w.hud_moves = settings.hud_moves;
+				for (int i = 0; i < 4; i++) (void)w.Fixed();
 				CHECK(!w.Get().Failed());
 				Compare("MAKO FG", RuntimeBytesFor(settings, {size.width, size.height}, {1280, 720}, hudless),
 				        FakeVulkan::Bytes() + (settings.optical_flow ? Bookkeeping(1) : 0));

@@ -66,9 +66,21 @@ inline OwnedFd Listen(const std::string& path) {
 	return s;
 }
 
+// What a frame came to that its server has refused, or was late with. `stood_still_ms`: of the 500 that it was waited for.
+inline FrameAnswer Refused() {
+	return {.end = FrameEnd::Refused, .status = Wire::kStatusFailed, .waited_ms = 10};
+}
+inline FrameAnswer Late(const Common::Standstill& stood_still = {}) {
+	return {.end = FrameEnd::Timeout, .waited_ms = 500, .limit_ms = 500, .stood_still = stood_still};
+}
+// Somebody has looked, and found the system short of memory: the first look, with nothing known of a stall.
+inline void FindsMemoryShort(Session& s) {
+	s.NoteMemory({.available = 36});
+}
+
 class FakeSession {
 public:
-	explicit FakeSession(HelperPaths with = {}, const Pipelining& pipelining = {}, bool defer_free = false)
+	explicit FakeSession(HelperPaths with = {}, const Pipelining& pipelining = {}, bool defer_free = false, bool patient = true)
 	    : paths(std::move(with)), tier(paths), images(page,
 	                                                  {[](int, uint64_t va, uint64_t, uint32_t format, uint32_t w, uint32_t h) -> std::optional<Picture::Gpu::Imported> {
 		                                                   if (std::exchange(RefusesImages(), false)) return std::nullopt;
@@ -84,7 +96,8 @@ public:
 	               .network_new = [] { Notes::Add("network new"); },
 	               .images_gone = [] { Notes::Add("images gone"); },
 	               .memory_back = [](long, bool short_of_memory) { g_measured++, g_short += short_of_memory ? 1 : 0; },
-	               .wake_worker = [] { Notes::Add("wake"); }},
+	               .wake_worker = [] { Notes::Add("wake"); },
+	               .patient     = patient},
 	              pipelining) {
 		FakeKfd::Install();
 		CHECK(page.Open({}));

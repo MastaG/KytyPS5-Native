@@ -58,7 +58,7 @@ unsigned long long Ull(uint64_t v) {
 Frames::Frames(Title& title, Choices& choices, OwnPage& page, Guides& guides, HudPicture& hud, Upscaler& upscaler, const Emulator& emulator,
                std::function<void()> first_packet)
     : title_(title), choices_(choices), page_(page), guides_(guides), hud_(hud), upscaler_(upscaler), emulator_(emulator), first_packet_(std::move(first_packet)),
-      packets_(emulator.output_written), flight_(title, choices, upscaler, guides, page, emulator, [this] { return Locked([this] { return flight_.Worker().ImagesUse(); }); }),
+      packets_(emulator.output_written), calls_in_frame_(upscaler), flight_(title, choices, upscaler, guides, page, emulator, [this] { return Locked([this] { return flight_.Worker().ImagesUse(); }); }),
       turns_(title.Switches().diagnostics.ab_seconds), dumps_(title.Switches().diagnostics), drs_(title.Switches().drs) {}
 
 bool Frames::OurTurn() {
@@ -193,6 +193,10 @@ OutputWay Frames::OutputOf(const Frame& s, const FrameFit& fit) const {
 	const bool          exposed = P.taa && (P.taa->IsDraw() || P.taa->numbers.output_scale.Valid() || title_.AppliesExposure()); // (its TAA applies the exposure)
 	return fit.stretched ? (exposed ? OutputWay::StretchTimesExposure : OutputWay::Stretch) : exposed ? OutputWay::TimesExposure : OutputWay::Copy;
 }
+Taa::UpscaledSizes Frames::Upscaled() {
+	const QuietLock lock(mutex_);
+	return upscaled_.run == upscaler_.Session().Now().generation ? upscaled_ : Taa::UpscaledSizes {};
+}
 // The images to the upscaler, and its picture to the game.
 void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, const FrameFit& fit, FrameTables& at, Boundary* out) {
 	const bool packet = s->stage == kPssrStage;
@@ -202,6 +206,8 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 	if (std::exchange(history_ends_, false)) s->n.reset = 1;
 	idle_.Taken();
 	choices_.OutputIs({s->dims[kOutput][0], s->dims[kOutput][1]});
+	const auto& made = upscaler_.Images().region[kOutput];
+	if (!packet) upscaled_ = {s->n.render, fit.stretched ? Size {made.w, made.h} : s->n.output, upscaler_.Session().Now().generation};
 	const InputPlan plan = InputsOf(*s);
 	if (plan.filter != SceneFilter::None && Gpu::CopyFor(upscaler_.Images().region[kColor].format) == Gpu::ProgramId::Copy4 && told_.filter()) {
 		LogJson("{\"event\":\"despeckle\",\"size\":[%u,%u],\"mode\":\"%s\"}", s->dims[kColor][0], s->dims[kColor][1],
@@ -224,6 +230,7 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 		const OutputWay way = OutputOf(*s, fit);
 		EmitOutput(out->after, at, *s, upscaler_.ImagesForCommands(), way, plain);
 		if (packet) {
+			if (s->pssr_exposed) EmitTimesExposure(out->after, at, s->res[kOutput].t, s->pssr_exposure, {s->dims[kOutput][0], s->dims[kOutput][1]});
 			if (way == OutputWay::Expand) packet_outputs_.Compressed(s->id);
 			out->retire_id = s->id;
 		}
@@ -321,7 +328,7 @@ bool Frames::OtherLastPass() {
 }
 // Whether the last pass will be able to give this frame to the upscaler: a TAA that is dropped for nothing shows a jittering scene.
 bool Frames::LastPassCanTake(const Frame& s) {
-	if (OtherLastPass()) return false;
+	if (OtherLastPass() || choices_.RefusesSdr()) return false;
 	if (other_pass_.Missing()) { // (a menu without it, or a pass that the profile does not know: the game's TAA stays until one is drawn again)
 		if (told_.last_pass_missing()) LogJson("{\"event\":\"last_pass_missing\",\"invocation\":%llu}", Ull(s.id));
 		return false;
@@ -374,7 +381,7 @@ std::optional<bool> Frames::HandOver(const std::shared_ptr<const Frame>& taa, bo
 	WriterFacts f;
 	f.way                     = Way::HandOver;
 	f.takes                   = LastPassCanTake(s);
-	f.fits                    = f.takes && (!strict || (!compute_ring && title_.Switches().taa.early_guides && Composite::ExactCopies(s, upscaler_.Images().region)));
+	f.fits                    = f.takes && (!strict || (!compute_ring && title_.Switches().taa.early_guides && Composite::ExactCopies(s, upscaler_.Images().region, upscaler_.ReadsSceneInPlace())));
 	const uint32_t rank       = title_.Switches().taa.glint_rank; // (before the game's bloom spreads single bright pixels)
 	const bool     asked_for  = KeepTaa().NextFrame() || s.keep_taa;
 	// (the filter needs a copy of the scene, and that is made in the TAA's place)
@@ -499,6 +506,8 @@ bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud
 
 // ---- Whether the upscaler has anything to do ----
 void Frames::FlipPassed() {
+	packets_come_.store(packet_since_flip_.exchange(false, std::memory_order_relaxed), std::memory_order_relaxed);
+	if (title_.PssrSession()) return idle_.Flip(MonoSec(), true); // (its packets tell: TakePacket)
 	const bool runs = upscaler_.Session().Running();
 	if (runs || (choices_.Upscales() && title_.Verified() && upscaler_.Session().Off())) {
 		idle_.Flip(MonoSec(), runs);
@@ -519,7 +528,7 @@ bool Frames::UpscalerAhead(const Upscale::Machine& run) {
 	if (!busy || !Upscale::MayStart(run)) return busy;
 	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
 	if (title_.PssrSession()) return guides_.Chosen().maker == FrameGen::Maker::None || guides_.ForPackets(); // (Pssr::Reason::Settings)
-	return !InputUnusable() && !(title_.OnlySdrIsKnown() && title_.WasToldHdr()) && 
+	return !InputUnusable() && !(title_.OnlySdrIsKnown() && title_.WasToldHdr()) && !choices_.RefusesSdr() &&
 	       !(choices_.UpscalesAtLastPass() && (render_size_.RefusedSize() != Size {} || no_last_pass_.load(std::memory_order_relaxed)));
 }
 

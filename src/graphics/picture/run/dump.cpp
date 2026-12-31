@@ -71,19 +71,20 @@ void LogStatistics(const Picked& p) { // over every pixel
 	        static_cast<unsigned long long>(p.frame), p.name, p.plane.w, p.plane.h, p.plane.format, static_cast<unsigned long long>(finite),
 	        static_cast<unsigned long long>(nonzero), n, sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, mn[0], mn[1], mn[2], mn[3], mx[0], mx[1], mx[2], mx[3]);
 }
-void WriteFile(const Picked& p, const std::string& folder) { // half resolution, point sampled, linear values: a PFM, converted offline for viewing
+void WriteFile(const Picked& p, const std::string& folder) { // linear values: a PFM, converted offline for viewing
 	char path[512];
 	std::snprintf(path, sizeof(path), "%s/inv%04llu_%s.pfm", folder.c_str(), static_cast<unsigned long long>(p.frame), p.name);
 	FILE* f = std::fopen(path, "wb");
 	if (f == nullptr) return;
-	const uint32_t w = p.plane.w / 2, h = p.plane.h / 2;
+	const uint32_t every = p.plane.h > 1440 ? 2 : 1; // (a large one is point sampled at half its size. The game's are whole: a pattern of single pixels is to be seen)
+	const uint32_t w = p.plane.w / every, h = p.plane.h / every;
 	const unsigned channels = p.Channels();
 	std::fprintf(f, "PF\n%u %u\n-1.0\n", w, h);
 	std::vector<float> row(static_cast<size_t>(w) * 3);
 	for (uint32_t y = 0; y < h; y++) {
-		const uint32_t from = (h - 1 - y) * 2; // PFM is bottom-up
+		const uint32_t from = (h - 1 - y) * every; // PFM is bottom-up
 		for (uint32_t x = 0; x < w; x++) {
-			for (unsigned c = 0; c < 3; c++) row[x * 3 + c] = c < channels ? p.At(x * 2, from, c) : channels == 1 ? p.At(x * 2, from, 0) : 0.0f;
+			for (unsigned c = 0; c < 3; c++) row[x * 3 + c] = c < channels ? p.At(x * every, from, c) : channels == 1 ? p.At(x * every, from, 0) : 0.0f;
 		}
 		std::fwrite(row.data(), sizeof(float), row.size(), f);
 	}

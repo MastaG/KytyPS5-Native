@@ -83,7 +83,7 @@ Titles::Sizing Title::Sizing() const {
 
 // On the base console the loader decides, by the executable; Pro mode (--trinity) is never turned on from here.
 bool Title::PssrSession() const {
-	return PssrMode() == Adapters::Pssr::Mode::HlxHdr && (emulator_.pssr_session().on || (emulator_.pro_mode() && Profile().pssr.pro_packets));
+	return PssrMode() == Adapters::Pssr::Mode::HlxHdr && (emulator_.pssr_open() || (emulator_.pro_mode() && Profile().pssr.pro_packets));
 }
 
 bool Title::DrewLastPass(LastPass pass) {

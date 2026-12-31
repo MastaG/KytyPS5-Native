@@ -38,6 +38,7 @@ static void InitAgcShared(Loader::SymbolDatabase* s) {
 	AGC_FUNC("SbuY2jN+axQ", Gen5::AgcUpdateInterpolantMappingFlat); // sceAgcUpdateInterpolantMapping
 	AGC_FUNC("MqAdbRMdNz4", Gen5::AgcLinkShaders);
 	AGC_FUNC("vHX9guneRBY", Gen5::AgcCbMemSemaphore);
+	AGC_FUNC("6nths4DHNrs", Gen5::AgcCbMemsetExclusive);
 	AGC_FUNC("AAeX-U5-P3M", Gen5::AgcGetDefaultCxStateFlat);
 }
 

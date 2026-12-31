@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -90,6 +91,7 @@ public:
 		double cs_seconds = 0.0;  // time spent inside the CS ioctl(s), retries included
 		int    retries   = 0;     // extra CS attempts spent on userptr revalidation (EFAULT)
 		uint64_t seq       = 0;     // async mode: the submission to wait for
+		size_t   listed    = 0;     // guest buffers in the CS's list
 	};
 
 	// Allocates a context and the IB buffer on `drm_fd`. Returns nullptr on failure. With `gem` and
@@ -282,10 +284,10 @@ public:
 		}
 	}
 	[[nodiscard]] static constexpr uint64_t ScratchSizeForDump() { return kScratchSize; }
-	// The display copy's code and descriptors (Pm4Translator::SetDisplayCopies): the 4 KiB right below the scratch
+	// The display copy's code and descriptors (Pm4Translator::SetDisplayCopies): the 8 KiB right below the scratch
 	// area, in what S leaves of the gap. Like the rest of the IB buffer it is CPU-mapped, executable for the GPU and
 	// in every CS's BO list.
-	static constexpr uint64_t kDisplayCopySize = 4096;
+	static constexpr uint64_t kDisplayCopySize = 8192;
 	static_assert(kCpShadowOffset + kCpShadowReserve <= kIbSize - kScratchSize - kDisplayCopySize, "the display copy area fits after S");
 	[[nodiscard]] uint64_t          DisplayCopyVa() const { return ScratchVa() - kDisplayCopySize; }
 	[[nodiscard]] volatile uint8_t* DisplayCopyCpu() const {
@@ -309,9 +311,12 @@ public:
 	static constexpr uint64_t kEyeSpreadCode = 3584; // the pass for a foveated texture
 	static constexpr uint64_t kEyeCopyTables = 3840;
 	static constexpr uint64_t kEyeCopyTable  = 96; // bytes an eye
-	static_assert(kDisplayCopyIbOffset + 4 * kDisplayCopyIbDwords <= kEyeCopyCode && kEyeCopyTables + 2 * kEyeCopyTable <= kDisplayCopySize);
+	// The code of the two passes for the layers over that picture; what they read is in memory of their own (eyeLayers.h).
+	static constexpr uint64_t kEyeLayersSeenCode = 4096;
+	static constexpr uint64_t kEyeLayersCode     = 4608;
+	static_assert(kDisplayCopyIbOffset + 4 * kDisplayCopyIbDwords <= kEyeCopyCode && kEyeCopyTables + 2 * kEyeCopyTable <= kEyeLayersSeenCode);
 	// `mem_sync`: the job starts with amdgpu's cache invalidate, for descriptors the CPU has rewritten.
-	bool RunDisplayCopy(std::span<const uint32_t> ib, const std::vector<uint32_t>& bo_handles, double timeout_sec, bool mem_sync = false) {
+	bool RunDisplayCopy(std::span<const uint32_t> ib, double timeout_sec, bool mem_sync = false) {
 		if (ib.empty() || ib.size() > kDisplayCopyIbDwords || (ib.size() & 7u) != 0 || !DisplayCopyDone()) {
 			return false;
 		}
@@ -328,20 +333,8 @@ public:
 		info.ip_instance = 0;
 		info.ring        = 0;
 		info.flags       = mem_sync ? kIbFlagEmitMemSync : 0u;
-		std::vector<drm_amdgpu_bo_list_entry> entries;
-		entries.reserve(bo_handles.size() + m_gds_handles.size() + 1);
-		drm_amdgpu_bo_list_entry e;
-		std::memset(&e, 0, sizeof(e));
-		e.bo_handle = m_ib_handle;
-		entries.push_back(e);
-		for (uint32_t h: m_gds_handles) {
-			e.bo_handle = h;
-			entries.push_back(e);
-		}
-		for (uint32_t h: bo_handles) {
-			e.bo_handle = h;
-			entries.push_back(e);
-		}
+		std::optional<GemBacking::HeldHandles> held; // until the ioctl has returned
+		const std::vector<drm_amdgpu_bo_list_entry> entries = ListBuffers(held);
 		struct drm_amdgpu_bo_list_in list;
 		std::memset(&list, 0, sizeof(list));
 		list.operation    = ~0u;
@@ -372,6 +365,10 @@ public:
 			struct timespec nap = {0, 500000};
 			nanosleep(&nap, nullptr);
 		}
+		if (r == -ENOENT) {
+			ReportNotFound(entries, 0);
+		}
+		held.reset();
 		if (r != 0) {
 			return false;
 		}
@@ -545,7 +542,7 @@ public:
 	NativeSubmitter(const NativeSubmitter&)            = delete;
 	NativeSubmitter& operator=(const NativeSubmitter&) = delete;
 
-	// Copies `ib` into the IB buffer, submits it to the gfx ring with `bo_handles` (plus the IB)
+	// Copies `ib` into the IB buffer, submits it to the gfx ring with GemBacking's listed buffers (plus the IB)
 	// resident, waits up to `timeout_sec` and queries the context state.
 	// Async mode (SetAsync): the IB buffer is a ring of kSlots slots and Submit returns right after
 	// the CS ioctl; it only waits for the submission that last used the slot it is about to reuse.
@@ -1018,7 +1015,7 @@ public:
 		if (r != 0) {
 			return r;
 		}
-		const Result prime = Submit(kCpShadowOff, {}, 1.0);
+		const Result prime = Submit(kCpShadowOff, 1.0);
 		if (prime.err != 0) {
 			return prime.err;
 		}
@@ -1087,8 +1084,7 @@ public:
 	[[nodiscard]] uint64_t GfxInFencesSet() const { return m_in_fences_set; }
 	[[nodiscard]] uint64_t GfxInFencesUsed() const { return m_in_fences_used; }
 
-	Result Submit(std::span<const uint32_t> ib, const std::vector<uint32_t>& bo_handles,
-	              double timeout_sec, RingTarget target = {}) {
+	Result Submit(std::span<const uint32_t> ib, double timeout_sec, RingTarget target = {}) {
 		Result res;
 		// An IB longer than a slot (a level load's DCB carries megabytes of inline data) is cut at
 		// packet boundaries into several IBs of one CS, each in a slot of its own and padded to 8
@@ -1211,22 +1207,12 @@ public:
 			return res;
 		}
 
-		std::vector<drm_amdgpu_bo_list_entry> entries;
-		entries.reserve(bo_handles.size() + 1);
-		drm_amdgpu_bo_list_entry e;
-		std::memset(&e, 0, sizeof(e));
-		e.bo_handle = m_ib_handle;
-		entries.push_back(e);
-		// A GDS, GWS or OA buffer in the list is what gives the job its GDS partition. Gfx and compute
-		// jobs list the same buffers, so they share one partition at base 0 (the PS5 VMID partition).
-		for (uint32_t h: m_gds_handles) {
-			e.bo_handle = h;
-			entries.push_back(e);
-		}
-		for (uint32_t h: bo_handles) {
-			e.bo_handle = h;
-			entries.push_back(e);
-		}
+		// Every GEM buffer the GPU may touch must be resident in the submission: the kernel only validates and fences
+		// buffers that are listed, so a userptr one left out could have its pages migrated under a live GPU access.
+		// Taken here, past every wait for a slot: from here to the ioctl's return nothing waits but the ioctl and its retries.
+		std::optional<GemBacking::HeldHandles> held;
+		const std::vector<drm_amdgpu_bo_list_entry> entries = ListBuffers(held);
+		res.listed = entries.size() - m_gds_handles.size() - 1;
 
 		struct drm_amdgpu_bo_list_in list;
 		std::memset(&list, 0, sizeof(list));
@@ -1298,6 +1284,10 @@ public:
 			struct timespec nap = {0, 500000}; // 0.5 ms
 			nanosleep(&nap, nullptr);
 		}
+		if (r == -ENOENT) {
+			ReportNotFound(entries, in_fence ? m_in_syncobj : 0);
+		}
+		held.reset();
 		res.cs_seconds = NowSec() - t0;
 		if (Common::DipRecorder::On()) [[unlikely]] {
 			Common::DipRecorder::g_counters.cs_calls.fetch_add(1, std::memory_order_relaxed);
@@ -1566,6 +1556,63 @@ private:
 		m_ib_va = kIbVa;
 		std::fprintf(stderr, "NativeSubmitter: IB buffer is a KFD buffer (KFD VA 0x%llx)\n", static_cast<unsigned long long>(m_ib_kfd_va));
 		return true;
+	}
+
+	// A CS's buffers: the IB, the GDS ones, and the guest's, which `held` keeps open.
+	std::vector<drm_amdgpu_bo_list_entry> ListBuffers(std::optional<GemBacking::HeldHandles>& held) const {
+		std::vector<drm_amdgpu_bo_list_entry> entries;
+		if (m_gem != nullptr) {
+			m_gem->CheckListed();
+			held.emplace(*m_gem);
+		}
+		entries.reserve((held ? held->Handles().size() : 0) + m_gds_handles.size() + 1);
+		auto add = [&](uint32_t handle) {
+			drm_amdgpu_bo_list_entry e;
+			std::memset(&e, 0, sizeof(e));
+			e.bo_handle = handle;
+			entries.push_back(e);
+		};
+		add(m_ib_handle);
+		// A GDS, GWS or OA buffer in the list is what gives the job its GDS partition. Gfx and compute
+		// jobs list the same buffers, so they share one partition at base 0 (the PS5 VMID partition).
+		for (const uint32_t h: m_gds_handles) {
+			add(h);
+		}
+		if (held) {
+			for (const uint32_t h: held->Handles()) {
+				add(h);
+			}
+		}
+		return entries;
+	}
+	// A CS refused with ENOENT: the kernel does not know a handle it was given, a buffer of the list or the in-fence's
+	// syncobj (`in_syncobj`, 0: none). No buffer is closed while a submission holds it (GemBacking::HeldHandles), so either
+	// is a fault of Kyty's, not something to try again. Says which it is.
+	void ReportNotFound(const std::vector<drm_amdgpu_bo_list_entry>& entries, uint32_t in_syncobj) const {
+		static std::atomic<uint32_t> said {0};
+		if (said.fetch_add(1, std::memory_order_relaxed) >= 8) {
+			return;
+		}
+		std::string closed;
+		for (const auto& e: entries) {
+			struct drm_amdgpu_gem_create_in info;
+			std::memset(&info, 0, sizeof(info));
+			struct drm_amdgpu_gem_op op;
+			std::memset(&op, 0, sizeof(op));
+			op.handle = e.bo_handle;
+			op.op     = AMDGPU_GEM_OP_GET_GEM_CREATE_INFO;
+			op.value  = reinterpret_cast<uintptr_t>(&info);
+			if (Ioctl(m_drm_fd, DRM_IOCTL_AMDGPU_GEM_OP, &op) == -ENOENT) {
+				closed += " " + std::to_string(e.bo_handle);
+			}
+		}
+		if (!closed.empty()) {
+			std::fprintf(stderr, "NativeSubmitter: BUG: a submission listed a closed buffer (ENOENT, %zu buffers); not open:%s\n", entries.size(),
+			             closed.c_str());
+		} else {
+			std::fprintf(stderr, "NativeSubmitter: BUG: a submission was refused with ENOENT and all %zu buffers of its list are open; in-fence syncobj %u%s\n",
+			             entries.size(), in_syncobj, in_syncobj == 0 ? " (none)" : "");
+		}
 	}
 
 	static int Ioctl(int fd, unsigned long request, void* arg) {
@@ -2183,6 +2230,7 @@ private:
 			}
 		}
 	};
+	friend struct NativeSubmitterTest; // tests: a KFD submission's VA work, without a queue
 	void KfdSyncVaLocked(bool submitting_on) {
 		static const int flush_env = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_KFD_TLB_FLUSH");
@@ -2228,6 +2276,10 @@ private:
 			// (m_lock busy): freed at the next submission even when no new mapping changes came in.
 			// Only with KYTY_NATIVE_GPU_RELEASE_ACKED=1 (release_acked above; etisare's dev), for the stale-TLB reason given there.
 			m_gem->ReleaseRetired(m_kfd_flushed_changes);
+		} else if (m_gem->HasHeldBack()) {
+			// Retired buffers whose flush has run while another submission held a list with them on it. The stale-TLB reason
+			// above is not theirs: the release after that flush would have freed them.
+			m_gem->ReleaseRetired(0, true);
 		}
 	}
 

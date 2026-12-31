@@ -169,6 +169,24 @@ LIB_DEFINE(InitDialog_1_PlayGoDialog) {
 
 } // namespace LibPlayGoDialog
 
+namespace LibVrSetupDialog {
+
+LIB_VERSION("VrSetupDialog", 1, "VrSetupDialog", 1, 1);
+
+namespace VrSetupDialog = Dialog::VrSetupDialog;
+
+LIB_DEFINE(InitDialog_1_VrSetupDialog) {
+	LIB_FUNC("sTFqbfXJGG4", VrSetupDialog::VrSetupDialogInitialize);
+	LIB_FUNC("zdgiIPRqET4", VrSetupDialog::VrSetupDialogTerminate);
+	LIB_FUNC("loE6cNuCUtk", VrSetupDialog::VrSetupDialogOpen);
+	LIB_FUNC("ZeYpKhsLfG0", VrSetupDialog::VrSetupDialogClose);
+	LIB_FUNC("KHfpjj9Pucg", VrSetupDialog::VrSetupDialogUpdateStatus);
+	LIB_FUNC("qRUACYyUNFA", VrSetupDialog::VrSetupDialogGetStatus);
+	LIB_FUNC("-umGRHNUiZU", VrSetupDialog::VrSetupDialogGetResult);
+}
+
+} // namespace LibVrSetupDialog
+
 namespace LibPlayerInvitationDialog {
 
 LIB_VERSION("PlayerInvitationDialog", 1, "PlayerInvitationDialog", 1, 1);
@@ -197,6 +215,7 @@ LIB_DEFINE(InitDialog_1) {
 	LibMsgDialog::InitDialog_1_MsgDialog(s);
 	LibErrorDialog::InitDialog_1_ErrorDialog(s);
 	LibPlayGoDialog::InitDialog_1_PlayGoDialog(s);
+	LibVrSetupDialog::InitDialog_1_VrSetupDialog(s);
 	LibPlayerInvitationDialog::InitDialog_1_PlayerInvitationDialog(s);
 }
 

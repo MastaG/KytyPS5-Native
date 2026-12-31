@@ -145,7 +145,6 @@ export const FLAG_TABS: FlagTab[] = [
             ["0", "Off"],
           ]),
           f("KYTY_NATIVE_GPU_RELEASE_ACKED", "Release acknowledged buffers", "Off", "Retired buffers are released without a new flush"),
-          f("KYTY_NATIVE_GPU_HANDLES_CACHE", "Cache the handle list", "Off", "Reuses the last resident-handle list while nothing changed"),
         ],
       },
       {
@@ -218,7 +217,7 @@ export const FLAG_TABS: FlagTab[] = [
           },
           f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "6", "Fewer frames reach the screen a moment late, so motion is more even. Without VRR, the game's vblank comes this many ms ahead of the screen's own; 0: at no fixed distance, as with Vblank follows the screen off", nums("0", "2", "4", "9", "12")),
           {
-            ...f("KYTY_DISPLAY_PACE", "Pictures timed by the screen", "On", "Frames don't wait in line behind Steam's frame limit, and with frame generation at 2x a 90 or 144 Hz screen without VRR gets its pictures at its own refreshes, up to 120 a second. Off: Steam's limit is not looked at, and those screens get 60 a second at most", [
+            ...f("KYTY_DISPLAY_PACE", "Pictures timed by the screen", "On", "Frames don't wait in line behind the frame limit, and with frame generation at 2x a 90 or 144 Hz screen without VRR gets its pictures at its own refreshes, up to 120 a second. Off: the limit is not looked at, and those screens get 60 a second at most", [
               ["0", "Off"],
             ]),
             needs: "display_pace",
@@ -227,6 +226,10 @@ export const FLAG_TABS: FlagTab[] = [
             ["always", "Every game"],
           ]),
           f("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC", "Explicit sync on display buffers", "Off", "Buffers the presenter imports skip the kernel's implicit fences. Ignored with flip ahead; risk of a torn or stale image. Not measured"),
+          {
+            ...f("KYTY_PRESENT_QUEUE_HIGH", "High GPU priority for Kyty's pictures", "Off", "The queue that brings pictures to the display goes ahead of the game's work. It helps when the game fills the whole GPU and pictures come late, and can cost pictures otherwise: with frame generation, generated ones were ready 3 ms later in one game. While it is on for a game a small starter is installed (kyty-gpu-right), with which your own programs can ask for a GPU queue of high priority"),
+            needs: "present_queue_high",
+          },
           f("KYTY_VO_KEEP_DCC", "Keep compression on re-registered buffers", "Off", "A video-out buffer registered again keeps its DCC state"),
           {
             ...f("KYTY_PRESENT_TILED_IMPORT", "Tiled import of display buffers", "On", "Native mode (on by default since 2026-12-17): the game's display buffer is carved into one VRAM buffer and shown as a tiled Vulkan image, one copy into the frame instead of a detile pass. Present passes 0.84 -> 0.36 ms a flip at 1080p and at 4K (2+2 and 1+1 runs); same picture. Smoke clean on 8 titles (2026-12-17). Under gamescope 3.17.0 frames came less even; not seen with 3.17.1. Buffers that are compressed (DCC) are left to the DCC import row", [
@@ -260,9 +263,49 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "vrr_tell",
             screen: "vrr",
           },
-          f("KYTY_MENU_PAUSE", "Pause in menu", "On", "While the Home menu is open the game is told the system's menu covers it, as on a console. A game that checks this pauses itself and goes on when the menu closes; one that does not check keeps running. Online games usually keep running by design. The Home menu has the same choice (Settings, Console), where it takes effect at once; both change the same setting for every game, and a value on a game's own page wins for that game", [
+          f("KYTY_MENU_PAUSE", "Pause in menu", "On", "While the Home menu or Steam's in KytyLink is open, the game is told a menu covers it. A game that checks this pauses itself and goes on when the menu closes; one that does not check keeps running. Online games usually keep running by design. The Home menu has the same choice (Settings, Console), where it takes effect at once; both change the same setting for every game, and a value on a game's own page wins for that game", [
             ["0", "Off"],
           ]),
+          {
+            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "On", "With five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. Off: the former one. Which level is shown, if any, is the row below", [
+              ["0", "Off"],
+            ]),
+            needs: "overlay_new",
+          },
+          {
+            ...f("KYTY_OVERLAY_LEVEL", "Performance overlay", "Off", "For the new performance overlay. What the Home menu, F2 and Shift+F2 choose is kept here, for every game and the next start", [
+              ["off", "Off"],
+              ["fps", "FPS"],
+              ["line", "Line"],
+              ["bar", "Bar"],
+              ["panel", "Panel"],
+              ["full", "Full"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
+            ...f("KYTY_OVERLAY_POSITION", "Performance overlay position", "Top-left", "For the new performance overlay: where on the screen it is. The Home menu has the same choice while the overlay is shown", [
+              ["top_center", "Top-center"],
+              ["top_right", "Top-right"],
+              ["bottom_right", "Bottom-right"],
+              ["bottom_center", "Bottom-center"],
+              ["bottom_left", "Bottom-left"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
+            ...f("KYTY_OVERLAY_SCALE", "Performance overlay scale", "100 %", "For the new performance overlay: its size. When large, it leaves out what has no room. The Home menu has the same choice while the overlay is shown", [
+              ["75", "75 %"],
+              ["125", "125 %"],
+              ["150", "150 %"],
+              ["175", "175 %"],
+              ["200", "200 %"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
           {
             ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "On", "On by default: when an image option stops running as set (for example the upscaler stops by itself), the notice comes up within a quarter of a second, also while no menu or overlay is drawn. Own thread: the same, checked from a thread of its own so that nothing of it runs while a frame is shown (being measured). Off: it waits until a menu or overlay is next shown", [
               ["2", "Own thread"],
@@ -393,7 +436,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Controllers",
         flags: [
-          f("KYTY_PAD_PLAYERS", "More than one controller", "Join", "Join: a second controller plays only after its PS button and Player 2, as on a PS5, so a game that counts players starts solo. All: every connected controller is a player", [
+          f("KYTY_PAD_PLAYERS", "More than one controller", "Join", "Join: a second controller plays only after Share + Options (or its PS button) and Player 2, as on a PS5, so a game that counts players starts solo. All: every connected controller is a player", [
             ["join", "Join"],
             ["all", "All"],
           ]),
@@ -473,6 +516,9 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_UPSCALER_KEEP_TAA_HASHES", "Keep TAA for listed shaders", "Off", "Keeps the game's TAA briefly while a post shader named in the profile runs"),
           f("KYTY_UPSCALER_EFFECTS_FROM_TAA", "Effects from the game's TAA", "On", "The glow and other effects are made from the picture the game has smoothed, the upscaler gets the raw one. Off: the glow of small lights can flicker"),
+          f("KYTY_TAA_JITTER_ORDER", "Jitter order for the upscaler", "On", "The small shifts of the game's picture from frame to frame come in another order, where the game's profile has one, so that the upscaler leaves no pattern of dots on fine edges. With the game's own TAA they keep its order. This switch counts from the next start. Off: always the game's own order"),
+          f("KYTY_FADE_PATTERN_ORDER", "Moving pattern for fading objects", "On", "See-through objects that change between two detail levels are drawn as a pattern of pixels. On: the pattern moves from frame to frame, where the game's profile knows it, so the upscaler does not show it as a mesh. With the game's own TAA it stays as it is. This switch counts from the next start"),
+          f("KYTY_NOISE_ORDER", "Noise order for the upscaler", "On", "Games scatter the few samples of soft shadows by a noise that changes from frame to frame. On: it changes in an order that leaves the upscaler fewer false stripes on woven surfaces, where the game's profile knows it. With the game's own TAA it stays as it is. This switch counts from the next start"),
           f("KYTY_UPSCALER_COMPOSITE_KEEP_TAA", "Keep TAA on the composite route", "Off", "Keeps the game's TAA every frame on the composite route"),
           {
             ...f("KYTY_LIVE_RENDER_SCALE", "Live render scale", "Off", "On: the Render resolution rows (Game / Scale / Fixed) of the Home menu and the game's page change the game's render resolution, in the Home menu while it runs (the game's own TAA only; up to 2560x1440, what its render memory plan takes at 4K). Version 01.002.001 only; other versions: no effect", [
@@ -486,7 +532,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "live_render_scale_sync",
           },
           {
-            ...f("KYTY_UPSCALER_EXACT_INPUTS", "TAA-route inputs", "On", "With HLX FSR 4, HLX DLSS or FSR 3.1.4 (Kyty) and a render preset: the upscaler gets the game's own reactive mask (moving leaves and particles without motion vectors), the camera's near/far planes and field of view from the game instead of fixed values, and on the SDR picture FSR 4 is told it is gamma-encoded (0x158). Frames whose inputs fail stricter checks keep the game's TAA. From David's fork. Off: the cleared mask and fixed camera values used before. No effect on a version of the game whose inputs Kyty does not know", [
+            ...f("KYTY_UPSCALER_EXACT_INPUTS", "TAA-route inputs", "On", "With HLX FSR 4, HLX DLSS or FSR 3.1.6 (Kyty) and a render preset: the upscaler gets the game's own reactive mask (moving leaves and particles without motion vectors), the camera's near/far planes and field of view from the game instead of fixed values, and on the SDR picture FSR 4 is told it is gamma-encoded (0x158). Frames whose inputs fail stricter checks keep the game's TAA. From David's fork. Off: the cleared mask and fixed camera values used before. No effect on a version of the game whose inputs Kyty does not know", [
               ["1", "On"],
               ["0", "Off"],
             ]),
@@ -497,15 +543,18 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "PSSR (the PS5 Pro upscaler)",
         flags: [
+          // BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
+          f("KYTY_QSSR", "QSSR", "On", "Sony's upscaler for the PS5, from one of your games: an entry of the Upscaler row. With Upscaling mode PS5 Pro and no upscaler chosen it is what runs, and FSR 3.1.6 (Kyty) where it can't. Off: the row does not have it, and PS5 Pro needs an upscaler that you choose"),
+          // END image-options
           {
-            ...f("KYTY_PSSR_BASE", "PSSR inputs without Pro mode", "Off", "Experimental, on the game versions Kyty knows this path for (another version: the log says so and the game runs as without this row): the game takes its PS5 Pro PSSR path while keeping its PS5 graphics settings, and its own PSSR inputs (colour, depth, motion vectors, jitter) go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.4 (Kyty)). No Pro mode and no extra memory. The render size: where the game has its own dynamic resolution, that, within the bounds the Render resolution rows set; otherwise the preset or the Render resolution row. Needs that upscaler at start, and frame generation off, FSR 3 or MAKO FG with a Kyty variant. Otherwise the game runs as without this row (the log says why). From David's fork", [
+            ...f("KYTY_PSSR_BASE", "PSSR inputs without Pro mode", "Off", "Experimental, on the game versions Kyty knows this path for (another version: the log says so and the game runs as without this row): the game takes its PS5 Pro PSSR path while keeping its PS5 graphics settings, and its own PSSR inputs (colour, depth, motion vectors, jitter) go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.6 (Kyty)). No Pro mode and no extra memory. The render size: where the game has its own dynamic resolution, that, within the bounds the Render resolution rows set; otherwise the preset or the Render resolution row. Needs that upscaler at start, and frame generation off, FSR 3 or MAKO FG with a Kyty variant. Otherwise the game runs as without this row (the log says why). From David's fork", [
               ["1", "On"],
               ["0", "Off"],
             ]),
             needs: "pssr_base",
           },
           {
-            ...f("KYTY_PSSR_FG_LIVE_FOV", "PSSR route: FSR 3.1.4 FG camera from the game", "On", "On by default since 2026-12-18, acts only with the PSSR inputs row and FSR 3.1.4 frame generation: FSR 3.1.4 takes the vertical field of view from the game's own projection of each frame (when it matches the PSSR inputs) instead of a fixed placeholder. Near and far planes come from the PSSR inputs either way. Off: the fixed placeholder. From David's fork", [
+            ...f("KYTY_PSSR_FG_LIVE_FOV", "PSSR route: FSR 3.1.6 FG camera from the game", "On", "On by default since 2026-12-18, acts only with the PSSR inputs row and FSR 3.1.6 frame generation: FSR 3.1.6 takes the vertical field of view from the game's own projection of each frame (when it matches the PSSR inputs) instead of a fixed placeholder. Near and far planes come from the PSSR inputs either way. Off: the fixed placeholder. From David's fork", [
               ["0", "Off"],
             ]),
             needs: "pssr_live_fov",
@@ -517,7 +566,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "pssr_live",
           },
           {
-            ...f("KYTY_PSSR_BASE_FREE", "PSSR: give back its unused memory", "On", "On by default since 2026-12-18, acts only with \"PSSR inputs without Pro mode\": the game reserves about 310 MiB for the PS5 Pro's PSSR library; Kyty's PSSR does not use it, so that memory goes back to the system (the log's [pssr-base] lines say how much). Off: the memory stays taken", [
+            ...f("KYTY_PSSR_BASE_FREE", "PSSR: give back its unused memory", "On", "On by default since 2026-12-18, acts only with \"PSSR inputs without Pro mode\": the game reserves memory for the PS5 Pro's PSSR library, up to about 310 MiB; Kyty's PSSR does not use it, so it goes back to the system (the log's [pssr-base] lines say how much). Off: the memory stays taken", [
               ["0", "Off"],
             ]),
             needs: "pssr_base_free",
@@ -530,7 +579,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "trinity",
           },
           {
-            ...f("KYTY_NATIVE_PSSR", "PSSR on the native GPU", "Off", "In Pro mode the game hands its upscale to PSSR (the PS5 Pro's upscaler); without this row nothing writes PSSR's picture on the native GPU path. Log: one line per kind of PSSR call with its inputs. Spatial: also a bicubic upscale of the game's picture into PSSR's output. HLX (offered for a game Kyty has a PSSR recipe for): the game's own colour, depth, motion vectors and jitter go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.4 (Kyty)); calls it cannot take get the spatial upscale. From David's fork", [
+            ...f("KYTY_NATIVE_PSSR", "PSSR on the native GPU", "Off", "In Pro mode the game hands its upscale to PSSR (the PS5 Pro's upscaler); without this row nothing writes PSSR's picture on the native GPU path. Log: one line per kind of PSSR call with its inputs. Spatial: also a bicubic upscale of the game's picture into PSSR's output. HLX (offered for a game Kyty has a PSSR recipe for): the game's own colour, depth, motion vectors and jitter go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.6 (Kyty)); calls it cannot take get the spatial upscale. From David's fork", [
               ["probe", "Log"],
               ["linear", "Spatial"],
               ["hlx-hdr", "HLX", "pssr_hlx"],
@@ -545,7 +594,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "pssr_cb_sil",
           },
           {
-            ...f("KYTY_PSSR_TONEMAP_BRIDGE", "PSSR: DLSS tone bridge", "Off", "Experimental, on the HLX PSSR route with HLX DLSS only (does nothing with HLX FSR 4 or FSR 3.1.4 (Kyty)): the game's HDR picture is compressed with its own exposure before DLSS, DLSS runs in SDR mode, and the compression is undone exactly afterwards. Against white speckles DLSS leaves on thin bright edges such as wires against the sky. A large exposure change (more than 6x) restarts DLSS's history. Not yet checked on this machine. From David's fork", [
+            ...f("KYTY_PSSR_TONEMAP_BRIDGE", "PSSR: DLSS tone bridge", "Off", "Experimental, on the HLX PSSR route with HLX DLSS only (does nothing with HLX FSR 4 or FSR 3.1.6 (Kyty)): the game's HDR picture is compressed with its own exposure before DLSS, DLSS runs in SDR mode, and the compression is undone exactly afterwards. Against white speckles DLSS leaves on thin bright edges such as wires against the sky. A large exposure change (more than 6x) restarts DLSS's history. Not yet checked on this machine. From David's fork", [
               ["1", "On"],
               ["0", "Off"],
             ]),
@@ -557,11 +606,17 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Frame generation: when frames are shown",
         flags: [
           {
-            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG): when the real frame is shown after the generated one, so that both stay about as long on screen. Midpoint: with VRR midway between the generated frame and the next one's predicted time; without VRR each frame gets the screen refresh nearest to its time, the game is not held to half the refresh rate, and when the screen has no refresh for both the generated one is left out. Half interval: with VRR half a real-frame interval after the generated frame is done; without VRR as Midpoint. Off: with VRR the real frame waits for the next flip and stays on screen for one refresh only; without VRR it takes the next vblank and the game runs at half the refresh rate at most. Without VRR a real frame waits for half a real-frame interval and one vblank at most (with VRR and one refresh). Without frame generation, on a 120 Hz screen without VRR: a frame that has missed its vblank by a little is shown at the refresh in between; Off: at the next vblank. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with VRR only", [
+            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG): when the real frame is shown after the generated one, so that both stay about as long on screen. Midpoint: with VRR midway between the generated frame and the next one's predicted time; without VRR each frame gets the screen refresh nearest to its time. Half interval: with VRR half a real-frame interval after the generated frame is done; without VRR as Midpoint. Off: with VRR the real frame waits for the next flip and stays on screen for one refresh only; without VRR it takes the next vblank and the game runs at half the refresh rate at most. Without VRR a real frame waits for half a real-frame interval and one vblank at most (with VRR and one refresh). Without frame generation, on a 120 Hz screen without VRR: a frame that has missed its vblank by a little is shown at the refresh in between; Off: at the next vblank. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with VRR only", [
               ["0", "Off"],
               ["1", "Half interval"],
             ]),
             needs: "fg_pace",
+          },
+          {
+            ...f("KYTY_FRAMEGEN_HOLD", "Hold the game for 2x", "On", "A game that can't reach the frame limit runs at half of it, so both frames fit: with 60, 30 real and 60 shown. Off: 2x pauses when they don't fit", [
+              ["0", "Off"],
+            ]),
+            needs: "fg_hold",
           },
           {
             ...f("KYTY_FRAMEGEN_PACE_LEAD", "Real frame pacing lead", "On", "Pacing of 2x: the real frame is handed over early by how late it has been so far (up to 2 ms), so it reaches the screen at its time. With draw-ahead: even 9-12.5 ms refreshes 57.3 -> 61.7 %, total at 8.33 ms unchanged (n=3, one title, MAKO FG)", [
@@ -580,6 +635,12 @@ export const FLAG_TABS: FlagTab[] = [
               ["smooth", "Smooth"],
               ["tick", "Tick"],
             ]),
+          },
+          {
+            ...f("KYTY_FRAMEGEN_DYNAMIC_REAL", "Dynamic 60 with every real frame", "On", "Every real frame is shown, and frames are computed only for what is missing up to 60. More fps for the game. Off: more even motion, more computed frames", [
+              ["0", "Off"],
+            ]),
+            needs: "fg_dynamic_real",
           },
         ],
       },
@@ -637,6 +698,14 @@ export const FLAG_TABS: FlagTab[] = [
         title: "HLX helper",
         flags: [
           {
+            ...f("KYTY_HELIXSR_FG_SIZE", "HelixSR FG picture size", "Half", "The size HelixSR makes its frames at. Full: nearly as sharp as FSR 3's frames, for more GPU work", [
+              ["full", "Full"],
+            ]),
+          },
+          f("KYTY_HLX_FG_ONE_COPY", "HelixSR FG saves memory", "On", "HelixSR keeps each picture once, not twice: about 100 MB less at 4K. Its frames are slightly less exact. Off: as before", [
+            ["0", "Off"],
+          ]),
+          {
             ...f("KYTY_HLX_BACKEND", "HLX DLSS backend", "D3D12", "Vulkan: HLX DLSS through HelixSR's own Vulkan kernels instead of D3D12 on vkd3d-proton; HLX FSR 4 stays on D3D12. The next start builds those kernels once (about 25 minutes on a BC-250)", [
               ["vulkan", "Vulkan"],
             ]),
@@ -666,7 +735,7 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_HLX_END_AT_BOUNDARY", "End the stream at the boundary", "Off", "With \"Start at the boundary\": the game's command stream ends right after the hand-off piece. Not measured here"),
           f("KYTY_HLX_EARLY_RELEASE", "Release the rest early", "Off", "The rest of the frame goes to the GPU as soon as the helper has its job, waiting there for it, instead of after the helper is done. Not measured here"),
           f("KYTY_HLX_RT", "Real-time hand-off thread", "Off", "Kyty's HLX hand-off thread (and the helper's Vulkan frame loop) at real-time priority 15. Not measured here"),
-          f("KYTY_FSR3_QUEUE", "FSR 3.1.4 (Kyty) on the graphics queue", "Compute queue", "FSR 3.1.4 (Kyty) runs on the graphics queue instead of a compute queue (where it does not wait behind the game)", [
+          f("KYTY_FSR3_QUEUE", "FSR 3.1.6 (Kyty) on the graphics queue", "Compute queue", "FSR 3.1.6 (Kyty) runs on the graphics queue instead of a compute queue (where it does not wait behind the game)", [
             ["graphics", "Graphics"],
           ]),
         ],

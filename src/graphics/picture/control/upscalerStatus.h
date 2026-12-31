@@ -13,52 +13,46 @@
 
 namespace Picture::Control {
 
-// Reasons more than one place gives. All texts are shown as "X isn't running. Using Y instead: <why>."
-inline constexpr const char* kPlainScaling   = "Plain scaling (softer)"; // where there is no upscaler of the game's to go back to
-inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler files on this PC";
-inline constexpr const char* kWaitsForMemory = "too little memory. It starts by itself"; // (short: with the longest name one line above the menu's rows)
-inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
-inline constexpr const char* kFirstScene     = "it starts with the game's first 3D scene";
-inline constexpr const char* kNoSceneNow     = "it finds no 3D scene in the game's picture now";
-inline constexpr const char* kLearnsPicture  = "Kyty is learning this game's picture, about a minute of play";
-inline constexpr const char* kPacketsUnknown = "Kyty hasn't learned this game's PSSR picture yet";
-inline constexpr const char* kSizeMoves      = "it is built for one render size, and the game keeps changing it";
-inline constexpr const char* kNewSize        = "it is being built again for another render size";
-inline constexpr const char* kOldProfile     = "its upscaler profile is from an older Kyty";
+inline constexpr const char* kPlainScaling = "Plain scaling (softer)"; // the name of kPlain
 
 inline constexpr double kLastsSeconds = 5.0; // less than this without the upscaler is not worth a word
 
-// Why frame generation stands still when the shown pictures have no frame it knows; empty: they have one. A `why` for a Shortfall that waits.
-std::string WhyNoGuides(NoGuides why);
-
-// One row of the menu that does not run as asked.
-struct Shortfall {
-	std::string asked, running, why;
-	bool        waits = false; // it ends by itself, or at the next start
-};
+// Why frame generation stands still when the shown pictures have no frame it knows; None: they have one. For a Shortfall that is Paused.
+Because WhyNoGuides(NoGuides why);
 
 // What the upscaler's state is made of.
 struct UpscalerFacts {
 	UpscalerKind upscaler     = UpscalerKind::Game;
 	UpscalerKind stood_in_for = UpscalerKind::Game; // Start::stood_in_for
+	bool         picks        = false;              // Kyty puts another one in the place of one that cannot run (upscalerPick.h): `upscaler` is what runs, or starts
+	UpscalerKind asked        = UpscalerKind::Game; // and this is what the player reads as asked for, with why it does not run (UpscalerPick::Told)
+	Cause        asked_why {};
 	// The run
 	bool not_built      = false; // its library is made on this PC, before a start of the game: that has not happened
 	bool frame_failed   = false;
 	bool start_failed   = false;
 	bool no_memory      = false; // what failed did so for memory
-	bool waits_for_room = false; // and it starts again by itself when there is enough (Upscale::Phase::Waiting)
+	bool waits_for_room = false; // and it starts again by itself, when there is enough memory or, where it was late, after a while (Upscale::Phase::Waiting)
 	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
+	std::string why_not;           // an upscaler that works in the game's frame: why it failed, in its own words
+	Cause no_place;                // such a one: why there is nowhere in this game's frames for it, or nothing to start (its library). None: there is
 	bool runs           = false;
 	bool size_moves     = false; // its network is for one render size, and the game changes that faster than it can be built again (upscale/networkSize.h)
 	double build_seconds = 0;    // how long it has been built again so far
 	// PSSR: the upscaler takes the game's own packets, and a plain scaling pass writes those it does not take.
 	struct Packets {
 		bool        upscaled      = false;   // (else a diagnostic mode: no upscaler is meant to run)
+		bool        in_headset    = false;   // the game shows a VR headset its picture and makes no packets for it: its own upscaler does that
 		double      plain_seconds = -1;      // how long plain scaling has written every packet; < 0: it does not
 		const char* plain_reason  = nullptr; // the code of the last packet
 		int64_t     unwritten_ms  = -1;      // how long nothing has written them; < 0: none has come yet
 		int         taken         = 0;       // by the upscaler, so far
+		bool        unfit_often   = false;   // some of them, and too many, are not what the title's route file says: those are scaled plainly, one here and one there
+		std::string refused;                 // what Kyty's PSSR library has refused the game, and no packet has come since; empty: nothing
+		double      refused_seconds = 0;     // since when
+		double      idle_seconds    = 0;     // for how long the game has shown pictures without one (run/idleTime.h); 0: they come, or it stands still
+		double      own_taa_seconds = 0;     // how long the game has run its own TAA, which PSSR takes the place of; 0: it does not
 	};
 	bool    pssr = false;
 	Packets packets;
@@ -71,6 +65,7 @@ struct UpscalerFacts {
 	bool input_proven    = false; // adapters/liveCheck.h
 	bool input_unreadable = false;
 	bool hdr_refused     = false; // the upscalers take only the SDR picture of this game, and it shows HDR
+	bool sdr_refused     = false; // the other way round, for this upscaler
 	Size refused_size;            // a render size the route before the last pass has refused for a while
 	bool jitter_refused  = false;
 	bool images_refused  = false; // for a while no frame's images have fitted the upscaler's
@@ -79,22 +74,35 @@ struct UpscalerFacts {
 	bool calibration_waits = false;  // for memory
 	bool calibrating       = false;  // the game's TAA is still being measured
 };
+// The route is open, and the game does not take it: no packet comes, and its own TAA makes the picture. (With neither it shows no scene, or one whose TAA the
+// profile does not name.) Nothing that Kyty has refused it: that would be the reason, and not the game's choice.
+inline bool GoesItsOwnWay(const UpscalerFacts::Packets& p) {
+	return p.refused.empty() && p.own_taa_seconds >= kLastsSeconds && (p.unwritten_ms < 0 || p.idle_seconds >= kLastsSeconds);
+}
 struct UpscalerAnswer: Shortfall {
 	bool               starting = false; // it has not run yet
 	bool               between  = false; // it can run, and there is nothing for it at the moment
-	[[nodiscard]] bool AsAsked() const { return running.empty(); }
+	[[nodiscard]] bool AsAsked() const { return runs.name.empty(); }
 };
 UpscalerAnswer UpscalerState(const UpscalerFacts& facts);
+// Why its program is gone, or was never there. `passes`: it starts again by itself. Nothing: it is there, or on its way.
+struct Gone {
+	Cause why;
+	bool  passes = false;
+};
+std::optional<Gone> WhyGone(const UpscalerFacts& facts);
 
 // The row's report for `between`. It says what goes on now, and nothing about the run as a whole: the plan file, which is read after the game, leaves it out.
-inline bool BetweenScenes(const Fallback& f) { return f.waits && f.row == "upscaler" && f.why == kNoSceneNow; }
+inline bool BetweenScenes(const Fallback& f) {
+	return f.state == FallbackState::Paused && f.row == "upscaler" && (f.code == Because::NoScene || f.code == Because::VrHeadset);
+}
 
 // The upscaler a change of the settings did not take. Held until another one is taken or the player has been told.
 class Refusal { // any thread
 public:
-	void                                   Set(UpscalerKind upscaler, const char* why);
+	void                                   Set(UpscalerKind upscaler, Cause why);
 	void                                   Forget();
-	[[nodiscard]] std::optional<Shortfall> Get() const; // `running` is left to the caller
+	[[nodiscard]] std::optional<Shortfall> Get() const; // `runs` is left to the caller
 
 private:
 	mutable std::mutex       mutex_;
@@ -107,10 +115,11 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 // Row "hlx_backend": Vulkan was asked for, and the helper says that it serves an upscaler which it could serve so on D3D12.
 std::optional<Shortfall> BackendRow(UpscalerKind upscaler, bool vulkan_asked, bool on_d3d12);
 
+// Row "output": an "Upscale to" of `asked` lines, below what the game renders (Choices::KeepsOutput). The choice stays, and holds again by itself.
+Shortfall KeptOutputRow(int asked);
+
 // A title without a profile (facts/titleProfile.h) has none of the upscaler's rows, so nothing there can say what is missing. These do.
-inline constexpr const char* kNoProfile      = "there is no upscaler profile for this version of the game";
-inline constexpr const char* kProfileUnusable = "Kyty can't use its upscaler profile";
-inline constexpr const char* kProfileOfOther = "its upscaler profile is for another version of the game";
+// Why: Because::NoProfile, ProfileUnusable or ProfileOfOther.
 // How Kyty gets at a game's frames: by its profile, or by its own PSSR calls, which need none. Those are opened when the game's code is in place,
 // and before that nobody can say whether they will be (loader/pssrUnlock.h).
 enum class PssrWay : uint8_t { None, NotKnownYet, Open };
@@ -125,7 +134,7 @@ struct NotOffered {
 	std::string              status;             // the menu's line
 };
 // `why`: one of the three. `framegen`: what runs; MAKO FG's own program needs no profile.
-NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, const char* why);
+NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, Because why);
 
 // The menu's lines under the settings: what no row says.
 struct StatusFacts {

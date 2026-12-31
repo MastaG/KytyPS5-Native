@@ -4,6 +4,7 @@
 #include "graphics/presentation/headsetLink.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -11,7 +12,7 @@
 // Whether the link to a headset app is meant to be open, and what became of it. No graphics or OpenXR types: tested alone.
 namespace Libs::Vr {
 
-// KYTY_VR_LINK=<port> (1024 to 65535), or 1 for the usual port. Nothing or 0: no link, a headset is looked for on this machine.
+// KYTY_VR_LINK=<port> (1024 to 65535), or 1 for the usual port. Nothing or 0: no link.
 struct LinkPort {
 	bool     asked = false;
 	uint16_t port  = 0; // 0 with `asked`: what was asked for is no port, so no app can come
@@ -37,9 +38,29 @@ struct LinkStatus {
 	Kind        kind = Kind::NotAsked;
 	std::string text; // NotRunning: why; Connected: the name the app gave
 };
-[[nodiscard]] LinkStatus OpenXrLinkStatus();
+// KytyLink's, or that of the headset app before it.
+[[nodiscard]] LinkStatus GetLinkStatus();
 // Goes up when the status changes, for the menu.
 inline std::atomic<uint64_t> g_link_revision {0};
+// Whether the device of KytyLink's app may end the title in Kyty's menu, and see the code of a new one (link/host.cpp). Asked when a button is pressed there, and for each picture with a code.
+inline std::atomic<bool (*)()> g_app_may_leave {nullptr};
+// The title has shown its first picture (videoOut.cpp), and when that was. A title's next program begins anew.
+inline std::atomic<bool>    g_title_draws {false};
+inline std::atomic<int64_t> g_title_drew_ms {0}; // steady clock
+
+inline int64_t SteadyMs() {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+inline void TitleDraws() { // at each picture
+	if (!g_title_draws.load(std::memory_order_relaxed)) {
+		g_title_drew_ms = SteadyMs();
+		g_title_draws   = true;
+	}
+}
+// So long ago; -1: it has not shown any.
+[[nodiscard]] inline int64_t SinceFirstPictureMs() {
+	return g_title_draws ? SteadyMs() - g_title_drew_ms : -1;
+}
 
 // An app's name as the menu can show it: one line, not too long.
 [[nodiscard]] inline std::string LinkAppName(const char* name) {

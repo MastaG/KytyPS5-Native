@@ -50,6 +50,9 @@ public:
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
 	[[nodiscard]] bool OutputReadsReal() const override { return m_without_hud; }
 	void               Submitted(uint64_t tick) override;
+	void               SetHudMoves(Hud::Wish /*wish*/) override {} // (its HUD goes back where it was: hudPass.h)
+	// The model's work goes to the graphics queue in between, and the order there is what the second submission relies on.
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return true; }
 
 	// The frame halfway only: the rest is not called.
 	[[nodiscard]] bool CanDynamic() const override { return false; }

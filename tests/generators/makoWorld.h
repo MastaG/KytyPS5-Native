@@ -42,7 +42,9 @@ Picture::FrameGen::GuideSource    Guides(); // of the world's game
 // One world at a time.
 struct MakoWorld {
 	explicit MakoWorld(Mako::RuntimeSettings settings = {}, bool title_hudless = false, long fail_at = 0);
-	struct OwnProgram {};
+	struct OwnProgram {
+		bool patient = false; // as with KYTY_MAKO_FG_PATIENCE=0
+	};
 	explicit MakoWorld(OwnProgram, long fail_at = 0); // MAKO FG's own program in place of Kyty's runtime
 	MakoWorld(const Lsfg::Settings& settings, const Lsfg::Api* api, bool title_hudless = false, long fail_at = 0); // LSFG
 	~MakoWorld(); // the generator goes, and its program; every guide set has to be back
@@ -53,8 +55,10 @@ struct MakoWorld {
 	bool         has_guides = true, hud_free = true; // it comes with depth and motion; with its picture without HUD
 	bool         has_way    = false;                 // the title has such pictures (as the runtime was made for)
 	vk::Extent2D hudless {0, 0};                     // that picture's size; 0: the frame's own
+	bool         hud_moves  = false;                 // the player's switch: HUD elements go with the scene
+	bool         hud_skip   = false;                 // the other: the work only where there is HUD
 
-	std::vector<std::string> unusable; // what it told of frames that it can make nothing from
+	std::vector<Picture::FrameGen::Unfit> unusable; // what it told of frames that it can make nothing from
 
 	bool Fixed();                     // one real frame at 2x. True: a generated one to show
 	bool Dynamic(float phase = 0.5f); // one at the dynamic cadence, with one picture between it and the one before
@@ -62,6 +66,7 @@ struct MakoWorld {
 	void Leave();         // the presenter lets go of the generator
 	void Turns(int n);    // so many looks of the stage's thread, a millisecond apart
 	bool Settled() const { return m_errands.Empty(); }
+	bool HasLeft() { return m_errands.HasLeft(); } // a program that has not gone
 	void Drop() { // Leave, and all that follows
 		Leave();
 		Settle();
@@ -78,7 +83,7 @@ struct MakoWorld {
 private:
 	void           Begin(long fail_at);
 	bool           Flip();
-	Mako::FrameRef Frame();
+	Mako::FrameRef Frame(bool generated = false);
 	void           Submit(const Libs::Graphics::SubmitInfo& submit);
 
 	Libs::Graphics::GraphicContext   m_graphics;

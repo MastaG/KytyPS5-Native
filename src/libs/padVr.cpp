@@ -5,17 +5,21 @@
 #include "libs/controller.h"
 #include "libs/errno.h"
 #include "libs/headsetPad.h"
+#include "libs/hmd2.h"
 #include "libs/libs.h"
 #include "libs/padData.h"
+#include "libs/systemService.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 
-// With --vr only: the PS VR2 Sense controller ports. The headset's controllers drive them; while the headset is there
-// and they are not, each hand reads its half of the first player's keyboard or gamepad. Without a headset they are not
-// connected, as on a PS5 (controller.cpp, SenseAbsent).
+// With --vr only: the PS VR2 Sense controller ports. The headset's controllers drive them. Without a headset, and while the link's
+// headset does not have them, they are not connected, as on a PS5 (controller.cpp, SenseAbsent); with a headset that is not the link's each hand reads
+// its half of the first player's keyboard or gamepad as long as they are not there.
 namespace Libs::Controller {
 
 LIB_NAME("Pad", "Pad");
@@ -55,6 +59,38 @@ static_assert(offsetof(PadVrControllerData, orientation) == 44);
 static_assert(offsetof(PadVrControllerData, connected) == 64);
 static_assert(offsetof(PadVrControllerData, timestamp) == 72);
 
+// Both controllers in one: PPSA01556 decodes it so (the fields, their order and the size it copies; `reserve1`, `reserve2` it does not read,
+// `timestamp` is where the one of a single controller is, and accelerations before angular velocities as there).
+struct PadVrControllerCombinedState {
+	uint32_t buttons;
+	uint8_t  left_stick[2]; // x, y
+	uint8_t  left_stick_padding[2];
+	uint8_t  right_stick[2];
+	uint8_t  right_stick_padding[2];
+	uint8_t  analog_l2;
+	uint8_t  analog_r2;
+	uint8_t  analog_padding[2];
+	uint32_t finger_touch;
+	uint8_t  analog_finger_touch[4];
+	float    acceleration[2][3]; // left, right; as all that follows
+	float    angular_velocity[2][3];
+	float    orientation[2][4];
+	uint8_t  reserve1[8];
+	bool     connected[2];
+	uint8_t  connected_count[2];
+	uint8_t  reserve2[4];
+	uint64_t timestamp;
+};
+
+static_assert(sizeof(PadVrControllerCombinedState) == 128);
+static_assert(offsetof(PadVrControllerCombinedState, right_stick) == 8);
+static_assert(offsetof(PadVrControllerCombinedState, analog_l2) == 12);
+static_assert(offsetof(PadVrControllerCombinedState, analog_finger_touch) == 20);
+static_assert(offsetof(PadVrControllerCombinedState, angular_velocity) == 48);
+static_assert(offsetof(PadVrControllerCombinedState, orientation) == 72);
+static_assert(offsetof(PadVrControllerCombinedState, connected) == 112);
+static_assert(offsetof(PadVrControllerCombinedState, timestamp) == 120);
+
 static_assert(sizeof(PadVrControllerDeviceInformation) == 32);
 
 static std::atomic<bool> g_open[2];
@@ -79,7 +115,11 @@ int PadVrPort(int user_id, int hand, int index, bool open) {
 	if (!open) {
 		return g_open[hand].load() ? handle : PAD_ERROR_NO_HANDLE;
 	}
-	return g_open[hand].exchange(true) ? PAD_ERROR_ALREADY_OPENED : handle;
+	if (g_open[hand].exchange(true)) {
+		return PAD_ERROR_ALREADY_OPENED;
+	}
+	PadPartsChanged(); // (the headset's controllers are no ordinary pad any more)
+	return handle;
 }
 
 bool PadVrPortsOpen() {
@@ -94,6 +134,57 @@ int PadVrCheckHandle(int handle) {
 int PadVrClose(int handle) {
 	const int hand = PadVrHand(handle);
 	return hand >= 0 && g_open[hand].exchange(false) ? OK : PAD_ERROR_INVALID_HANDLE;
+}
+
+// KYTY_VR_RESET_HOLD=0: the title is never asked.
+static bool AsksForReset() {
+	static const bool on = [] {
+		const char* e = std::getenv("KYTY_VR_RESET_HOLD");
+		return e == nullptr || std::strcmp(e, "0") != 0;
+	}();
+	return on;
+}
+
+void PadVrWatchOptions(OptionsOf which, bool down) {
+	// Taken from PPSA01556, which opens its pause menu when Options is let go within 60 frames of a sixtieth: a console's own time is not known.
+	constexpr uint64_t HOLD_US = 1000000;
+	// So long after a reading nobody knows whether the button was let go meanwhile (a title that loads does not read).
+	constexpr uint64_t GAP_US = 250000;
+	struct Source {
+		bool     down  = false;
+		uint64_t since = 0, read = 0;
+	};
+	static std::mutex mutex;
+	static Source     sources[2];
+	static bool       asked = false; // for this hold: a pad that stands for the pair, or a second button, is no other one
+
+	down = down && AsksForReset() && Hmd2::InVrMode();
+	std::lock_guard lock(mutex);
+	const uint64_t  now = LibKernel::KernelGetProcessTime(); // (not before the lock: another thread's reading would be later than this one)
+	for (auto& source: sources) {
+		if (source.down && now - source.read > GAP_US) {
+			source = {};
+		}
+	}
+	auto& source = sources[static_cast<size_t>(which)];
+	if (!down) {
+		source = {};
+	}
+	if (!sources[0].down && !sources[1].down) {
+		asked = false;
+	}
+	if (!down) {
+		return;
+	}
+	if (!source.down) {
+		source = {.down = true, .since = now};
+	}
+	source.read = now;
+	if (!asked && now - source.since >= HOLD_US) {
+		asked = true;
+		Log::WriteToConsoleAndLog("VR: Options was held: the title is asked to reset the view\n");
+		SystemService::NotifyEvent(SystemService::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+	}
 }
 
 static uint8_t ToByte(float value) {
@@ -127,13 +218,15 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 	data->connected       = pad.connected;
 	data->timestamp       = pad.timestamp;
 
-	const auto hands = Vr::OpenXrHeadsetState() != Vr::HeadsetState::Absent ? HeadsetControllers() : HeadsetHands {};
+	const auto hands = Vr::HeadsetNow() != Vr::HeadsetState::Absent ? HeadsetControllers() : HeadsetHands {};
 	if (const auto& xr = hands.hand[hand]; xr.connected) {
-		// Touch controllers have no button left for the right Options, so the left Menu stands in.
-		const bool options = hand == 1 && hands.hand[0].menu;
+		// The right one has Options, whichever side of a headset has Menu. View is Options, too: on a pad it is Create, which is the system's here, and
+		// it would be no button at all. (HeadsetControllers has both on the left, and gives neither when they open Kyty's menu together.)
+		const auto& left    = hands.hand[0];
+		const bool  options = hand == 1 && (left.menu || (left.buttons & Vr::VR_BUTTON_VIEW) != 0);
 		// Each mapping names both hands; HAND_BUTTONS keeps this hand's half.
 		const uint32_t buttons = (xr.trigger > 0.5f ? PAD_BUTTON_L2 | PAD_BUTTON_R2 : 0u) |
-		                         (xr.squeeze > 0.5f ? PAD_BUTTON_L1 | PAD_BUTTON_R1 : 0u) |
+		                         (xr.shoulder ? PAD_BUTTON_L1 | PAD_BUTTON_R1 : 0u) |
 		                         (xr.stick_click ? PAD_BUTTON_L3 | PAD_BUTTON_R3 : 0u) |
 		                         (xr.primary ? PAD_BUTTON_SQUARE | PAD_BUTTON_CROSS : 0u) |
 		                         (xr.secondary ? PAD_BUTTON_TRIANGLE | PAD_BUTTON_CIRCLE : 0u) |
@@ -145,8 +238,18 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 		if (xr.pose.valid) {
 			std::memcpy(data->orientation, xr.pose.orientation, sizeof(data->orientation));
 		}
+		// The same four bytes in both: L1, R1, L2, R2. PPSA01556 takes them so of the pair; that one controller alone has its two at their places there is
+		// assumed.
+		const auto& fingers                 = hands.fingers[hand];
+		data->finger_touch                  = fingers.touch;
+		data->analog_finger_touch[hand]     = fingers.grip;
+		data->analog_finger_touch[2 + hand] = fingers.trigger;
+		Vr::TitleGotPresses("Sense controllers", data->buttons);
 		data->connected = true;
 		data->timestamp = LibKernel::KernelGetProcessTime();
+	}
+	if (hand == 1) {
+		PadVrWatchOptions(OptionsOf::Sense, (data->buttons & PAD_BUTTON_OPTIONS) != 0);
 	}
 	if (!g_told_connected[hand].exchange(data->connected) && data->connected) {
 		g_arrivals[hand]++;
@@ -196,6 +299,67 @@ int KYTY_SYSV_ABI PadVrControllerSetVibrationMode(int handle, int mode) {
 static bool PadVrHandlePair(int left_handle, int right_handle) {
 	return left_handle == PAD_HANDLE_VR_LEFT && right_handle == PAD_HANDLE_VR_LEFT + 1 &&
 	       g_open[0].load() && g_open[1].load();
+}
+
+int KYTY_SYSV_ABI PadVrControllerReadCombinedState(int left_handle, int right_handle, PadVrControllerCombinedState* state) {
+	PRINT_NAME();
+
+	if (!PadInitialized()) {
+		return PAD_ERROR_NOT_INITIALIZED;
+	}
+	if (state == nullptr) {
+		return PAD_ERROR_INVALID_ARG;
+	}
+	if (!PadVrHandlePair(left_handle, right_handle)) {
+		return PAD_ERROR_INVALID_HANDLE;
+	}
+	PadVrControllerData hands[2] {};
+	for (int hand = 0; hand < 2; hand++) {
+		if (const auto error = PadVrControllerReadState(PAD_HANDLE_VR_LEFT + hand, &hands[hand]); error != OK) {
+			return error;
+		}
+	}
+	const auto& [left, right] = hands;
+	*state                    = {};
+	state->buttons            = left.buttons | right.buttons;
+	state->left_stick[0]      = left.stick_x;
+	state->left_stick[1]      = left.stick_y;
+	state->right_stick[0]     = right.stick_x;
+	state->right_stick[1]     = right.stick_y;
+	state->analog_l2          = left.analog_l2;
+	state->analog_r2          = right.analog_r2;
+	state->finger_touch       = left.finger_touch | right.finger_touch;
+	state->timestamp          = std::max(left.timestamp, right.timestamp);
+	for (int hand = 0; hand < 2; hand++) {
+		const auto& from = hands[hand];
+		std::memcpy(state->acceleration[hand], from.acceleration, sizeof(from.acceleration));
+		std::memcpy(state->angular_velocity[hand], from.angular_velocity, sizeof(from.angular_velocity));
+		std::memcpy(state->orientation[hand], from.orientation, sizeof(from.orientation));
+		state->analog_finger_touch[hand]     = from.analog_finger_touch[hand];
+		state->analog_finger_touch[2 + hand] = from.analog_finger_touch[2 + hand];
+		state->connected[hand]       = from.connected;
+		state->connected_count[hand] = from.connected_count;
+	}
+	return OK;
+}
+
+// One strength for the controller of the handle: PPSA01556 calls it for the left one and then for the right one. Where player 1's pad
+// stands in for the pair, its left motor is the left hand and its right motor the right hand.
+int KYTY_SYSV_ABI PadVrControllerSetVibration(int handle, uint8_t strength) {
+	PRINT_NAME();
+
+	if (!PadInitialized()) {
+		return PAD_ERROR_NOT_INITIALIZED;
+	}
+	if (const auto error = PadVrCheckHandle(handle); error != OK) {
+		return error;
+	}
+	static std::atomic<uint8_t> strengths[2];
+	const int                   hand = PadVrHand(handle);
+	strengths[hand]                  = strength;
+	const PadVibrationParam param {strengths[0], strengths[1]};
+	const PadVibrationParam own {strength, strength};
+	return PadSetVibration(handle, Vr::HeadsetVibrates() && Vr::ReadController(hand).connected ? &own : &param);
 }
 
 int KYTY_SYSV_ABI PadVrControllerSetTriggerEffects(int left_handle, int right_handle,

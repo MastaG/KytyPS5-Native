@@ -19,6 +19,7 @@
 #include "libs/dialog.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
+#include "loader/pssrUnlock.h"
 #include "loader/systemContent.h"
 
 #include <algorithm>
@@ -97,6 +98,7 @@ static uint64_t                 g_gpu_table_memory     = INCLUDED_TABLE_MEMORY;
 static Graphics::RenderContext* g_gpu_resources        = nullptr;
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 static void (*g_test_gpu_range)(bool, uint64_t, size_t) = nullptr;
+static void (*g_test_gpu_bind)(uint64_t, size_t)        = nullptr;
 static uint64_t g_test_automatic_block_size             = 0;
 static bool (*g_test_automatic_block_resident)(uint64_t) = nullptr;
 #endif
@@ -118,16 +120,18 @@ static void NativeGpuUnbindGpuRange(uint64_t vaddr, uint64_t size);
 static void NativeGpuRebindGpuRange(uint64_t vaddr, uint64_t size);
 #endif
 
-static void MapGpuRange(uint64_t vaddr, uint64_t size) {
+// `bind`: the GPU's own page tables get the range now (NativeGpuBindGpuRange).
+static void MapGpuRange(uint64_t vaddr, uint64_t size, bool bind = true) {
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 	if (g_test_gpu_range != nullptr) g_test_gpu_range(true, vaddr, size);
+	if (bind && g_test_gpu_bind != nullptr) g_test_gpu_bind(vaddr, size);
 #endif
 	if (g_gpu_resources == nullptr || !IsGpuAddressRange(vaddr, size)) {
 		return;
 	}
 	GetGpuResources().MapMemory(vaddr, size);
 #if KYTY_GEM_BACKING_SUPPORTED
-	NativeGpuBindGpuRange(vaddr, size);
+	if (bind) NativeGpuBindGpuRange(vaddr, size);
 #endif
 }
 
@@ -3444,10 +3448,14 @@ int KYTY_SYSV_ABI KernelAvailableDirectMemorySize(int64_t search_start, int64_t 
 	uint64_t         phys_addr = 0;
 	uint64_t         size      = 0;
 	std::shared_lock state(g_memory_state_mutex);
-	const bool       available = g_physical_memory->Available(static_cast<uint64_t>(search_start),
+	bool             available = g_physical_memory->Available(static_cast<uint64_t>(search_start),
 	                                                          static_cast<uint64_t>(search_end),
 	                                                          alignment, &phys_addr, &size);
 	state.unlock();
+	if (available) {
+		size      = Loader::PssrUnlock::WithoutHeldBack(size); // (all of it, but on a PSSR route that holds some back)
+		available = size != 0;
+	}
 	if (!available) {
 		LOGF_COLOR(Log::Color::Red, "\t[Fail]\n");
 		return KERNEL_ERROR_ENOMEM;
@@ -4186,6 +4194,10 @@ void TestSetGpuRangeCallback(void (*callback)(bool, uint64_t, size_t)) {
 	g_test_gpu_range = callback;
 }
 
+void TestSetGpuBindCallback(void (*callback)(uint64_t, size_t)) {
+	g_test_gpu_bind = callback;
+}
+
 void TestBeforeNextBackingMap(callback_func_t callback) {
 	g_test_before_backing_map = callback;
 }
@@ -4752,7 +4764,10 @@ static uint64_t AllocateGuestRuntimeMemory(uint64_t search_addr, uint64_t size,
 			return 0;
 		}
 	}
-	MapGpuRange(vaddr, mapped_size);
+	// A module's image is empty here. Bound now, its pages would be the kernel's shared zero page, read-only to the GPU, and the loader's first write to
+	// each would replace it: the kernel then waits until the GPU is done with every job, and holds the lock that new jobs need. While a title draws, that
+	// never ends. Its segments are bound when SetProgramMemoryProtection says what they are, and by then they are filled.
+	MapGpuRange(vaddr, mapped_size, type != VirtualRangeType::Code);
 	return vaddr;
 }
 
@@ -4825,7 +4840,7 @@ void ReleaseFlexibleMemory(uint64_t size) {
 	g_flexible_memory->Release(size);
 }
 
-void SetProgramMemoryProtection(uint64_t vaddr, uint64_t size, VirtualMemory::Mode mode) {
+bool SetProgramMemoryProtection(uint64_t vaddr, uint64_t size, VirtualMemory::Mode mode) {
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
 
 	const auto ranges = RequireGuestRuntimeMemory(vaddr, size);
@@ -4845,18 +4860,53 @@ void SetProgramMemoryProtection(uint64_t vaddr, uint64_t size, VirtualMemory::Mo
 	}
 	{
 		std::lock_guard state(g_memory_state_mutex);
-		EXIT_IF(!g_guest_address_space->Protect(vaddr, size, host_mode));
+		if (!g_guest_address_space->Protect(vaddr, size, host_mode)) {
+			return false;
+		}
 		g_virtual_ranges->Protect(vaddr, size, ProgramProtection(mode));
 	}
 #if KYTY_GEM_BACKING_SUPPORTED
 	NativeGpuRebindGpuRange(vaddr, size);
 #endif
+	return true;
 }
 
 uint32_t MakeRuntimeMemoryGpuResident(uint64_t vaddr, uint64_t size) {
 #if KYTY_GEM_BACKING_SUPPORTED
 	if (auto* gem = GetGemBacking(); gem != nullptr && vaddr != 0 && size != 0) {
 		return gem->PromoteGuestRange(vaddr, size);
+	}
+#else
+	(void)vaddr;
+	(void)size;
+#endif
+	return 0;
+}
+
+bool IsRuntimeMemoryGpuResident(uint64_t vaddr, uint64_t size) {
+#if KYTY_GEM_BACKING_SUPPORTED
+	// (GuestRangeResident passes over what lies outside of the backing)
+	if (const auto* gem = GetGemBacking(); gem != nullptr && g_guest_address_space->IsBacked(vaddr, size)) {
+		return gem->GuestRangeResident(vaddr, size, false);
+	}
+#else
+	(void)vaddr;
+	(void)size;
+#endif
+	return false;
+}
+
+uint64_t RuntimeMemoryGpuPiece() {
+#if KYTY_GEM_BACKING_SUPPORTED
+	if (const auto* gem = GetGemBacking(); gem != nullptr) return gem->BlockSize();
+#endif
+	return 0;
+}
+
+uint64_t DropRuntimeMemory(uint64_t vaddr, uint64_t size) {
+#if KYTY_GEM_BACKING_SUPPORTED
+	if (auto* gem = GetGemBacking(); gem != nullptr && g_guest_address_space->IsBacked(vaddr, size)) {
+		return gem->DemoteGuestRange(vaddr, size, true);
 	}
 #else
 	(void)vaddr;
@@ -4938,8 +4988,8 @@ bool FreeGuestMemory(uint64_t vaddr, uint64_t size) {
 	       g_virtual_ranges->Remove(vaddr, mapped_size);
 }
 
-// The ABI entry points and batch operations hold g_memory_operation_mutex.
-static int ProtectMemory(const void* addr, size_t len, int prot) {
+// The callers hold g_memory_operation_mutex. KERNEL_ERROR_ENOMEM: the host refused, and a part may have its new rights already.
+static int TryProtectMemory(const void* addr, size_t len, int prot) {
 	KYTY_AMM_WIN_SCOPE();
 	auto vaddr = reinterpret_cast<uint64_t>(addr);
 
@@ -4974,9 +5024,7 @@ static int ProtectMemory(const void* addr, size_t len, int prot) {
 		for (const auto& range: ranges) {
 			if (!IsCommittedRangeType(range.type)) continue;
 			if (!g_guest_address_space->Protect(range.start, range.size, mode)) {
-				EXIT("host memory-protection update failed: addr=0x%016" PRIx64
-				     " size=0x%016" PRIx64 " prot=0x%08x\n",
-				     range.start, range.size, prot);
+				return KERNEL_ERROR_ENOMEM;
 			}
 			g_virtual_ranges->Protect(range.start, range.size, prot);
 		}
@@ -4987,10 +5035,26 @@ static int ProtectMemory(const void* addr, size_t len, int prot) {
 	return OK;
 }
 
+// For the title: one whose memory has other rights than it asked for is not to run on.
+static int ProtectMemory(const void* addr, size_t len, int prot) {
+	const int result = TryProtectMemory(addr, len, prot);
+	if (result == KERNEL_ERROR_ENOMEM) {
+		EXIT("host memory-protection update failed: addr=0x%016" PRIx64 " size=0x%016" PRIx64 " prot=0x%08x\n",
+		     reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(len), prot);
+	}
+	return result;
+}
+
 int KYTY_SYSV_ABI KernelMprotect(const void* addr, size_t len, int prot) {
 	PRINT_NAME();
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
 	return ProtectMemory(addr, len, prot);
+}
+
+int TryMprotect(const void* addr, size_t len, int prot) {
+	PRINT_NAME();
+	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
+	return TryProtectMemory(addr, len, prot);
 }
 
 // The direct memory of [vaddr, vaddr + size) takes `type`: its records and, for the GPU, its bytes (the MTYPE of its

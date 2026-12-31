@@ -9,6 +9,7 @@
 #include "libs/audio.h"
 #include "libs/audioCounts.h"
 #include "libs/audioHeadphones.h"
+#include "libs/audioSurround.h"
 #include "libs/audio_internal.h"
 #include "libs/padPorts.h"
 #include "libs/errno.h"
@@ -511,7 +512,7 @@ static SpatialMode audioout2_spatial_mode(uint32_t object_channels) {
 	if (asked.empty() || asked == "0") {
 		return SpatialMode::Off;
 	}
-	const int   host   = Libs::Audio::DetectedOutputChannels();
+	const int   host   = Libs::Audio::TitleOutputChannels();
 	SpatialMode mode   = SpatialMode::Off;
 	const char* runs   = "the decode without it";
 	const char* reason = "";
@@ -681,9 +682,66 @@ static AudioOut2Grain audioout2_latch_grain_locked(AudioOut2ContextState* contex
 	return grain;
 }
 
+// 12 with KYTY_AUDIO_SPATIAL=1 on an output with ceiling channels, as long as no app plays the sound.
+static uint32_t audioout2_object_channels() {
+	if (Libs::Audio::TitleOutputChannels() <= 2) {
+		return 2;
+	}
+	const char* asked   = std::getenv("KYTY_AUDIO_SPATIAL");
+	const bool  ceiling = Libs::Audio::Surround::Told() == 0 && asked != nullptr &&
+	                     std::string_view(asked) == "1" && AudioInternal::HeightsAvailable();
+	return ceiling ? 12u : 8u;
+}
+
+static int audioout2_open_object_port(uint32_t num_grains, uint32_t object_channels) {
+	return AudioInternal::AudioOutOpen(AUDIO_OUT_PORT_TYPE_MAIN, num_grains, 48000,
+	                                   object_channels == 12  ? AudioInternal::Format::Float12ChStd
+	                                   : object_channels == 8 ? AudioInternal::Format::Float8ChStd
+	                                                          : AudioInternal::Format::FloatStereo);
+}
+
+// An app with 5.1 or 7.1 has begun or ceased to play the title's sound (libs/audioSurround.h): the
+// object mix gets another port with as many channels as what plays it now. The caller holds the
+// context's submission, so no push uses the port before. Without such an app this does nothing: the
+// host's own channels stay as they are while a port is open.
+static void audioout2_follow_speakers(AudioOut2ContextHandle ctx) {
+	if (Libs::Audio::Surround::Changes() == 0) {
+		return;
+	}
+	const uint32_t channels = audioout2_object_channels();
+	uint32_t       grains   = 0;
+	{
+		Common::LockGuard lock(g_audioout2_state_mutex);
+		const auto*       context = audioout2_find_context_locked(ctx);
+		if (context == nullptr || context->object_audio_handle <= 0 ||
+		    context->object_channels == channels) {
+			return;
+		}
+		grains = context->num_grains;
+	}
+	int handle = audioout2_open_object_port(grains, channels);
+	if (handle <= 0) {
+		return; // as it was; the next push tries again
+	}
+	const SpatialMode spatial = audioout2_spatial_mode(channels);
+	if (spatial != SpatialMode::Off) {
+		(void)audioout2_spatial_table(spatial, 1); // (made once, and not under the lock)
+	}
+	{
+		Common::LockGuard lock(g_audioout2_state_mutex);
+		if (auto* context = audioout2_find_context_locked(ctx); context != nullptr) {
+			std::swap(handle, context->object_audio_handle);
+			context->object_channels = channels;
+			context->spatial         = spatial;
+		}
+	}
+	AudioInternal::AudioOutClose(handle); // the one before, or this one if the context has gone meanwhile
+}
+
 static void audioout2_queue_context_audio(AudioOut2ContextHandle ctx, AudioOut2Submission& out,
                                           bool blocking) {
 	Common::LockGuard submit_lock(out.mutex);
+	audioout2_follow_speakers(ctx);
 	g_audioout2_state_mutex.Lock();
 	auto* context = audioout2_find_context_locked(ctx);
 	if (context == nullptr) {
@@ -804,19 +862,9 @@ int KYTY_SYSV_ABI AudioOut2ContextCreate(const AudioOut2ContextParam* params, vo
 	const auto num_grains = params->num_grains == 0 ? 512u : params->num_grains;
 	// A surround host gets an 8-channel object mix, so an ambisonics scene can be decoded to its
 	// speakers.
-	const bool     surround        = Libs::Audio::DetectedOutputChannels() > 2;
-	const char*    asked           = std::getenv("KYTY_AUDIO_SPATIAL");
-	const bool     ceiling         = surround && params->max_object_ports != 0 && asked != nullptr &&
-	                     std::string_view(asked) == "1" && AudioInternal::HeightsAvailable();
-	const uint32_t object_channels = ceiling ? 12u : (surround ? 8u : 2u);
+	const uint32_t object_channels = audioout2_object_channels();
 	const int      object_audio_handle =
-	    params->max_object_ports == 0
-	        ? 0
-	        : AudioInternal::AudioOutOpen(AUDIO_OUT_PORT_TYPE_MAIN, num_grains, 48000,
-	                                      ceiling ? AudioInternal::Format::Float12ChStd
-	                                      : object_channels == 8
-	                                          ? AudioInternal::Format::Float8ChStd
-	                                          : AudioInternal::Format::FloatStereo);
+	    params->max_object_ports == 0 ? 0 : audioout2_open_object_port(num_grains, object_channels);
 	if (params->max_object_ports != 0 && object_audio_handle == 0) {
 		return AUDIO_OUT2_ERROR_OUT_OF_RESOURCE;
 	}
@@ -1320,7 +1368,7 @@ int KYTY_SYSV_ABI AudioOut2PortGetState(AudioOut2PortHandle port, AudioOut2PortS
 	// The headphones switch (libs/audioHeadphones.h): a main-output port answers 0x40, and counts the changes made
 	// while running as reroutes.
 	if (state->output == 1) {
-		state->reroute_counter = Libs::Audio::Headphones::Changes();
+		state->reroute_counter = static_cast<uint16_t>(Libs::Audio::Headphones::Changes() + Libs::Audio::Surround::Changes());
 		if (Libs::Audio::Headphones::Told()) {
 			state->output = 0x40;
 		}
@@ -1520,7 +1568,7 @@ int KYTY_SYSV_ABI AudioOut2GetSpeakerInfo(AudioOut2SpeakerInfo* info, uint32_t f
 	// PPSA21564 has these very tables for 5.1 and 7.1 and tests for -360, PPSA38500 writes 90 and -90 into the first two slots for
 	// headphones, PPSA26344 turns a positive angle anti-clockwise. That the LFE has none, and the +-30, are also what a PS5 was seen to
 	// give (AnyPS5's note, read in Project Ariel's).
-	const int host     = DetectedOutputChannels();
+	const int host     = TitleOutputChannels();
 	const int speakers = host >= 8 ? 8 : (host >= 6 ? 6 : 2);
 	info->available_bits = (1u << speakers) - 1;
 	// KYTY_SPEAKER_ANGLES=0: as before 2026-12-25, left negative, the backs before the sides, 0 for no speaker.

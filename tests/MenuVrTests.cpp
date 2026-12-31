@@ -56,21 +56,18 @@ TEST(MenuVr, WithoutAChoiceATitleThatSupportsVrIsOnAutomatic) {
 // What the run script tells of a start, and what it leaves out.
 TEST(MenuVr, WhatAStartWasGiven) {
 	using enum MV::Choice;
-	const auto same = [](const MV::Start& s, MV::Choice setting, bool link, bool launcher) {
-		return s.setting == setting && s.link == link && s.launcher == launcher;
-	};
-	EXPECT_TRUE(same(MV::Started(false, nullptr, nullptr, nullptr), None, false, false)); // KytyLink off
-	EXPECT_TRUE(same(MV::Started(false, "", "", nullptr), None, false, false));
-	EXPECT_TRUE(same(MV::Started(false, "automatic", nullptr, nullptr), Automatic, false, false));
-	EXPECT_TRUE(same(MV::Started(false, "off", nullptr, nullptr), Off, true, false)); // KytyLink on
-	EXPECT_TRUE(same(MV::Started(false, nullptr, "1", nullptr), None, true, false));  // a title without VR
-	EXPECT_TRUE(same(MV::Started(true, nullptr, "1", nullptr), None, true, false));
-	EXPECT_TRUE(same(MV::Started(true, "automatic", "0", nullptr), Automatic, true, false));
-	// --vr in the launcher's arguments, or by hand
-	EXPECT_TRUE(same(MV::Started(true, nullptr, nullptr, nullptr), None, false, true));
-	EXPECT_TRUE(same(MV::Started(true, "automatic", nullptr, nullptr), Automatic, false, true));
-	EXPECT_TRUE(same(MV::Started(true, "off", nullptr, nullptr), Off, true, true));
-	EXPECT_TRUE(same(MV::Started(true, "automatic", "1", "1"), Automatic, true, true));
+	const auto same = [](const MV::Start& s, MV::Choice setting, bool launcher) { return s.setting == setting && s.launcher == launcher; };
+	EXPECT_TRUE(same(MV::Started(false, nullptr, false, nullptr), None, false));
+	EXPECT_TRUE(same(MV::Started(false, "", true, nullptr), None, false)); // a title without VR
+	EXPECT_TRUE(same(MV::Started(false, "automatic", false, nullptr), Automatic, false));
+	EXPECT_TRUE(same(MV::Started(false, "off", true, nullptr), Off, false));
+	EXPECT_TRUE(same(MV::Started(true, nullptr, true, nullptr), None, false));
+	EXPECT_TRUE(same(MV::Started(true, "automatic", true, nullptr), Automatic, false));
+	// --vr in the launcher's arguments
+	EXPECT_TRUE(same(MV::Started(true, "off", true, nullptr), Off, true));
+	EXPECT_TRUE(same(MV::Started(true, nullptr, true, "1"), None, true));
+	EXPECT_TRUE(same(MV::Started(true, "automatic", true, "1"), Automatic, true));
+	EXPECT_TRUE(MV::Started(false, nullptr, true, nullptr).may_come && !MV::Started(false, nullptr, false, nullptr).may_come);
 }
 
 // What the row shows, and what Restart game counts.
@@ -92,7 +89,7 @@ TEST(MenuVr, AStartWithoutVrWaitsForTheNext) {
 		const auto now = look(chosen, started, supports);
 		EXPECT_EQ(now.automatic, automatic) << static_cast<int>(chosen) << static_cast<int>(started) << supports;
 		EXPECT_EQ(now.waits, waits) << static_cast<int>(chosen) << static_cast<int>(started) << supports;
-		// With KytyLink off the next start is the same, whatever is chosen.
+		// Where no headset can come from the next start is the same, whatever is chosen.
 		const auto off = MV::Look(chosen, {started, false, false, false}, supports, true);
 		EXPECT_EQ(off.automatic, automatic);
 		EXPECT_FALSE(off.waits);

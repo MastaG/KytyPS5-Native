@@ -44,5 +44,7 @@ private:
 // "Upscale to" this height can be chosen with a render size of `render_h` lines: the title takes it, and it is not below that size, which an upscaler does not
 // make smaller (upscale/imageLayout.cpp, OutputNote::KeptForRender).
 bool TakesOutput(const TitleCaps& caps, int output, int render_h);
+// What an upscaler of Kyty's makes in this start with that "Upscale to", by the rule of the run (Choices::LinesWith).
+int  LinesMade(const TitleCaps& caps, const MemBudget& mem, int output);
 
 } // namespace Picture::Control

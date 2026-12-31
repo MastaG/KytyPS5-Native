@@ -120,7 +120,9 @@ bool     FullscreenEnabled();
 bool     HdrEnabled();
 bool     HideCursorEnabled();
 bool     StretchEnabled();
+// The title may find a headset in this start. The options say whether it is wanted (--vr, --vr-auto), SetVrEnabled what came of it (emulator.cpp, headset.cpp).
 bool     VrEnabled();
+bool     VrByHand(); // --vr was among the options
 // At the start only, before anything asks.
 void     SetVrEnabled(bool on);
 bool     Ps5ProEnabled();

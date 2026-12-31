@@ -4,6 +4,10 @@
 #include "emulator.h"
 #include "graphics/native_gpu/nativeOnly.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/settings.h"
+#include "libs/hdrCalibrationStore.h"
 #include "graphics/presentation/vrInput.h"
 #include "kernel/fileSystem.h"
 #include "libs/errno.h"
@@ -69,20 +73,42 @@ int LoadExec(const char* path, const char* const argv[]) {
 	std::string        relaunched_entry = relaunched + "1";
 	const std::string  unplugged        = std::string(Libs::Vr::UnpluggedVariable) + "=";
 	std::string        unplugged_entry  = unplugged + "1";
+	const std::string  app_screen       = std::string(Libs::SystemService::HdrCalibration::Store::AppVariable) + "=";
+	const std::string  app_values       = Libs::SystemService::HdrCalibration::Store::AppForNext(); // (before the app is let go)
+	std::string        app_screen_entry = app_screen + app_values;
+	std::string        goes_on_entry    = std::string(Libs::Link::GOES_ON) + "=1"; // (KytyLink's service hears by it that this is the same title still)
+	const std::string  goes_on          = goes_on_entry.substr(0, goes_on_entry.size() - 1);
 	std::vector<char*> environment;
 	for (char** variable = environ; variable != nullptr && *variable != nullptr; ++variable) {
-		if (!std::string_view(*variable).starts_with(relaunched) && !std::string_view(*variable).starts_with(unplugged)) {
+		if (!std::string_view(*variable).starts_with(relaunched) && !std::string_view(*variable).starts_with(unplugged) &&
+		    !std::string_view(*variable).starts_with(app_screen) && !std::string_view(*variable).starts_with(goes_on)) {
 			environment.push_back(*variable);
 		}
 	}
 	environment.push_back(relaunched_entry.data());
-	if (Config::VrEnabled() && !Libs::Vr::OpenXrSwitchedOn()) {
+	if (Libs::Link::On()) {
+		environment.push_back(goes_on_entry.data());
+	}
+	if (Config::VrEnabled() && !Libs::Vr::HeadsetSwitchedOn()) {
 		environment.push_back(unplugged_entry.data());
 	}
+	if (!app_values.empty()) {
+		environment.push_back(app_screen_entry.data());
+	}
 	environment.push_back(nullptr);
+	NativeUpscaler::GameWillEnd(); // (as in emulator.cpp, TitleExits)
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, Libs::Link::Ends::GoesOn); // (while the GPU still works: what it was given for an app is done first)
+	NativeUpscaler::GameEnds();
 	// The title's native GPU work ends here, as at exit; the new program starts with idle rings.
 	Libs::Graphics::NativeGpu::ShadowStopGpu("exec");
 	if (close_range(3, ~0u, CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC) == 0) {
+		// By the starter that the run script used (tools/bc250-gpu-right): this process has given its right to a GPU queue of high priority up.
+		if (const char* starter = std::getenv("KYTY_GPU_RIGHT"); starter != nullptr && starter[0] == '/' && host_argv[0][0] == '/' && access(host_argv[0], X_OK) == 0) {
+			std::string        name      = starter;
+			std::vector<char*> with_right = host_argv;
+			with_right.insert(with_right.begin(), name.data());
+			execve(name.c_str(), with_right.data(), environment.data()); // (comes back when it cannot be started)
+		}
 		execvpe(host_argv[0], host_argv.data(), environment.data());
 	}
 	const std::string error = std::strerror(errno);

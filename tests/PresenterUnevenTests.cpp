@@ -166,12 +166,15 @@ void Uneven() {
 				const Played plain = Play(c, {}, {}, vrr, hz);
 				for (const Way& way: kWays) {
 					if (way.choice.maker == Maker::None) continue;
-					const Played p = Play(c, way.choice, {}, vrr, hz), old = Play(c, way.choice, {.mode = PaceMode::Off}, vrr, hz);
+					// (The pacing by itself. A game that is held has a frame ready before its flip, and the place of a picture in the game's time says nothing then.)
+					const Played p = Play(c, way.choice, {.hold = false}, vrr, hz), old = Play(c, way.choice, {.mode = PaceMode::Off}, vrr, hz);
 					double       most = 0, sum = 0, over = 0, late = 0; // over: past what is allowed; late: the longest wait of a late frame
 					int          n = 0, missing = 0;
 					const double refresh = 1.0 / hz, step = vrr && !way.choice.dynamic ? refresh : 1.0 / c.vblank_hz;
 					const double base = vrr ? 0.0068 : 0.0098 + 0.8 * refresh; // the GPU's work and, at a fixed rate, from the flip's vblank to the display's
-					for (size_t i = 5; i + 5 < c.game.size(); i++) {
+					// (The start is not judged. At the dynamic cadence that is a frame more: the sixth is shown while the latency is still being learnt, where
+					// KYTY_FRAMEGEN_DYNAMIC_REAL=0 has a generated picture as late in its place.)
+					for (size_t i = way.choice.dynamic ? 6 : 5; i + 5 < c.game.size(); i++) {
 						if (plain.frame[i] == 0) continue;
 						if (p.frame[i] == 0) {
 							missing++;
@@ -195,6 +198,13 @@ void Uneven() {
 					if (p.back != 0) fault += " BACKWARDS";
 					if (missing > 3 && !way.choice.dynamic) fault += " FRAMES MISSING"; // (the dynamic cadence may show a picture near one in its place; one goes when generating ends, one when the queue has to catch up)
 					if (over > 0) fault += " WAITS";
+					if (!way.choice.dynamic) { // held: every frame is there, in its order, and the display gets as many pictures as from the plain game, or it is full
+						const Played held  = Play(c, way.choice, {}, vrr, hz);
+						const auto   lost  = std::count(held.frame.begin(), held.frame.begin() + static_cast<std::ptrdiff_t>(c.game.size()), 0.0);
+						const double rate  = static_cast<double>(held.at.size()) / (held.at.back() - held.at.front()), before = static_cast<double>(plain.at.size()) / (plain.at.back() - plain.at.front());
+						if (held.back != 0 || lost > 5) fault += " HELD BADLY";
+						if (rate < 0.97 * std::min(before, static_cast<double>(hz))) fault += " HELD TOO LONG";
+					}
 					if (late > (way.choice.dynamic || !vrr ? step : 0.0117) + base && !(way.choice.dynamic && c.name.starts_with("PPSA"))) fault += " LATE HELD";
 					const double allowed = 0.25 * refresh + 0.0007 + c.changes * 1e-3;
 					const bool   as_fast = old.at.back() - old.at.front() < 1.03 * (p.at.back() - p.at.front()); // (unpaced it holds some games to half their rate)
@@ -228,7 +238,7 @@ void NewRateIsLearnt() {
 					bool   rests = false; // generating begins or ends for want of refreshes: once, everything is a refresh sooner or later from then on
 				};
 				const auto judge = [&](const Choice& choice, PaceMode mode) { // the frames 5 to 45 after the change
-					const Played p = Play(c, choice, {.mode = mode}, vrr, hz);
+					const Played p = Play(c, choice, {.mode = mode, .hold = false}, vrr, hz); // (the pacing by itself, as in Uneven)
 					Judged       j;
 					double       mean = 0;
 					int          n    = 0;

@@ -5,10 +5,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 
 namespace Libs::Hmd2 {
 struct SpreadTables; // libs/hmd2Picture.h
@@ -38,6 +41,19 @@ struct VrPose {
 	        {a.position[0] + px + w * tx + y * tz - z * ty,
 	         a.position[1] + py + w * ty + z * tx - x * tz,
 	         a.position[2] + pz + w * tz + x * ty - y * tx}};
+}
+
+// Where the space that `a` is given in lies, seen from a.
+[[nodiscard]] inline VrPose Inverse(const VrPose& a) {
+	const auto [x, y, z, w] = a.orientation;
+	return Compose({a.valid, {-x, -y, -z, w}}, {true, {0.0f, 0.0f, 0.0f, 1.0f}, {-a.position[0], -a.position[1], -a.position[2]}});
+}
+
+// The same place, upright: turned the way the pose looks, level with the floor.
+[[nodiscard]] inline VrPose Upright(const VrPose& pose) {
+	const auto [x, y, z, w] = pose.orientation;
+	const float half        = std::atan2(2.0f * (x * z + w * y), 1.0f - 2.0f * (x * x + y * y)) / 2.0f;
+	return {pose.valid, {0.0f, std::sin(half), 0.0f, std::cos(half)}, {pose.position[0], pose.position[1], pose.position[2]}};
 }
 
 // Where the eyes look, as a direction in head space: x right, y up, -z straight ahead.
@@ -76,26 +92,35 @@ struct VrOptics {
 	return true;
 }
 
-// What a title is told of the headset. Absent: there is none (no headset app is connected, or the player switched VR off).
+// The headset is one, wherever it comes from (headsetSource.h). These are for all that asks a headset something: titles' libraries, controllers, the menu.
+
+// What a title is told of the headset. Absent: there is none, or the player switched it off.
 enum class HeadsetState { Absent, NotWorn, Worn };
-[[nodiscard]] HeadsetState OpenXrHeadsetState();
-// A headset is there, whatever the switch below says: its app is connected, or a runtime runs here.
-[[nodiscard]] bool OpenXrConnected();
+[[nodiscard]] HeadsetState HeadsetNow();
+// A headset is there, whatever the switch below says, and what it is called; empty: none is.
+[[nodiscard]] bool        HeadsetThere();
+[[nodiscard]] std::string HeadsetName();
+// Goes up when one comes or goes, for the menu.
+inline std::atomic<uint64_t> g_headset_revision {0};
+// One may come while this title runs: some source of them is open. Without one a title is not told of VR at all (emulator.cpp). Does not change.
+[[nodiscard]] bool HeadsetMayCome();
 // The player's switch (the menu's "VR headset" row): off, the title sees no headset, as when it is unplugged.
-void               OpenXrSwitch(bool on);
-// The title has left the headset: an app shows nothing until the next picture.
-void               OpenXrShowNothing();
-[[nodiscard]] bool OpenXrSwitchedOn();
+void               SwitchHeadset(bool on);
+// The title has left the headset, which shows nothing until the next picture.
+void               HeadsetShowsNothing();
+// It has shown a picture in it since then.
+[[nodiscard]] bool TitleShowsInHeadset();
+[[nodiscard]] bool HeadsetSwitchedOn();
 // Set by LoadExec for the title's next program while the switch is off: it starts with the headset unplugged.
 inline constexpr const char* UnpluggedVariable = "KYTY_VR_UNPLUGGED";
 // Whether Kyty's menu and a title's dialogs can be seen and answered in the headset (KYTY_VR_OVERLAY=0: on the TV only).
-[[nodiscard]] bool OpenXrOverlayAllowed();
+[[nodiscard]] bool HeadsetHasMenu();
 
 // What a title draws a picture for: where the head was said to be, and through which optics.
 struct HeadReading {
 	VrPose   pose;
 	VrOptics optics;
-	uint64_t state = 0; // the link's State::sequence (headsetLink.h); 0 without
+	uint64_t state = 0; // the number that a headset on another machine gave it; 0 without
 };
 
 // The tangents a picture was drawn with, as the title says (VrOptics without the eyes' distance).
@@ -118,9 +143,12 @@ struct FieldOfView {
 // last answer.
 class HeadReadings {
 public:
-	void Keep(int64_t flip_arg, const HeadReading& reading) {
-		std::scoped_lock lock {m_mutex};
-		Entry*           to = &m_entries[0];
+	// `now`: microseconds. A reading that is not for a time `to_come` does not take the place of one that was, while that is this picture's: one
+	// kept for longer than any picture takes was for an earlier picture with the same argument.
+	void Keep(int64_t flip_arg, const HeadReading& reading, uint64_t now = 0, bool to_come = true) {
+		constexpr uint64_t PICTURE_US = 100000;
+		std::scoped_lock   lock {m_mutex};
+		Entry*             to = &m_entries[0];
 		for (auto& e: m_entries) {
 			if (e.order != 0 && e.flip_arg == flip_arg) {
 				to = &e;
@@ -130,7 +158,10 @@ public:
 				to = &e;
 			}
 		}
-		*to = {++m_order, flip_arg, reading};
+		if (!to_come && to->order != 0 && to->flip_arg == flip_arg && now - to->kept < PICTURE_US) {
+			return;
+		}
+		*to = {++m_order, flip_arg, now, reading};
 	}
 	[[nodiscard]] std::optional<HeadReading> Find(int64_t flip_arg) const {
 		std::scoped_lock lock {m_mutex};
@@ -146,6 +177,7 @@ private:
 	struct Entry {
 		uint64_t    order    = 0; // 0: free
 		int64_t     flip_arg = 0;
+		uint64_t    kept     = 0;
 		HeadReading reading;
 	};
 	mutable std::mutex    m_mutex;
@@ -160,6 +192,14 @@ enum VrButton : uint32_t {
 	VR_BUTTON_BUMPER = 1u << 8u, VR_BUTTON_MENU = 1u << 9u, VR_BUTTON_VIEW = 1u << 10u, VR_BUTTON_STICK = 1u << 11u
 };
 
+// The parts of a headset controller that can feel a finger which only rests on them (KytyLink's HandPart has the same values).
+enum VrPart : uint32_t {
+	VR_PART_TRIGGER = 1u << 0u, VR_PART_GRIP = 1u << 1u, VR_PART_BUMPER = 1u << 2u, VR_PART_STICK = 1u << 3u,
+	VR_PART_A = 1u << 4u, VR_PART_B = 1u << 5u, VR_PART_X = 1u << 6u, VR_PART_Y = 1u << 7u,
+	VR_PART_UP = 1u << 8u, VR_PART_DOWN = 1u << 9u, VR_PART_LEFT = 1u << 10u, VR_PART_RIGHT = 1u << 11u,
+	VR_PART_MENU = 1u << 12u, VR_PART_VIEW = 1u << 13u, VR_PART_THUMB_REST = 1u << 14u, VR_PART_TRACKPAD = 1u << 15u
+};
+
 // One headset controller. Sticks are -1..1 with +y up, the trigger and squeeze 0..1.
 struct VrControllerInput {
 	bool   connected = false;
@@ -172,44 +212,58 @@ struct VrControllerInput {
 	bool   secondary   = false; // Y on the left controller, B on the right one.
 	bool   stick_click = false;
 	bool   menu        = false;
-	uint32_t buttons   = 0; // VrButton: all of them, for a title that gets a pad (libs/headsetPad.h)
-	uint32_t has       = 0; // VrButton: those it has at all, as far as that is known
+	uint32_t buttons   = 0; // VrButton: all of them, for a title that gets a pad (headsetGamepad.h)
+	uint32_t has       = 0; // VrButton: those it has at all, as far as that is known. A grip that stands in for the bumper presses that one without having it
+	bool     stages    = false; // the grip can be pressed on beyond its pull,
+	float    second    = 0.0f;  // and is, 0..1
+	uint32_t feels     = 0;     // VrPart: those that feel a finger; without it only presses and pulls are known
+	uint32_t felt      = 0;     // VrPart: those that have one on them now. It is never a press
+	uint8_t  near_trigger = 0;  // how near one is, 255: on it; 0 also: not known
+	uint8_t  near_grip    = 0;
+	bool     points    = false; // the headset tells where it points, and not only how it is held
+	bool     shoulder  = false; // L1 or R1 of a title with Sense controllers (HeadsetControllers)
 	uint64_t at_ms     = 0; // the headset's time of this state (HeadsetClock), the same for both
 };
 
 // Latest head pose; not valid, at the origin, while no headset session tracks the head.
-[[nodiscard]] HeadReading OpenXrReadHead();
+[[nodiscard]] HeadReading ReadHead();
 
 // GPU thread, before the headset picture is queued: the reading and the field of view it was drawn for (ShownFor), and for
 // eyes that are queued as the title squeezed them the tables to spread them out with.
-void OpenXrPictureHead(const std::optional<HeadReading>& head, const std::optional<FieldOfView>& drawn, std::shared_ptr<const Hmd2::SpreadTables> tables);
+void PictureHead(const std::optional<HeadReading>& head, const std::optional<FieldOfView>& drawn, std::shared_ptr<const Hmd2::SpreadTables> tables);
 // Whether the headset's end spreads a title's foveated eyes out itself and wants them as they were drawn.
-[[nodiscard]] bool OpenXrSpreadsOut();
+[[nodiscard]] bool HeadsetSpreadsOut();
 
 // The tracking origin in the stage space, whose floor is at y = 0; not valid without a stage.
-[[nodiscard]] VrPose OpenXrGetOriginInStage();
+[[nodiscard]] VrPose OriginInStage();
+
+// Counts how often the player asked to look straight ahead from where the head is now. The app has moved the origin by then.
+[[nodiscard]] uint32_t Recentred();
 
 // Where the eyes look now; not valid without an eye tracker or while it does not see the eyes. KYTY_VR_TEST_GAZE=<x>,<y>
 // (tangents to the right and up) or =sweep (a circle in 12 s) stands in for one (test).
-[[nodiscard]] VrGaze OpenXrGetGaze();
+[[nodiscard]] VrGaze ReadGaze();
 
 // The optics of the headset, or the defaults until one is measured.
-[[nodiscard]] VrOptics OpenXrGetOptics();
+[[nodiscard]] VrOptics ReadOptics();
 
 // Latest state of the left (0) or right (1) controller. While it is not connected the caller keeps
 // using the keyboard or gamepad.
-[[nodiscard]] VrControllerInput OpenXrGetController(int hand);
+[[nodiscard]] VrControllerInput ReadController(int hand);
 
-// Whether the headset's controllers can be made to shake: those of an app over the link. A headset on this machine is not given
-// vibration yet, so there the machine's pad keeps it.
-[[nodiscard]] bool OpenXrVibrates();
+// A title has read these presses of the headset's controllers, as which kind of controller. The first of each time that a headset is there is logged: with it
+// a player's log tells controllers that do not reach the title from a title that does nothing with them.
+void TitleGotPresses(const char* as, uint32_t buttons);
+
+// Whether the headset's controllers can be made to shake. Else the machine's pad keeps it.
+[[nodiscard]] bool HeadsetVibrates();
 // Shakes the headset's controllers (0 to 1, left and right). Motors: as a title set them, until it sets them again. Sound: what
 // a title plays on a pad's actuators, for the next moment only.
-void OpenXrVibrateHand(int hand, float strength); // 0 left, 1 right
+void VibrateHand(int hand, float strength); // 0 left, 1 right
 struct HandTouch {
 	float strength = 0.0f, hz = 0.0f;
 };
-void OpenXrVibrateSound(const HandTouch& left, const HandTouch& right); // a title's haptic sound, piece by piece (libs/hapticShape.h)
+void VibrateSound(const HandTouch& left, const HandTouch& right); // a title's haptic sound, piece by piece (libs/hapticShape.h)
 
 } // namespace Libs::Vr
 

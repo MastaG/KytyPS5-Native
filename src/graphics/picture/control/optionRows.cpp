@@ -1,6 +1,8 @@
 #include "graphics/picture/control/optionRows.h"
 
+#include "graphics/picture/control/fallbackReasons.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
+#include "graphics/picture/control/optionValues.h"
 
 #include <cstring>
 #include <iterator>
@@ -55,6 +57,9 @@ const char* OptionLabel(RowKey k, int i) {
 const char* OptionDescription(RowKey k, int i) {
 	return i >= 0 && i < OptionCount(k) ? CatRow(k).options[i].description : "";
 }
+const char* OptionKeepsSpeed(RowKey k, int i) {
+	return i >= 0 && i < OptionCount(k) ? CatRow(k).options[i].keeps_speed : "";
+}
 const char* OptionMissing(RowKey k, int i) {
 	return i >= 0 && i < OptionCount(k) ? CatRow(k).options[i].missing : "";
 }
@@ -78,11 +83,11 @@ std::string Fill(std::string text, const char* what, const std::string& with) {
 	return text;
 }
 std::string LabelOf(RowKey k, const std::string& option) { // by the design's option key or the menu-file value
-	std::string label = option;
 	for (int i = 0; i < OptionCount(k); i++) {
-		if (option == CatRow(k).options[i].key || option == CatRow(k).options[i].value) label = OptionLabel(k, i);
+		if (option == CatRow(k).options[i].key || option == CatRow(k).options[i].value) return OptionLabel(k, i);
 	}
-	return label;
+	if (k == RowKey::Upscaler && UpscalerOfKey(option) != UpscalerKind::Game) return UpscalerName(UpscalerOfKey(option)); // (one that is in no row)
+	return option;
 }
 RowKey RowOf(const std::string& name) { // Count: none
 	int i = 0;
@@ -101,12 +106,24 @@ std::string ReasonText(const std::string& code) {
 	const auto        colon = code.find(':');
 	const std::string kind = code.substr(0, colon), rest = code.substr(colon + 1); // (without a colon both are the whole code)
 	if (kind == "memory_waits" || kind == "memory_size") return Fill(CatalogText(kind), "{mib}", rest.starts_with('+') ? rest.substr(1) : rest);
+	if (kind == "because") {
+		const auto at = rest.find(':');
+		for (const auto& r: C::kFallbackReasons) {
+			if (rest.substr(0, at) == r.code) return Fill(r.text, "{x}", at == std::string::npos ? "" : rest.substr(at + 1));
+		}
+		return code;
+	}
+	if (kind == "unlocked_limit") return Fill(CatalogText(kind), "{fps}", rest);
 	if (kind == "memory_fits") return Fill(CatalogText(kind), "{way}", WayText(rest));
 	if (kind != "needs" && kind != "not_with" && kind != "memory_instead") return CatalogText(code);
 	const auto        eq  = rest.find('=');
 	const std::string option = eq == std::string::npos ? "" : rest.substr(eq + 1);
 	const RowKey      row    = RowOf(rest.substr(0, eq));
 	return row == RowKey::Count ? code : Fill(Fill(CatalogText(kind), "{row}", RowLabel(row)), "{value}", LabelOf(row, option));
+}
+
+bool OfAnotherChoice(const std::string& code) {
+	return code.starts_with("needs:") || code.starts_with("not_with:") || code == "not_with_mako_program" || code == "below_render" || code == "because:too_small" || code == "because:too_large";
 }
 
 const char* WhenKey(When w) {

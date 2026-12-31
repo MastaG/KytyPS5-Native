@@ -12,6 +12,9 @@
 #include "graphics/presentation/ddsImage.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
+#include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/overlayLive.h"
+#include "graphics/presentation/overlayLayout.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/tvOnly.h"
 #include "graphics/presentation/window/hostInput.h"
@@ -252,6 +255,7 @@ struct TrophyNotification {
 	int32_t                grade;
 	std::vector<std::byte> icon_png;
 	std::string            subtitle; // a system message's own; empty: "trophy earned"
+	bool                   outside_menu = false; // NotifyOutsideMenu
 };
 std::mutex                     g_trophy_notification_mutex;
 std::deque<TrophyNotification> g_trophy_notifications;
@@ -767,7 +771,7 @@ SystemOverlayVisualState GetSystemOverlayVisualState() noexcept {
 	const bool splash        = g_splash_active.load(std::memory_order_acquire);
 	const auto cursor        = GetHostInputTouchPadVisualState();
 	return {core.active || dialog.active || system.active || trophy_active || splash ||
-	            cursor.enabled || GameMenuOpen(),
+	            cursor.enabled || GameMenuOpen() || Link::g_code_shown.load(std::memory_order_relaxed),
 	        core.revision + dialog.revision + system.revision + (trophy_active ? 1u : 0u) +
 	            (splash ? 2u : 0u) + static_cast<decltype(core.revision)>(cursor.revision) +
 	            PerformanceOverlayRevision() + GameMenuRevision()};
@@ -815,7 +819,7 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 	const bool     controller_event = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
 	                                  event.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
 	                                  event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION;
-	if (controller_event && !g_input_controller) {
+	if (controller_event && (!g_input_controller || Controller::PadWatches(static_cast<int>(event.gdevice.which)))) { // (a dialog of the title is for whoever plays it)
 		return false;
 	}
 	const bool keyboard_event = event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING ||
@@ -928,6 +932,12 @@ void NotifySystemMessage(std::string_view title, std::string_view text) {
 	g_trophy_notification_active.store(true, std::memory_order_release);
 }
 
+void NotifyOutsideMenu(std::string_view title, std::string_view text) {
+	std::scoped_lock lock(g_trophy_notification_mutex);
+	g_trophy_notifications.push_back({std::string(title), 0, {}, std::string(text), true});
+	g_trophy_notification_active.store(true, std::memory_order_release);
+}
+
 struct SystemOverlay::Impl {
 	enum class TouchParticleIcon : uint8_t { Square, Triangle, Cross, Circle };
 
@@ -990,6 +1000,9 @@ struct SystemOverlay::Impl {
 		io.BackendPlatformName = "Kyty system overlay input";
 		AddSystemFontFallbacks(io);
 		AddGameMenuFont(io);
+		if (OverlayLive::Chosen()) {
+			OverlayLive::AddFont();
+		}
 		ImGui::StyleColorsDark();
 		auto& style          = ImGui::GetStyle();
 		style.WindowRounding = 10.0f;
@@ -1167,6 +1180,7 @@ struct SystemOverlay::Impl {
 		// that the backend has not destroyed yet, a few frames). The backend's minimum (8) ran out at the fifth icon and
 		// its error check ends the process; 64 leaves room. (A descriptor is a few dozen bytes.)
 		info.DescriptorPoolSize           = 64;
+		backend_images                    = static_cast<int>(image_count);
 		info.MinImageCount                = image_count;
 		info.ImageCount                   = image_count;
 		info.UseDynamicRendering          = true;
@@ -1795,7 +1809,7 @@ struct SystemOverlay::Impl {
 		}
 	}
 
-	void DrawTrophyNotification(vk::Extent2D frame_extent, Clock::time_point now, float min_top) {
+	void DrawTrophyNotification(vk::Extent2D frame_extent, Clock::time_point now, const PerformanceOverlayEdges& performance) {
 		std::erase_if(retired_trophy_images, [](const auto& texture) {
 			if (texture->Status != ImTextureStatus_Destroyed) {
 				return false;
@@ -1803,6 +1817,13 @@ struct SystemOverlay::Impl {
 			ImGui::UnregisterUserTexture(texture.get());
 			return true;
 		});
+		if (GameMenuOpen()) {
+			std::scoped_lock lock(g_trophy_notification_mutex);
+			std::erase_if(g_trophy_notifications, [](const auto& waiting) { return waiting.outside_menu; });
+			if (trophy_notification && trophy_notification->outside_menu) { // (it has no picture)
+				trophy_notification.reset();
+			}
+		}
 		const float TOAST_LIFETIME = static_cast<float>(Config::GetTrophyDurationSeconds());
 		if (trophy_notification &&
 		    std::chrono::duration<float>(now - trophy_notification_born).count() >=
@@ -1868,7 +1889,7 @@ struct SystemOverlay::Impl {
 		const float  slide    = (1.0f - fade_in) * (width + 24.0f);
 		const float  margin = static_cast<float>(frame_extent.height) * 0.05f; // (the menu's 5 %)
 		const ImVec2 top_left {static_cast<float>(frame_extent.width) - margin - width + slide,
-		                       std::max(margin, min_top + 12.0f)};
+		                       std::max(margin, performance.Above(static_cast<float>(frame_extent.width) - margin - width) + 12.0f)};
 		const ImVec2 bottom_right {top_left.x + width, top_left.y + height};
 		auto*        draw = ImGui::GetForegroundDrawList();
 		const auto   fade = [alpha](int r, int g, int b, int a) {
@@ -1938,7 +1959,7 @@ struct SystemOverlay::Impl {
 		if (!has_overlay && !g_trophy_notification_active.load(std::memory_order_acquire) &&
 		    !g_splash_active.load(std::memory_order_acquire) &&
 		    !GetHostInputTouchPadVisualState().enabled && !PerformanceOverlayEnabled() && !GameMenuOpen() &&
-		    !GameMenuWantsFrame()) {
+		    !GameMenuWantsFrame() && !Link::g_code_shown.load(std::memory_order_relaxed)) {
 			return false;
 		}
 		const auto prepared_session = snapshot.session;
@@ -1970,7 +1991,7 @@ struct SystemOverlay::Impl {
 		ImGui::NewFrame();
 		TvOnly::NewFrame();
 		DrawSplash(frame_extent);
-		const float performance_bottom = DrawPerformanceOverlay(graphics, frame_extent);
+		const auto performance = DrawPerformanceOverlay(graphics, frame_extent);
 		GetOverlaySnapshot(&snapshot);
 		if (has_overlay && snapshot.session == prepared_session) {
 			if (snapshot.session.kind == OverlayKind::Dialog) {
@@ -1979,12 +2000,29 @@ struct SystemOverlay::Impl {
 				DrawIme(snapshot.ime, frame_extent);
 			}
 		}
-		DrawTrophyNotification(frame_extent, now, performance_bottom);
+		DrawTrophyNotification(frame_extent, now, performance);
 		DrawTouchPadCursor(GetHostInputTouchPadVisualState());
 		DrawGameMenu(frame_extent);
+		if (Link::g_code_shown.load(std::memory_order_relaxed)) {
+			if (const auto now = Link::GetNewDevices(); !now.code.empty()) {
+				DrawCodeCard(now.code, now.device, performance, frame_extent);
+			}
+		}
 		ImGui::Render();
 		extent = frame_extent;
 		return true;
+	}
+
+	// The backend frees a texture that was in no picture for some pictures. With a presenter that does not wait for the graphics queue a panel can still stand there which
+	// reads it: that is waited for (it happens when the characters of a new size come). queue_mutex is held.
+	void BeforeTexturesGo(const ImDrawData& data) {
+		if (graphics.present_queue == nullptr || data.Textures == nullptr) return;
+		for (const ImTextureData* texture: *data.Textures) {
+			if (texture->Status == ImTextureStatus_WantDestroy && texture->UnusedFrames >= backend_images) { // (as the backend has it)
+				RequireVulkanSuccess(graphics.queue.waitIdle(), "wait for the overlay's panels");
+				return;
+			}
+		}
 	}
 
 	void Record(vk::CommandBuffer command, vk::ImageView target) {
@@ -2008,6 +2046,7 @@ struct SystemOverlay::Impl {
 		command.beginRendering(rendering);
 		{
 			Common::LockGuard queue_lock(graphics.queue_mutex);
+			BeforeTexturesGo(*ImGui::GetDrawData());
 			ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(),
 			                                static_cast<VkCommandBuffer>(command));
 		}
@@ -2046,6 +2085,147 @@ struct SystemOverlay::Impl {
 		EXIT_IF(!ImGui_ImplVulkan_Init(&info));
 	}
 
+	// A backend of its own for the panel's image too: another format than the display's, the display's colours.
+	void EnsurePanelBackend(vk::Format format) {
+		if (panel_context != nullptr && panel_format != format) {
+			Common::LockGuard lock(graphics.queue_mutex); // (HDR came or went)
+			RequireVulkanSuccess(graphics.queue.waitIdle(), "retire the overlay panel's backend");
+			ImGui::SetCurrentContext(panel_context);
+			ImGui_ImplVulkan_Shutdown();
+			ImGui::DestroyContext(panel_context);
+			panel_context = nullptr;
+		}
+		if (panel_context != nullptr) {
+			ImGui::SetCurrentContext(panel_context);
+			return;
+		}
+		panel_format  = format;
+		panel_context = ImGui::CreateContext();
+		ImGui::SetCurrentContext(panel_context);
+		auto& io       = ImGui::GetIO();
+		io.IniFilename = nullptr;
+		io.LogFilename = nullptr;
+		const auto                color = static_cast<VkFormat>(format);
+		ImGui_ImplVulkan_InitInfo info {};
+		info.ApiVersion                   = VK_API_VERSION_1_3;
+		info.Instance                     = static_cast<VkInstance>(graphics.instance);
+		info.PhysicalDevice               = static_cast<VkPhysicalDevice>(graphics.physical_device);
+		info.Device                       = static_cast<VkDevice>(graphics.device);
+		info.QueueFamily                  = graphics.queue_family;
+		info.Queue                        = static_cast<VkQueue>(graphics.queue);
+		info.DescriptorPoolSize           = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE;
+		info.MinImageCount                = 3; // (OverlayPanel's images: one is drawn when the GPU is done with it)
+		info.ImageCount                   = 3;
+		info.UseDynamicRendering          = true;
+		info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+		info.PipelineInfoMain.PipelineRenderingCreateInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+		info.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount    = 1;
+		info.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &color;
+		info.CheckVkResultFn = CheckVulkanResult;
+		if (format == vk::Format::eR16G16B16A16Sfloat) {
+			info.CustomShaderFragCreateInfo.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+			info.CustomShaderFragCreateInfo.codeSize = sizeof(GPU_IMGUI_HDR_SPV);
+			info.CustomShaderFragCreateInfo.pCode    = GPU_IMGUI_HDR_SPV;
+		}
+		EXIT_IF(!ImGui_ImplVulkan_Init(&info));
+	}
+
+	std::optional<SystemOverlay::PanelFrame> PanelOf(vk::Extent2D display) const {
+		const auto* data = ImGui::GetDrawData();
+		if (data == nullptr || data->TotalVtxCount == 0) return std::nullopt;
+		ImVec2 low {data->DisplaySize}, high {0, 0};
+		for (const ImDrawList* list: data->CmdLists) {
+			for (const auto& cmd: list->CmdBuffer) {
+				ImVec2 a {data->DisplaySize}, b {0, 0}; // what the command draws, as far as its clip rectangle lets it
+				for (uint32_t i = 0; i < cmd.ElemCount; i++) {
+					const auto& at = list->VtxBuffer[static_cast<int>(cmd.VtxOffset + list->IdxBuffer[static_cast<int>(cmd.IdxOffset + i)])].pos;
+					a = {std::min(a.x, at.x), std::min(a.y, at.y)};
+					b = {std::max(b.x, at.x), std::max(b.y, at.y)};
+				}
+				a = {std::max(a.x, cmd.ClipRect.x), std::max(a.y, cmd.ClipRect.y)};
+				b = {std::min(b.x, cmd.ClipRect.z), std::min(b.y, cmd.ClipRect.w)};
+				if (cmd.ElemCount == 0 || a.x >= b.x || a.y >= b.y) continue;
+				low  = {std::min(low.x, a.x), std::min(low.y, a.y)};
+				high = {std::max(high.x, b.x), std::max(high.y, b.y)};
+			}
+		}
+		const auto left = static_cast<int32_t>(std::max(0.0f, std::floor(low.x))), top = static_cast<int32_t>(std::max(0.0f, std::floor(low.y)));
+		const auto right  = static_cast<int32_t>(std::min(static_cast<float>(display.width), std::ceil(high.x)));
+		const auto bottom = static_cast<int32_t>(std::min(static_cast<float>(display.height), std::ceil(high.y)));
+		if (right <= left || bottom <= top) return std::nullopt;
+		const vk::Rect2D rect {{left, top}, {static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)}};
+		const int part = OverlayRules::LargestPart(static_cast<float>(PerformanceOverlayScale()) / 100);
+		if (uint64_t {rect.extent.width} * rect.extent.height * static_cast<uint64_t>(part) > uint64_t {display.width} * display.height) {
+			static bool said = false;
+			if (!std::exchange(said, true)) {
+				std::fprintf(stderr, "system overlay: %ux%u of %ux%u is more than one part in %d: it is drawn into the picture, on the graphics queue, not laid over it from an image of its own\n",
+				             rect.extent.width, rect.extent.height, display.width, display.height, part);
+			}
+			return std::nullopt;
+		}
+		return SystemOverlay::PanelFrame {rect, DrawKey(*data)};
+	}
+
+	void RecordPanel(vk::CommandBuffer command, vk::Image image, vk::ImageView view, const vk::Rect2D& rect, vk::Extent2D size, vk::Format format) {
+		auto* data = ImGui::GetDrawData();
+		if (data->Textures != nullptr) { // (as the backend does when it draws: these are its own)
+			Common::LockGuard queue_lock(graphics.queue_mutex);
+			BeforeTexturesGo(*data);
+			for (ImTextureData* texture: *data->Textures) {
+				if (texture->Status != ImTextureStatus_OK) ImGui_ImplVulkan_UpdateTexture(texture);
+			}
+		}
+		const auto barrier = [&](vk::ImageLayout from, vk::ImageLayout to, vk::PipelineStageFlags2 stage, vk::AccessFlags2 access, vk::PipelineStageFlags2 next,
+		                         vk::AccessFlags2 next_access) {
+			vk::ImageMemoryBarrier2 b {};
+			b.srcStageMask        = stage;
+			b.srcAccessMask       = access;
+			b.dstStageMask        = next;
+			b.dstAccessMask       = next_access;
+			b.oldLayout           = from;
+			b.newLayout           = to;
+			b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			b.image               = image;
+			b.subresourceRange    = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+			vk::DependencyInfo dependency {};
+			dependency.imageMemoryBarrierCount = 1;
+			dependency.pImageMemoryBarriers    = &b;
+			command.pipelineBarrier2(dependency);
+		};
+		using Stage  = vk::PipelineStageFlagBits2;
+		using Access = vk::AccessFlagBits2;
+		barrier(vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal, Stage::eColorAttachmentOutput, {}, Stage::eColorAttachmentOutput,
+		        Access::eColorAttachmentRead | Access::eColorAttachmentWrite);
+		vk::RenderingAttachmentInfo color {};
+		color.imageView   = view;
+		color.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
+		color.loadOp      = vk::AttachmentLoadOp::eClear; // to nothing, seen through
+		color.storeOp     = vk::AttachmentStoreOp::eStore;
+		vk::RenderingInfo rendering {};
+		rendering.renderArea.extent    = size;
+		rendering.layerCount           = 1;
+		rendering.colorAttachmentCount = 1;
+		rendering.pColorAttachments    = &color;
+		command.beginRendering(rendering);
+		EnsurePanelBackend(format);
+		auto* const  textures = std::exchange(data->Textures, nullptr); // (up to date since above, and the other backend's)
+		const ImVec2 at = data->DisplayPos, whole = data->DisplaySize;
+		data->DisplayPos  = {at.x + static_cast<float>(rect.offset.x), at.y + static_cast<float>(rect.offset.y)};
+		data->DisplaySize = {static_cast<float>(rect.extent.width), static_cast<float>(rect.extent.height)};
+		{
+			Common::LockGuard queue_lock(graphics.queue_mutex);
+			ImGui_ImplVulkan_RenderDrawData(data, static_cast<VkCommandBuffer>(command));
+		}
+		data->DisplayPos  = at;
+		data->DisplaySize = whole;
+		data->Textures    = textures;
+		ImGui::SetCurrentContext(imgui_context);
+		command.endRendering();
+		barrier(vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eColorAttachmentOutput, Access::eColorAttachmentWrite,
+		        Stage::eAllCommands, Access::eMemoryRead);
+	}
+
 	// What the frame draws, as one number: a menu that stands still is not drawn, read back and compared again.
 	static uint64_t DrawKey(const ImDrawData& data) {
 		uint64_t   key = XXH3_64bits(&data.DisplaySize, sizeof(data.DisplaySize));
@@ -2064,12 +2244,16 @@ struct SystemOverlay::Impl {
 			headset.Nothing();
 			return false;
 		}
-		const auto target = headset.Begin(Vr::OverlaySizeFor(extent.width, extent.height));
+		const auto target = headset.Begin(Vr::OverlaySizeFor(extent.width, extent.height, headset.End().MostWidth()));
 		if (!target) {
 			return false;
 		}
-		if (auto* background = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists[0]; background != nullptr) {
-			TvOnly::TakeOut(*background); // (the TV's frame is recorded; nobody reads this draw data after us)
+		const auto& [background, foreground] = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists; // (the TV's frame is recorded; nobody reads this draw data after us)
+		if (background != nullptr && headset.End().InRoom()) {
+			TvOnly::TakeOut(*background);
+		}
+		if (foreground != nullptr && Link::g_code_shown.load(std::memory_order_relaxed) && !headset.End().SeesCodes()) {
+			TvOnly::TakeOut(*foreground);
 		}
 		if (!headset.Fresh(DrawKey(*data), Libs::Controller::HeadsetPadsHeld())) {
 			return false;
@@ -2144,6 +2328,12 @@ struct SystemOverlay::Impl {
 			ImGui::DestroyContext(headset_context);
 			headset_context = nullptr;
 		}
+		if (panel_context != nullptr) {
+			ImGui::SetCurrentContext(panel_context);
+			ImGui_ImplVulkan_Shutdown();
+			ImGui::DestroyContext(panel_context);
+			panel_context = nullptr;
+		}
 		ImGui::SetCurrentContext(imgui_context);
 		splash_dds = {};
 		ImGui_ImplVulkan_Shutdown();
@@ -2153,7 +2343,10 @@ struct SystemOverlay::Impl {
 	GraphicContext&                       graphics;
 	ImGuiContext*                         imgui_context      = nullptr;
 	ImGuiContext*                         headset_context    = nullptr; // EnsureHeadsetBackend
+	ImGuiContext*                         panel_context      = nullptr; // EnsurePanelBackend
+	vk::Format                            panel_format       = vk::Format::eUndefined;
 	bool                                  vulkan_initialized = false;
+	int                                   backend_images     = 0; // what it was begun with
 	bool                                  shift              = false;
 	bool                                  symbol_mode        = false;
 	bool                                  focus_pending      = true;
@@ -2198,6 +2391,14 @@ SystemOverlay::~SystemOverlay() = default;
 
 bool SystemOverlay::PrepareFrame(vk::Extent2D extent, vk::Format format, uint32_t image_count) {
 	return m_impl->PrepareFrame(extent, format, image_count);
+}
+
+std::optional<SystemOverlay::PanelFrame> SystemOverlay::PanelOf(vk::Extent2D display) const {
+	return m_impl->PanelOf(display);
+}
+
+void SystemOverlay::RecordPanel(vk::CommandBuffer command, vk::Image image, vk::ImageView view, const vk::Rect2D& rect, vk::Extent2D size, vk::Format format) {
+	m_impl->RecordPanel(command, image, view, rect, size, format);
 }
 
 void SystemOverlay::Record(vk::CommandBuffer command, vk::ImageView target) {

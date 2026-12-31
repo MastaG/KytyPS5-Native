@@ -2,6 +2,7 @@
 #pragma once
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 
 #include <cstdint>
 #include <optional>
@@ -13,8 +14,9 @@ struct FrameGenRows { // fallbacks; nothing: the row runs as asked
 	std::optional<Shortfall> failed; // row "framegen"
 	std::optional<Shortfall> waits;  // row "framegen_pause"
 };
-// `asked`: the player's choice, by name. `trouble`: Stage::Trouble.
-FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std::string& asked, const std::string& trouble);
+// `asked`: the player's choice, by name. `trouble`: Stage::Told.
+FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std::string& asked, Picture::FrameGen::Trouble trouble);
+Because      BecauseOf(Picture::FrameGen::Trouble trouble);
 // Why the generated frames of a title with a way to a picture without HUD (adapters/hud/ways.h) come without one.
 enum class HudMiss : uint8_t {
 	None,     // they do not, or nobody can say yet
@@ -23,7 +25,10 @@ enum class HudMiss : uint8_t {
 };
 // Row "framegen_hud": frame generation runs, and the HUD moves with the scene. Told once a start of the game, as every fallback.
 std::optional<Shortfall> HudWithTheScene(HudMiss miss);
-// What it waits for; "": it does not, or not for anything the player could mind.
-const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now);
+// Whether a pause of frame generation is worth a message when it begins: want of memory or of room on the display, or a fault. Not one that every start has,
+// nor one while the game shows no scene, a menu or its map.
+bool PauseIsNews(const Fallback& f);
+// What it waits for; None: it does not, or not for anything the player could mind.
+Because FrameGenWaitsFor(const Picture::FrameGen::Machine& now);
 
 } // namespace Picture::Control

@@ -10,6 +10,7 @@
 namespace Config {
 
 static std::unique_ptr<ConfigOptions> g_config;
+static bool                           g_vr_by_hand = false;
 
 void Initialize() {
 	EXIT_IF(g_config != nullptr);
@@ -29,7 +30,8 @@ void Load(const ConfigOptions& cfg) {
 	EXIT_IF(cfg.controller_speaker_volume > 100 || cfg.controller_vibration_intensity > 100);
 	EXIT_IF(cfg.keyboard_player > static_cast<uint32_t>(MAX_PLAYERS));
 
-	*g_config = cfg;
+	*g_config    = cfg;
+	g_vr_by_hand = cfg.vr_enabled;
 	Common::DebugCounters::SetEnabled(cfg.perf_overlay_enabled);
 }
 
@@ -112,6 +114,10 @@ bool StretchEnabled() {
 
 bool VrEnabled() {
 	return g_config->vr_enabled;
+}
+
+bool VrByHand() {
+	return g_vr_by_hand;
 }
 
 void SetVrEnabled(bool on) {

@@ -68,6 +68,8 @@ void      HostStatsSampler::SetGpuLoadWanted(bool) {}
 } // namespace Common
 namespace Libs::Graphics {
 ImFont* GameMenuFont() noexcept { return nullptr; }
+std::string g_picture;
+std::string GamePictureLine() { return g_picture; }
 namespace FrameGen {
 bool Runs() { return g_framegen; }
 } // namespace FrameGen
@@ -105,7 +107,7 @@ struct Player {
 				if (Reading r; g_text != before && std::sscanf(g_text.c_str(), "%lf FPS|%*[^|]| %lf shown", &r.fps, &r.shown) >= 1) out.push_back(r);
 				before = g_text;
 				g_now += part - drawn;
-				PerformanceOverlayRecordPresent();
+				PerformanceOverlayRecordPresent(0, OverlayRules::PictureKind::Real, false);
 			}
 			PerformanceOverlayRecordFlip(1920, 1080);
 		}
@@ -130,6 +132,7 @@ void Start(bool framegen = false) {
 
 int main() {
 	setvbuf(stdout, nullptr, _IOLBF, 0);
+	setenv("KYTY_OVERLAY_NEW", "0", 1); // the former overlay; the new one has overlay_live_tests
 	// An even game reads its rate, wherever the overlay's second falls. (Its last digit never moves, so the first text stays.)
 	for (const double fps: {60.0, 59.94, 30.0, 47.3, 120.0}) {
 		Start();
@@ -159,6 +162,29 @@ int main() {
 		const auto seen = p.Watch(30);
 		CHECK(!seen.empty());
 		for (const auto& r: seen) CHECK(std::abs(r.fps - 45.7) < 0.051 && std::abs(r.shown - 91.4) < 0.11);
+	}
+	// What does not run as chosen stands behind the rate, and no generated pictures are told of then; it goes with the reason.
+	{
+		Start(true);
+		Player p {.interval = [](int) { return 1000 / 40.0; }};
+		using namespace Picture::Control;
+		const auto room = [](FallbackState state, Because why) { ReportFallback("framegen_room", {.asked = "FSR 3.1.6 FG (2x)", .why = {why, "30"}, .state = state}); };
+		room(FallbackState::Paused, Because::Limit);
+		(void)p.Watch(5);
+		CHECK(g_text.ends_with(" ms| FG paused: limit 30|") && g_text.find("shown") == std::string::npos);
+		room(FallbackState::NotNeeded, Because::LimitReached);
+		(void)p.Watch(5);
+		CHECK(g_text.ends_with(" ms| FG not needed|"));
+		room(FallbackState::Paused, Because::Limit);
+		ReportFallback("upscaler", {.asked = "HLX FSR 4.1.2 Lite", .runs = {"game", "Game"}, .why = {Because::Memory}, .state = FallbackState::Paused});
+		(void)p.Watch(5);
+		CHECK(g_text.ends_with(" ms| FG paused: limit 30| Upscaler paused: needs memory|"));
+		Picture::Control::ClearFallback("framegen_room");
+		(void)p.Watch(5);
+		CHECK(g_text.find("shown (FG)| Upscaler paused: needs memory|") != std::string::npos);
+		Picture::Control::ClearFallback("upscaler");
+		(void)p.Watch(5);
+		CHECK(g_text.ends_with("shown (FG)|"));
 	}
 	// A game that changes its rate is followed within two readings.
 	{

@@ -134,6 +134,15 @@ else
 	warn "GPU helper kyty-lodhw not running: --install-helper (LOD statistics, KFD TLB flushes, GFXOFF off while a game runs)"
 fi
 
+# KytyLink's port, when the player has switched KytyLink on
+if [ "$(head -n 1 "${XDG_CONFIG_HOME:-$HOME/.config}/KytyPS5-Native/kytylink" 2>/dev/null | tr -d '[:space:]')" != network ]; then
+	ok "KytyLink is off"
+elif said=$(sh "$(dirname "$(readlink -f "$0")")/program/kytylink-firewall.sh" status 2>&1); then
+	ok "$said"
+else
+	warn "$said. --install-helper opens it"
+fi
+
 echo "programs"
 for prog in python3 systemd-run xprop; do
 	if command -v "$prog" >/dev/null; then

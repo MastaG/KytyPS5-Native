@@ -118,6 +118,12 @@ void TheLimit(bool by_display) {
 	CHECK(Vrr::Take(Vrr::Ask(root)) && !Vrr::Take(Vrr::Ask(root)));
 	Is(kLimit, {});
 	CHECK(Vrr::Take(Vrr::Ask(root)) && !Vrr::Take(Vrr::Ask(root)));
+	// An app that is shown the title, too: the lower one of the two counts, also when gamescope's does not, and none when it has gone.
+	(void)Hz(root, 60);
+	for (const auto& [app, is]: {std::pair {30u, 30}, {60u, 60}, {90u, by_display ? 60 : 90}, {280u, by_display ? 60 : 120}, {0u, by_display ? 60 : 120}}) {
+		Vrr::g_app_hz = app;
+		CHECK(Vrr::PictureHz() == is && Vrr::DisplayHz() == 120);
+	}
 	// The display is not known, then neither is this.
 	CHECK(Hz(root, 60, 0) == 0);
 

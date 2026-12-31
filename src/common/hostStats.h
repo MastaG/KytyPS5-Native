@@ -48,6 +48,7 @@ struct HostStats {
 	std::optional<uint64_t> swap_total;
 	MemoryPressure          memory_pressure = MemoryPressure::Unknown;
 	std::optional<double>   memory_stall_percent; // Share of the last 10 s a task waited on memory (Linux).
+	std::optional<double>   memory_full_stall_percent; // ... and every task that was not idle did.
 
 	// Disk I/O of the emulator process.
 	std::optional<double> disk_read_per_s;

@@ -3,6 +3,8 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,14 +77,18 @@ void FgNoteFlip(int) {}
 // ---- run/present.h: VideoOut and the presenter ----
 FrameGenMode FrameGen() { return FrameGenMode::Off; }
 bool FrameGenRuns() { return false; }
+FrameGen::Machine FrameGenNow() { return {}; }
+float UpscalerMs() { return 0; }
+std::string GameUpscalerLabel() { return ""; }
 FrameGen::Grant FgAllowed() { return {}; }
 bool FgHold(const FrameGen::Grant&) { return false; }
 void FgLetGo() {}
 void FgWorked() {}
 void FgWorks() {}
-void FgBroke(const char*) {}
-void FgUnusable(const char*) {}
-void FgLost(const FrameGen::Grant&) {}
+void FgBroke(FrameGen::Trouble) {}
+void FgUnusable(FrameGen::Unfit) {}
+FrameGen::Hud::Wish FgHudMoves() { return FrameGen::Hud::Wish::Off; }
+void FgLost(const FrameGen::Grant&, FrameGen::Ended) {}
 void FgFramesAre(Size) {}
 bool FgHasHudless() { return false; }
 uint32_t FgDepthFlags() { return 0; }
@@ -103,7 +109,12 @@ Settings CurrentSettings() { return {}; }
 void ApplySettings(const Control::Change&) {}
 bool UpscalerAvailable(UpscalerKind u) { return u == UpscalerKind::Game; } // (the menu's cycle over them ends there)
 bool UpscalerLibraryMissing(UpscalerKind u) { return Upscale::Of(u).comes != Upscale::Library::WithTheHelper; }
-UpscalerKind UpscalerStoodInFor() { return UpscalerKind::Game; }
+UpscalerKind ChosenUpscaler() { return UpscalerKind::Game; }
+UpscalerKind KeptUpscaler() { return UpscalerKind::Game; }
+bool PicksUpscaler() { return false; }
+void TryUpscalerAgain() {}
+std::string QssrAgain() { return {}; }
+InFrameOffer UpscalerInFrame() { return {}; }
 int PresetLevel(Preset) { return -1; }
 std::pair<uint32_t, uint32_t> LevelSize(int) { return {0, 0}; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {0, 0}; }
@@ -111,7 +122,9 @@ std::pair<uint32_t, uint32_t> TargetSize() { return {0, 0}; }
 int PassLines() { return 0; }
 int MadeLines() { return 0; }
 bool OutputUnused() { return false; }
+PacketSize PacketRenderSize() { return {}; }
 bool RenderTableMapped() { return false; }
+bool RenderTableOutOfReach() { return false; }
 RenderResolutionInfo RenderResolutionState() { return {}; }
 void RenderResolutionSet(int, int, bool) {}
 void RenderResolutionReprobe() {}
@@ -123,8 +136,8 @@ void SetSharpen(int step) { Libs::Graphics::PostFx::SetSharpenStep(step, false);
 int Despeckle() { return 0; }
 void SetDespeckle(int) {}
 bool DespeckleApplies(UpscalerKind) { return false; }
+bool GameSharpens() { return false; }
 void SetFrameGen(FrameGenMode) {}
-std::string FrameGenStatus() { return {}; }
 int FrameGenCostMiB(FrameGenMode) { return -1; }
 Control::MemBudget MenuBudget(const Control::ImageSettings*) { return {}; }
 bool UpscalerFitsItsImages() { return true; }
@@ -138,5 +151,11 @@ void ReadTitleFiles() {}
 void PreparePssr() {}
 void ShaderCreated(uint64_t) {}
 void CaptureHost(uint64_t, uint64_t, uint64_t) {}
+void TakeQssr(const std::filesystem::path&) {}
+void GameWillEnd() {}
+void GameEnds() {}
+void EndsWithTheGpuIdle() {}
+void GameEndedWithTheGpuIdle() {}
+int CheckQssr(const Loader::SymbolDatabase&, Gpu::CallWalk, bool) { return std::puts("Not available in this build."), 1; }
 
 } // namespace Picture::Run
