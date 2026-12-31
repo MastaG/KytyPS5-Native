@@ -17,7 +17,8 @@ CapturedFrame FrameOf(const Request& r, const Extension& e, const FrameExtras& e
 	s.pssr_flags = UpscalerFlags(r, extras.compress, extras.auto_exposure) | (infinite ? Upscale::kInfinite : 0u);
 	s.pssr_pack  = PackMode(extras.shadow_repair, extras.compress);
 	s.pssr_color_space = e.color_space;
-	if (extras.compress) s.pssr_exposure = Tex(r.exposure);
+	s.pssr_exposed = extras.exposed;
+	if (extras.compress || extras.exposed) s.pssr_exposure = Tex(r.exposure);
 	s.res[kColor]  = {0, Tex(r.input), true};
 	s.res[kDepth]  = {0, Tex(r.depth), true};
 	s.res[kMotion] = {0, Tex(r.motion), true};

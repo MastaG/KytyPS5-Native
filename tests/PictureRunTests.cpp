@@ -86,6 +86,7 @@ std::atomic<int>      g_rounds {0};   // how often the run has changed it
 std::atomic<int>      g_by_kyty {-1}; // who makes the picture, as the run has told the loader; -1: not yet
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
+std::atomic<bool>     g_exposed {false}; // and the game takes its output for exposed
 std::atomic<bool>     g_own_sizes {false}; // and the game sets its render size itself, up to this many lines
 std::atomic<uint32_t> g_largest_lines {0};
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
@@ -139,7 +140,7 @@ constexpr Run::Emulator kEmulator {
     .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return g_mode_sizes; },
-    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_own_sizes.load(), .output = {3840, 2160}}; },
+    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_own_sizes.load(), .output = {3840, 2160}, .form = {.output_exposed = g_exposed.load()}}; },
     .pssr_largest_render = [] { return Size {g_largest_lines.load() * 16 / 9, g_largest_lines.load()}; },
     .pssr_undecided      = [] { return false; },
     .want_upsampling     = [](bool) {},
@@ -1790,6 +1791,62 @@ PICTURE_TEST(RunInFrameMakesASmallerPicture) {
 	unset.game.Send();
 	CHECK(unset.Reason() == "layout" && unset.upscaler.records == records);
 	CHECK(unset.game.Until([&] { return unset.upscaler.starts == 2 && unset.Session().Running(); }) && unset.upscaler.asked.makes == Size {});
+}
+
+// A game whose later passes take PSSR's output for exposed: whoever writes that, the exposure of the packet is applied behind him, once. An upscaler in the game's frame,
+// with and without a picture that Kyty stretches, the plain scaling that stands by for it, plain scaling, and an upscaler with images of its own.
+namespace {
+int TimesExposed(const std::vector<uint32_t>& words) { // how often; 0, too, if anything is written behind it
+	const auto of = [](Gpu::ProgramId id) { return static_cast<uint32_t>((PictureTests::FakeKfd::The().va + Gpu::Get(id).at) >> 8u); };
+	std::vector<uint32_t> programs;
+	for (size_t i = 0; i + 1 < words.size(); i++) {
+		if (words[i] == 0x20Cu) programs.push_back(words[i + 1]); // (COMPUTE_PGM_LO)
+	}
+	return programs.empty() || programs.back() != of(Gpu::ProgramId::TimesExposure) ? 0 : static_cast<int>(std::ranges::count(programs, of(Gpu::ProgramId::TimesExposure)));
+}
+void GivesExposure(Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) {
+	const auto t = Gpu::LinearTexture(0x4300000000ull, 1, 1, Gpu::kR32f);
+	std::memcpy(r.exposure, t.fields, sizeof(r.exposure));
+}
+} // namespace
+PICTURE_TEST(RunPacketsGetTheirExposure) {
+	for (const bool exposed: {false, true}) {
+		const int times = exposed ? 1 : 0;
+		g_exposed       = exposed;
+		for (const char* resize: {"", "own", "kyty"}) {
+			Env env;
+			if (*resize != 0) env = {{"KYTY_UPSCALE_OUTPUT", "1440"}, {"KYTY_QSSR_RESIZE", resize}};
+			InFrameGame g(env);
+			g.game.change    = GivesExposure;
+			const auto first = g.Take(); // (nothing runs yet)
+			CHECK(first.call == nullptr && TimesExposed(first.before) == times);
+			g.game.Passes(first);
+			CHECK(g.Runs());
+			const auto out = g.Take();
+			CHECK(out.call != nullptr && TimesExposed(out.call->instead) == times && TimesExposed(out.call->behind) == times && out.before.empty());
+			g.game.Passes(out);
+			if (!exposed || *resize != 0) continue;
+			g.game.change   = {}; // no exposure: no upscaler, and plain scaling as well as it can
+			const auto none = g.Take();
+			CHECK(none.call == nullptr && TimesExposed(none.before) == 0 && !none.before.empty() && g.Reason() == "contract");
+			g.game.Passes(none);
+		}
+		g_pssr     = true;
+		auto&   run = NewRun(WithPackets("fsr3", "0"), "PPSA38500", false);
+		Packets game {.run = run, .change = GivesExposure};
+		FakeBoard::g_server.there = true;
+		run.frames.Prepare();
+		run.frames.StartWorker();
+		CHECK(game.Until([&] { return run.upscaler.Session().Running() && run.frames.Packets().Upscaled() > 0; }));
+		std::shared_ptr<Run::Written> written;
+		const auto                    out = game.Take(&written);
+		CHECK(out.gate != 0 && TimesExposed(out.after) == times);
+		game.Passes(out);
+		run.changes.Apply({.upscaler = UpscalerKind::Game});
+		CHECK(Soon([&] { return !Upscale::IsUp(run.upscaler.Session().Now()); }));
+		g_pssr = false;
+	}
+	g_exposed = false;
 }
 
 // The same where the game says beforehand how large its render size can get.

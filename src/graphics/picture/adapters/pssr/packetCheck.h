@@ -237,6 +237,26 @@ inline bool InfiniteFar(const Extension& e) {
 	       e.depth_range[1] > 0.0f;
 }
 
+// Whether the packet has an exposure image that the programs can read: one float pixel, not compressed, and none of the other images,
+// since the output is written while it is read.
+inline bool HasExposureImage(const Request& r) {
+	const Texture x      = Tex(r.exposure);
+	const auto    format = static_cast<uint32_t>(x.Format());
+	if (!SingleView(x, 1, 1) || x.Width5() != 0 || x.Height5() != 0 || x.MetaCompress() || x.DstSelX() != 4 ||
+	    (format != 22u && format != 64u && format != 77u)) { // one, two or four 32-bit floats
+		return false;
+	}
+	for (const auto* w: {&r.output, &r.input, &r.depth, &r.motion}) {
+		if (Tex(*w).Base40() == x.Base40()) return false;
+	}
+	return true;
+}
+// Null: the output can be given the exposure that the game's later passes take it to have, or they take it for none.
+inline const char* ExposureTrouble(const Request& r, const Packet::PacketForm& form) {
+	if (!form.output_exposed) return nullptr; // (its output has red, green and blue in order, or nothing writes it: AssessLinear)
+	return HasExposureImage(r) ? nullptr : "the game's later passes want its picture exposed, and the packet has no exposure image that can be read";
+}
+
 // Why the packet cannot go to an upscaler with images of its own; null: it can. An upscaler believes what it is told, so everything the packet says must be known to
 // mean what the upscaler takes it for: linear HDR colour, jitter and motion in render pixels, and depth that runs as the flags say, reversed but where the title's
 // file says otherwise. A field whose meaning is not known must be at rest.
@@ -246,6 +266,7 @@ inline const char* UpscalerTrouble(const Request& r, const Extension& e, const V
 	const bool     older    = session.Older();
 	if (!v.TemporalReady()) return "its images or its place in the frame are none for an upscaler (linear_refusals, temporal_refusals)";
 	if (const char* why = FormTrouble(r, e, older ? session.form : Packet::PacketForm {}); why != nullptr) return why;
+	if (const char* why = session.on ? ExposureTrouble(r, session.form) : nullptr; why != nullptr) return why;
 	if (r.context == 0 || r.width < 32 || r.height < 18) return "it has no context, or hardly a picture";
 	if ((e.issues & ~harmless) != 0) return "one of its images or numbers is not sound (issues)";
 
@@ -320,20 +341,6 @@ inline float Expand(float y, float exposure) {
 	const float clamped = std::isfinite(y) ? std::clamp(y, 0.0f, 0.9985f) : 0.0f;
 	const float squared = clamped * clamped;
 	return std::clamp(squared / (1.0f - squared) / (ValidExposure(exposure) ? exposure : 1.0f), 0.0f, 65504.0f);
-}
-// Whether the packet has an exposure image that both programs can read: one float pixel, not compressed, and none of the other images,
-// since the output is written while it is read.
-inline bool HasExposureImage(const Request& r) {
-	const Texture x      = Tex(r.exposure);
-	const auto    format = static_cast<uint32_t>(x.Format());
-	if (!SingleView(x, 1, 1) || x.Width5() != 0 || x.Height5() != 0 || x.MetaCompress() || x.DstSelX() != 4 ||
-	    (format != 22u && format != 64u && format != 77u)) { // one, two or four 32-bit floats
-		return false;
-	}
-	for (const auto* w: {&r.output, &r.input, &r.depth, &r.motion}) {
-		if (Tex(*w).Base40() == x.Base40()) return false;
-	}
-	return true;
 }
 // Whether the exposure moved so far between two compressed frames that the upscaler's past frames no longer match the new one.
 constexpr float kExposureJump = 6.0f;

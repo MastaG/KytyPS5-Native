@@ -40,6 +40,7 @@ struct Arrival { // one packet as it came
 	Verdict          verdict;
 	const char*      trouble = "nobody has looked at it"; // UpscalerTrouble
 	Packet::PacketForm form; // what the title's route file says of its packets
+	bool             exposed = false; // whoever writes its output multiplies it by the packet's exposure (PacketForm::output_exposed)
 	uint64_t         number = 0; // counted from 1
 	const Extension* Ext() const { return extended ? &e : nullptr; }
 };

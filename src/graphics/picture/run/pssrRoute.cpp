@@ -66,7 +66,7 @@ Frames::FramePtr Frames::FrameOfPacket(const Pssr::Arrival& p, uint64_t packet, 
 	const bool  compress = title_.Switches().pssr.tonemap && !meters && Upscale::Of(choices_.Now().upscaler).tonemapped && Pssr::HasExposureImage(p.r);
 	const auto  s        = std::make_shared<Frame>(
 	    Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress, .shadow_repair = title_.Switches().pssr.repair_shadows,
-	                             .auto_exposure = meters,
+	                             .auto_exposure = meters, .exposed = p.exposed,
 	                             .near_plane = camera.near_plane, .far_plane = camera.far_plane, .fov_y = camera.fov_y}));
 	s->display_mirrored = title_.DisplayMirrored();
 	guides_.PacketFlags(s->pssr_flags);
@@ -115,6 +115,10 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
 	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
 	if (const std::string wrong = Pssr::QssrInputs(p.r, p.e, &asked->picture, p.form); !wrong.empty()) {
+		calls_in_frame_.Refused(wrong);
+		return Reason::Contract;
+	}
+	if (const char* wrong = Pssr::ExposureTrouble(p.r, p.form); wrong != nullptr) {
 		calls_in_frame_.Refused(wrong);
 		return Reason::Contract;
 	}
@@ -193,6 +197,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 	AskedInFrame                 asked;
 	Reason                       reason = p.verdict.LinearReady() ? Reason::Probe : Reason::Unsafe;
 	std::optional<Gpu::TableRef> plain; // plain scaling writes the output, with this table
+	uint32_t                     slot = 0; // of the tables that are one a frame
 	std::optional<Gpu::TableRef> behind; // the same of what an upscaler in the game's frame leaves in an image of Kyty's
 	if (p.verdict.LinearReady() && mode != Pssr::Mode::Probe) {
 		if (!packets_ready_) {
@@ -200,6 +205,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 		} else if (mode == Pssr::Mode::Linear) {
 			reason = Reason::Requested;
 			plain  = {SetId::Pssr, static_cast<uint32_t>(packets_.Plain() % Gpu::Get(SetId::Pssr).count)}; // (no frame of its own: a ring of tables)
+			slot   = plain->i;
 		} else if (!title_.PssrSession()) {
 			reason = Reason::Session;
 		} else {
@@ -214,11 +220,12 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 				const bool in_frame = Upscale::Of(choices_.Now().upscaler).server == Upscale::Server::InFrame; // (it has a contract of its own)
 				const auto s        = sound || in_frame ? FrameOfPacket(p, packet, id) : nullptr;
 				reason              = s == nullptr ? Reason::Contract : in_frame ? AskInFrame(p, *s, &asked) : UpscalePacket(p, s, out);
+				slot                = static_cast<uint32_t>(id % kSlots);
 				if (reason != Reason::None || in_frame) { // (plain scaling stands by for a call that is refused)
 					*out           = Boundary {};
 					out->retire_id = id; // (the table is read until then)
 					packet_outputs_.Scaled(id);
-					FrameTables at {page_.Page(), static_cast<uint32_t>(id % kSlots), place.compute_ring};
+					FrameTables at {page_.Page(), slot, place.compute_ring};
 					plain = at.Take(2);
 					if (asked.frame != 0) behind = at.Take(2);
 					if (sound) InsertPacketGuides(p, s, at, out);
@@ -229,14 +236,17 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 	if (asked.frame != 0) reason = CallInFrame(asked, &out->call);
 	if (plain) {
 		const auto        colour = Pssr::Tex(p.r.input), output = Pssr::Tex(p.r.output);
-		const FrameTables at {page_.Page(), 0, place.compute_ring};
+		const FrameTables at {page_.Page(), slot, place.compute_ring};
 		const Size        size = Gpu::SizeOf(output);
-		EmitPlainScale(out->call != nullptr ? out->call->instead : out->before, at, *plain, colour,
+		auto&             list = out->call != nullptr ? out->call->instead : out->before;
+		EmitPlainScale(list, at, *plain, colour,
 		               {.jitter = {p.r.jitter[0], p.r.jitter[1]}, .render = {p.r.width, p.r.height}, .output = size}, output, size);
+		if (p.exposed) EmitTimesExposure(list, at, output, Pssr::Tex(p.r.exposure), size);
 		if (out->call != nullptr && behind) {
 			const auto& leaves = upscaler_.InFrame()->Leaves(); // (its picture is owed: they stay)
 			const Size  to     = upscaler_.PacketOutput();      // (what the upscaler would write itself)
 			if (leaves.in_image) EmitPlainScale(out->call->behind, at, *behind, leaves.image, {.render = leaves.size, .output = to}, output, to);
+			if (p.exposed) EmitTimesExposure(out->call->behind, at, output, Pssr::Tex(p.r.exposure), to);
 		}
 	}
 	const Outcome outcome = reason == Reason::None ? Outcome::Upscaled : plain ? Outcome::Plain : Outcome::None;

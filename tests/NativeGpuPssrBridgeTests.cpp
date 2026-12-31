@@ -300,7 +300,7 @@ void TestPssrFiles() {
 		};
 		Check(read(good).title != nullptr, "the same, written again");
 		for (const auto& [key, value]: good.items()) {
-			if (key == "note" || key == "jitter_order_note") continue;
+			if (key == "note" || key == "jitter_order_note" || key == "output_exposed") continue; // (the last: looked at below)
 			if (key == "interface" || key == "inputs" || key == "held_back_mib" || key == "display_mirror_x") { // (may be missing; not wrong)
 				Json without = good, other = good;
 				without.erase(key);
@@ -355,6 +355,12 @@ void TestPssrFiles() {
 		out = good, out["auto_exposure"] = true;
 		Check(read(out).title != nullptr && read(out).title->auto_exposure, "metering by itself");
 		out.erase("auto_exposure");
+		out["output_exposed"] = 1;
+		Check(read(out).title == nullptr, "an exposed output that is neither true nor false");
+		out["output_exposed"] = true;
+		Check(read(out).title != nullptr && read(out).title->form.output_exposed, "an exposed output");
+		out.erase("output_exposed");
+		Check(read(out).title != nullptr && !read(out).title->form.output_exposed, "which need not be there");
 		out["blocks"].erase("size_kib");
 		Check(read(out).title != nullptr && read(out).title->block_bytes == U::kBlock, "blocks of the console's size");
 		for (const int kib: {32, 96, 4096}) {
@@ -668,6 +674,7 @@ void TestPssrUnlockOlder() {
 	for (const auto* t: {a, b}) {
 		Check(t->shared_blocks == 1 && t->context_blocks == 1 && !t->blocks_apart && t->memory_type == 12 && t->title_render_size && t->output_w == 3840, "one block each, the title's own render size");
 	}
+	Check(a->form.output_exposed && !b->form.output_exposed, "PPSA01341 wants its picture exposed");
 	Check(a->block_bytes == U::kBlock && b->block_bytes == 64 * 1024, "PPSA21564 has no room for two whole blocks");
 	Check(U::RenderSizeOk(*a, 2560, 1440) && U::RenderSizeOk(*a, 3840, 2160) && !U::RenderSizeOk(*a, 1920, 1078), "PPSA01341: 1080 lines and more");
 	Check(U::RenderSizeOk(*b, 2432, 1368) && U::RenderSizeOk(*b, 3328, 1872), "PPSA21564: the sizes it plays at");
@@ -893,6 +900,12 @@ void TestPerceptualBridge() {
 	Check(!HasExposureImage(q.r), "X not in place");
 	SetTexture(q.r.exposure, 1, 1, 77, 0x100000000ull);
 	Check(!HasExposureImage(q.r), "aliases the output the unpack writes");
+	Libs::Graphics::Pssr::PacketForm form;
+	Check(ExposureTrouble(q.r, form) == nullptr, "nobody asks for an exposed output");
+	form.output_exposed = true;
+	Check(ExposureTrouble(q.r, form) != nullptr, "an exposed output without an exposure");
+	SetTexture(q.r.exposure, 1, 1, kR32f, 0x500000000ull);
+	Check(ExposureTrouble(q.r, form) == nullptr, "and with one");
 
 	// The history reset: more than 6x either way between two valid exposures.
 	Check(!ExposureJump(1.0f, 1.0f) && !ExposureJump(1.0f, 5.9f) && !ExposureJump(5.9f, 1.0f), "small changes keep the history");

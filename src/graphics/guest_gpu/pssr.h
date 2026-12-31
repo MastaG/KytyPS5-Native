@@ -70,6 +70,7 @@ struct PacketForm {
 	float  motion_gamma            = 0.0f;
 	bool   mask_left_out           = false; // it gives a reactive mask, and a previous depth: the upscalers do without them
 	bool   previous_depth_left_out = false;
+	bool   output_exposed          = false; // what comes after it takes the output for multiplied by the exposure that the packet gives, which no upscaler here does
 };
 
 // What the title gave (a non-null descriptor, a field away from its neutral value).

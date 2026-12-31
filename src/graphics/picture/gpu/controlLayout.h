@@ -44,6 +44,7 @@ enum class ProgramId : uint8_t {
 	Stamp,         // KYTY_FRAME_LEDGER=stamp: a frame's number as blocks in its picture
 	Scale4ExposedA1, // Scale4A0 times an exposure, alpha 1
 	Copy2Add,      // Copy2 that adds two numbers: motion vectors without the camera's jitter
+	TimesExposure, // an image times an exposure image's pixel, where it is
 	Count
 };
 struct Program {
@@ -79,6 +80,7 @@ inline constexpr Program kPrograms[] = {
     {ProgramId::Stamp, k_upscaler_stamp, 0x10900, 0x100, 8},
     {ProgramId::Scale4ExposedA1, k_upscaler_scale4_exposed_a1, 0x11800, 0x800, 64},
     {ProgramId::Copy2Add, k_upscaler_copy2_add, 0x10800, 0x100, 8},
+    {ProgramId::TimesExposure, k_upscaler_times_exposure, 0x23E00, 0x200, 12},
 };
 
 enum class SetId : uint8_t {
@@ -103,7 +105,7 @@ enum class SetId : uint8_t {
 	Pssr,          // PSSR's plain scaling: a ring of its own, no frame id there
 	PssrPack,      // PssrPack
 	PssrExposure,  // the exposure a frame was compressed with (four floats)
-	PssrTm,        // PssrTmUnpackA0, and at +128 the copy of that exposure
+	PssrTm,        // PssrTmUnpackA0 and TimesExposure, and at +128 the copy of that exposure
 	FrameStamp,    // Stamp: by the frame's number in the ledger, more than a ring is ever behind
 	Mv,            // MvUe4, or Copy2Add
 	HistoryScale,  // Scale4ExposedA1, into the history of the game's TAA

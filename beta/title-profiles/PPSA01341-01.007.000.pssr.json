@@ -8,6 +8,7 @@
   "interface: the older library with near and far plane in its dispatch. inputs: motion_curve, the dispatch's gamma field is the constant 1. reactive_mask: it gives an 8-bit image that a compute pass of its own makes; what its values mean is not in the program, so no upscaler gets it.",
   "blocks: one for each, the least it can live with, for it treats a count of 0 as an error. held_back_mib: at its start (0x80c200) it takes all direct memory that it is told of, and the library's blocks come after that. Two blocks of 2 MiB, each on a 2 MiB boundary, need 6 at the most.",
   "display_mirror_x: its last pass mirrors the picture when this setting of its own is 1. PSSR's output is before that pass and never mirrored.",
+  "output_exposed: its TAA (0x9e8800) writes the colour times the exposure of the frame, and what follows (from 0x9eecc0 on) is the same behind the TAA and behind PSSR (0xa52eb0), in SDR and HDR, and applies none. PSSR gets the exposure as an image and its output is taken for the same.",
   "render_lines: below 1080 the PSSR pass does not run (0xa53721). The Render resolution rows choose the size, as on its own path (loader/renderModeTable.h)."
  ],
  "without_profile": false,
@@ -27,6 +28,7 @@
   {"at": "0x90a680", "bytes": 48},
   {"at": "0x90aba0", "bytes": 32}
  ],
+ "output_exposed": true,
  "blocks": {"shared": 1, "context": 1, "apart": false, "memory_type": 12},
  "held_back_mib": 8,
  "output": [3840, 2160],

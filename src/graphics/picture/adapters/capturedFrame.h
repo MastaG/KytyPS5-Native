@@ -58,7 +58,8 @@ struct CapturedFrame {
 	std::optional<bool>        display_mirrored; // the game's last pass mirrors the picture of this frame, or it does not, as the game says itself. None: the profile's
 	uint32_t                   pssr_color_space = 0; // of the game's PSSR context
 	uint32_t                   pssr_pack  = 0;   // what the copy of its colours does besides copying (Pssr::PackMode)
-	Gpu::Texture               pssr_exposure {}; // its exposure image, where that copy compresses
+	bool                       pssr_exposed = false; // its output is to be multiplied by its exposure
+	Gpu::Texture               pssr_exposure {}; // its exposure image, where that copy compresses or the output is exposed
 
 	std::array<Resource, kResCount> res {};
 	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // the part of each image that this frame uses

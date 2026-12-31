@@ -275,6 +275,7 @@ For a game that calls the older PSSR library (`interface` `psml` or `psml_legacy
 | `render_size` | `"scale_load"`: Kyty sets the render size; `"game"`: the game's dynamic resolution does |
 | `scale_load` | with `"scale_load"`: where the PSSR path loads its render scale (`at`), and where Kyty's own load goes on (`resume`) |
 | `renderer` | with `"scale_load"`: what the renderer says of itself at each PSSR call. `support` with the bit `support_bit`, `mode` with `mode_value`; width and height of `render`, `post` and `display`; `pool` with `pool_pages` |
+| `output_exposed` | `true`: what the game does after PSSR takes the output as already multiplied by the exposure that it gave PSSR, as its own TAA leaves it. No upscaler here does that, nor plain scaling, so Kyty multiplies the output by the exposure image's value on the GPU, whoever wrote it. A packet without such an image goes to no upscaler, and the log says why. Found in the game's code: its TAA applies the exposure and nothing after it does. Without it the picture is far too dark, or too bright. Not needed |
 | `auto_exposure` | `true`: Kyty's upscalers that are not given the game's exposure image (all but QSSR) meter the picture themselves, for the pre-exposure in the packets does not tell them how bright it is. Not needed; without it they go by the pre-exposure |
 | `render_lines` | `min`, `max` and `default` height of the render sizes on this route |
 | `output` | width and height of the PSSR context's output |

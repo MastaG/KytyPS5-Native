@@ -230,6 +230,7 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 		const OutputWay way = OutputOf(*s, fit);
 		EmitOutput(out->after, at, *s, upscaler_.ImagesForCommands(), way, plain);
 		if (packet) {
+			if (s->pssr_exposed) EmitTimesExposure(out->after, at, s->res[kOutput].t, s->pssr_exposure, {s->dims[kOutput][0], s->dims[kOutput][1]});
 			if (way == OutputWay::Expand) packet_outputs_.Compressed(s->id);
 			out->retire_id = s->id;
 		}

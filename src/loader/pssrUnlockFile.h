@@ -137,6 +137,7 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 		t.form.mask_left_out           = says("reactive_mask", "left_out");
 		t.form.previous_depth_left_out = says("previous_depth", "left_out");
 	}
+	if (root.contains("output_exposed")) t.form.output_exposed = f.Flag(root, "output_exposed");
 	const Json& blocks = f.Of(root, "blocks");
 	t.shared_blocks    = f.Number(blocks, 0, 1024, "shared");
 	t.context_blocks   = f.Number(blocks, 0, 1024, "context");

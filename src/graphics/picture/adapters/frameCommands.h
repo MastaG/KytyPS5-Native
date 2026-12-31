@@ -85,4 +85,7 @@ void EmitLastPassStandIn(Gpu::Words& out, FrameTables& at, const CapturedFrame& 
 void EmitPlainScale(Gpu::Words& out, const FrameTables& at, Gpu::TableRef table, const Gpu::Texture& scene, const Upscale::FrameNumbers& n, const Gpu::Texture& output,
                     Size size);
 
+// Behind any of these ways into a PSSR packet's output: that image, its top left `size`, times the packet's exposure, for a game whose later passes take it so.
+void EmitTimesExposure(Gpu::Words& out, const FrameTables& at, const Gpu::Texture& output, const Gpu::Texture& exposure, Size size);
+
 } // namespace Picture::Adapters

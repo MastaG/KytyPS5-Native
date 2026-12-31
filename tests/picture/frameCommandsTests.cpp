@@ -169,6 +169,20 @@ PICTURE_TEST(OutputWays) {
 	CHECK(did[0].program == ProgramId::Scale4ExposedA1 && did[0].only_if == failed && p.Float(did[0].table + 104) == 2.0f && Moved(p, did[0]) == Shift(0.25f, -0.375f));
 }
 
+// The output in place, after the writes before it, with the table that the expansion of the same frame has.
+PICTURE_TEST(OutputTimesAnExposureImage) {
+	Page       p;
+	Gpu::Words out, wait;
+	const auto s = Frame(kPssrStage);
+	const auto exposure = Image(1, 1, 22, 0x9000000);
+	EmitTimesExposure(out, {p.page, kSlot, false}, s.res[kOutput].t, exposure, {3840, 2160});
+	Gpu::WaitForWrites(wait, false);
+	CHECK(out.size() > wait.size() && std::equal(wait.begin(), wait.end(), out.begin()));
+	const auto did = Read(out);
+	CHECK(did.size() == 1 && did[0].program == ProgramId::TimesExposure && did[0].table == Page::At({SetId::PssrTm, kSlot}) && did[0].size == (Size {3840, 2160}));
+	CHECK(p.Address(did[0].table + 32) == s.res[kOutput].t.Base40() && p.Address(did[0].table + 64) == 0x9000000);
+}
+
 // The scene without an upscaler: its jitter is taken out, and what is none is left alone.
 PICTURE_TEST(PlainScaleOfAScene) {
 	Page       p;
