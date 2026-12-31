@@ -1,4 +1,5 @@
 #include "graphics/picture/adapters/guideCopy.h"
+#include "graphics/picture/adapters/motionInput.h"
 #include "picture/guideWorld.h"
 
 #include <bit>
@@ -151,6 +152,43 @@ PICTURE_TEST(GuideCopyWords) {
 	const uint32_t values[] = {2559, 0, 1, 0};
 	CHECK(world.Holds(SetId::Slot, entry, 24, values, 4));
 	CHECK(world.images.sets.Newest() == 61 && world.images.sets.At(c.set).frame.jitter[0] == -0.25f && !world.images.sets.At(c.set).luminance.valid);
+	const uint32_t none[] = {0, 0};
+	CHECK(world.Holds(SetId::Slot, entry, 28, none, 2));
+}
+
+// Vectors that hold the camera's jitter: the program adds what takes it out.
+PICTURE_TEST(GuideCopyWithAMotionBias) {
+	GuideWorld         world;
+	GuideCopy          copy(world.page, world.images);
+	const TitleProfile title;
+	auto               frame = Frame();
+	frame.n.motion_bias[0]   = 0.25f;
+	frame.n.motion_bias[1]   = -2.0f;
+	(void)Copy(world, copy, frame, {.title = title, .lines = 720, .depth_inverted = true}, 3, true);
+	const uint32_t bias[] = {0x3e800000, 0xc0000000};
+	CHECK(world.Holds(SetId::Slot, 61 * Gpu::kTablesPerSlot + 3, 28, bias, 2));
+}
+
+// So does the copy for an upscaler; without a bias it is the plain one, through its own table.
+PICTURE_TEST(MotionInputWithAMotionBias) {
+	GuideWorld             world;
+	auto                   frame = Frame();
+	const Gpu::Texture     image = Gpu::LinearTexture(0x750000000, 2560, 1440, kRg16f);
+	const Gpu::LinearPlane plane {.format = kRg16f};
+	const auto             emit = [&] {
+		Gpu::Words out;
+		EmitMotionInput(out, world.page, frame, {.image = image, .plane = plane, .size = {2560, 1440}}, {SetId::Passthrough, 5}, {SetId::Mv, 5}, nullptr, false);
+		return out;
+	};
+	CHECK(Runs(emit(), world.page, ProgramId::Copy2).size() == 1);
+	frame.n.motion_bias[0] = 0.25f;
+	frame.n.motion_bias[1] = -2.0f;
+	const auto words       = emit();
+	const auto ran         = Runs(words, world.page, ProgramId::Copy2Add);
+	CHECK(ran.size() == 1 && Runs(words, world.page, ProgramId::Copy2).empty());
+	CHECK(ran[0].table == world.page.TableVa(SetId::Mv, 5) && ran[0].w == 2560 && ran[0].h == 1440);
+	const uint32_t bias[] = {0x3e800000, 0xc0000000};
+	CHECK(world.Holds(SetId::Mv, 5, 0, frame.res[kMotion].t.fields, 8) && world.Holds(SetId::Mv, 5, 8, image.fields, 8) && world.Holds(SetId::Mv, 5, 16, bias, 2));
 }
 
 PICTURE_TEST(GuideCopyOfATitle) {

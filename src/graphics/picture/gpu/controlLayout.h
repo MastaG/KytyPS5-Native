@@ -43,6 +43,7 @@ enum class ProgramId : uint8_t {
 	MvUe4,         // a full motion field from velocity, depth and the camera
 	Stamp,         // KYTY_FRAME_LEDGER=stamp: a frame's number as blocks in its picture
 	Scale4ExposedA1, // Scale4A0 times an exposure, alpha 1
+	Copy2Add,      // Copy2 that adds two numbers: motion vectors without the camera's jitter
 	Count
 };
 struct Program {
@@ -77,6 +78,7 @@ inline constexpr Program kPrograms[] = {
     {ProgramId::MvUe4, k_upscaler_mv_ue4, 0x27000, 0x200, 16},
     {ProgramId::Stamp, k_upscaler_stamp, 0x10900, 0x100, 8},
     {ProgramId::Scale4ExposedA1, k_upscaler_scale4_exposed_a1, 0x11800, 0x800, 64},
+    {ProgramId::Copy2Add, k_upscaler_copy2_add, 0x10800, 0x100, 8},
 };
 
 enum class SetId : uint8_t {
@@ -103,7 +105,7 @@ enum class SetId : uint8_t {
 	PssrExposure,  // the exposure a frame was compressed with (four floats)
 	PssrTm,        // PssrTmUnpackA0, and at +128 the copy of that exposure
 	FrameStamp,    // Stamp: by the frame's number in the ledger, more than a ring is ever behind
-	Mv,            // MvUe4
+	Mv,            // MvUe4, or Copy2Add
 	HistoryScale,  // Scale4ExposedA1, into the history of the game's TAA
 	EarlyMv,       // MvUe4 at the TAA of a frame whose last pass is upscaled: such a TAA run has a number of another count than the frames
 	HistoryPlain,  // as HistoryScale, but the scene, for a frame without a picture

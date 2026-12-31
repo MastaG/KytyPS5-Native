@@ -5,6 +5,7 @@
 
 #if defined(__linux__)
 #include <algorithm>
+#include <bit>
 #include <iterator>
 
 namespace Picture::Adapters {
@@ -129,7 +130,9 @@ GuideCopy::Took GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32
 	table[24] = full.w - 1u;
 	table[25] = Mirrored(frame, needs.title) ? 1u : 0u;
 	table[26] = needs.depth_inverted ? 1u : 0u;
-	table[27] = needs.title.ViewDepth() && frame.stage != kPssrStage ? 1u : 0u; // (the depth of the title's TAA; a packet's is reversed)
+	table[27] = needs.title.ViewDepth() && frame.stage != kPssrStage ? 1u : 0u; // (the depth of the title's TAA; a packet's is device depth)
+	table[28] = std::bit_cast<uint32_t>(frame.n.motion_bias[0]);
+	table[29] = std::bit_cast<uint32_t>(frame.n.motion_bias[1]);
 	Gpu::Dispatch(out, page_, {.program = ProgramId::FgGuides, .table_va = page_.TableVa(SetId::Slot, entry), .w = reduced.w, .h = reduced.h,
 	                           .s4 = layout.pitch, .s5 = factor, .compute_ring = compute_ring});
 
