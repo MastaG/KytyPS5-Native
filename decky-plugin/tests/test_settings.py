@@ -1381,9 +1381,9 @@ class RunScriptPresetTest(unittest.TestCase):
         del presets["game_lines"]
         with open(path, "w") as f:
             json.dump(prof, f)
-        self.assertEqual(told(KYTY_RENDER_RESOLUTION="game"), ["render", "the game's own size", "1440p"])
+        self.assertEqual(told(KYTY_RENDER_RESOLUTION="game"), ["render", "the game's size", "1440p"])
         self.assertEqual(told(KYTY_RENDER_RESOLUTION="scale:75"), ["render", "Scale 75 %", "1440p"])
-        self.assertEqual(told(KYTY_UPSCALE_PRESET="dynamic"), ["render", "the game's own size", "1440p"])
+        self.assertEqual(told(KYTY_UPSCALE_PRESET="dynamic"), ["render", "the game's size", "1440p"])
         self.assertEqual(told(KYTY_RENDER_RESOLUTION="fixed:1080"), [""])
         self.assertEqual(told(KYTY_RENDER_RESOLUTION="game", KYTY_UPSCALER="game"), [""])  # its own upscaler takes any size
         # Without presets the game keeps its own size, which is what was asked for.
@@ -1400,15 +1400,15 @@ class RunScriptPresetTest(unittest.TestCase):
         path = os.path.join(here, "PPSA00009-01.000.000-x.json")
         with open(path) as f:
             prof = json.load(f)
-        own, why = "the game's own size", "this version of the game renders at its own size only"
+        own, why = "the game's size", "This version of the game renders at its own size only"
         for lines in (1080, None):  # with its own height known, and not
             if lines is None:
                 del prof["runtime"]["taa"]["startup_render_presets"]["game_lines"]
                 with open(path, "w") as f:
                     json.dump(prof, f)
             for line, told in (({"KYTY_RENDER_RESOLUTION": "game"}, ""), ({"KYTY_UPSCALE_PRESET": "dynamic"}, ""),  # it runs as asked
-                               ({"KYTY_RENDER_RESOLUTION": "scale:100"}, "render|Scale 100 %|" + own + "|" + why),
-                               ({"KYTY_RENDER_RESOLUTION": "fixed:1440"}, "render|1440p|" + own + "|" + why)):
+                               ({"KYTY_RENDER_RESOLUTION": "scale:100"}, "render|Scale 100 %|" + own + "|" + why + "|off|game|own_size_only"),
+                               ({"KYTY_RENDER_RESOLUTION": "fixed:1440"}, "render|1440p|" + own + "|" + why + "|off|game|own_size_only")):
                 with self.subTest(line=line, lines=lines):
                     s = self.start(**line)
                     self.assertEqual((s["KYTY_FALLBACKS"], "KYTY_RENDER_PRESET_PATCH" in s), (told, False))
@@ -1719,7 +1719,7 @@ class RegionTest(unittest.TestCase):
         here = os.path.dirname(os.path.abspath(__file__))
         page = open(os.path.join(here, "..", "src", "imagepipeline.tsx"), encoding="utf-8").read()
         self.assertIn("plan?.fallbacks", page)
-        self.assertIn("f.waits !== true", page)  # (what only waited is over when the game is)
+        self.assertIn("!f.waits", page)  # (what only waited is over when the game is)
         self.assertIn("info.stale", page)
         # A pause is said while the game of the plan runs: a plan written since that Kyty began.
         pids = []
@@ -1773,6 +1773,22 @@ class RegionTest(unittest.TestCase):
             m = re.search(r"^UPSCALER_LABEL = (\{[^}]*\})", f.read(), re.M)
         self.assertIsNotNone(m)
         self.assertEqual(ast.literal_eval(m.group(1)), {o["value"]: o["label"] for o in row["options"]})
+
+    def test_fallback_reasons(self):
+        """Every reason the run script gives has its text there: a code without one would reach the player as it is."""
+        import ast
+        import re
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "..", "tools", "kytyps5-native", "kytyps5-run.sh"), encoding="utf-8") as f:
+            script = f.read()
+        texts = ast.literal_eval(re.search(r"^FALLBACK_REASONS = (\{.*?^\})", script, re.M | re.S).group(1))
+        calls = [n for n in ast.walk(ast.parse(re.search(r"^import filecmp.*?^PY$", script, re.M | re.S).group(0).removesuffix("PY")))
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "fallback"]
+        self.assertGreater(len(calls), 8)
+        given = {c.value for n in calls for a in n.args[3:4] for c in ast.walk(a) if isinstance(c, ast.Constant) and isinstance(c.value, str) and re.fullmatch("[a-z]+(_[a-z]+)+", c.value)}
+        given |= set(re.findall(r"\bHDR_FB=([a-z_]+)", script)) | set(re.findall(r"DLSS_WHY=[\"']?([a-z_]+)", script))
+        self.assertGreater(len(given), 12)
+        self.assertEqual(given - set(texts), set())
 
     def test_env_file_row_keys(self):
         """The run script's IMAGE_ROW_KEYS (KYTY_ENV_FILE_KEYS, G21) are the catalog's menu keys."""
@@ -2467,6 +2483,52 @@ class Controllers(unittest.TestCase):
         with open(os.path.join(main.PAD_DIR, "dualsense")) as f:
             self.assertEqual(f.read(), "vibration=40\nPPSA07631.stick_dead_zone=0\n")
 
+    def test_grip_of_a_headsets_controllers(self):
+        emu = os.path.join(main.PAD_DIR, "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"old build\0" + main.PAD_GAME_STRENGTHS + b"\0stick_dead_zone\0")
+        saved = main._emulator
+        main._emulator = lambda: emu
+        self.addCleanup(setattr, main, "_emulator", saved)
+        p = main.Plugin()
+        kind = "headset-frame_controller_valve"
+        self.assertFalse(asyncio.run(p.get_controllers())["hands"])
+        self.assertFalse(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])  # old Kyty
+        with open(emu, "ab") as f:
+            f.write(b"hand_angle\0")
+        os.utime(emu, ns=(1, 2))  # another size and time: read again
+        self.assertTrue(asyncio.run(p.get_controllers())["hands"])
+        self.assertTrue(asyncio.run(p.get_game_controllers("PPSA07631"))["hands"])
+        for value in ("0", "1", "2"):
+            self.assertTrue(asyncio.run(p.set_controller(kind, "grip", value))["ok"])
+        for value in ("3", "-1", "", "firm"):
+            self.assertFalse(asyncio.run(p.set_controller(kind, "grip", value))["ok"], value)
+        for value in ("-30", "-5", "0", "7", "30"):
+            self.assertTrue(asyncio.run(p.set_controller(kind, "hand_angle", value))["ok"], value)
+        for value in ("-31", "31", "+5", "-0", "05", "", "5.5", "up"):
+            self.assertFalse(asyncio.run(p.set_controller(kind, "hand_angle", value))["ok"], value)
+        self.assertTrue(asyncio.run(p.set_controller(kind, "hand_angle", None))["ok"])
+        # What the Home menu wrote stays, and the kind is listed because its file is there.
+        with open(os.path.join(main.PAD_DIR, kind), "a") as f:
+            f.write("hand_angle=-5\n")
+        self.assertTrue(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])
+        with open(os.path.join(main.PAD_DIR, kind)) as f:
+            self.assertEqual(sorted(f.read().split()), ["grip=1", "hand_angle=-5"])
+        self.assertIn(kind, main._pad_kinds())
+        for name in ("headset-", "headset-../x", "headset-Frame"):
+            self.assertFalse(asyncio.run(p.set_controller(name, "grip", "1"))["ok"], name)
+
+    def test_the_headsets_controllers_have_kytys_names(self):
+        """kindName and padProfiles.cpp KindLabel: the same kinds, by the same words."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "..", "src", "libs", "padProfiles.cpp"), encoding="utf-8") as f:
+            kyty = re.findall(r'\{"(headset[a-z0-9_-]*)", "([^"]+)"\}', f.read())
+        with open(os.path.join(here, "..", "src", "controllers.tsx"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(kyty, re.findall(r'^ +"?(headset[a-z0-9_-]*)"?: "([^"]+)",$', text, re.M))
+        self.assertGreater(len(kyty), 1)
+        self.assertIn("VR controllers (${kind.slice(8).replace(/_/g, \" \")})", text)  # the others
+
     def test_shaping_agrees_with_kyty(self):
         """The keys and bounds here are the ones of padProfiles.cpp."""
         here = os.path.dirname(os.path.abspath(__file__))
@@ -2477,7 +2539,9 @@ class Controllers(unittest.TestCase):
             return re.search(name + r" = \{(.*?)\};", text, re.S).group(1).split(",")
         keys = [k.strip().strip('"') for k in values("kStrengthKeys")]
         bounds = zip(map(int, values("kStrengthMin")), map(int, values("kStrengthMax")))
-        self.assertEqual(dict(zip(keys, bounds)), main.PAD_PERCENT)
+        kyty = dict(zip(keys, bounds))
+        self.assertEqual(kyty.pop(main.PAD_ANGLE), (0, 60))  # (-30 to 30 in the file)
+        self.assertEqual(kyty, main.PAD_PERCENT)
 
     def test_game_mappings(self):
         path = os.path.join(main.PAD_DIR, "steam")

@@ -47,7 +47,9 @@ public:
 	// Draws the swapchain image of a main-layer flip that is still to be shown, so that its pass is queued
 	// with the copy; Present then only hands the image over.
 	void                         RenderAhead(Frame& frame);
-	void                         Stream(Frame& frame); // to KytyLink's app, before it is drawn for the display
+	// To KytyLink's app, before it is drawn for the display. `ahead`: the title's work on the frame may still be under way. Then a frame that goes there by the presenter's own queue is left
+	// alone, for that queue would wait for the title: it is to come here once more when it is finished.
+	void                         Stream(Frame& frame, bool ahead = false);
 	// Whether PrepareFrame would read this surface on the GPU (in place, as the native path rendered it),
 	// not through the CPU.
 	[[nodiscard]] bool           SourceOnGpu(const ImageInfo& info) const;

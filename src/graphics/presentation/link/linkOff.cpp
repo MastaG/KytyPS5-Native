@@ -22,6 +22,7 @@ bool On() {
 	return told;
 }
 FkatMark OfTitle(vk::Extent2D) { return {}; }
+Fills FillsOf(vk::Rect2D, uint32_t, const FkatMark&, Part) { return {}; }
 void Draw(vk::CommandBuffer, vk::ImageView, vk::Rect2D, uint32_t, const FkatMark&, Part) {}
 
 } // namespace Libs::Graphics::Fkat
@@ -40,6 +41,8 @@ Vr::LinkStatus Status() { return Asked().on ? Vr::LinkStatus {Vr::LinkStatus::Ki
 void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Presenter::Frame&, const Graphics::Presenter::Layer&, Comes) {}
 void Shown(uint64_t) {}
 bool TakesScreen() { return false; }
+bool TakesByPass() { return false; }
+ScreenWays GetScreenWays() { return {}; }
 bool AsksForScreen() { return false; }
 std::vector<LinkedDevice> LinkedDevices() { return {}; }
 void Unpair(const std::string&) {}

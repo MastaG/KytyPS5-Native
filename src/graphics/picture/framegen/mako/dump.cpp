@@ -25,8 +25,8 @@ std::string TextFileName(int n) {
 
 } // namespace
 
-Dump::Dump(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, DumpSettings settings, bool hud)
-    : m_graphics(graphics), m_scheduler(scheduler), m_settings(std::move(settings)), m_hud(hud), m_start(MonoSec()), m_on(!m_settings.dir.empty()) {}
+Dump::Dump(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, DumpSettings settings, bool hud, bool both_queues)
+    : m_graphics(graphics), m_scheduler(scheduler), m_settings(std::move(settings)), m_hud(hud), m_both_queues(both_queues), m_start(MonoSec()), m_on(!m_settings.dir.empty()) {}
 
 // Whether a dump is due now (starts a run of `frames`): the trigger file, else the next of the seconds.
 bool Dump::Due() {
@@ -74,7 +74,7 @@ bool Dump::Reserve(const Shape& shape) {
 	}
 	if (m_buffer.buffer && m_buffer.size < total) m_buffer.Destroy(m_graphics);
 	if (m_buffer.buffer) return true;
-	if (m_buffer.Create(m_graphics, total, vk::BufferUsageFlagBits::eTransferDst, true) && m_buffer.mapped != nullptr) return true;
+	if (m_buffer.Create(m_graphics, total, vk::BufferUsageFlagBits::eTransferDst, true, m_both_queues) && m_buffer.mapped != nullptr) return true;
 	std::fprintf(stderr, "[MAKO FG] dump: no host-visible buffer of %llu MiB; dump off\n", static_cast<unsigned long long>(total >> 20u));
 	m_buffer.Destroy(m_graphics);
 	m_on = false;

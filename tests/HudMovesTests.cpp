@@ -1,11 +1,11 @@
 // The shaders of the HUD that goes with the scene (graphics/picture/framegen/hud), run on made-up pictures: on the software driver of the build image, or on any
 // other device there is. What must stay is held against makoHudPaste.comp to the bit; where an element goes is known, for it was drawn there.
-#include "graphics/host_gpu/graphicContext.h"
 #include "graphics/picture/adapters/hud/ways.h"
 #include "graphics/picture/framegen/hud/moves.h"
 #include "graphics/picture/framegen/mako/shaders/makoHudPasteHdr.spv.h"
 #include "graphics/picture/framegen/mako/shaders/makoHudPasteSdr.spv.h"
 #include "picture/check.h"
+#include "softwareDevice.h"
 
 #include <algorithm>
 #include <array>
@@ -18,146 +18,10 @@
 #include <utility>
 #include <vector>
 
-#include <dlfcn.h>
-#include <malloc.h>
-
-VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
-
 namespace Hud = Picture::FrameGen::Hud;
-using Libs::Graphics::GraphicContext;
-using Picture::Size;
-
 namespace {
 
-// ---- A device, with the least of Vulkan that this needs
-
-struct Device {
-	GraphicContext    g;
-	vk::Instance      instance;
-	vk::CommandPool   pool;
-	vk::CommandBuffer command;
-	vk::QueryPool     queries;
-	float             tick_ns = 1;
-
-	Device();
-	void Run(const std::function<void(vk::CommandBuffer)>& record) {
-		CHECK(command.begin(vk::CommandBufferBeginInfo {.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
-		record(command);
-		CHECK(command.end() == vk::Result::eSuccess);
-		vk::SubmitInfo submit {};
-		submit.commandBufferCount = 1;
-		submit.pCommandBuffers    = &command;
-		CHECK(g.queue.submit(submit) == vk::Result::eSuccess && g.queue.waitIdle() == vk::Result::eSuccess);
-	}
-};
-
-Device& TheDevice() {
-	// The pictures come and go by the hundred, up to 32 MiB each: malloc keeps their memory, else the kernel clears new pages for each one.
-	[[maybe_unused]] static const int kept = mallopt(M_MMAP_MAX, 0) + mallopt(M_TRIM_THRESHOLD, 1 << 30);
-	static auto&                      device = *new Device; // (never taken down: the driver may be gone first)
-	return device;
-}
-
-uint32_t MemoryType(uint32_t allowed, vk::MemoryPropertyFlags want) {
-	const auto& props = TheDevice().g.physical_device_memory_properties;
-	for (uint32_t i = 0; i < props.memoryTypeCount; i++) {
-		if ((allowed & (1u << i)) != 0 && (props.memoryTypes[i].propertyFlags & want) == want) return i;
-	}
-	CHECK(!"no such memory");
-	return 0;
-}
-
-Device::Device() {
-	void* library = ::dlopen("libvulkan.so.1", RTLD_NOW);
-	CHECK(library != nullptr);
-	auto& d = VULKAN_HPP_DEFAULT_DISPATCHER;
-	d.init(reinterpret_cast<PFN_vkGetInstanceProcAddr>(::dlsym(library, "vkGetInstanceProcAddr")));
-	const vk::ApplicationInfo app {.pApplicationName = "hud_moves_tests", .apiVersion = VK_API_VERSION_1_3};
-	vk::InstanceCreateInfo    info {};
-	info.pApplicationInfo = &app;
-	const auto made       = vk::createInstance(info);
-	CHECK(made.result == vk::Result::eSuccess);
-	instance = made.value;
-	d.init(instance);
-	const auto devices = instance.enumeratePhysicalDevices();
-	CHECK(devices.result == vk::Result::eSuccess && !devices.value.empty());
-	g.physical_device  = devices.value.front();
-	const auto props   = g.physical_device.getProperties();
-	tick_ns            = props.limits.timestampPeriod;
-	std::printf("on %s\n", props.deviceName.data());
-	g.physical_device_memory_properties = g.physical_device.getMemoryProperties();
-	const float                          first = 1.0f;
-	const vk::DeviceQueueCreateInfo      queue {.queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &first}; // (the first family has compute on every driver there is)
-	const char*                          push = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
-	vk::PhysicalDeviceFeatures           features {};
-	features.shaderStorageImageExtendedFormats = VK_TRUE; // rgb10_a2
-	vk::PhysicalDeviceVulkan13Features more {};
-	more.synchronization2 = VK_TRUE;
-	vk::DeviceCreateInfo device {};
-	device.pNext                   = &more;
-	device.queueCreateInfoCount    = 1;
-	device.pQueueCreateInfos       = &queue;
-	device.enabledExtensionCount   = 1;
-	device.ppEnabledExtensionNames = &push;
-	device.pEnabledFeatures        = &features;
-	const auto new_device          = g.physical_device.createDevice(device);
-	CHECK(new_device.result == vk::Result::eSuccess);
-	g.device = new_device.value;
-	d.init(g.device);
-	g.queue           = g.device.getQueue(0, 0);
-	pool              = g.device.createCommandPool(vk::CommandPoolCreateInfo {.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer}).value;
-	command           = g.device.allocateCommandBuffers(vk::CommandBufferAllocateInfo {.commandPool = pool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1}).value.front();
-	queries           = g.device.createQueryPool(vk::QueryPoolCreateInfo {.queryType = vk::QueryType::eTimestamp, .queryCount = 16}).value;
-}
-
-// ---- Pictures
-
-struct Colour {
-	int r = 0, g = 0, b = 0; // in steps of the format
-};
-struct Pixels {
-	Size                  size;
-	bool                  ten = false; // 10 bits a channel, else 8
-	std::vector<uint32_t> px;
-
-	Pixels(Size s, bool ten_bit): size(s), ten(ten_bit), px(size_t {s.w} * s.h) {}
-	int      Top() const { return ten ? 1023 : 255; }
-	uint32_t Pack(Colour c) const { return ten ? static_cast<uint32_t>(c.r | c.g << 10 | c.b << 20) | 3u << 30u : static_cast<uint32_t>(c.r | c.g << 8 | c.b << 16) | 255u << 24u; }
-	Colour   At(int x, int y) const {
-        const uint32_t v = px[static_cast<size_t>(y) * size.w + static_cast<size_t>(x)];
-        return ten ? Colour {static_cast<int>(v & 1023u), static_cast<int>(v >> 10u & 1023u), static_cast<int>(v >> 20u & 1023u)}
-		           : Colour {static_cast<int>(v & 255u), static_cast<int>(v >> 8u & 255u), static_cast<int>(v >> 16u & 255u)};
-	}
-	void Set(int x, int y, Colour c) { px[static_cast<size_t>(y) * size.w + static_cast<size_t>(x)] = Pack(c); }
-	bool Has(int x, int y) const { return x >= 0 && y >= 0 && x < static_cast<int>(size.w) && y < static_cast<int>(size.h); }
-};
-
-uint32_t Hash(uint32_t x, uint32_t y) {
-	uint32_t h = x * 374761393u + y * 668265263u + 1u;
-	h          = (h ^ (h >> 13u)) * 1274126177u;
-	return h ^ (h >> 16u);
-}
-// A scene with detail of about 24 pixels, that has gone `way` pixels to the right. Its colours from `low` to `high` of 255.
-Pixels Scene(Size size, bool ten, int way, int low = 40, int high = 170) {
-	Pixels p(size, ten);
-	const auto knot = [&](int x, int y, uint32_t c) { return static_cast<int>(Hash(static_cast<uint32_t>(x + 10000), static_cast<uint32_t>(y) * 3 + c) & 255u); };
-	const int  w = static_cast<int>(size.w), first = (24000 - way) / 24, knots = (w - 1 - way + 24000) / 24 - first + 2;
-	std::vector<std::array<int, 3>> row(static_cast<size_t>(knots)); // the knots of a row, at its place between two rows of them
-	for (int y = 0; y < static_cast<int>(size.h); y++) {
-		const int gy = y / 24, fy = y % 24;
-		for (int k = 0; k < knots; k++) {
-			for (uint32_t i = 0; i < 3; i++) row[static_cast<size_t>(k)][i] = knot(first + k, gy, i) * (24 - fy) + knot(first + k, gy + 1, i) * fy;
-		}
-		for (int x = 0; x < w; x++) {
-			const int   sx = x - way + 24000, fx = sx % 24;
-			const auto &l = row[static_cast<size_t>(sx / 24 - first)], &r = row[static_cast<size_t>(sx / 24 - first + 1)];
-			int         c[3];
-			for (uint32_t i = 0; i < 3; i++) c[i] = (low * 576 * 255 + (l[i] * (24 - fx) + r[i] * fx) * (high - low)) / (576 * 255) * p.Top() / 255;
-			p.Set(x, y, {c[0], c[1], c[2]});
-		}
-	}
-	return p;
-}
+using namespace SoftwareDevice;
 
 // Something drawn with a coverage of 0 to 1 at each of its pixels.
 using Shape = std::function<float(int x, int y, float (&rgb)[3])>;
@@ -203,76 +67,22 @@ Shape Map(int w, int h, float angle) {
 
 // ---- One pair of frames through the shaders
 
-class Image {
+class Image: public SoftwareDevice::Image {
 public:
-	Image(Size size, bool ten): m_size(size) {
-		auto&               d = TheDevice();
-		vk::ImageCreateInfo info {};
-		info.imageType   = vk::ImageType::e2D;
-		info.format      = ten ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
-		info.extent      = vk::Extent3D {size.w, size.h, 1};
-		info.mipLevels   = 1;
-		info.arrayLayers = 1;
-		info.usage       = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
-		image            = d.g.device.createImage(info).value;
-		const auto needs = d.g.device.getImageMemoryRequirements(image);
-		m_memory         = d.g.device.allocateMemory(vk::MemoryAllocateInfo {.allocationSize = needs.size, .memoryTypeIndex = MemoryType(needs.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal)}).value;
-		CHECK(d.g.device.bindImageMemory(image, m_memory, 0) == vk::Result::eSuccess);
-		vk::ImageViewCreateInfo v {};
-		v.image            = image;
-		v.viewType         = vk::ImageViewType::e2D;
-		v.format           = info.format;
-		v.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-		view               = d.g.device.createImageView(v).value;
-	}
-	~Image() {
-		auto& device = TheDevice().g.device;
-		device.destroyImageView(view);
-		device.destroyImage(image);
-		device.freeMemory(m_memory);
-	}
-	Image(const Image&)            = delete;
-	Image& operator=(const Image&) = delete;
-
-	vk::BufferImageCopy Whole() const {
-		vk::BufferImageCopy r {};
-		r.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-		r.imageExtent      = vk::Extent3D {m_size.w, m_size.h, 1};
-		return r;
-	}
+	using SoftwareDevice::Image::Image;
 	[[nodiscard]] Hud::Seen Seen() const { return {view, vk::ImageLayout::eGeneral}; }
-
-	vk::Image     image;
-	vk::ImageView view;
-
-private:
-	Size             m_size;
-	vk::DeviceMemory m_memory;
 };
 
-struct HostBuffer {
-	VkBuffer      buffer     = VK_NULL_HANDLE;
-	VmaAllocation allocation = nullptr;
-	void*         mapped     = nullptr;
-	explicit HostBuffer(uint64_t bytes) {
-		vk::BufferCreateInfo info {};
-		info.size  = bytes;
-		info.usage = vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eStorageBuffer;
-		VmaAllocationCreateInfo how {};
-		how.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
-		VmaAllocationInfo       made {};
-		CHECK(vmaCreateBuffer(nullptr, reinterpret_cast<const VkBufferCreateInfo*>(&info), &how, &buffer, &allocation, &made) == VK_SUCCESS);
-		mapped = made.pMappedData;
+void ToGeneral(vk::CommandBuffer c, const std::vector<const Image*>& images) {
+	for (const auto* i: images) {
+		vk::ImageMemoryBarrier b {};
+		b.dstAccessMask    = vk::AccessFlagBits::eMemoryWrite;
+		b.oldLayout        = vk::ImageLayout::eUndefined;
+		b.newLayout        = vk::ImageLayout::eGeneral;
+		b.image            = i->image;
+		b.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+		c.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, {}, {}, b);
 	}
-	~HostBuffer() { vmaDestroyBuffer(nullptr, buffer, allocation); }
-	HostBuffer(const HostBuffer&)            = delete;
-	HostBuffer& operator=(const HostBuffer&) = delete;
-};
-
-void Everything(vk::CommandBuffer c) {
-	constexpr auto    kAll = vk::PipelineStageFlagBits::eAllCommands;
-	vk::MemoryBarrier b {.srcAccessMask = vk::AccessFlagBits::eMemoryWrite, .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite};
-	c.pipelineBarrier(kAll, kAll, {}, b, {}, {});
 }
 
 // makoHudPaste.comp as it is, by itself.
@@ -364,24 +174,22 @@ struct Frame {
 struct Way {
 	float x = 0, y = 0;
 };
-// What the frames of a sequence give: they go through the shaders one after the other, and the pictures between the last two come out.
+// How the passes run: over the whole picture, only where there is something for them (KYTY_FRAMEGEN_HUD_SKIP), and with that switch turned at every call.
+enum class How : uint8_t { Everywhere, Skip, InTurns };
+
+// What the frames of a sequence give: they go through the shaders one after the other, and the pictures between the last two come out. Every one goes through both ways
+// (`in_turns`: all three), and what comes out of them is the same to the bit: the pictures, and what is counted.
 class Run {
 public:
-	explicit Run(Size size, bool ten, std::optional<Hud::Limits> limits = {})
-	    : m_size(size), m_ten(ten), m_limits(limits.value_or(MakoLimits(ten))), m_moves(TheDevice().g), m_paste(ten), m_transfer(uint64_t {size.w} * size.h * 4), m_guides(kGuideBytes),
-	      m_real(size, ten), m_bare(size, ten), m_out(size, ten) {
-		CHECK(m_moves.Make({size}) == nullptr);
-		TheDevice().Run([&](vk::CommandBuffer c) {
-			for (const auto* i: {&m_real, &m_bare, &m_out}) {
-				vk::ImageMemoryBarrier b {};
-				b.dstAccessMask    = vk::AccessFlagBits::eMemoryWrite;
-				b.oldLayout        = vk::ImageLayout::eUndefined;
-				b.newLayout        = vk::ImageLayout::eGeneral;
-				b.image            = i->image;
-				b.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-				c.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, {}, {}, b);
-			}
-		});
+	explicit Run(Size size, bool ten, std::optional<Hud::Limits> limits = {}, bool in_turns = false)
+	    : m_size(size), m_ten(ten), m_limits(limits.value_or(MakoLimits(ten))), m_paste(ten), m_transfer(Bytes() * (in_turns ? 3 : 2)), m_guides(kGuideBytes), m_real(size, ten), m_bare(size, ten) {
+		for (int i = 0; i < (in_turns ? 3 : 2); i++) {
+			m_ways.push_back(std::make_unique<OneWay>(size, ten));
+			CHECK(m_ways.back()->moves.Make({size}) == nullptr);
+		}
+		std::vector<const Image*> images {&m_real, &m_bare};
+		for (const auto& w: m_ways) images.push_back(&w->out);
+		TheDevice().Run([&](vk::CommandBuffer c) { ToGeneral(c, images); });
 	}
 
 	// The scene's way at a place of the picture (0 to 1), in pixels.
@@ -402,27 +210,59 @@ public:
 		m_constants      = Hud::ConstantsFor(m_size, m_ten, m_limits, {kOffset, kGuides.w, kGuides, {kScale, kScale}});
 		const auto pair  = m_pair.Looked(follows);
 		m_constants.turn = pair.turn;
-		m_before         = m_moves.Counted();
+		m_before         = m_ways[0]->moves.Counted();
 		TheDevice().Run([&](vk::CommandBuffer c) {
-			m_moves.Look(c, m_constants, pair.follows, m_real.Seen(), m_bare.Seen(), m_guides.buffer);
+			for (size_t i = 0; i < m_ways.size(); i++) m_ways[i]->moves.Look(c, m_constants, pair.follows, Skips(i), m_real.Seen(), m_bare.Seen(), m_guides.buffer);
 			Everything(c);
 		});
+		const auto all = m_ways[0]->moves.Counted();
+		for (size_t i = 1; i < m_ways.size(); i++) {
+			const auto skipped = m_ways[i]->moves.Counted();
+			if (std::memcmp(&all, &skipped, sizeof(all)) != 0) std::fprintf(stderr, "everywhere: %s\nway %zu:    %s\n", Hud::Text(all, {}).c_str(), i, Hud::Text(skipped, {}).c_str());
+			CHECK(std::memcmp(&all, &skipped, sizeof(all)) == 0);
+		}
 	}
 	// The HUD of the frame looked at last on a picture made without it.
 	Pixels Put(const Pixels& generated, float t) {
-		Upload(generated, m_out);
 		auto constants = m_constants;
 		constants.t    = t;
-		TheDevice().Run([&](vk::CommandBuffer c) { m_moves.Put(c, constants, m_ten, m_real.Seen(), m_bare.Seen(), m_out.view); });
-		return Download(m_out);
+		std::memcpy(m_transfer.mapped, generated.px.data(), Bytes());
+		TheDevice().Run([&](vk::CommandBuffer c) {
+			Everything(c);
+			for (const auto& w: m_ways) c.copyBufferToImage(m_transfer.buffer, w->out.image, vk::ImageLayout::eGeneral, w->out.Whole());
+			Everything(c);
+			for (size_t i = 0; i < m_ways.size(); i++) m_ways[i]->moves.Put(c, constants, m_ten, Skips(i), m_real.Seen(), m_bare.Seen(), m_ways[i]->out.view);
+			Everything(c);
+			for (size_t i = 0; i < m_ways.size(); i++) {
+				auto where         = m_ways[i]->out.Whole();
+				where.bufferOffset = i * Bytes();
+				c.copyImageToBuffer(m_ways[i]->out.image, vk::ImageLayout::eGeneral, m_transfer.buffer, where);
+			}
+			Everything(c);
+		});
+		Pixels everywhere(m_size, m_ten);
+		std::memcpy(everywhere.px.data(), m_transfer.mapped, Bytes());
+		for (size_t i = 1; i < m_ways.size(); i++) {
+			const auto* other = static_cast<const uint8_t*>(m_transfer.mapped) + i * Bytes();
+			if (std::memcmp(everywhere.px.data(), other, Bytes()) == 0) continue;
+			size_t n = 0, first = 0;
+			for (size_t p = everywhere.px.size(); p-- > 0;) {
+				uint32_t v;
+				std::memcpy(&v, other + p * 4, 4);
+				if (v != everywhere.px[p]) n++, first = p;
+			}
+			std::fprintf(stderr, "%ux%u, t %.2f: way %zu puts %zu pixels otherwise, the first at %zu,%zu (%s)\n", m_size.w, m_size.h, t, i, n, first % m_size.w, first / m_size.w, Hud::Text(Counted(), {}).c_str());
+			CHECK(n == 0);
+		}
+		return everywhere;
 	}
 	Pixels PutAsBefore(const Pixels& generated) { // the generator's own way: MAKO FG's
-		Upload(generated, m_out);
-		TheDevice().Run([&](vk::CommandBuffer c) { m_paste.Put(c, m_size, m_limits, m_real, m_bare, m_out); });
-		return Download(m_out);
+		Upload(generated, Out());
+		TheDevice().Run([&](vk::CommandBuffer c) { m_paste.Put(c, m_size, m_limits, m_real, m_bare, Out()); });
+		return Download(Out());
 	}
 	Hud::Counts Counted() const { // of the last pair
-		const auto now = m_moves.Counted();
+		const auto now = m_ways[0]->moves.Counted();
 		Hud::Counts c;
 		std::array<uint32_t, 16> a {}, b {};
 		std::memcpy(a.data(), &now, sizeof(now));
@@ -432,16 +272,32 @@ public:
 		return c;
 	}
 
-	Hud::Moves&    Moves() { return m_moves; }
+	Hud::Moves&    Moves(How how = How::Everywhere) { return m_ways[static_cast<size_t>(how)]->moves; }
 	const Image&   Real() const { return m_real; }
 	const Image&   Bare() const { return m_bare; }
-	const Image&   Out() const { return m_out; }
+	const Image&   Out() const { return m_ways[0]->out; }
 	vk::Buffer     Guides() const { return m_guides.buffer; }
 	Hud::Constants Constants() const { return m_constants; }
 	const OldPaste& Paste() const { return m_paste; }
 	const Hud::Limits& Limits() const { return m_limits; }
+	void               Upload(const Pixels& p, const Image& to) {
+		std::memcpy(m_transfer.mapped, p.px.data(), p.px.size() * 4);
+		TheDevice().Run([&](vk::CommandBuffer c) {
+			Everything(c);
+			c.copyBufferToImage(m_transfer.buffer, to.image, vk::ImageLayout::eGeneral, to.Whole());
+			Everything(c);
+		});
+	}
 
 private:
+	struct OneWay { // one of How
+		Hud::Moves moves {TheDevice().g};
+		Image      out;
+		OneWay(Size size, bool ten): out(size, ten) {}
+	};
+	[[nodiscard]] uint64_t Bytes() const { return uint64_t {m_size.w} * m_size.h * 4; }
+	[[nodiscard]] bool     Skips(size_t way) { return static_cast<How>(way) == How::InTurns ? m_calls++ % 4 >= 2 : static_cast<How>(way) == How::Skip; }
+
 	static constexpr Size     kGuides {480, 270};
 	static constexpr uint64_t kOffset = 4096, kGuideBytes = kOffset + uint64_t {480} * 270 * 4;
 	static constexpr float    kScale  = 0.5f;
@@ -452,14 +308,6 @@ private:
 		const float m = std::frexp(std::fabs(v), &e); // 0.5 to 1
 		const int   r = static_cast<int>(std::lround(m * 2048.0f)) + ((e + 13) << 10) ; // (a mantissa that rounds up carries on into the exponent)
 		return static_cast<uint16_t>((v < 0 ? 0x8000 : 0) | (r));
-	}
-	void Upload(const Pixels& p, const Image& to) {
-		std::memcpy(m_transfer.mapped, p.px.data(), p.px.size() * 4);
-		TheDevice().Run([&](vk::CommandBuffer c) {
-			Everything(c);
-			c.copyBufferToImage(m_transfer.buffer, to.image, vk::ImageLayout::eGeneral, to.Whole());
-			Everything(c);
-		});
 	}
 	Pixels Download(const Image& from) {
 		TheDevice().Run([&](vk::CommandBuffer c) {
@@ -475,10 +323,11 @@ private:
 	const Size        m_size;
 	const bool        m_ten;
 	const Hud::Limits m_limits;
-	Hud::Moves        m_moves;
 	OldPaste          m_paste;
 	HostBuffer        m_transfer, m_guides;
-	Image             m_real, m_bare, m_out;
+	Image             m_real, m_bare;
+	std::vector<std::unique_ptr<OneWay>> m_ways;
+	unsigned          m_calls = 0; // of the way in turns: two so, two so. A frame has three calls: each of them comes both ways, and after each
 	Hud::Constants    m_constants;
 	Hud::Pair         m_pair;
 	Hud::Counts       m_before;
@@ -560,30 +409,6 @@ int Of(int px1080, int unit) { return px1080 * unit / 100; }
 
 } // namespace
 
-// The emulator's allocator, as far as it is used here.
-extern "C" {
-VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo* info, const VmaAllocationCreateInfo* how, VkBuffer* out, VmaAllocation* allocation, VmaAllocationInfo* made) {
-	auto&      d      = TheDevice().g.device;
-	const auto buffer = d.createBuffer(*reinterpret_cast<const vk::BufferCreateInfo*>(info)).value;
-	const auto needs  = d.getBufferMemoryRequirements(buffer);
-	using P           = vk::MemoryPropertyFlagBits;
-	const bool host   = (how->flags & VMA_ALLOCATION_CREATE_MAPPED_BIT) != 0;
-	const auto kind   = host ? P::eHostVisible | P::eHostCoherent : vk::MemoryPropertyFlags {P::eDeviceLocal};
-	const auto memory = d.allocateMemory(vk::MemoryAllocateInfo {.allocationSize = needs.size, .memoryTypeIndex = MemoryType(needs.memoryTypeBits, kind)}).value;
-	CHECK(d.bindBufferMemory(buffer, memory, 0) == vk::Result::eSuccess);
-	*made             = {};
-	if (host) made->pMappedData = d.mapMemory(memory, 0, VK_WHOLE_SIZE).value;
-	*out              = buffer;
-	*allocation       = reinterpret_cast<VmaAllocation>(static_cast<VkDeviceMemory>(memory));
-	return VK_SUCCESS;
-}
-void vmaDestroyBuffer(VmaAllocator, VkBuffer buffer, VmaAllocation allocation) {
-	auto& d = TheDevice().g.device;
-	d.destroyBuffer(buffer);
-	d.freeMemory(reinterpret_cast<VkDeviceMemory>(allocation));
-}
-}
-
 // ---- What stands still
 
 PICTURE_TEST(StillHudIsAsBefore) {
@@ -645,41 +470,44 @@ PICTURE_TEST(DarkPanelIsAsBefore) {
 
 // A row of alike marks, a compass say, that slides at a way of its own or stands while the camera turns: the scene's way tells nothing of it.
 // (A case for each format: it is the longest one here, and parts of this program run side by side.)
-static void RowOfAlike(bool ten_bit) {
-	EachSize(ten_bit, [](Size size, bool ten, int u) {
+static void RowOfAlike(bool ten_bit, int apart) {
+	EachSize(ten_bit, [apart](Size size, bool ten, int u) {
 		const int    way = Of(60, u), w = Of(8, u), h = Of(20, u);
 		const Pixels a = Scene(size, ten, 0), b = Scene(size, ten, way), half = Scene(size, ten, way / 2);
 		Run          run(size, ten);
 		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
-		for (const int spacing: {Of(24, u), Of(33, u), Of(39, u)}) {
-			for (const int slides: {0, way / 5, way / 3, way / 2, way - spacing, way - spacing + 1, way}) { // (with way - spacing the neighbour stands just where the scene's way leads)
-				const auto row = [&](int gone) {
-					std::vector<Drawn> marks;
-					for (int i = -10; i < 60; i++) {
-						const int x = Of(500, u) + i * spacing + gone;
-						if (x >= Of(500, u) && x < Of(1400, u)) marks.push_back({x, Of(60, u), w, h, Panel(0.95f, 0.95f, 0.95f, 0.9f)});
-					}
-					return marks;
-				};
-				run.Look(FrameOf(a, row(0)), false);
-				run.Look(FrameOf(b, row(slides)));
-				CHECK(run.Counted().moved == 0);
-				AllAsBefore(run, half, "a row of alike marks");
-			}
+		const int spacing = Of(apart, u);
+		for (const int slides: {0, way / 5, way / 3, way / 2, way - spacing, way - spacing + 1, way}) { // (with way - spacing the neighbour stands just where the scene's way leads)
+			const auto row = [&](int gone) {
+				std::vector<Drawn> marks;
+				for (int i = -10; i < 60; i++) {
+					const int x = Of(500, u) + i * spacing + gone;
+					if (x >= Of(500, u) && x < Of(1400, u)) marks.push_back({x, Of(60, u), w, h, Panel(0.95f, 0.95f, 0.95f, 0.9f)});
+				}
+				return marks;
+			};
+			run.Look(FrameOf(a, row(0)), false);
+			run.Look(FrameOf(b, row(slides)));
+			CHECK(run.Counted().moved == 0);
+			AllAsBefore(run, half, "a row of alike marks");
 		}
 	});
 }
-PICTURE_TEST(RowOfAlikeIsAsBefore) { RowOfAlike(false); }
-PICTURE_TEST(RowOfAlikeIsAsBeforeIn10Bits) { RowOfAlike(true); }
+PICTURE_TEST(RowOfAlike24ApartIsAsBefore) { RowOfAlike(false, 24); }
+PICTURE_TEST(RowOfAlike33ApartIsAsBefore) { RowOfAlike(false, 33); }
+PICTURE_TEST(RowOfAlike39ApartIsAsBefore) { RowOfAlike(false, 39); }
+PICTURE_TEST(RowOfAlike24ApartIsAsBeforeIn10Bits) { RowOfAlike(true, 24); }
+PICTURE_TEST(RowOfAlike33ApartIsAsBeforeIn10Bits) { RowOfAlike(true, 33); }
+PICTURE_TEST(RowOfAlike39ApartIsAsBeforeIn10Bits) { RowOfAlike(true, 39); }
 
 // ---- What goes with the scene
 
-static void SignGoes(bool ten_bit) {
-	EachSize(ten_bit, [](Size size, bool ten, int u) {
+static void SignGoes(bool ten_bit, bool far) {
+	EachSize(ten_bit, [far](Size size, bool ten, int u) {
 		const int    side = Of(26, u);
 		const Pixels a    = Scene(size, ten, 0);
 		Run          run(size, ten);
-		for (const auto& [wx, wy]: {std::pair {Of(105, u), 0}, std::pair {-Of(31, u), Of(7, u)}, std::pair {Of(400, u), -Of(20, u)}, std::pair {5, 2}}) {
+		for (const auto& [wx, wy]: far ? std::array {std::pair {Of(105, u), 0}, std::pair {Of(400, u), -Of(20, u)}} : std::array {std::pair {-Of(31, u), Of(7, u)}, std::pair {5, 2}}) {
 			const Pixels b = Scene(size, ten, wx), half = Scene(size, ten, wx / 2);
 			for (const float opacity: {1.0f, 0.7f}) {
 				run.scene = [&](float, float) { return Way {static_cast<float>(wx) + 2.5f, static_cast<float>(wy) - 1}; }; // (what stands behind it goes a little otherwise)
@@ -705,8 +533,10 @@ static void SignGoes(bool ten_bit) {
 		}
 	});
 }
-PICTURE_TEST(SignGoesWithTheScene) { SignGoes(false); }
-PICTURE_TEST(SignGoesWithTheSceneIn10Bits) { SignGoes(true); }
+PICTURE_TEST(SignGoesWithTheScene) { SignGoes(false, false); }
+PICTURE_TEST(SignGoesFarWithTheScene) { SignGoes(false, true); }
+PICTURE_TEST(SignGoesWithTheSceneIn10Bits) { SignGoes(true, false); }
+PICTURE_TEST(SignGoesFarWithTheSceneIn10Bits) { SignGoes(true, true); }
 
 // An upscaler whose picture is smaller than the display, behind a title's last pass that scales it with a Catmull-Rom filter and puts the HUD on top. The picture
 // without HUD comes the way that title has (adapters/hud/ways.h): it must be scaled alike, or each edge of the scene is an element, and the sign is lost among them.
@@ -1160,34 +990,161 @@ PICTURE_TEST(MovedOneIsWholeInRounding) {
 	});
 }
 
+// ---- KYTY_FRAMEGEN_HUD_SKIP: the passes run only where there is something for them (every case above and below holds the two ways against each other, too)
+
+// HUD comes and goes, from frame to frame and in both halves of the buffer, so that whatever an older frame left would show: in pictures whose sides are no multiple of a
+// cell, with cells of each size.
+static void HudComesAndGoes(Size size, uint32_t cell, bool ten) {
+	CHECK(Hud::GridFor(size).cell == cell && size.w % cell != 0 && size.h % cell != 0);
+	const int  w = static_cast<int>(size.w), h = static_cast<int>(size.h), u = h * 100 / 1080, side = Of(40, u), way = Of(60, u);
+	enum class Kind { None, Pasted, Still, Moving, Many, Everywhere };
+	using K = Kind;
+	Run run(size, ten, {}, true);
+	run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+	const Pixels scene = Scene(size, ten, 0);
+	const auto   frame = [&](Kind kind, int n) {
+		std::vector<Drawn> hud;
+		if (kind == K::Still || kind == K::Moving) { // (the corner: cells that lie half outside)
+			hud.push_back({w - Of(200, u), h - Of(30, u), Of(200, u), Of(30, u), Panel(0.9f, 0.9f, 0.9f, 1)});
+			hud.push_back({Of(40, u), Of(30, u), Of(160, u), Of(30, u), Panel(0.9f, 0.5f, 0.5f, 1)});
+		}
+		if (kind == K::Moving) hud.push_back({Of(400, u) + n * way, Of(500, u), side, side, Sign(side, 0)});
+		if (kind == K::Everywhere) hud.push_back({0, 0, w, h, Panel(1, 1, 1, 0.8f)});
+		Frame f = FrameOf(scene, hud);
+		const auto step = [&](int x, int y, int by) { // (red, by some steps of the format)
+			Colour c = f.real.At(x, y);
+			c.r += by;
+			f.real.Set(x, y, c);
+		};
+		if (kind == K::Pasted) { // over the generator's limit, below that of an element: in two places and in the last pixel
+			for (int y = 0; y < Of(50, u); y++) {
+				for (int x = 0; x < Of(70, u); x++) step(Of(600, u) + x, Of(200, u) + y, 2), step(Of(1300, u) + x, Of(800, u) + y, 2);
+			}
+			step(w - 1, h - 1, 2);
+		}
+		if (kind == K::Many) {
+			const int each = 5 * static_cast<int>(cell);
+			for (int i = 0; i < 700; i++) {
+				for (int k = 0; k < static_cast<int>(cell * cell); k++) step(each * (1 + i % 40) + k % static_cast<int>(cell), each * (1 + i / 40) + k / static_cast<int>(cell), 60);
+			}
+		}
+		return f;
+	};
+	struct Next {
+		Kind kind;
+		bool follows = true;
+	};
+	constexpr Next kFrames[] {{K::Moving}, {K::Moving}, {K::Moving}, {K::None}, {K::None}, {K::None}, {K::Pasted}, {K::Pasted}, {K::Still}, {K::Still}, {K::Pasted}, {K::None}, {K::Moving, false},
+	                          {K::Moving}, {K::Many}, {K::Many}, {K::None}, {K::Many}, {K::Still}, {K::None, false}, {K::Everywhere}, {K::Everywhere}, {K::Pasted}, {K::None}};
+	const Pixels generated = Scene(size, ten, way / 2);
+	uint32_t     moved = 0, still = 0, left = 0;
+	int          n = 0;
+	for (const auto& [kind, follows]: std::span(kFrames).first(cell == 16 ? 15 : std::size(kFrames))) { // (the largest picture: up to the first with too many elements)
+		const Frame f = frame(kind, n++);
+		run.Look(f, follows);
+		const auto c = run.Counted();
+		CHECK(c.pairs == (follows && n != 1 ? 1u : 0u));
+		moved += c.moved, still += c.still, left += c.left;
+		for (const float t: {0.5f, 0.25f}) { // (two pictures between the same two frames)
+			const size_t put = Differing(run.Put(generated, t), generated);
+			CHECK(kind == K::None ? put == 0 : put != 0);
+		}
+	}
+	const uint32_t too_many = cell == 16 ? 1 : 3;
+	if (moved != 3 || still < 4 || left != too_many) std::fprintf(stderr, "%ux%u: %u moved, %u still, %u left\n", size.w, size.h, moved, still, left);
+	CHECK(moved == 3 && still >= 4 && left == too_many);
+}
+PICTURE_TEST(SkippedOrNotIsTheSameInCellsOf4) {
+	for (const bool ten: {false, true}) HudComesAndGoes({1277, 717}, 4, ten);
+}
+PICTURE_TEST(SkippedOrNotIsTheSameInCellsOf8) { HudComesAndGoes({2557, 1435}, 8, false); }
+PICTURE_TEST(SkippedOrNotIsTheSameInCellsOf8In10Bits) { HudComesAndGoes({2557, 1435}, 8, true); }
+PICTURE_TEST(SkippedOrNotIsTheSameInCellsOf16) { HudComesAndGoes({3933, 2149}, 16, false); }
+PICTURE_TEST(SkippedOrNotIsTheSameInCellsOf16In10Bits) { HudComesAndGoes({3933, 2149}, 16, true); }
+
+// What runs: without HUD the first pass and one group that counts the pair, and nothing is put on; with some, what it needs.
+PICTURE_TEST(NothingRunsWhereThereIsNoHud) {
+	auto& d = TheDevice();
+	if (!d.invocations) return (void)std::printf("  (this queue does not count invocations: not looked at)\n");
+	constexpr Size kSize {1920, 1080};
+	const uint64_t pixels = uint64_t {1920} * 1080, cells = uint64_t {480} * 272; // (whole groups of them)
+	Run            run(kSize, true);
+	const auto     counted = [&](const std::function<void(vk::CommandBuffer)>& record) {
+		d.Run([&](vk::CommandBuffer c) {
+			c.resetQueryPool(d.invocations, 0, 1);
+			c.beginQuery(d.invocations, 0, {});
+			record(c);
+			Everything(c);
+			c.endQuery(d.invocations, 0);
+		});
+		uint64_t n = 0;
+		CHECK(d.g.device.getQueryPoolResults(d.invocations, 0, 1, sizeof(n), &n, 8, vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait) == vk::Result::eSuccess);
+		return n;
+	};
+	for (const bool hud: {false, true, false}) { // (the last one: what the frames with HUD asked for is gone)
+		const Pixels scene = Scene(kSize, true, 0);
+		const Frame  f     = FrameOf(scene, hud ? std::vector {Drawn {640, 480, 32, 32, Panel(1, 1, 1, 1)}} : std::vector<Drawn> {});
+		run.Look(f);
+		run.Look(f);
+		auto constants = run.Constants();
+		constants.t    = 0.5f;
+		constants.turn ^= 1u; // (the next frame, the same once more)
+		std::array<uint64_t, 2> look {}, put {};
+		for (const How how: {How::Everywhere, How::Skip}) {
+			const auto k = static_cast<size_t>(how);
+			look[k]      = counted([&](vk::CommandBuffer c) { run.Moves(how).Look(c, constants, true, how == How::Skip, run.Real().Seen(), run.Bare().Seen(), run.Guides()); });
+			put[k]       = counted([&](vk::CommandBuffer c) { run.Moves(how).Put(c, constants, true, how == How::Skip, run.Real().Seen(), run.Bare().Seen(), run.Out().view); });
+		}
+		std::printf("  %s HUD: Look %llu and %llu, Put %llu and %llu invocations\n", hud ? "with" : "without", static_cast<unsigned long long>(look[0]), static_cast<unsigned long long>(look[1]),
+		            static_cast<unsigned long long>(put[0]), static_cast<unsigned long long>(put[1]));
+		CHECK(look[0] == pixels + 5 * cells + 64 + 2 * 64 * Hud::kElements + 3 * Hud::kElements && put[0] == pixels + cells);
+		CHECK(look[1] == (hud ? pixels + 5 * cells + 64 + 5 * 64 : pixels + 64)); // (one element)
+		CHECK(hud ? put[1] == cells + 64 * 64 : put[1] == 0);                     // (the panel's 16 groups of pixels, and those round them: one row of 64)
+	}
+}
+
 // ---- How long it takes, on a machine whose GPU counts
 
-// (On the software driver once, to see that it runs; the numbers are for a GPU: hud_moves_tests Time)
+// (On the software driver once, to see that it runs; the numbers are for a GPU: hud_moves_tests Time, and with KYTY_TESTS_QUEUE=compute on a queue of that kind)
 PICTURE_TEST(TimeOfEachPart) {
 	constexpr Size kSize {3840, 2160};
 	auto&          d    = TheDevice();
 	const int      times = d.g.physical_device.getProperties().deviceType == vk::PhysicalDeviceType::eCpu ? 1 : 200;
 	const auto     sign = [](int x, int y) { return Drawn {x, y, 52, 52, Sign(52, 0)}; };
-	for (const bool full: {false, true}) {
+	const struct {
+		const char* name;
+		int         signs;
+		bool        others;
+	} kHuds[] {{"no HUD", 0, false}, {"a usual HUD", 3, true}, {"a full HUD", 200, true}};
+	for (const auto& hud: kHuds) {
 		Run run(kSize, true);
 		run.scene = [](float, float) { return Way {200, 0}; };
 		std::vector<Drawn> was, now;
-		for (int i = 0; i < (full ? 200 : 3); i++) { // with a map, bars and money as well
+		for (int i = 0; i < hud.signs; i++) {
 			was.push_back(sign(300 + i % 20 * 150, 400 + i / 20 * 120 + i * i % 11 * 7));
 			now.push_back(sign(500 + i % 20 * 150, 400 + i / 20 * 120 + i * i % 11 * 7));
 		}
-		for (auto* hud: {&was, &now}) {
-			hud->push_back({64, 1760, 640, 360, Map(640, 360, hud == &was ? 0.1f : 0.2f)});
-			hud->push_back({64, 44, 344, 176, Panel(0.8f, 0.5f, 0.5f, 0.8f)});
-			hud->push_back({3472, 52, 300, 150, Panel(0.9f, 0.9f, 0.9f, 1)});
+		for (auto* one: {&was, &now}) { // a map, bars and money
+			if (!hud.others) continue;
+			one->push_back({64, 1760, 640, 360, Map(640, 360, one == &was ? 0.1f : 0.2f)});
+			one->push_back({64, 44, 344, 176, Panel(0.8f, 0.5f, 0.5f, 0.8f)});
+			one->push_back({3472, 52, 300, 150, Panel(0.9f, 0.9f, 0.9f, 1)});
 		}
-		run.Look(FrameOf(Scene(kSize, true, 0), was));
+		const Frame older = FrameOf(Scene(kSize, true, 0), was);
+		run.Look(older);
 		run.Look(FrameOf(Scene(kSize, true, 200), now));
-		std::printf("%zu elements drawn: %s\n", now.size(), Hud::Text(run.Counted(), {}).c_str());
-		CHECK(run.Counted().moved == (full ? Hud::kMoving : 3u));
-		std::array<std::vector<double>, 4> ms;
-		auto                               constants = run.Constants();
-		for (int i = 0; i < times; i++) {
+		std::printf("%s, %zu elements drawn: %s\n", hud.name, now.size(), Hud::Text(run.Counted(), {}).c_str());
+		CHECK(run.Counted().moved == std::min<uint32_t>(static_cast<uint32_t>(hud.signs), Hud::kMoving));
+		::Image was_real(kSize, true), was_bare(kSize, true);
+		d.Run([&](vk::CommandBuffer c) { ToGeneral(c, {&was_real, &was_bare}); });
+		run.Upload(older.real, was_real);
+		run.Upload(older.bare, was_bare);
+		const char* names[] {"Look, without a frame before", "Look", "Put", "makoHudPaste.comp"};
+		std::array<std::array<std::vector<double>, 4>, 2> ms;
+		for (int i = 0; i < 2 * times; i++) { // (the two ways by turns: the GPU's clock is the same for both)
+			const bool skip = i % 2 != 0;
+			auto&      moves = run.Moves(skip ? How::Skip : How::Everywhere);
+			auto       constants = run.Constants();
 			d.Run([&](vk::CommandBuffer c) {
 				c.resetQueryPool(d.queries, 0, 16);
 				uint32_t   q    = 0;
@@ -1197,25 +1154,27 @@ PICTURE_TEST(TimeOfEachPart) {
 				};
 				mark();
 				constants.turn ^= 1u;
-				constants.t = 0.5f;
-				run.Moves().Look(c, constants, true, run.Real().Seen(), run.Bare().Seen(), run.Guides());
+				moves.Look(c, constants, false, skip, was_real.Seen(), was_bare.Seen(), run.Guides());
 				mark();
 				constants.turn ^= 1u;
-				run.Moves().Look(c, constants, false, run.Real().Seen(), run.Bare().Seen(), run.Guides());
+				moves.Look(c, constants, true, skip, run.Real().Seen(), run.Bare().Seen(), run.Guides());
 				mark();
-				run.Moves().Put(c, constants, true, run.Real().Seen(), run.Bare().Seen(), run.Out().view);
+				constants.t = 0.5f;
+				moves.Put(c, constants, true, skip, run.Real().Seen(), run.Bare().Seen(), run.Out().view);
 				mark();
 				run.Paste().Put(c, kSize, run.Limits(), run.Real(), run.Bare(), run.Out());
 				mark();
 			});
 			std::array<uint64_t, 5> ticks {};
 			CHECK(d.g.device.getQueryPoolResults(d.queries, 0, 5, sizeof(ticks), ticks.data(), 8, vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait) == vk::Result::eSuccess);
-			for (size_t k = 0; k < 4; k++) ms[k].push_back(static_cast<double>(ticks[k + 1] - ticks[k]) * d.tick_ns / 1e6);
+			for (size_t k = 0; k < 4; k++) ms[skip][k].push_back(static_cast<double>(ticks[k + 1] - ticks[k]) * d.tick_ns / 1e6);
 		}
-		const char* names[] {"Look, with a frame before", "Look, without", "Put", "makoHudPaste.comp"};
 		for (size_t k = 0; k < 4; k++) {
-			std::sort(ms[k].begin(), ms[k].end());
-			std::printf("  %-26s %.3f ms (median of %zu; 9 of 10 below %.3f)\n", names[k], ms[k][ms[k].size() / 2], ms[k].size(), ms[k][ms[k].size() * 9 / 10]);
+			for (auto& way: ms) std::sort(way[k].begin(), way[k].end());
+			const auto& a = ms[0][k];
+			const auto& b = ms[1][k];
+			std::printf("  %-28s everywhere %.3f ms (9 of 10 below %.3f), only where there is HUD %.3f (%.3f); median of %zu each\n", names[k], a[a.size() / 2], a[a.size() * 9 / 10], b[b.size() / 2],
+			            b[b.size() * 9 / 10], a.size());
 		}
 	}
 }

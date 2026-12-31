@@ -11,6 +11,7 @@
 #include "graphics/picture/control/optionValues.h"
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/guideFrame.h"
+#include "graphics/picture/framegen/hud/rules.h"
 #include "graphics/picture/framegen/stageState.h"
 #include "graphics/picture/framegen/unusableFrames.h"
 
@@ -31,10 +32,10 @@ bool            FgHold(const FrameGen::Grant& grant);
 void            FgLetGo();
 void            FgWorked();
 void            FgWorks();
-void            FgBroke(const char* why);
+void            FgBroke(FrameGen::Trouble why);
 void            FgUnusable(FrameGen::Unfit what);
-bool            FgHudMoves(); // HUD elements go with the scene in generated pictures (framegen/hud/step.h); before each real frame
-void            FgLost(const FrameGen::Grant& grant, bool only_late); // ... and its generator has ended by itself
+FrameGen::Hud::Wish FgHudMoves(); // HUD elements go with the scene in generated pictures (framegen/hud/step.h); before each real frame
+void            FgLost(const FrameGen::Grant& grant, FrameGen::Ended how); // ... and its generator has ended by itself
 void            FgFramesAre(Size size);
 
 // ---- The guides ----

@@ -819,7 +819,7 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 	const bool     controller_event = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
 	                                  event.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
 	                                  event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION;
-	if (controller_event && !g_input_controller) {
+	if (controller_event && (!g_input_controller || Controller::PadWatches(static_cast<int>(event.gdevice.which)))) { // (a dialog of the title is for whoever plays it)
 		return false;
 	}
 	const bool keyboard_event = event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING ||

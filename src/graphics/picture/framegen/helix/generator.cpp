@@ -56,6 +56,7 @@ public:
 	}
 
 	[[nodiscard]] bool Failed() const override { return m_link->Failed(); }
+	[[nodiscard]] Ended HowEnded() const override { return m_link->HowEnded(); }
 	[[nodiscard]] bool Ready() const override { return m_link->Ready(); }
 	void               Reset() override {
 		m_fresh = true;
@@ -66,8 +67,8 @@ public:
 		m_guides.Submitted(tick);
 		m_hud.Submitted(tick);
 	}
-	void SetHudMoves(bool on) override {
-		m_hud.Want(on && !Failed());
+	void SetHudMoves(Hud::Wish wish) override {
+		m_hud.Want(Failed() ? Hud::Wish::Off : wish);
 		if (m_hud.Wanted() && !m_guides.TitleHasHudless()) m_hud.Cannot("nothing to do: this title's profile names no picture without HUD");
 	}
 

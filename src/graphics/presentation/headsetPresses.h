@@ -10,12 +10,13 @@ namespace Libs::Vr {
 
 // Everything that can be pressed on a controller of the headset, a bit each: its buttons and, above them, what a title gets by its place.
 constexpr float    HAND_PRESSED = 0.1f;
+constexpr float    HAND_GRIPPED = 0.4f; // a hand that holds the controller rests on its grip, and never lets it go all the way
 constexpr uint32_t HAND_PRIMARY = 1u << 16u, HAND_SECONDARY = 1u << 17u, HAND_CLICK = 1u << 18u, HAND_OPTIONS = 1u << 19u, HAND_TRIGGER = 1u << 20u,
                    HAND_SQUEEZE = 1u << 21u;
 
 [[nodiscard]] inline uint32_t HandPressed(const VrControllerInput& in) {
 	return in.buttons | (in.primary ? HAND_PRIMARY : 0u) | (in.secondary ? HAND_SECONDARY : 0u) | (in.stick_click ? HAND_CLICK : 0u) | (in.menu ? HAND_OPTIONS : 0u) |
-	       (in.trigger > HAND_PRESSED ? HAND_TRIGGER : 0u) | (in.squeeze > HAND_PRESSED ? HAND_SQUEEZE : 0u);
+	       (in.trigger > HAND_PRESSED ? HAND_TRIGGER : 0u) | (in.squeeze > HAND_GRIPPED || in.second > HAND_GRIPPED ? HAND_SQUEEZE : 0u);
 }
 
 // Takes the presses `off` away.
@@ -27,6 +28,7 @@ inline void HandWithout(VrControllerInput& in, uint32_t off) {
 	in.menu        = in.menu && (off & HAND_OPTIONS) == 0;
 	in.trigger     = (off & HAND_TRIGGER) != 0 ? 0.0f : in.trigger;
 	in.squeeze     = (off & HAND_SQUEEZE) != 0 ? 0.0f : in.squeeze;
+	in.second      = (off & HAND_SQUEEZE) != 0 ? 0.0f : in.second;
 }
 
 // Menu and View pressed together open Kyty's menu. Controllers without View have a press of the left stick for it while Menu is down (with
@@ -132,11 +134,12 @@ private:
 };
 
 // What a title gets by its place, whichever controller has the button: a Sense controller has Square and Triangle on the left, Cross and
-// Circle on the right. Options is on the left here (MenuPresses).
+// Circle on the right. On a cross in the left hand Left and Down are the lower one of its two, Up and Right the upper one. Options is on the left here
+// (MenuPresses).
 inline void SenseButtons(VrControllerInput (&hands)[2]) {
 	const auto down = [both = hands[0].buttons | hands[1].buttons](uint32_t mask) { return (both & mask) != 0; };
-	hands[0].primary   = down(VR_BUTTON_X | VR_BUTTON_LEFT);
-	hands[0].secondary = down(VR_BUTTON_Y | VR_BUTTON_UP);
+	hands[0].primary   = down(VR_BUTTON_X | VR_BUTTON_LEFT | VR_BUTTON_DOWN);
+	hands[0].secondary = down(VR_BUTTON_Y | VR_BUTTON_UP | VR_BUTTON_RIGHT);
 	hands[1].primary   = down(VR_BUTTON_A);
 	hands[1].secondary = down(VR_BUTTON_B);
 	hands[0].menu      = down(VR_BUTTON_MENU);

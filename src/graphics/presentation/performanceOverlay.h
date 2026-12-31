@@ -26,19 +26,19 @@ void TogglePerformanceOverlayDetails() noexcept;
 
 // 0 hidden, 1 FPS and the graph, 2 compact, 3 detailed, 4 the machine: cores, temperatures, GPU
 // (the game menu's monitoring switch).
-// With KYTY_OVERLAY_NEW=1 (overlayLive.h): OverlayRules::Level.
+// Of the new one (overlayLive.h): OverlayRules::Level.
 [[nodiscard]] int PerformanceOverlayMode() noexcept;
 [[nodiscard]] int PerformanceOverlayModes() noexcept; // how many there are, with 0
 void              SetPerformanceOverlayMode(int mode) noexcept;
-// How large the one of KYTY_OVERLAY_NEW=1 is drawn, in percent: one of OverlayRules::SCALES.
+// How large the new one is drawn, in percent: one of OverlayRules::SCALES.
 [[nodiscard]] int PerformanceOverlayScale() noexcept;
 void              SetPerformanceOverlayScale(int percent) noexcept;
-// The overlay of KYTY_OVERLAY_NEW=1: its level, or that it is off, is kept for every game and the next start (menuEveryGame.h), unless
+// The new overlay: its level, or that it is off, is kept for every game and the next start (menuEveryGame.h), unless
 // this game has a level of its own. The F2 keys do it themselves.
 void                                 KeepPerformanceOverlay();
 [[nodiscard]] OverlayRules::Position PerformanceOverlayPosition() noexcept; // ... and where
 void                                 SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept;
-// Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE, KYTY_OVERLAY_POSITION), with KYTY_OVERLAY_NEW=1.
+// Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE, KYTY_OVERLAY_POSITION), for the new overlay.
 void StartPerformanceOverlay() noexcept;
 
 // Changes when the panel needs a repaint without a guest flip (toggled, or the guest stalled).
@@ -46,7 +46,7 @@ void StartPerformanceOverlay() noexcept;
 void                   PerformanceOverlayRepaint() noexcept;
 
 // Must run between ImGui::NewFrame() and ImGui::Render(), on the present thread while the
-// graphics subsystem is alive. Draws in the top-right corner, KYTY_OVERLAY_NEW=1 in the one that is chosen. Its lower right corner, or 0 when hidden or at the bottom.
+// graphics subsystem is alive. Draws in the top-right corner, the new one in the corner or side that is chosen. Its lower right corner, or 0 when hidden or at the bottom.
 struct PerformanceOverlayEdges {
 	float right = 0, bottom = 0;
 	// Below what something beside it with its left edge at `left` has to stay.

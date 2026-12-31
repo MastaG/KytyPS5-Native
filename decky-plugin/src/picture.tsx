@@ -51,9 +51,9 @@ export function PictureTab(props: { game: GameInfo; setGame: Dispatch<SetStateAc
         label={r.label}
         description={
           pinned
-            ? `Fixed for this game in its settings file: ${r.name(v)}`
+            ? `Fixed in this game's settings file: ${r.name(v)}`
             : game.postfx_starts[r.key] !== undefined
-              ? `${r.desc}. Until you choose here, the game starts with ${r.name(v)}`
+              ? `${r.desc}. Now: ${r.name(v)}`
               : r.desc
         }
         rgOptions={options(r, v)}

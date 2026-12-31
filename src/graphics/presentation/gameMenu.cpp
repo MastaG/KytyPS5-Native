@@ -33,6 +33,7 @@
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
 #include "graphics/presentation/menuEveryGame.h"
+#include "graphics/presentation/handPose.h"
 #include "graphics/presentation/vrInput.h"
 #include "libs/audioHeadphones.h"
 #include "libs/audioTap.h"
@@ -60,6 +61,7 @@
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
 #include "libs/farPad.h"
+#include "libs/headsetPad.h"
 #include "libs/padProfiles.h"
 #include "libs/padShaping.h"
 #include "libs/steamGripHaptics.h"
@@ -175,6 +177,7 @@ struct PadPresses {
 	uint64_t came = 0, pressed = 0, told = 0;
 	uint64_t opens = 0; // Share and Options, or the PS button
 	uint64_t deaf_until = 0; // its question has closed by itself (JoinClose): what is pressed was meant for that
+	uint64_t unanswered = 0; // its last question was closed otherwise than on it, at that time
 };
 std::map<int, PadPresses> g_presses;
 
@@ -312,7 +315,7 @@ NextStart NextStartChoice() {
 			const bool  pinned  = (Picture::Control::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(Picture::Control::RowKey::FrameGen))) != 0;
 			// HLX DLSS, whose set-up before this start did not come about: the run script starts another one in its place and says that it waits. The same.
 			if (upscaler == Picture::Control::UpscalerKey(Picture::Control::UpscalerKind::HlxDlss) &&
-			    std::any_of(StartFallbacks().begin(), StartFallbacks().end(), [](const auto& f) { return f.waits && f.row == "upscaler"; })) {
+			    std::any_of(StartFallbacks().begin(), StartFallbacks().end(), [](const auto& f) { return f.state == Picture::Control::FallbackState::Paused && f.row == "upscaler"; })) {
 				g_next.upscaler = upscaler;
 			}
 			if (!framegen.empty() && framegen != "off" && started != nullptr && std::strcmp(started, "off") == 0 && !pinned) g_next.framegen = framegen;
@@ -693,6 +696,7 @@ std::string RrValueText(const RrView& v, const RrShown& s) {
 	return "< " + t + " >";
 }
 
+constexpr const char* kSizeNotKnown = "Size not known yet"; // (the game has yet to choose its settings)
 std::string RrStatus(const RrView& v) {
 	namespace Live = Loader::LiveRenderScale;
 	if (v.unavailable) return ""; // (the row says it)
@@ -701,31 +705,29 @@ std::string RrStatus(const RrView& v) {
 		return Live::Busy() ? st + " \xc2\xb7 changing" : st;
 	}
 	if (v.backend == RrBackend::Tier) {
-		if (!Loader::RenderFixedTier::State().ready) return "Waiting for the game's settings";
+		if (!Loader::RenderFixedTier::State().ready) return kSizeNotKnown;
 		return RR::StatusLine("", v.ps5_h, true, 0, 0, v.now_h);
 	}
 	if (v.backend == RrBackend::Bounds) { // (the limits in use: the header and the Lowest row)
 		const auto i = Loader::RenderDrsBounds::State();
-		if (!i.ready) return "Waiting for the game's resolution settings";
+		if (!i.ready) return kSizeNotKnown;
 		return RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * i.game_min / 100.0)), v.ps5_h, 0);
 	}
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
 		const auto i   = Loader::RenderModeTable::State();
 		const bool gt7 = i.game == Loader::RenderModeTable::Game::Gt7;
 		if (i.height == 0) {
-			return gt7 ? "Running now: 3840x2160, as on a PS5"
-			           : "Running now: 2560x1440 in the Performance mode, 3840x2160 in the Cinematic mode, as on a PS5";
+			return gt7 ? "Now 4K, as on a PS5" : "As on a PS5: 1440p Performance, 4K Cinematic";
 		}
-		return "Running now: " + std::to_string(i.width) + "x" + std::to_string(i.height) +
-		       (gt7 ? "" : i.every_mode ? " in the Performance and Cinematic modes" : " in the Performance mode, 3840x2160 in the Cinematic mode");
+		return "Now " + std::to_string(i.height) + "p" + (gt7 ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
 	}
 	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
-		if (!v.mode_known) return "Waiting for the game's graphics mode";
+		if (!v.mode_known) return kSizeNotKnown;
 		return RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, v.now_h);
 	}
 	const auto i  = NativeUpscaler::RenderResolutionState();
 	std::string st = RR::StatusLine("", i.mode_best_h, true, i.game_lo_h, i.game_hi_h, i.now_h);
-	if (i.probing) st += std::string(st.empty() ? "" : " \xc2\xb7 ") + "finding the PS5 size of this mode";
+	if (i.probing) st += std::string(st.empty() ? "" : " \xc2\xb7 ") + "measuring";
 	return st;
 }
 
@@ -863,6 +865,20 @@ bool FrameGenRowOn(const NextStart& n, int i) {
 	const char* e = FrameGenStart(i);
 	return e == nullptr || e[0] == '\0' || e[0] == '1';
 }
+IP::Unlocked UnlockedNow() {
+	using enum VideoOut::Vrr::Unlocked;
+	switch (VideoOut::VideoOutUnlocked()) {
+		case Acts: return IP::Unlocked::Acts;
+		case OwnHighRate: return IP::Unlocked::OwnRate;
+		case OutputRate: return IP::Unlocked::Output;
+		case FrameLimit: return IP::Unlocked::FrameLimit;
+		case FlipGroup: return IP::Unlocked::FlipGroup;
+		case FrameGeneration: return IP::Unlocked::FrameGen;
+		case Screen:
+		case NotChosen: break;
+	}
+	return IP::Unlocked::Screen;
+}
 // The Frame rate cap is said in frames a second of the rate the title has now, so this is read for every picture of the menu.
 IP::DisplayState DisplayNow() {
 	return {.hdr        = PresentationHdr(), // (the presenter's swapchain: HDR10 or SDR; G38)
@@ -870,7 +886,9 @@ IP::DisplayState DisplayNow() {
 	        .own_cap    = VideoOut::VideoOutTitleFlipRate(),
 	        .game_waits = !VideoOut::Vrr::Active() && !Picture::Control::ReadPaceSettings().On(),
 	        .keeps_speed = Loader::TimeStep::Active(),
-	        .takes_40 = VideoOut::Vrr::Takes40(VideoOut::Vrr::Active(), VideoOut::Vrr::DisplayHz())};
+	        .takes_40 = VideoOut::Vrr::Takes40(VideoOut::Vrr::Active(), VideoOut::Vrr::DisplayHz()),
+	        .unlocked    = UnlockedNow(),
+	        .pictures_hz = static_cast<int>(std::lround(VideoOut::Vrr::PictureHz()))};
 }
 struct V2Image {
 	IP::TitleCaps     caps;
@@ -1060,7 +1078,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	im.run.hlx_vulkan     = IP::HlxVulkanAsked() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
 	bool stands_in = false;
 	for (const auto& f: im.plan_run.fallbacks) {
-		stands_in = stands_in || (f.row == "upscaler" && (f.running == UpscalerName(UpscalerKind::Game) || f.running == "Plain scaling (softer)" || f.running == "Off"));
+		stands_in = stands_in || (f.row == "upscaler" && (f.value == IP::UpscalerKey(UpscalerKind::Game) || f.value == IP::kPlain || f.value == IP::kSwitchedOff));
 	}
 	im.plan_run.output_h = IP::OutputNow(im.plan_run, im.run, {.screen_1080   = ScreenOf1080(),
 	                                                           .stands_in     = stands_in,
@@ -1151,7 +1169,7 @@ void ActivateControllers(int selected, int step) {
 namespace Profiles   = Libs::Controller::PadProfiles;
 namespace PadShaping = Libs::Controller::PadShaping;
 enum class PadRow : uint8_t {
-	Player, Scope, Vibration, Triggers, GripSpeaker, Speaker, Receiver, Click, Light, StickZone, TriggerStart, TriggerEnd,
+	Player, Scope, Vibration, Triggers, GripSpeaker, Speaker, Receiver, Click, Light, Grip, HandAngle, StickZone, TriggerStart, TriggerEnd,
 	Mapping, Back
 };
 constexpr int kVibrationSteps[] = {-1, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
@@ -1162,6 +1180,14 @@ constexpr int kLightSteps[]     = {-1, PadShaping::kLightBright, PadShaping::kLi
 constexpr int kStickZoneSteps[] = {-1, 0, 5, 10, 15, 20, 25, 30};
 constexpr int kStartSteps[]     = {-1, 0, 5, 10, 15, 20, 30, 40, 50};
 constexpr int kEndSteps[]       = {-1, 100, 95, 90, 85, 80, 70, 60, 50};
+constexpr int kGripSteps[]      = {-1, 0, 1, 2}; // GripUse
+constexpr auto kAngleSteps      = [] { // default, then a degree each
+	std::array<int, 2 - 2 * Profiles::kHandAngleLeast> steps {};
+	for (size_t i = 0; i < steps.size(); i++) {
+		steps[i] = static_cast<int>(i) - 1;
+	}
+	return steps;
+}();
 
 const Libs::Controller::PadEntry* FindPad(const PadRows& rows, int id) {
 	for (int i = 0; i < rows.n; i++) {
@@ -1240,6 +1266,12 @@ std::vector<PadRow> PadPageRows(int id) {
 		}
 		rows.push_back(PadRow::Click);
 	}
+	if (Profiles::IsHeadset(Profiles::PadKind(id))) {
+		rows.push_back(PadRow::Grip);
+		if (Vr::TheHandPoseRule().what == Vr::HandPoseRule::What::Aim) { // (else it turns nothing)
+			rows.push_back(PadRow::HandAngle);
+		}
+	}
 	PadPartRows(id, &rows);
 	rows.push_back(PadRow::Mapping);
 	rows.push_back(PadRow::Back);
@@ -1285,6 +1317,8 @@ constexpr PadNumber kPadNumbers[] = {
     {PadRow::Speaker, Profiles::Strength::SpeakerVolume, kSpeakerSteps, "Speaker volume"},
     {PadRow::Click, Profiles::Strength::TrackpadClick, kClickSteps, "Trackpad click feedback"},
     {PadRow::Light, Profiles::Strength::LightBrightness, kLightSteps, "Light brightness"},
+    {PadRow::Grip, Profiles::Strength::Grip, kGripSteps, "Grip"},
+    {PadRow::HandAngle, Profiles::Strength::HandAngle, kAngleSteps, "Angle"},
     {PadRow::StickZone, Profiles::Strength::StickDeadZone, kStickZoneSteps, "Stick dead zone"},
     {PadRow::TriggerStart, Profiles::Strength::TriggerStart, kStartSteps, "Trigger start"},
     {PadRow::TriggerEnd, Profiles::Strength::TriggerEnd, kEndSteps, "Trigger end"},
@@ -1510,7 +1544,7 @@ void SaveMenuChoiceNow() {
 	if (news) {
 		if (!said.empty()) {
 			std::fprintf(stderr, "game menu: not saved for the next start: %s\n", said.c_str());
-			NotifySystemMessage("Not saved for the next start", said);
+			NotifySystemMessage("Not saved", said);
 		}
 	}
 	std::vector<std::string> kept;
@@ -1927,6 +1961,7 @@ void AnswerLeave(int answer) {
 // held one stops at the first and last row); Left / Right only where a value clamps (Post-processing), never on a row
 // whose step restarts or resizes something.
 std::atomic<int>      g_held {0}; // the SDL_GamepadButton held + 1, 0 none
+int                   g_held_on = 0; // the pad that holds it: another one's release is not its. Window thread
 std::atomic<uint64_t> g_held_since_ns {0};
 Uint32                g_repeat_event = 0; // window thread
 SDL_TimerID           g_repeat_timer = 0; // window thread
@@ -1943,7 +1978,7 @@ Uint32 RepeatTick(void* /*userdata*/, SDL_TimerID /*timer*/, Uint32 /*interval*/
 	return (SDL_GetTicksNS() - g_held_since_ns.load()) >= 1500000000ull ? 62 : 125;
 }
 
-void HoldStart(SDL_GamepadButton button) {
+void HoldStart(int pad, SDL_GamepadButton button) {
 	if (g_repeat_event == 0) {
 		g_repeat_event = SDL_RegisterEvents(1);
 		if (g_repeat_event == 0) {
@@ -1953,6 +1988,7 @@ void HoldStart(SDL_GamepadButton button) {
 	HoldStop();
 	g_held_since_ns.store(SDL_GetTicksNS());
 	g_held.store(static_cast<int>(button) + 1);
+	g_held_on      = pad;
 	g_repeat_timer = SDL_AddTimer(400, RepeatTick, nullptr);
 }
 
@@ -2016,7 +2052,7 @@ void ApplyStaged(MenuState after) {
 	}
 	for (const auto& o: IP::LeaveOut(im.plan, &st)) { // (greyed; said on screen, not only in the log: G47 G3)
 		std::fprintf(stderr, "game menu: %s %s left out: %s\n", IP::RowName(o.row), IP::OptionValue(o.row, o.option), o.reason.c_str());
-		NotifySystemMessage("Not applied", std::string(IP::RowLabel(o.row)) + " " + IP::OptionLabel(o.row, o.option) + ": " + IP::ReasonText(o.reason));
+		NotifySystemMessage("Not applied", std::string(IP::OptionLabel(o.row, o.option)) + ": " + IP::ReasonText(o.reason));
 	}
 	if (st.Count() == 0) {
 		SetState(after);
@@ -2203,12 +2239,22 @@ void JoinClose() {
 	SetState(g_join_back);
 }
 
+// Its question was not answered on that pad: somebody else has taken it away, or nobody has come. It does not get another at once (JoinAsk).
+void JoinUnanswered(int pad, uint64_t now) {
+	if (const auto it = g_presses.find(pad); it != g_presses.end()) {
+		it->second.unanswered = now;
+	}
+}
+
 // Nobody has answered. Somebody may be about to: what the pad presses in the next moment, and until all of it is let go, does nothing to the menu's page that is there again.
 void JoinTimeout() {
 	constexpr uint64_t kLateNs = 400000000ull; // as kUnaskedGuardNs
-	if (const auto it = g_presses.find(GetState().pad); it != g_presses.end()) {
-		it->second.deaf_until = SDL_GetTicksNS() + kLateNs;
+	const uint64_t     now     = SDL_GetTicksNS();
+	const int          pad     = GetState().pad;
+	if (const auto it = g_presses.find(pad); it != g_presses.end()) {
+		it->second.deaf_until = now + kLateNs;
 	}
+	JoinUnanswered(pad, now);
 	JoinClose();
 }
 
@@ -2255,7 +2301,8 @@ void TellNoPlayer(int pad, SDL_GamepadButton button, uint64_t now) {
 		return;
 	}
 	mine.alone &= ~PadBit(button);
-	if (GameMenuOpen() || !Libs::Controller::PadsJoin() || Libs::Controller::PadPlayer(pad) >= 0 || (mine.told != 0 && now - mine.told < kTellAgain) || JoinNowhere()) {
+	if (GameMenuOpen() || !(Libs::Controller::PadsJoin() || Libs::Controller::PadWatches(pad)) || Libs::Controller::PadPlayer(pad) >= 0 ||
+	    (mine.told != 0 && now - mine.told < kTellAgain) || JoinNowhere()) {
 		return;
 	}
 	mine.told           = now;
@@ -2276,7 +2323,16 @@ void JoinAsk(int pad, uint64_t now) {
 		}
 		return;
 	}
-	g_presses[pad].told = now; // (the question says it too, and its two buttons are still to be let go)
+	auto& mine = g_presses[pad];
+	if (mine.unanswered != 0 && now - mine.unanswered < kTellAgain) { // it holds back everybody's input for up to kJoinSeconds, and may be asked by one who has no part in the game
+		if (mine.told < mine.unanswered) {
+			mine.told = now;
+			NotifyOutsideMenu("Who plays?", "Kyty asks again in a minute");
+		}
+		return;
+	}
+	mine.told       = now; // (the question says it too, and its two buttons are still to be let go)
+	mine.unanswered = 0;
 	g_join_back = GetState();
 	JoinTimerStop();
 	if (g_repeat_event == 0) {
@@ -2315,10 +2371,13 @@ Uint32 CopyTick(void* /*userdata*/, SDL_TimerID /*timer*/, Uint32 interval) {
 	return SDL_PushEvent(&e) ? 0 : interval;
 }
 
+// A pad without a player that can get one by the question: any where pads join, and that of somebody who only watches everywhere.
+bool CanJoin(int pad) { return (Libs::Controller::PadsJoin() || Libs::Controller::PadWatches(pad)) && Libs::Controller::PadPlayer(pad) < 0; }
+
 // Whether the question may come now: not over one that is open, or a page of its own.
 bool JoinMayAsk(int pad) {
 	const Page page = GetState().page;
-	return (page == Page::Closed || page == Page::Main || page == Page::Settings) && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0;
+	return (page == Page::Closed || page == Page::Main || page == Page::Settings) && CanJoin(pad);
 }
 
 void JoinPress(int pad, uint64_t now) {
@@ -2636,7 +2695,7 @@ MenuState V2MainState(V2Main which) {
 // ---- the Graphics tab: the Upscaling page's rows ----
 // The Graphics tab (image-pipeline-design.md sections 3-7; it replaced the former rows on 2026-12-18): a memory line (a
 // title with a known budget), what runs and what does not run as asked at the top, then the Graphics group in frame order (Render resolution, its value, Lowest, Upscaler,
-// Image source, Sharpening, Despeckle, Frame generation), Display (Output, Frame rate cap) and Advanced. Which rows
+// Upscaling mode, Sharpening, Despeckle, Frame generation), Display (Output, Frame rate cap) and Advanced. Which rows
 // show, when each change takes effect and which options are greyed with what reason come from Picture::Control::Resolve;
 // labels and descriptions from the catalog (beta/image-options.json). Staged rows (Apply), next-start rows (↻) and the
 // keep / revert prompt as before.
@@ -2673,16 +2732,19 @@ std::string V2SetupFirst() {
 	const auto facts = DlssFacts();
 	return DlssSetup::Builds(offer, facts) ? "HLX DLSS is set up first. " + DlssSetup::Takes(offer, facts) : std::string();
 }
-// The row of a choice that is not built yet. When its set-up did not come about before this start: "Its set-up failed"; the page's head has the whole of it, with the reason.
+// The row of a choice that is not built yet. When its set-up did not come about before this start: "Set-up failed", and all of it in the details.
 void V2SetupRow(V2Row& r, int what) {
 	const auto& start = StartFallbacks(); // (not Kyty's own of this row: that is about the one that runs)
 	const auto  waits = std::find_if(start.begin(), start.end(), [what](const auto& f) {
-        return f.waits && IP::FallbackRow(f.row) == (what == 1 ? IP::RowKey::HlxBackend : IP::RowKey::Upscaler) && !StartFallbackOver(f);
+        return !IP::FallbackLasting(f) && IP::FallbackRow(f.row) == (what == 1 ? IP::RowKey::HlxBackend : IP::RowKey::Upscaler) && !StartFallbackOver(f);
     });
-	if (r.detail = waits != start.end() ? waits->why.substr(0, waits->why.find_first_of(".:")) : std::string(); !r.detail.empty()) {
-		r.detail[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(r.detail[0])));
-	} else {
-		r.detail = IP::ReasonText("setup_at_start");
+	r.detail = IP::ReasonText("setup_at_start");
+	if (waits != start.end()) {
+		auto s   = IP::RowStateOf(*waits);
+		r.detail = std::move(s.below);
+		const std::string why = s.why + ". ";
+		if (const size_t said = r.desc.find(why); said != std::string::npos) r.desc.erase(said, why.size()); // (the row says it itself while nothing has been staged since)
+		r.desc = why + r.desc;
 	}
 	if (RestartExitCode() == 0) return;
 	r.desc     = "Cross: set it up now. " + r.desc;
@@ -2729,9 +2791,9 @@ void V2Download(V2Page& p, V2Row& r, MakoModel::What what, bool missing, const s
 	}
 	if (s.job == MM::Job::Done && s.here) p.status.push_back(name + ", " + s.time + ": " + s.text + ".");
 	if (s.job == MM::Job::Failed) p.warn.push_back(name + ", " + s.time + ": " + s.text);
-	if (s.job == MM::Job::Stopped) p.warn.push_back("The " + name + " download stopped before it finished. Choose it again to retry.");
+	if (s.job == MM::Job::Stopped) p.warn.push_back(name + ": download stopped. Choose it again.");
 	if (missing && MM::Get(program ? MM::What::Model : MM::What::Program).job != MM::Job::Running) {
-		r.desc = std::string("Cross: see the ") + (program ? "terms" : "licence") + " and download. " + r.desc;
+		r.desc = std::string("Cross: ") + (program ? "terms" : "licence") + " and download. " + r.desc;
 		if (program) {
 			r.activate = [] {
 				g_after_program = true;
@@ -2781,7 +2843,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	const auto      shown = [&im](RowKey k) { return im.plan.Row(k).visible; };
 	if (const std::string mem = IP::MemoryLine(im.plan_now, &im.plan); !mem.empty()) p.header.push_back(mem);
 	p.header.push_back(IP::HeaderLine(im.plan_run, im.caps, im.run));
-	for (auto& l: IP::FallbackLines(im.plan_run.fallbacks)) p.header.push_back(std::move(l));
+	for (auto& l: IP::FallbackLines(im.plan_run.fallbacks, shown)) p.header.push_back(std::move(l));
 	// Kyty's memory for an option; -1: none, or not measured.
 	const auto cost_mib = [&im](RowKey k, int sel) {
 		if (k == RowKey::Upscaler) return IP::UpscalerMiB(static_cast<IP::UpscalerKind>(sel), im.want.render_h, im.plan.output_h, UpscalerFitsItsImages());
@@ -2812,10 +2874,11 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		}
 		std::string       text = k == RowKey::FpsCap ? IP::CapDescription(im.now, im.disp) : IP::OptionDescription(k, sel);
 		const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id, im.plan.output_h, cost_mib(k, sel), im.run.hlx_vulkan);
-		if (text.empty()) text = IP::RowDescription(k); // (Sharpening's steps have none of their own)
+		if (text.empty() && k != RowKey::FpsCap) text = IP::RowDescription(k); // (Sharpening's steps have none of their own)
 		// (frame generation's texts end with a licence line, the only part that may be cut off)
 		if (!cost.empty()) text = k == RowKey::FrameGen ? cost + " " + text : text + " " + cost;
 		r.desc += text;
+		if (r.desc.ends_with(' ')) r.desc.pop_back(); // (a reason alone)
 		return r;
 	};
 	const auto push = [&p](V2Row r) { p.rows.push_back(std::move(r)); };
@@ -2833,7 +2896,8 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			auto s   = IP::RowStateOf(*f);
 			r.state  = std::move(s.word);
 			r.detail = std::move(s.below);
-			r.trouble = f->running != IP::kFrameGenIdle;
+			if (!s.why.empty()) r.desc = s.why + ". " + r.desc;
+			r.trouble = f->state != IP::FallbackState::NotNeeded;
 		}
 	};
 	const auto heading = [&p](const char* group) {
@@ -2874,6 +2938,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
             }
 		};
 		m.reset = [set] { set(""); };
+		state_of(m, RowKey::Render);
 		push(std::move(m));
 		if (h > 0) {
 			const auto it = std::find(presets.begin(), presets.end(), cur);
@@ -2950,6 +3015,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 				}
 				r.desc = now_text(now) + kIconSquare + " applies. " + r.desc;
 			}
+			if (item == UpItemRenderMode) state_of(r, RowKey::Render);
 			push(std::move(r));
 		}
 	}
@@ -2968,6 +3034,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	// A next-start row whose choice is not the one that runs says what runs.
 	const auto push_next = [&](RowKey k, int sel, int runs) {
 		V2Row r = cat_row(k, sel);
+		state_of(r, k);
 		if (sel != runs && runs >= 0) r.desc = now_text(IP::OptionLabel(k, runs)) + r.desc;
 		push(std::move(r));
 	};
@@ -3043,6 +3110,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		if (k == RowKey::HlxBackend) {
 			V2Row r = cat_row(k, im.want.hlx_vulkan ? 1 : 0);
 			r.step  = [](int d) { StepUpscaling(UpItemHlxBackend, d); };
+			state_of(r, k);
 			if (im.want.hlx_vulkan && !im.caps.vulkan_built && im.caps.built_at_start) V2SetupRow(r, 1);
 			push(std::move(r));
 			continue;
@@ -3054,6 +3122,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)
 		                                             : (im.want.real_pace_lead ? 0 : 1);
 		V2Row r = cat_row(k, sel);
+		state_of(r, k);
 		if (const auto& full = V2Opt(im.plan, RowKey::HelixSize, 1); k == RowKey::HelixSize && sel == 0 && !full.ok) {
 			r.desc = std::string(IP::OptionLabel(k, 1)) + ": " + IP::ReasonText(full.reason) + ". " + r.desc;
 		}
@@ -3262,8 +3331,43 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
 	V2PadPromptsRow(p);
 }
 
+// Whether one of the headset's controllers that are there can do this.
+template <typename Can>
+bool AnyHand(Can can) {
+	const auto left = Vr::ReadController(0), right = Vr::ReadController(1);
+	return (left.connected && can(left)) || (right.connected && can(right));
+}
+
+// The two rows that only a headset's controllers have: greyed, with the reason, where they do nothing.
+void V2HandRow(V2Row& r, PadRow row, int value) {
+	using Libs::Controller::GripUse;
+	if (row == PadRow::Grip) {
+		const auto can = [](GripUse how) { return AnyHand([how](const Vr::VrControllerInput& in) { return Libs::Controller::GripCan(in, how); }); };
+		r.desc         = "L1 and R1 in VR games. Light: pulled. Firm: pressed on. Off: only the bumpers.";
+		if (const bool firm = value == static_cast<int>(GripUse::Firm); (firm || value == static_cast<int>(GripUse::Off)) && !can(static_cast<GripUse>(value))) {
+			r.greyed = true;
+			r.desc   = firm ? "Light is used: this grip has no second stage." : "Light is used: these controllers have no bumpers.";
+		}
+		return;
+	}
+	r.desc = "Point higher or lower in VR games.";
+	if (!AnyHand([](const Vr::VrControllerInput& in) { return in.points; })) {
+		r.greyed = true;
+		r.desc   = "No effect: the headset does not tell where they point.";
+	}
+}
+
 // A number row's value in words: `percent` as the profile has it, -1 without a line.
 std::string PadNumberText(PadRow row, const std::string& kind, int percent) {
+	if (row == PadRow::Grip) {
+		constexpr const char* kUses[] = {"Default (Light)", "Light", "Firm", "Off"};
+		return kUses[std::clamp(percent + 1, 0, 3)];
+	}
+	if (row == PadRow::HandAngle) {
+		if (percent < 0) return "Default (0)";
+		const int degrees = percent + Profiles::kHandAngleLeast;
+		return (degrees > 0 ? "+" : "") + std::to_string(degrees) + (std::abs(degrees) == 1 ? " degree" : " degrees");
+	}
 	if (percent < 0) {
 		switch (row) {
 			case PadRow::Click:
@@ -3323,6 +3427,8 @@ void V2PadRows(V2Page& p, const MenuState& state) {
 			case PadRow::Speaker:
 			case PadRow::Click:
 			case PadRow::Light:
+			case PadRow::Grip:
+			case PadRow::HandAngle:
 			case PadRow::StickZone:
 			case PadRow::TriggerStart:
 			case PadRow::TriggerEnd: {
@@ -3330,13 +3436,15 @@ void V2PadRows(V2Page& p, const MenuState& state) {
 				const auto  strength = number->strength;
 				const int  own      = Profiles::StrengthPercentIn(state.pad, strength, title);
 				const int  every    = title ? Profiles::StrengthPercentIn(state.pad, strength, false) : -1;
-				const int  percent  = own >= 0 ? own : every;
+				const int  shipped  = title ? Profiles::ShippedStrength(state.pad, strength) : -1;
+				const int  percent  = own >= 0 ? own : shipped >= 0 ? shipped : every;
 				const int  stepped  = title ? Profiles::StrengthPercent(state.pad, strength) : Profiles::StrengthPercentIn(state.pad, strength, false);
 				r.label = pr == PadRow::Vibration && kind == "steam" ? "Haptics strength" : number->label;
-				r.value = (own < 0 && every >= 0 ? "All games: " : "") + PadNumberText(pr, kind, percent);
+				r.value = (own >= 0 ? "" : shipped >= 0 ? "Game default: " : every >= 0 ? "All games: " : "") + PadNumberText(pr, kind, percent);
 				if (pr == PadRow::StickZone) r.desc = "Ignored up to here.";
 				if (pr == PadRow::TriggerStart) r.desc = "Ignored up to here.";
 				if (pr == PadRow::TriggerEnd) r.desc = "Fully pulled from here.";
+				if (pr == PadRow::Grip || pr == PadRow::HandAngle) V2HandRow(r, pr, percent);
 				V2Sides(r, V2IndexIn(number->steps, stepped), static_cast<int>(number->steps.size()));
 				r.repeat = true;
 				break;
@@ -3476,7 +3584,8 @@ void V2PatchRows(V2Page& p) {
 		             : c.live               ? (c.enabled ? "On (live)" : "Off (live)")
 		                                    : (c.applied ? "On" : "Off");
 		r.next     = c.applied != c.enabled && !refused;
-		r.desc     = !message.empty() ? message : refused ? c.refused : std::string("Patches marked live change at once. The others need a restart.");
+		const std::string when = c.live ? "Turning it on or off works at once." : "Turning it on or off works from the next start.";
+		r.desc     = !message.empty() ? message : refused ? c.refused : c.note.empty() ? std::string("Patches marked live change at once. The others need a restart.") : r.next ? c.note : c.note + " " + when;
 		r.activate = [i] { SetCheatMessage(Loader::GamePatch::ToggleCheat(i).message); };
 		p.rows.push_back(std::move(r));
 	}
@@ -4341,8 +4450,9 @@ V2Page V2Build(const MenuState& state) {
 		}
 		case Page::FallbackAsk: {
 			const IP::Fallback& f = g_fb_shown.f;
-			p.title = std::string(IP::RowLabel(IP::FallbackRow(f.row))) + " changed";
-			p.header.push_back(IP::FallbackText(f));
+			auto news = IP::NewsOf(f);
+			p.title   = std::move(news.title);
+			p.header.push_back(std::move(news.why));
 			for (const auto& l: g_fb_shown.lines) p.header.push_back(l);
 			p.prompts   = {{V2Icon::Cross, "OK"}};
 			p.on_accept = [] {
@@ -4592,7 +4702,9 @@ bool V2LeftRightRepeats(const MenuState& state) {
 // release before it bumps the token, so the tick does nothing.
 constexpr int         kResetTick    = -2;
 std::atomic<uint32_t> g_reset_token {0};
-SDL_TimerID           g_reset_timer = 0; // window thread
+SDL_TimerID           g_reset_timer = 0; // window thread, as the next
+constexpr int         kKeyboard     = -1;
+int                   g_reset_on    = kKeyboard; // the pad on which it is held
 constexpr uint64_t    kResetHoldNs  = 500000000ull;
 std::atomic<uint64_t> g_reset_since {0}; // SDL_GetTicksNS at the press while the hold runs, else 0 (the ring around Triangle)
 
@@ -4604,16 +4716,21 @@ Uint32 ResetTick(void* userdata, SDL_TimerID /*timer*/, Uint32 /*interval*/) {
 	SDL_PushEvent(&e);
 	return 0;
 }
-void V2ResetArm() {
+void V2ResetArm(int pad) {
 	if (g_repeat_event == 0) g_repeat_event = SDL_RegisterEvents(1);
 	if (g_repeat_event == 0) return;
 	if (g_reset_timer != 0) SDL_RemoveTimer(g_reset_timer);
+	g_reset_on           = pad;
 	const uint32_t token = g_reset_token.fetch_add(1) + 1;
 	g_reset_timer        = SDL_AddTimer(static_cast<Uint32>(kResetHoldNs / 1000000ull), ResetTick,
 	                                    reinterpret_cast<void*>(static_cast<uintptr_t>(token)));
 	g_reset_since.store(SDL_GetTicksNS(), std::memory_order_release);
 }
-void V2ResetCancel() {
+// It was let go on that pad before its time: no reset.
+void V2ResetCancel(int pad) {
+	if (pad != g_reset_on) {
+		return;
+	}
 	g_reset_token.fetch_add(1);
 	g_reset_since.store(0, std::memory_order_release);
 	if (g_reset_timer != 0) {
@@ -5356,16 +5473,23 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			return false;
 		}
 		if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && static_cast<int>(event.gbutton.which) != st.pad) {
-			const int  pad    = static_cast<int>(event.gbutton.which);
+			const int pad = static_cast<int>(event.gbutton.which);
+			if (Libs::Controller::PadWatches(pad)) {
+				return true;
+			}
 			const bool guide  = event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE;
 			const bool copies = guide && MayBeCopy(st.pad, pad) && Together(event.common.timestamp, g_presses[st.pad].opens); // of the press that has asked
 			if (!copies && (guide || event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)) {
+				JoinUnanswered(st.pad, event.common.timestamp);
 				JoinClose();
 			}
 			return true;
 		}
-		if (event.type == SDL_EVENT_KEY_DOWN && event.key.key != SDLK_ESCAPE && event.key.key != SDLK_F10) {
-			return true;
+		if (event.type == SDL_EVENT_KEY_DOWN) {
+			if (event.key.repeat || (event.key.key != SDLK_ESCAPE && event.key.key != SDLK_F10)) {
+				return true;
+			}
+			JoinUnanswered(st.pad, event.common.timestamp);
 		}
 	}
 	// menu V2: the touch pad and the motion sensors are the menu's too while it is open (the game had them at rest
@@ -5381,11 +5505,11 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		const int  pad     = static_cast<int>(event.gbutton.which);
 		auto&      presses = g_presses[pad];
 		presses.held       = down ? presses.held | PadBit(button) : presses.held & ~PadBit(button);
-		if (!down && g_held.load() == static_cast<int>(button) + 1) {
+		if (!down && g_held.load() == static_cast<int>(button) + 1 && g_held_on == pad) {
 			HoldStop();
 		}
 		if (!down && button == SDL_GAMEPAD_BUTTON_NORTH) {
-			V2ResetCancel(); // (released before 0.5 s: no reset)
+			V2ResetCancel(pad);
 		}
 		if (!down) {
 			TellNoPlayer(pad, button, event.common.timestamp);
@@ -5401,9 +5525,10 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		NotePress(pad, button, event.common.timestamp);
 		const AsPad as(pad);
 		const bool  combination = (PadBit(button) & kShareOptions) != 0 && (presses.held & kShareOptions) == kShareOptions;
+		const bool  watches     = Libs::Controller::PadWatches(pad);
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
 			presses.opens = event.common.timestamp;
-			if (GetState().page != Page::PadJoin && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0) {
+			if (GetState().page != Page::PadJoin && CanJoin(pad)) {
 				JoinPress(pad, event.common.timestamp);
 				return true;
 			}
@@ -5418,6 +5543,9 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			}
 			return true;
 		}
+		if (const MenuState st = GetState(); watches && !(st.page == Page::PadJoin && st.pad == pad)) {
+			return GameMenuOpen(); // (somebody else's menu: the question of who plays is all that he has here)
+		}
 		if (button == SDL_GAMEPAD_BUTTON_WEST && GameMenuOpen()) { // Square: Apply the page's staged rows
 			if (const MenuState st = GetState(); st.page == Page::Settings && StagedNow().Count() > 0) {
 				ApplyStaged(st);
@@ -5430,14 +5558,14 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				return true;
 			}
 			if (button == SDL_GAMEPAD_BUTTON_NORTH) {
-				V2ResetArm();
+				V2ResetArm(pad);
 				return true;
 			}
 		}
 		if (GameMenuOpen() &&
 		    (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN ||
 		     ((button == SDL_GAMEPAD_BUTTON_DPAD_LEFT || button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) && V2LeftRightRepeats(GetState())))) {
-			HoldStart(button); // (before the step: the step may leave the page, the repeat then checks the page again)
+			HoldStart(pad, button); // (before the step: the step may leave the page, the repeat then checks the page again)
 		}
 		switch (button) {
 			case SDL_GAMEPAD_BUTTON_DPAD_UP: return V2Navigate(-1, 0, false, false);
@@ -5456,7 +5584,7 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 	// (Yotei opened its own pause menu from the Enter/arrow releases of a menu session).
 	static std::array<bool, SDL_SCANCODE_COUNT> taken {};
 	if (event.type == SDL_EVENT_KEY_UP && event.key.key == SDLK_R) {
-		V2ResetCancel();
+		V2ResetCancel(kKeyboard);
 	}
 	if (event.type == SDL_EVENT_KEY_UP && event.key.scancode < SDL_SCANCODE_COUNT && taken[event.key.scancode]) {
 		taken[event.key.scancode] = false;
@@ -5504,7 +5632,7 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				if (!repeat) V2TabStep(event.key.key == SDLK_Q ? -1 : 1);
 				return true;
 			case SDLK_R:
-				if (!repeat) V2ResetArm();
+				if (!repeat) V2ResetArm(kKeyboard);
 				return true;
 			default: return true;
 		}
@@ -5581,19 +5709,19 @@ std::string PlanPath(const std::string& id) {
 std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	using namespace NativeUpscaler;
 	const IP::RowKey k     = IP::FallbackRow(f.row);
-	const std::string name = k == IP::RowKey::Count ? std::string() : IP::RowLabel(k);
 	std::vector<std::string> out;
 	if (k == IP::RowKey::Count) return out;
 	if ((IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(k))) != 0) {
-		out.push_back(name + " is fixed for this game in its settings file and stays as it is.");
+		out.push_back("Fixed in this game's settings file.");
 		return out;
 	}
 	if (f.keeps) {
-		out.push_back(name + " stays set to " + f.asked + ".");
+		out.push_back("Stays set to " + f.asked + ".");
 		return out;
 	}
-	bool       done = false;
-	const auto set  = [](std::string NextStart::*field, const std::string& value) {
+	const bool retry = f.code == IP::Because::Stopped || f.code == IP::Because::NoStart; // (it is tried again when it is chosen anew)
+	bool       done  = false;
+	const auto set   = [](std::string NextStart::*field, const std::string& value) {
 		std::scoped_lock lock(g_next_mutex);
 		g_next.*field  = value;
 		g_next0.*field = value;
@@ -5601,7 +5729,7 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	if (k == IP::RowKey::Upscaler) {
 		for (int i = 0; i < static_cast<int>(UpscalerKind::Count); i++) {
 			const auto u = static_cast<UpscalerKind>(i);
-			if (f.running != UpscalerName(u)) continue;
+			if (f.value != IP::UpscalerKey(u)) continue;
 			if (CurrentSettings().upscaler != u) { // (what runs already gets no line of its own: a title default stays one)
 				ApplySettings({.upscaler = u});
 				g_user_set.fetch_or(kUserUpscaler);
@@ -5646,12 +5774,12 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	}
 	if (done) {
 		SaveMenuChoice();
-		out.push_back(name + " is now set to " + f.running + ".");
+		out.push_back("Now set to " + f.running + "." + (retry ? " To retry, choose " + f.asked + " again." : ""));
 		std::fprintf(stderr, "game menu: fallback %s: row set back to what runs (%s)\n", f.row.c_str(), f.running.c_str());
 	} else if (k == IP::RowKey::Upscaler) { // (what runs is not one of the options; with the game's own chosen the reason says what to do)
-		if (const auto u = CurrentSettings().upscaler; u != UpscalerKind::Game) out.push_back(name + " stays set to " + UpscalerName(u) + ".");
-	} else {
-		out.push_back(name + " stays set to " + f.asked + ".");
+		if (const auto u = CurrentSettings().upscaler; u != UpscalerKind::Game) out.push_back(std::string("Stays set to ") + UpscalerName(u) + "." + (retry ? " To retry, choose another first." : ""));
+	} else if (!f.asked.empty()) {
+		out.push_back("Stays set to " + f.asked + "." + (retry ? " To retry, choose another first." : ""));
 	}
 	if (k == IP::RowKey::Upscaler) ClearRefusal(); // (said: the row shows what is chosen again)
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
@@ -5747,7 +5875,7 @@ OverlayLive::PictureNow PictureOf(const V2Image& now) {
 	return p;
 }
 
-// For the overlay of KYTY_OVERLAY_NEW=1 while it is shown: once a second, and at once when something stops or starts.
+// For the new overlay (overlayLive.h) while it is shown: once a second, and at once when something stops or starts.
 void OverlayPictureTick(std::chrono::steady_clock::time_point now) {
 	if (!OverlayLive::Chosen() || !PerformanceOverlayEnabled()) return;
 	static std::chrono::steady_clock::time_point last {};

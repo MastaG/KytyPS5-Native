@@ -99,7 +99,7 @@ PICTURE_TEST(StageOfABufferThatStays) { // it does not suit the next choice and 
 	w.Look(2 * kLooksASecond);
 	CHECK(w.Is(State::Waiting) && w.notices == 0);
 	w.Look(27 * kLooksASecond);
-	CHECK(w.Is(State::Waiting, Why::LastRun) && w.starts == 0 && w.kfd.created == 1 && w.notices == 1 && w.told == "waits: the images of its last run are still in use");
+	CHECK(w.Is(State::Waiting, Why::LastRun) && w.starts == 0 && w.kfd.created == 1 && w.notices == 1 && w.told == Waits(Because::LastRun));
 	w.free = World::kGuides + World::NeedOf(kFsr3) + Memory::kKeepMiB - 1; // the kept one is in the way of the new one: that is asked for in full
 	w.Look(8 * kLooksASecond);
 	CHECK(w.Is(State::Refused, Why::Memory) && w.kfd.created == 1 && KeepLog::Count("\"why\":\"a set in use\"") == 1);
@@ -181,7 +181,7 @@ PICTURE_TEST(StageStuckTwice) { // as an upscaler (session.h, GpuStuckTwice): a 
 	CHECK(KeepLog::Count("memory_kept") == 2 && KeepLog::Count("\"kept\":2}") == 1 && UpscalerMayStart(w));
 	w.Choose(kFsr3);
 	w.Look(400);
-	CHECK(w.Is(State::Waiting, Why::Stuck) && w.kfd.created == 2 && w.told == "waits: frame generation got stuck twice. Restart the game to use it again");
+	CHECK(w.Is(State::Waiting, Why::Stuck) && w.kfd.created == 2 && w.told == Waits(Because::FramegenStuck));
 	CHECK(w.notices == 1);
 	w.Choose(kProgram); // needs no guides
 	w.Look(2);

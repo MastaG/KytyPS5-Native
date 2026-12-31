@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <vector>
 
 // Makes a title's own picture small for another device. Without the graphics card, and with a bound for all that it takes of memory.
@@ -27,13 +28,14 @@ struct SmallPicture {
 	PictureSize          size;
 	bool                 jpeg = false;
 };
-enum class Kept : uint8_t {
-	Whole,
-	Logo // only what there is of it, without the clear parts around it; none when that is no small, whole thing: some titles have a figure or nothing in that place
+enum class Is : uint8_t {
+	Picture,
+	Layer // lies over another one, so it stays whole, in its own shape: where something is in it counts. None when nothing in it can be seen, as in some titles
 };
 // `within`: never larger than it is, and in its own shape. `jpeg`: when nothing in it is clear; else it is a PNG. `most_bytes`: smaller still when it has more than that.
-// False: that is no PNG of 8 bits for each colour within the sizes above, or it is damaged.
-[[nodiscard]] bool MakeSmall(const PictureBytes& own, PictureSize within, Kept kept, bool jpeg, size_t most_bytes, SmallPicture& out);
+// It is a PNG of 8 bits for each colour, or a DDS of one picture in BC7 and nothing behind it, within the sizes above. False: it is none of these or damaged, and `why` says it, or it is a layer
+// with nothing in it, and `why` is empty.
+[[nodiscard]] bool MakeSmall(const PictureBytes& own, PictureSize within, Is what, bool jpeg, size_t most_bytes, SmallPicture& out, std::string& why);
 
 [[nodiscard]] PictureSize Inside(PictureSize own, PictureSize within);
 

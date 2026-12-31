@@ -158,7 +158,7 @@ public:
 		machine.busiest_thread = f.busiest_thread.value_or(0);
 		machine.stall_percent  = f.stall_percent;
 		machine.memory_rule    = Picture::Memory::Pressure::Short(seen);
-		machine.memory_told    = f.running.upscaler.reason == "memory" || f.running.frame_generation.reason == "memory";
+		machine.memory_told    = f.running.upscaler.needs_memory || f.running.frame_generation.needs_memory;
 		f.memory               = MemoryWarn(machine);
 		f.heat                 = m_heat.Step(m_limits, f.gpu_celsius, f.gpu_mhz, f.gpu_ms && f.frame_ms ? std::optional(100 * *f.gpu_ms / *f.frame_ms) : std::nullopt);
 
@@ -182,7 +182,7 @@ private:
 			return it != all.end() ? &*it : nullptr;
 		};
 		const auto chosen          = NativeUpscaler::FrameGen();
-		f.running.frame_generation = FrameGenFeature({chosen, stage, find("framegen"), find("framegen_cadence"), find("framegen_pause"), find("framegen_inputs"), find("framegen_room"), f.frame_limit, f.refresh_hz});
+		f.running.frame_generation = FrameGenFeature({chosen, stage, find("framegen"), find("framegen_cadence"), find("framegen_pause"), find("framegen_inputs"), find("framegen_room")});
 		f.generator                = ShortName(Picture::FrameGen::Of(chosen).maker);
 		if (const auto picture = GameOverlayPicture()) {
 			f.running.upscaler = picture->feature;
@@ -308,7 +308,7 @@ void Begin() {
 	}
 	g_wake.notify_all();
 	static std::jthread looker([] {
-		std::fprintf(stderr, "performance overlay: the new one (KYTY_OVERLAY_NEW=1)\n"); // (the Decky plugin looks for this text)
+		std::fprintf(stderr, "performance overlay: the new one (KYTY_OVERLAY_NEW=0: the former)\n"); // (the Decky plugin looks for this text)
 		return Look;
 	}());
 }

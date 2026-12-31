@@ -85,10 +85,10 @@ bool FgHold(const FrameGen::Grant&) { return false; }
 void FgLetGo() {}
 void FgWorked() {}
 void FgWorks() {}
-void FgBroke(const char*) {}
+void FgBroke(FrameGen::Trouble) {}
 void FgUnusable(FrameGen::Unfit) {}
-bool FgHudMoves() { return false; }
-void FgLost(const FrameGen::Grant&, bool) {}
+FrameGen::Hud::Wish FgHudMoves() { return FrameGen::Hud::Wish::Off; }
+void FgLost(const FrameGen::Grant&, FrameGen::Ended) {}
 void FgFramesAre(Size) {}
 bool FgHasHudless() { return false; }
 uint32_t FgDepthFlags() { return 0; }
@@ -131,7 +131,6 @@ void SetDespeckle(int) {}
 bool DespeckleApplies(UpscalerKind) { return false; }
 bool GameSharpens() { return false; }
 void SetFrameGen(FrameGenMode) {}
-std::string FrameGenStatus() { return {}; }
 int FrameGenCostMiB(FrameGenMode) { return -1; }
 Control::MemBudget MenuBudget(const Control::ImageSettings*) { return {}; }
 bool UpscalerFitsItsImages() { return true; }

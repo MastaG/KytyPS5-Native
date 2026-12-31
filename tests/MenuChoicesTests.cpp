@@ -45,6 +45,9 @@ static struct Run {
 	int                            restarted = 0;
 	bool                           afar      = false; // a device of KytyLink's sees the title
 	int                            flip = -1;        // VideoOutFlipRateOverride
+	Libs::VideoOut::Vrr::Unlocked  unlocked = Libs::VideoOut::Vrr::Unlocked::Screen;
+	uint32_t                       vblanks = 60, pictures = 60, screen = 60;
+	bool                           keeps_speed = false;
 } g_run;
 
 namespace Picture::Run {
@@ -57,6 +60,7 @@ bool         FgHasHudless() { return g_run.hudless; }
 bool         PssrRoute() { return g_run.on_pssr; }
 bool         UpscalerCanChange() { return true; }
 Settings     CurrentSettings() { return g_run.settings; }
+void         ClearRefusal() {}
 void         ApplySettings(const Control::Change& asked) {
     g_run.settings.upscaler = asked.upscaler.value_or(g_run.settings.upscaler);
     g_run.settings.output_h = asked.output_h.value_or(g_run.settings.output_h);
@@ -118,11 +122,13 @@ std::string        SaveLines() { return ""; }
 namespace Libs::VideoOut {
 int      VideoOutFlipRateOverride() { return g_run.flip; }
 void     VideoOutSetFlipRateOverride(int rate) { g_run.flip = rate; }
-uint32_t VideoOutVblankHz() { return 60; }
+uint32_t VideoOutVblankHz() { return g_run.vblanks; }
 int      VideoOutTitleFlipRate() { return -1; }
+Vrr::Unlocked VideoOutUnlocked() { return g_run.unlocked; }
 namespace Vrr {
-bool     Active() { return false; }
-uint32_t DisplayHz() { return 60; }
+bool     Active() { return g_run.screen >= 119; }
+uint32_t DisplayHz() { return g_run.screen; }
+double   PictureHz() { return g_run.pictures; }
 } // namespace Vrr
 } // namespace Libs::VideoOut
 namespace Libs::Controller {
@@ -141,7 +147,7 @@ bool SystemContentParamSfoGetString(const char* name, std::string* value) {
 bool TitleSupportsVr() { return false; }
 bool TitleUsesHeadset() { return false; }
 namespace TimeStep {
-bool Active() { return false; }
+bool Active() { return g_run.keeps_speed; }
 } // namespace TimeStep
 namespace PadGlyphs {
 bool NeedsRestart() { return false; }
@@ -239,7 +245,7 @@ static void AnotherUpscalerAndBack() {
 	Open();
 	Choose(RowKey::Upscaler, "game");
 	Apply();
-	CHECK(Row(RowKey::Output).value == "1440p" && Row(RowKey::Output).greyed && Row(RowKey::Output).desc.find("Doesn't work with Upscaler: Game. ") != std::string::npos);
+	CHECK(Row(RowKey::Output).value == "1440p" && Row(RowKey::Output).greyed && Row(RowKey::Output).desc.find("Not with Upscaler: Game. ") != std::string::npos);
 	CHECK(NextStartChanges() == 0); // (it changes nothing of the next start)
 	Close();
 	CHECK(Has("KYTY_UPSCALER=game") && Has("KYTY_UPSCALE_OUTPUT=1440") && g_message.empty());
@@ -363,14 +369,14 @@ static void WhatCannotBeUsed() {
 	Open();
 	SaveMenuChoice();
 	Close();
-	CHECK(!Has("KYTY_UPSCALE_OUTPUT=1440") && g_message == "Not saved for the next start|Upscale to 1440p: Not available for this game");
+	CHECK(!Has("KYTY_UPSCALE_OUTPUT=1440") && g_message == "Not saved|Upscale to 1440p: Not in this game");
 
 	Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_FRAMEGEN=mako\nKYTY_MAKO_FG_VARIANT=program\nKYTY_IMAGE_SOURCE=pssr\n");
 	Start({{"KYTY_UPSCALER", "hlx_dlss_e"}, {"KYTY_FRAMEGEN", "mako"}, {"KYTY_IMAGE_SOURCE", "pssr"}, {"KYTY_MAKO_FG_VARIANT", "flow"}});
 	Open(); // (PSSR is in the way of the program, but it is not there either)
 	SaveMenuChoice();
 	Close();
-	CHECK(!HasKey("KYTY_MAKO_FG_VARIANT") && Has("KYTY_IMAGE_SOURCE=pssr") && g_message.ends_with("Not downloaded yet, 22 MB"));
+	CHECK(!HasKey("KYTY_MAKO_FG_VARIANT") && Has("KYTY_IMAGE_SOURCE=pssr") && g_message.ends_with("Not downloaded (22 MB)"));
 }
 
 static void ImageSource() {
@@ -458,13 +464,20 @@ static void WhatStopped() {
 	for (const bool keeps: {true, false}) {
 		Write("KYTY_FRAMEGEN=fsr3\n");
 		Start({{"KYTY_FRAMEGEN", "fsr3"}});
-		const auto said = FallbackSetBack({"framegen", name, "Off", "why", "kyty", false, keeps});
-		CHECK(said.size() == 1 && said[0] == (keeps ? "Frame generation stays set to " + name + "." : std::string("Frame generation is now set to Off.")));
+		const auto said = FallbackSetBack(IP::AsFallback("framegen", {.asked = name, .runs = IP::RunsAs(FrameGenMode::Off), .why = {IP::Because::GameGuides}, .keeps = keeps}));
+		CHECK(said.size() == 1 && said[0] == (keeps ? "Stays set to " + name + "." : std::string("Now set to Off.")));
 		CHECK(g_run.framegen == (keeps ? FrameGenMode::Fsr3 : FrameGenMode::Off));
 		Open();
 		Close();
 		CHECK(Has("KYTY_FRAMEGEN=fsr3") == keeps && Has("KYTY_FRAMEGEN=off") == !keeps);
 	}
+	// How to try again what failed: where the row was set back, and where it stays because what runs is none of its options.
+	Write("KYTY_FRAMEGEN=fsr3\nKYTY_UPSCALER=fsr3\n");
+	Start({{"KYTY_FRAMEGEN", "fsr3"}, {"KYTY_UPSCALER", "fsr3"}});
+	const auto said = [](const char* row, const std::string& asked, const IP::Runs& runs, IP::Because why) { return FallbackSetBack(IP::AsFallback(row, {.asked = asked, .runs = runs, .why = {why}})); };
+	const std::string up = IP::UpscalerName(UpscalerKind::Fsr3);
+	CHECK(said("framegen", name, IP::RunsAs(FrameGenMode::Off), IP::Because::NoStart) == std::vector<std::string> {"Now set to Off. To retry, choose " + name + " again."});
+	CHECK(said("upscaler", up, {"plain", "Plain scaling (softer)"}, IP::Because::Stopped) == std::vector<std::string> {"Stays set to " + up + ". To retry, choose another first."});
 }
 
 // Frame generation's pauses that come and go: one short message for each cause in a run, and again when the player chooses the mode anew.
@@ -475,10 +488,13 @@ static void WhatPauses() {
 	const auto        play = [](double seconds) { // the menu's tick, twenty a second
 		for (int i = 0; i < static_cast<int>(seconds * 20); i++) g_ticks += 50000000, FallbackNoticeTick();
 	};
+	const auto pause = [&](Picture::FrameGen::Unfit what) {
+		IP::ReportFallback("framegen_pause", {.asked = name, .why = {IP::BecauseOf(TroubleOf(what))}, .state = IP::FallbackState::Paused});
+	};
 	const auto comes_and_goes = [&](int times, std::initializer_list<Picture::FrameGen::Unfit> causes) {
 		for (int i = 0; i < times; i++) {
 			for (const auto what: causes) {
-				IP::ReportFallback("framegen_pause", name, "paused", Words(what), true);
+				pause(what);
 				play(3);
 				IP::ClearFallback("framegen_pause");
 				play(1);
@@ -488,15 +504,15 @@ static void WhatPauses() {
 	using Picture::FrameGen::Unfit;
 	play(1);
 	g_messages = 0;
-	IP::ReportFallback("framegen_pause", name, "paused", Words(Unfit::TooSlow), true);
+	pause(Unfit::TooSlow);
 	play(1.5);
 	IP::ClearFallback("framegen_pause"); // (not for so short a time)
 	play(1);
 	CHECK(g_messages == 0);
 	comes_and_goes(20, {Unfit::TooSlow});
-	CHECK(g_messages == 1 && g_message == "Frame generation paused|It can't keep up");
+	CHECK(g_messages == 1 && g_message == "Frame generation paused|Too slow");
 	comes_and_goes(20, {Unfit::TooSlow, Unfit::Guides});
-	CHECK(g_messages == 2 && g_message == "Frame generation paused|This game's depth and motion can't be used");
+	CHECK(g_messages == 2 && g_message == "Frame generation paused|Can't use scene");
 	CHECK(GetState().page == Page::Closed); // and no dialog
 	Open();
 	Choose(RowKey::FrameGen, "off");
@@ -569,7 +585,7 @@ static void NotSetUp() {
 	Circle();
 	CHECK(GetState().page == Page::Settings && g_run.settings.upscaler == UpscalerKind::Hlx && StagedNow().Count() == 0 && NextStartChanges() == 1);
 	auto r = Row(RowKey::Upscaler);
-	CHECK(!r.greyed && r.next && r.value == "HLX DLSS (Model E)" && r.detail == "Set up at the next game start" && r.desc.find("Cross: set it up now.") != std::string::npos);
+	CHECK(!r.greyed && r.next && r.value == "HLX DLSS (Model E)" && r.detail == "Set up at the next start" && r.desc.find("Cross: set it up now.") != std::string::npos);
 	CloseMenu();
 	CHECK(GetState().page == Page::Closed && g_run.restarted == 0);
 	CHECK(Has("KYTY_UPSCALER=hlx_dlss_e") && Has("KYTY_UPSCALER_BEFORE=hlx_fsr4") && Has("KYTY_DLSS_SETUP_ASKED=1") && g_message.empty());
@@ -622,23 +638,23 @@ static void NotSetUp() {
 
 	// Stopped or failed before this start: the one of before runs, HLX DLSS stays chosen for the next one, and the row says why it waits. No dialog sets it back, and
 	// leaving the menu asks for no restart. Whatever is saved now, the choice and what runs meanwhile are in the file.
-	const auto waits = [](const char* why) {
+	const auto waits = [](const char* why, const char* code) {
 		Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_UPSCALER_BEFORE=fsr3\n");
-		const std::string told = std::string("upscaler|HLX DLSS (Model E)|FSR 3.1.6 (Kyty)|") + why + ". Kyty tries again at the next game start|waits";
+		const std::string told = std::string("upscaler|HLX DLSS (Model E)|FSR 3.1.6 (Kyty)|") + why + ". Kyty tries again at the next game start|paused|fsr3|" + code;
 		Start({{"KYTY_UPSCALER", "fsr3"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_FALLBACKS", told.c_str()}});
 		g_run.restarted = 0;
 		OpenMenu();
 	};
-	for (const char* why: {"its set-up was stopped", "its set-up failed: no connection to a download"}) {
-		waits(why);
+	for (const auto& [why, code]: {std::pair {"Its set-up was stopped", "set_up_stopped"}, {"Its set-up failed: no connection to a download", "set_up_failed"}}) {
+		waits(why, code);
 		const auto told = FallbacksNow(); // (no dialog: FallbackNoticeTick)
 		CHECK(told.size() == 1 && !IP::FallbackLasting(told[0]) && !IP::PauseIsNews(told[0]));
 		r = Row(RowKey::Upscaler);
 		CHECK(GetState().page == Page::Settings && NextStartChanges() == 1 && r.value == "HLX DLSS (Model E)" && r.next && !r.greyed); // (what a restart would change)
-		CHECK(r.detail == (std::string(why).find("stopped") != std::string::npos ? "Its set-up was stopped" : "Its set-up failed") && IP::FallbackText(told[0]).find(why) != std::string::npos);
+		CHECK(r.detail == (std::string(why).find("stopped") != std::string::npos ? "Set-up stopped" : "Set-up failed") && r.desc.find(why) != std::string::npos && r.desc.find(why) == r.desc.rfind(why)); // (said once)
 		CHECK(r.desc.find("Cross: set it up now.") != std::string::npos && r.desc.find("FSR 3.1.6 (Kyty)") != std::string::npos);
 		// (what Kyty says of the one that runs is not the reason)
-		IP::ReportFallback("upscaler", "FSR 3.1.6 (Kyty)", "Game", "the game shows no scene yet", true);
+		IP::ReportFallback("upscaler", {.asked = "FSR 3.1.6 (Kyty)", .runs = IP::RunsAs(UpscalerKind::Game), .why = {IP::Because::NoScene}, .state = IP::FallbackState::Paused});
 		CHECK(Row(RowKey::Upscaler).detail == r.detail);
 		IP::ClearFallback("upscaler");
 		SaveMenuChoice();
@@ -649,12 +665,12 @@ static void NotSetUp() {
 	Row(RowKey::Upscaler).activate();
 	Cross();
 	CHECK(g_run.restarted == 1 && Has("KYTY_UPSCALER=hlx_dlss_e") && Has("KYTY_UPSCALER_BEFORE=fsr3") && Has("KYTY_DLSS_SETUP_ASKED=1"));
-	waits("its set-up was stopped"); // another choice ends it
+	waits("Its set-up was stopped", "set_up_stopped"); // another choice ends it
 	Choose(RowKey::Upscaler, "hlx_fsr4");
 	Apply();
 	Close();
 	CHECK(Has("KYTY_UPSCALER=hlx_fsr4") && !HasKey("KYTY_UPSCALER_BEFORE") && g_run.settings.upscaler == UpscalerKind::Hlx);
-	waits("its set-up failed: the drive is full"); // nor does what is in its way now take it out of the file
+	waits("Its set-up failed: the drive is full", "set_up_failed"); // nor does what is in its way now take it out of the file
 	setenv("KYTY_MENU_DLSS_SETUP", "missing:dlss_space", 1);
 	SaveMenuChoice();
 	CHECK(Row(RowKey::Upscaler).greyed);
@@ -712,7 +728,7 @@ static void SetUpAlready() {
 	StepUpscaling(UpItemHlxBackend, 1);
 	CHECK(GetState().page == Page::DlssAsk && Asked().title == "Set up HLX DLSS for Vulkan?" && Says(Asked(), "The game restarts. About 25 minutes, once. Needs internet."));
 	Circle();
-	CHECK(Row(RowKey::HlxBackend).detail == "Set up at the next game start");
+	CHECK(Row(RowKey::HlxBackend).detail == "Set up at the next start");
 	CloseMenu();
 	CHECK(GetState().page == Page::Closed && Has("KYTY_HLX_BACKEND=vulkan") && Has("KYTY_DLSS_SETUP_ASKED=1") && Has("KYTY_UPSCALER=hlx_fsr4") && !HasKey("KYTY_UPSCALER_BEFORE"));
 	OpenMenu();
@@ -722,9 +738,9 @@ static void SetUpAlready() {
 	// Its set-up failed before this start: D3D12 runs, Vulkan stays chosen.
 	Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_HLX_BACKEND=vulkan\n");
 	Start({{"KYTY_UPSCALER", "hlx_dlss_e"}, {"KYTY_HLX_BACKEND", "d3d12"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_MENU_HLX_VULKAN", "1"},
-	       {"KYTY_FALLBACKS", "hlx_backend|Vulkan|D3D12|its set-up failed: HelixSR stopped with an error. Kyty tries again in a day|waits"}});
+	       {"KYTY_FALLBACKS", "hlx_backend|Vulkan|D3D12|Its set-up failed: HelixSR stopped with an error. Kyty tries again in a day|paused|d3d12|set_up_failed"}});
 	OpenMenu();
-	CHECK(NextStartChanges() == 0 && Row(RowKey::HlxBackend).value == "Vulkan" && Row(RowKey::HlxBackend).detail == "Its set-up failed");
+	CHECK(NextStartChanges() == 0 && Row(RowKey::HlxBackend).value == "Vulkan" && Row(RowKey::HlxBackend).detail == "Set-up failed");
 	SaveMenuChoice();
 	Close();
 	CHECK(Has("KYTY_HLX_BACKEND=vulkan") && Has("KYTY_UPSCALER=hlx_dlss_e") && !HasKey("KYTY_UPSCALER_BEFORE"));
@@ -765,12 +781,56 @@ static void Pictures(const std::string& folder) {
 	StepUpscaling(UpItemHlxBackend, 1);
 	save("menu-question-vulkan");
 	SetState({});
-	for (const auto& [name, why]: {std::pair {"menu-row-stopped", "its set-up was stopped"}, {"menu-row-failed", "its set-up failed: no connection to a download"}}) {
+	for (const auto& [name, why]: {std::pair {"menu-row-stopped", "Its set-up was stopped"}, {"menu-row-failed", "Its set-up failed: no connection to a download"}}) {
 		Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_UPSCALER_BEFORE=hlx_fsr4\n");
-		const std::string told = std::string("upscaler|HLX DLSS (Model E)|HLX FSR 4.1.2 Lite|") + why + ". Kyty tries again at the next game start|waits";
+		const std::string told = std::string("upscaler|HLX DLSS (Model E)|HLX FSR 4.1.2 Lite|") + why + ". Kyty tries again at the next game start|paused|hlx_fsr4|" + (why[11] == 'w' ? "set_up_stopped" : "set_up_failed");
 		Start({{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_MENU_HLX_VULKAN", "1"}, {"KYTY_FALLBACKS", told.c_str()}});
 		OpenMenu();
 		save(name);
+		SetState({});
+	}
+	// What does not run as chosen, in play: the rows' words and the page's head.
+	Write("KYTY_UPSCALER=hlx_fsr4\nKYTY_FRAMEGEN=fsr3\n");
+	Start({{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_FRAMEGEN", "fsr3"}});
+	IP::ReportFallback("upscaler", {.asked = IP::UpscalerName(UpscalerKind::Hlx), .runs = IP::RunsAs(UpscalerKind::Game), .why = {IP::Because::NoScene}, .state = IP::FallbackState::Paused});
+	IP::ReportFallback("framegen_room", {.asked = IP::FrameGenName(FrameGenMode::Fsr3), .why = {IP::Because::Limit, "30"}, .state = IP::FallbackState::Paused});
+	OpenMenu();
+	save("menu-paused");
+	SetState({});
+	IP::ClearFallback("upscaler");
+	IP::ClearFallback("framegen_room");
+	// The Frame rate cap "Unlocked", with what holds it.
+	g_run.no_dlss = false;
+	g_run.restart = 0;
+	using Is      = VideoOut::Vrr::Unlocked;
+	const struct {
+		const char* name;
+		Is          is;
+		uint32_t    vblanks = 60, pictures = 120, screen = 120;
+		bool        keeps_speed = false;
+	} caps[] = {{"cap-unlocked", Is::Acts},
+	            {"cap-unlocked-keeps-speed", Is::Acts, 60, 120, 120, true},
+	            {"cap-unlocked-60hz-screen", Is::Screen, 60, 60, 60},
+	            {"cap-unlocked-decky-60", Is::OutputRate},
+	            {"cap-unlocked-limit-60", Is::FrameLimit, 60, 60},
+	            {"cap-unlocked-limit-40", Is::FrameLimit, 60, 40},
+	            {"cap-unlocked-second-picture", Is::FlipGroup},
+	            {"cap-unlocked-framegen", Is::FrameGeneration},
+	            {"cap-unlocked-own-120", Is::OwnHighRate, 120}};
+	for (const auto& c: caps) {
+		Write("KYTY_FLIP_RATE=unlocked\n");
+		Start({{"KYTY_FRAMEGEN", c.is == Is::FrameGeneration ? "fsr3" : "off"}});
+		g_run.flip        = IP::kCapUnlocked;
+		g_run.unlocked    = c.is;
+		g_run.vblanks     = c.vblanks;
+		g_run.pictures    = c.pictures;
+		g_run.screen      = c.screen;
+		g_run.keeps_speed = c.keeps_speed;
+		MenuState at {Page::Settings};
+		const auto rows = V2Build(at).rows;
+		at.selected     = static_cast<int>(std::find_if(rows.begin(), rows.end(), [](const V2Row& r) { return r.label == IP::RowLabel(RowKey::FpsCap); }) - rows.begin());
+		SetState(at);
+		save(c.name);
 		SetState({});
 	}
 }
@@ -826,6 +886,57 @@ static void CapWithoutAnUpscaler() {
 	Close();
 	CHECK(g_run.flip == -1 && Has("KYTY_FLIP_RATE=title") && !HasKey("KYTY_UPSCALER") && !HasKey("KYTY_FRAMEGEN"));
 }
+
+// Unlocked chosen in play, saved, and there again at the next start; one that is kept from another screen stays in the file, with the reason.
+static void UnlockedInTheMenu() {
+	using Is = VideoOut::Vrr::Unlocked;
+	Write("KYTY_UPSCALER=game\n");
+	Start({{"KYTY_UPSCALER", "game"}});
+	g_run.flip     = -1;
+	g_run.unlocked = Is::Acts;
+	g_run.pictures = g_run.screen = 120;
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	CHECK(g_run.flip == IP::kCapUnlocked);
+	const V2Row acts = Row(RowKey::FpsCap);
+	CHECK(acts.value == "Unlocked" && !acts.greyed && acts.desc == "Up to 120 fps. Some games stay at 60, some run too fast.");
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_FLIP_RATE=unlocked"));
+	// What holds it now stands in place of its text; nothing is greyed that a change of the player's frees.
+	g_run.unlocked    = Is::FrameLimit;
+	g_run.pictures    = 60;
+	g_run.keeps_speed = true;
+	Open();
+	const V2Row held = Row(RowKey::FpsCap);
+	CHECK(held.value == "Unlocked (now 60 fps)" && !held.greyed && held.desc == "60 fps with a frame limit.");
+	g_run.keeps_speed = false;
+	g_run.unlocked    = Is::OwnHighRate;
+	g_run.vblanks = g_run.pictures = 120;
+	CHECK(Row(RowKey::FpsCap).value == "120 fps" && !Row(RowKey::FpsCap).greyed && Row(RowKey::FpsCap).desc.find("Up to 120") == std::string::npos);
+	g_run.vblanks = g_run.pictures = g_run.screen = 60;
+	g_run.unlocked = Is::Screen;
+	Close();
+	Write("KYTY_UPSCALER=game\nKYTY_FLIP_RATE=unlocked\n");
+	Start({{"KYTY_UPSCALER", "game"}});
+	g_run.flip = IP::kCapUnlocked;
+	Open();
+	const V2Row kept = Row(RowKey::FpsCap);
+	CHECK(kept.value == "Unlocked (now 60 fps)" && kept.greyed && kept.desc == "Needs a 120 Hz screen.");
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_FLIP_RATE=unlocked") && g_message.empty());
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	CHECK(g_run.flip == 0);
+	V2StepImage(RowKey::FpsCap, -1); // (not offered here)
+	CHECK(g_run.flip == -1);
+	V2StepImage(RowKey::FpsCap, 1);
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_FLIP_RATE=0"));
+	g_run.flip = -1;
+}
 } // namespace Libs::Graphics
 
 // (one title a process: RunningTitle keeps the first)
@@ -841,7 +952,7 @@ int main(int argc, char** argv) {
 	g_file = root / "menu" / g_run.title;
 	setenv("KYTY_MENU_SETTINGS", g_file.c_str(), 1);
 	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_TITLE_PROFILES, 1);
-	setenv("KYTY_OVERLAY_NEW", "1", 1);
+	unsetenv("KYTY_OVERLAY_NEW"); // the new overlay is the one that comes without a word
 	if (pictures) {
 		Libs::Graphics::Pictures(argv[2]);
 	} else if (plain) {
@@ -866,6 +977,7 @@ int main(int argc, char** argv) {
 			const int without = std::system(("exec '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' " + which).c_str());
 			CHECK(without == 0);
 		}
+		Libs::Graphics::UnlockedInTheMenu();
 	}
 	std::filesystem::remove_all(root);
 	std::puts("menu choices tests passed");

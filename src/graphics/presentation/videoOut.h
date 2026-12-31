@@ -5,6 +5,7 @@
 // #include "common/subsystems.h"
 
 #include "common/abi.h"
+#include "graphics/presentation/vrr.h"
 #include "kernel/eventQueue.h"
 
 #include <memory>
@@ -107,11 +108,15 @@ KYTY_SYSV_ABI void VideoOutSetBufferAttribute2(VideoOutBufferAttribute2* attribu
                                                uint32_t dcc_control,
                                                uint64_t dcc_cb_register_clear_color);
 KYTY_SYSV_ABI int  VideoOutSetFlipRate(int handle, int rate);
-// KYTY_FLIP_RATE, switchable while the game runs (the in-game menu): 0-2 overrides the title's flip rate, 3 is 40 frames a second (Vrr::CAP_40), -1 keeps it.
+// KYTY_FLIP_RATE, switchable while the game runs (the in-game menu): 0-2 overrides the title's flip rate, 3 is 40 frames a second (Vrr::CAP_40), 4 up to
+// 120 beside the title's 60 vblanks (Vrr::CAP_UNLOCKED), -1 keeps it.
 int                VideoOutFlipRateOverride();
 // The vblank rate the title gets now (Hz: 60, or 120 in its 120 Hz mode); the flip rate cap divides it. Any thread.
 uint32_t           VideoOutVblankHz();
 void               VideoOutSetFlipRateOverride(int rate);
+// What the cap "unlocked" comes to now, chosen or not: that it acts, or what is in the way. Never NotChosen. Any thread. A second port whose flips go out with
+// the TV's is known only once it is chosen, from the present thread's next round on.
+Vrr::Unlocked      VideoOutUnlocked();
 // The flip rate the title itself asked for (VideoOutSetFlipRate), -1 while it has not: every vblank then. Any thread.
 int                VideoOutTitleFlipRate();
 KYTY_SYSV_ABI int  VideoOutAddFlipEvent(LibKernel::EventQueue::KernelEqueue eq, int handle,

@@ -7,6 +7,7 @@ import {
   Field,
   Focusable,
   ModalRoot,
+  PanelSectionRow,
   Router,
   ShowModalResult,
   ToggleField,
@@ -14,15 +15,42 @@ import {
 } from "@decky/ui";
 import { toaster } from "@decky/api";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Link, LinkedDevice, getLink, linkAllow, linkStarts, linkTurnAway, linkUnpair, linkWatch, toast } from "./api";
+import { FaPlaystation } from "react-icons/fa";
+import { Link, LinkedDevice, getLink, linkAllow, linkStarts, linkSteam, linkTurnAway, linkUnpair, linkWatch, toast } from "./api";
 import { Screen, Scroll } from "./page";
 import { openLink } from "./routes";
 import { Action, confirm } from "./setup";
+import { Watcher } from "./watcher";
 
 export const seenText = (d: LinkedDevice) =>
   d.connected ? "Connected" : d.days < 0 ? "-" : d.days === 0 ? "Today" : d.days === 1 ? "Yesterday" : `${d.days} days ago`;
 const nameOf = (name: string) => name || "No name";
 const spaced = (code: string) => `${code.slice(0, 3)} ${code.slice(3)}`;
+
+const watcher = new Watcher((name, what) => toast(`${nameOf(name)}: ${what}`, "KytyLink: Steam"));
+
+// The device that sees Steam now, by its name; null: none.
+export function useWatcher(): string | null {
+  const [name, setName] = useState(watcher.now);
+  useEffect(() => watcher.watch(setName), []);
+  return name;
+}
+
+// The plugin's icon in Decky's list: another colour for as long as somebody sees Steam from elsewhere.
+export function LinkIcon() {
+  return <FaPlaystation color={useWatcher() === null ? undefined : "#ffb000"} />;
+}
+
+// And in the side panel, first of all.
+export function WatcherRow() {
+  const name = useWatcher();
+  if (name === null) return null;
+  return (
+    <PanelSectionRow>
+      <Field label="Sees Steam now" description={nameOf(name)} icon={<FaPlaystation color="#ffb000" />} onActivate={openLink} onClick={openLink} focusable />
+    </PanelSectionRow>
+  );
+}
 
 // The code has a place and a look of its own: the name under it is what the device calls itself, and it could be digits as well.
 function CodeModal({ code, name, closeModal }: { code: string; name: string; closeModal?: () => void }) {
@@ -71,6 +99,7 @@ export function watchLink(): () => void {
         if (!on) return;
         seen = now.number;
         show(now.code ?? "", nameOf(now.asks ?? ""));
+        watcher.seen(now.seen_by);
         if (now.blocked) toast("New devices: Blocked", "KytyLink");
       } catch (e) {
         show("", "");
@@ -82,6 +111,7 @@ export function watchLink(): () => void {
   ask();
   return () => {
     on = false;
+    watcher.end();
     show("", "");
   };
 }
@@ -101,6 +131,15 @@ export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: 
         />
         {link.asks !== null && (
           <Action label={link.code ? `Code ${spaced(link.code)}` : "Code on the TV"} description={nameOf(link.asks)} button="Turn away" disabled={busy} onClick={() => act(linkTurnAway)} />
+        )}
+        {link.service && (
+          <ToggleField
+            label="Steam"
+            description={link.steam === null ? "Not in this Kyty" : typeof link.seen_by === "string" ? `Connected: ${nameOf(link.seen_by)}` : "Linked devices get all of Steam: games, shop, power off"}
+            checked={link.steam === true}
+            disabled={busy || typeof link.steam !== "boolean"}
+            onChange={(on) => act(() => linkSteam(on))}
+          />
         )}
       </DialogControlsSection>
       <DialogControlsSection>

@@ -10,6 +10,14 @@
 
 namespace Picture::FrameGen::Hud {
 
+// What the player's switches ask for.
+enum class Wish : uint8_t {
+	Off,
+	On,     // KYTY_FRAMEGEN_HUD_MOVES: each pass goes over the whole picture
+	OnSkip, // ... and KYTY_FRAMEGEN_HUD_SKIP: each only where there is something for it. The pictures are the same to the bit
+};
+constexpr Wish WishFor(bool moves, bool skip) { return !moves ? Wish::Off : skip ? Wish::OnSkip : Wish::On; }
+
 // How a generator tells HUD from scene, and how much of the real frame a pixel gets.
 struct Limits {
 	enum class Weigh : uint32_t { Mako, Fsr3Srgb, Fsr3Pq, Fsr3Linear };

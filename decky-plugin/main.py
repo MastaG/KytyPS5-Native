@@ -159,7 +159,7 @@ STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 # Builds where fallbacks are ticked without an overlay unless KYTY_FALLBACK_TICK=0 (gameMenu.cpp GameMenuIdleTick).
 FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=0: "
 # Builds with the second performance overlay (presentation/overlayLive.h).
-OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=1)"
+OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=0: the former)"
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
 # only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="
@@ -221,11 +221,13 @@ ENV_DEFAULT = os.path.join(CONFIG_DIR, "env-default")
 # other games, comments) and writes only while no game runs.
 PAD_DIR = os.path.join(CONFIG_DIR, "controllers")
 PAD_KINDS = ("steam", "dualsense", "xbox")
-PAD_KIND = re.compile(r"steam|dualsense|xbox|headset|usb-[0-9a-f]{4}-[0-9a-f]{4}")
+PAD_KIND = re.compile(r"steam|dualsense|xbox|headset(?:-[a-z0-9_]{1,40})?|usb-[0-9a-f]{4}-[0-9a-f]{4}")
 PAD_PERCENT = {"vibration": (0, 100), "trigger_effects": (0, 100), "speaker_volume": (0, 200), "trackpad_click": (0, 200),
                "light_brightness": (10, 100), "stick_dead_zone": (0, 30), "trigger_start": (0, 50),
-               "trigger_end": (50, 100)}  # key: least, most
+               "trigger_end": (50, 100), "grip": (0, 2)}  # key: least, most
 PAD_SWITCHES = ("grip_speaker", "receiver_mono")
+PAD_ANGLE = "hand_angle"  # degrees, -30 to 30: the one that can be below 0
+PAD_KEYS = (*PAD_PERCENT, *PAD_SWITCHES, PAD_ANGLE)
 # Mappings (padProfiles.cpp kSources / kTargets): "map.<source>=<target>" for every game, "<title id>.map.<source>="
 # for one game, over the every-game line and over the shipped title-defaults' "controllers" block.
 TITLE_ID = re.compile(r"[A-Z]{4}[0-9]{5}")
@@ -252,6 +254,8 @@ PAD_GAME_STRENGTHS = b"per-game strengths and switches for"
 # Kyty that knows the light brightness and the dead zones has their keys; an older one would ignore the lines.
 PAD_SHAPING = b"stick_dead_zone"
 PAD_SHAPING_KEYS = ("light_brightness", "stick_dead_zone", "trigger_start", "trigger_end")
+# Kyty that knows how the grip of a headset's controllers gives L1 and R1 has the key of their angle, too.
+PAD_HANDS = b"hand_angle"
 
 
 def _pad_value_refused(key, value):
@@ -259,11 +263,14 @@ def _pad_value_refused(key, value):
     if key in PAD_PERCENT:
         least, most = PAD_PERCENT[key]
         ok = value is None or (isinstance(value, str) and value.isdecimal() and least <= int(value) <= most)
+    elif key == PAD_ANGLE:
+        ok = value is None or (isinstance(value, str) and re.fullmatch(r"0|-?[1-9][0-9]?", value) is not None and abs(int(value)) <= 30)
     else:
         ok = key in PAD_SWITCHES and value in (None, "0", "1")
     if not ok:
         return "not a value for that setting"
-    if key in PAD_SHAPING_KEYS and not _binary_has(_emulator(), PAD_SHAPING):
+    if (key in PAD_SHAPING_KEYS and not _binary_has(_emulator(), PAD_SHAPING)) or \
+            (key in ("grip", PAD_ANGLE) and not _binary_has(_emulator(), PAD_HANDS)):
         return "the Kyty in use does not have this setting"
     return ""
 
@@ -279,7 +286,7 @@ def _pad_game_values(path, tid):
     for line in text.splitlines():
         line = line.rstrip("\r ")
         key, eq, value = line.partition("=")
-        if eq and key.startswith(tid + ".") and key[len(tid) + 1:] in (*PAD_PERCENT, *PAD_SWITCHES):
+        if eq and key.startswith(tid + ".") and key[len(tid) + 1:] in PAD_KEYS:
             out[key[len(tid) + 1:]] = value
     return out
 
@@ -359,6 +366,12 @@ GPU_RIGHT_AT = ("/usr/local/bin", "/var/usrlocal/bin", "/var/lib/kyty-lodhw")  #
 LINK_FIREWALL = os.path.join(decky.DECKY_PLUGIN_DIR, "kytylink-firewall.sh")  # its port in the firewall. Runs as root: the plugin's own copy, not a Kyty's
 LINK_UNIT = os.path.join(HOME, ".config/systemd/user/kytylink.service")
 LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
+# The entry "Steam" in the library of KytyLink's apps: Gaming Mode as a whole, for every paired device. "on", or no file for off; the service reads it (Kyty's
+# link_service/steamHere.h). A Kyty that was built without it does not have the name of its program (link_steam/steamProgram.cpp).
+LINK_STEAM = os.path.join(CONFIG_DIR, "kytylink-steam")
+LINK_SEEN = "/run/user/%d/kytylink-steam.seen"  # a device sees it now (link_steam/seenSign.h)
+LINK_STEAM_MARK = b"KytyLinkSteam"
+LINK_STEAM_UNIT = "kytylink-steam.service"
 LINK_LOOKS_S = 10  # so often it is looked whether the list has to be written again
 LINK_LOOKS_MOST_S = 300  # and when that fails, ever later, so often at least
 LINK_ANSWERS_S = 5  # so soon a service that was just started answers
@@ -534,7 +547,7 @@ IMAGE_ROWS = {
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
     "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic"),
     "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
-    "KYTY_FLIP_RATE": ("title", "0", "40", "1", "2"),
+    "KYTY_FLIP_RATE": ("title", "unlocked", "0", "40", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
     "KYTY_HELIXSR_FG_SIZE": ("half", "full"),
     "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
@@ -584,8 +597,9 @@ SHARPNESS_WRAPPER_MARK = "'KYTY_UPSCALER_SHARPNESS'"
 # despeckle row (2026-12-17); Kyty's menu changes it live.
 DESPECKLE = ("0", "1", "2")
 DESPECKLE_WRAPPER_MARK = "'KYTY_HLX_DESPECKLE'"
-# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third, 40 forty frames a second (VRR on a 120 Hz screen).
-FLIP_RATES = ("title", "0", "40", "1", "2")
+# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third, 40 forty frames a second (VRR on a 120 Hz screen),
+# "unlocked" up to 120 on a 120 Hz screen beside the game's 60 vblanks.
+FLIP_RATES = IMAGE_ROWS["KYTY_FLIP_RATE"]
 # Render presets that fix the render size (a profile's runtime.taa.startup_render_presets): quality is the game's own
 # size (2560x1440 for PPSA38500, as on a base PS5), balanced and performance render below it.
 RENDER_PRESETS_BASE = ("quality", "balanced", "performance")
@@ -724,7 +738,7 @@ IMAGE_KYTY_DEFAULTS = {
 def _image_defaults(menu, env, defaults, plan):
     """What a start without a line in the menu file uses for each image row, taken in the launch wrapper's order (as its
     export(): the first value of a name stays): the env file's unpinned lines, the title defaults, env-default, Kyty's own.
-    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the PSSR image source: so it
+    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the Upscaling mode PS5 Pro: so it
     depends on what those two rows start with (menu file, else their default)."""
     out = {}
 
@@ -1673,7 +1687,7 @@ def _emulator():
 
 
 # What the same program does without a game: KytyLink's service, which is there all the time, and the questions of this plugin and kytyps5-link.py.
-KYTY_NO_GAME = (b"--link-service", b"--zar-cat", b"--supports-vr")
+KYTY_NO_GAME = (b"--link-service", b"--link-steam", b"--zar-cat", b"--supports-vr")
 
 
 def _game_pids():
@@ -2112,7 +2126,7 @@ def _sce_sys(path, name):
             return _zar_files[key]
     try:
         p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/" + name],
-                           capture_output=True, timeout=60)
+                           capture_output=True, timeout=60, **_player())
     except (OSError, subprocess.TimeoutExpired) as e:
         decky.logger.error("%s %s: %s", path, name, e)
         return None
@@ -2120,6 +2134,34 @@ def _sce_sys(path, name):
         decky.logger.error("%s %s: %s", path, name, p.stderr.decode(errors="replace").strip()[-300:])
         return None
     _zar_cache_put(key, p.stdout)
+    return p.stdout
+
+
+# A line of the program's own help: it makes a PNG of a game's picture. A Kyty from before does not.
+PICTURE_MARK = b"--zar-cat <dir|zar> <file> <w>x<h>"
+
+
+def _makes_pictures():
+    return _binary_has(_emulator(), PICTURE_MARK)
+
+
+def _picture(path, name, size):
+    """sce_sys/<name>.png of the game as it is. When there is none, its <name>.dds (BC7: all that many dumps have), which
+    Kyty makes a PNG within `size` ("1920x1080") of: nothing else here reads one. None: neither, or a Kyty from before."""
+    data = _sce_sys(path, name + ".png")
+    if data or not _makes_pictures():
+        return data
+    dds = "sce_sys/" + name + ".dds"
+    if not path.endswith(".zar") and not os.path.isfile(_overlaid(path, dds)):
+        return None
+    try:
+        p = subprocess.run([_emulator(), "--zar-cat", path, dds, size], capture_output=True, timeout=60, **_player())
+    except (OSError, subprocess.TimeoutExpired) as e:
+        decky.logger.error("%s %s: %s", path, dds, e)
+        return None
+    if p.returncode != 0:
+        decky.logger.info("%s %s: %s", path, dds, p.stderr.decode(errors="replace").strip()[-300:])
+        return None
     return p.stdout
 
 
@@ -2202,7 +2244,7 @@ def _executable_pieces(path):
                 yield piece
         return
     pipe = subprocess.Popen([_emulator(), "--zar-cat", path, "eboot.bin"],
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_player())
     try:
         while piece := pipe.stdout.read(8 << 20):
             yield piece
@@ -2232,7 +2274,7 @@ def _executable_labels(path):
 def _supports_vr(path):
     """Whether the game supports VR, which Kyty says (loader/vrSupport.h); None when it cannot."""
     try:
-        p = subprocess.run([_emulator(), "--supports-vr", path], capture_output=True, text=True, errors="replace", timeout=120)
+        p = subprocess.run([_emulator(), "--supports-vr", path], capture_output=True, text=True, errors="replace", timeout=120, **_player())
     except (OSError, subprocess.SubprocessError) as e:
         decky.logger.error("VR of %s: %s", path, e)
         return None
@@ -2742,6 +2784,45 @@ def _link_allow(on):
     return _link_state()
 
 
+def _link_steam():
+    """Whether the entry "Steam" is on; None: this Kyty has none."""
+    return _word_read(LINK_STEAM, ("on",)) is not None if _binary_has(_emulator(), LINK_STEAM_MARK) else None
+
+
+def _link_seen():
+    """The id of the device that sees the entry "Steam" now, "-" for one without; None: nobody does. The file counts only while its writer has the lock."""
+    try:
+        fd = os.open(LINK_SEEN % _ids()[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return None
+        except BlockingIOError:
+            word = os.read(fd, 80).decode("ascii", errors="replace").strip()
+        return word if re.fullmatch("-|[0-9a-f]{64}", word) else None  # (else: it is just being written)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _link_seen_by(devices):
+    """The same by its name; "" for one that is not in the list, or has none."""
+    key = _link_seen()
+    return None if key is None else next((d["name"] for d in devices if d["id"] == key.strip("-")), "")
+
+
+def _link_steam_turn(on):
+    if on and not _binary_has(_emulator(), LINK_STEAM_MARK):
+        raise _LinkError("Not in this Kyty")
+    _audio_write(LINK_STEAM, "on" if on else None)
+    if not on:  # who is in there is sent out by the program itself, which looks at that file. This is for one that does not get to it
+        _as_user("systemctl", "--user", "--no-block", "stop", LINK_STEAM_UNIT, timeout=30)
+    return {**_link_state(), "steam": _link_steam()}
+
+
 def _link_starts(key, on):
     """Whether this device may start and close games. Only Kyty changes that."""
     if not re.fullmatch("[0-9a-f]{64}", key):
@@ -2757,6 +2838,8 @@ class _LinkWatch:
     def __init__(self):
         self.number = 1  # of what is known, another one at each change
         self.asks = self.code = None
+        self.devices = []
+        self.seen_by = None  # the device that sees the entry "Steam", by its name
         self.guessed = False  # Kyty has blocked new devices, as it said last
         self.blocked = False  # and the player is to be told
         self.waiting = 0
@@ -2778,8 +2861,10 @@ class _LinkWatch:
 
     def _set(self, now, blocked=False):
         asks, code = (now["asks"], now["code"]) if now else (None, None)
-        if (asks, code) != (self.asks, self.code) or blocked:
-            self.asks, self.code, self.blocked = asks, code, self.blocked or blocked
+        self.devices = now["devices"] if now else []
+        seen_by = _link_seen_by(self.devices) if now else None
+        if (asks, code, seen_by) != (self.asks, self.code, self.seen_by) or blocked:
+            self.asks, self.code, self.seen_by, self.blocked = asks, code, seen_by, self.blocked or blocked
             self.number += 1
             self.news.set()
 
@@ -2797,7 +2882,7 @@ class _LinkWatch:
             self.waiting -= 1
             self.left = time.monotonic()
         blocked, self.blocked = self.blocked, False
-        return {"number": self.number, "asks": self.asks, "code": self.code, "blocked": blocked}
+        return {"number": self.number, "asks": self.asks, "code": self.code, "seen_by": self.seen_by, "blocked": blocked}
 
     def _wanted(self):
         return (self.waiting > 0 or time.monotonic() - self.left < LINK_LEAVES_S) and _kytylink_on()
@@ -2827,6 +2912,7 @@ class _LinkWatch:
         s.setblocking(False)
         loop = asyncio.get_running_loop()
         await loop.sock_sendall(s, b"watch")
+        now = None
         while True:
             packet = loop.create_task(loop.sock_recv(s, 1 << 16))
             try:
@@ -2834,6 +2920,8 @@ class _LinkWatch:
                     if not self._wanted():
                         return
                     await asyncio.wait({packet}, timeout=0.5)
+                    if now is not None and _link_seen_by(self.devices) != self.seen_by:
+                        self._set(now)
             finally:
                 if not packet.done():  # (it lets go of the socket before that is closed)
                     packet.cancel()
@@ -2861,15 +2949,19 @@ def _user_env():
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=%s/bus" % run, "LANG": os.environ.get("LANG", "C.UTF-8")}
 
 
-def _as_user(*cmd, text="", timeout=None):
-    """Runs a program as the player, with his groups: (exit status, the last line that it said)."""
-    who = {}
+def _player():
+    """For subprocess: as the player, with his groups, and not as root. So too for Kyty where it reads a game's files."""
+    who = {"cwd": "/", "env": _user_env()}
     if os.geteuid() == 0:
         uid, gid = _ids()
-        who = {"user": uid, "group": gid, "extra_groups": os.getgrouplist(USER, gid)}
+        who.update(user=uid, group=gid, extra_groups=os.getgrouplist(USER, gid))
+    return who
+
+
+def _as_user(*cmd, text="", timeout=None):
+    """Runs a program as the player: (exit status, the last line that it said)."""
     try:
-        p = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout, cwd="/",
-                           env=_user_env(), **who)
+        p = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout, **_player())
     except (OSError, subprocess.TimeoutExpired) as e:
         decky.logger.error("%s: %s", " ".join(cmd), e)
         return 1, str(e)
@@ -3830,13 +3922,25 @@ def _patch_read(tid, version, again=False):
     return None, {"state": "none", "others": others, "error": why}
 
 
+_no_icon = {}  # title id: the state of the file that no icon could be made of
+
+
 def _icon(path, tid):
-    """The shortcut's icon file: the folder's own, or one taken out of the archive."""
+    """The shortcut's icon file: the folder's own, or one taken out of the archive or made of the icon0.dds."""
     if not path.endswith(".zar"):
-        return _overlaid(path, os.path.join("sce_sys", "icon0.png"))
+        own = _overlaid(path, os.path.join("sce_sys", "icon0.png"))
+        if os.path.isfile(own) or not os.path.isfile(_overlaid(path, os.path.join("sce_sys", "icon0.dds"))):
+            return own
     icon = os.path.join(ART_CACHE, f"{tid}-icon0.png")
     if not os.path.exists(icon):
-        data = _sce_sys(path, "icon0.png")
+        try:
+            stamp = [(p, os.stat(p).st_mtime_ns) for p in (_emulator(), path if path.endswith(".zar") else _overlaid(path, "sce_sys/icon0.dds"))]
+        except OSError:
+            stamp = None
+        if stamp and _no_icon.get(tid) == stamp:
+            return icon  # (it failed before: not again at each list of the games, beside a running one)
+        data = _picture(path, "icon0", "512x512")
+        _no_icon[tid] = None if data else stamp
         if data:
             os.makedirs(ART_CACHE, exist_ok=True)
             with open(icon, "wb") as f:
@@ -4017,7 +4121,7 @@ def _ucp_reader(path):
         return read, total
     try:
         p = subprocess.run([_emulator(), "--zar-cat", path, "sce_sys/trophy2/trophy00.ucp"],
-                           capture_output=True, timeout=120)
+                           capture_output=True, timeout=120, **_player())
     except (OSError, subprocess.TimeoutExpired) as e:
         decky.logger.error("trophies of %s: %s", path, e)
         return None
@@ -4274,6 +4378,7 @@ class Plugin:
             "games_dir": folder,
             "games_dir_state": folder_state,
             "art_version": s.get("art_version", 1),
+            "makes_pictures": await asyncio.to_thread(_makes_pictures),
             "games": games,
             "gone": {k: v for k, v in known.items() if k not in {g["title_id"] for g in games} and v.get("appid")},
             "hdr": not os.path.exists(SDR_FLAG),
@@ -4913,7 +5018,7 @@ class Plugin:
         if key == "KYTY_FRAMEGEN" and value.startswith("helixsr") and not await asyncio.to_thread(_binary_has, _emulator(), HELIXSR_FG_MARK):
             return {"ok": False, "log": "This Kyty has no HelixSR FG: update it in Setup"}
         if key == "KYTY_UPSCALER" and value == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
-            return {"ok": False, "log": "HLX FSR 4.1.2 Full is not part of the upscaler files on this PC"}
+            return {"ok": False, "log": "Not in the upscaler files on this PC"}
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":
             value = "2160"  # 4K as a line: a title default's output (Demon's Souls 1440) would apply without one (G41)
         try:
@@ -5023,7 +5128,13 @@ class Plugin:
         if out["asks"] is not None:
             out["code"] = _link_watch.code  # (Kyty says it to one who watches alone)
         out["service"] = _link_script() is not None
+        out["steam"] = await asyncio.to_thread(_link_steam)
+        out["seen_by"] = _link_seen_by(out["devices"])
         return out
+
+    async def link_steam(self, on):
+        """The entry "Steam": Gaming Mode for every paired device."""
+        return await self._link(_link_steam_turn, on is True)
 
     async def link_watch(self, seen):
         """Who asks for a code, for Steam's side of the plugin, wherever Steam is (_LinkWatch)."""
@@ -5082,11 +5193,12 @@ class Plugin:
                                    if not l.startswith("#") and re.match(r"(?:[A-Z0-9]{9}\.)?map\.", l))
                 except OSError:
                     pass
-                out.append({"kind": kind, "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys},
+                out.append({"kind": kind, "values": {k: keys[k] for k in PAD_KEYS if k in keys},
                             "mappings": maps})
             return out
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
-                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING)}
+                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING),
+                "hands": await asyncio.to_thread(_binary_has, _emulator(), PAD_HANDS)}
 
     async def get_game_controllers(self, title_id):
         """A game's mappings by kind of controller: this game's lines, the every-game lines and the shipped ones
@@ -5104,13 +5216,14 @@ class Plugin:
                 keys = _keys_read(path)
                 out.append({"kind": kind, "game": game, "every": every,
                             "shipped": {str(k): str(v) for k, v in shipped.items() if k in PAD_SOURCES},
-                            "values": {k: keys[k] for k in (*PAD_PERCENT, *PAD_SWITCHES) if k in keys},
+                            "values": {k: keys[k] for k in PAD_KEYS if k in keys},
                             "game_values": _pad_game_values(path, title_id)})
             return out
         # Strengths per game are offered only when the Kyty in use reads them; an older one would ignore the lines.
         return {"profiles": await asyncio.to_thread(work), "game_running": await asyncio.to_thread(_game_running),
                 "game_strengths": await asyncio.to_thread(_binary_has, _emulator(), PAD_GAME_STRENGTHS),
-                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING)}
+                "shaping": await asyncio.to_thread(_binary_has, _emulator(), PAD_SHAPING),
+                "hands": await asyncio.to_thread(_binary_has, _emulator(), PAD_HANDS)}
 
     async def set_game_strength(self, title_id, kind, key, value):
         """A strength or switch for one game ("<title id>.<key>=<value>", over the kind's line for every game); None
@@ -5386,11 +5499,28 @@ class Plugin:
         await asyncio.to_thread(work)
 
     async def get_art(self, path):
-        """The game's icon0, pic0 and pic2 (the layer the PS5 draws over the key art: a title logo in some
-        games, a figure or nothing in others)."""
-        def b64(name):
-            return base64.b64encode(_sce_sys(path, name) or b"").decode()
-        return await asyncio.to_thread(lambda: {"icon": b64("icon0.png"), "pic": b64("pic0.png"), "over": b64("pic2.png")})
+        """The game's icon0, pic0 and pic2 (the layer the PS5 draws over the key art: a title logo in most
+        games, a figure or nothing in others), each a PNG. The sizes are for those that are made of a DDS: pic0 as wide as
+        Steam's widest picture, pic2 larger, because the logo is a part of it."""
+        def b64(name, size):
+            return base64.b64encode(_picture(path, name, size) or b"").decode()
+        return await asyncio.to_thread(lambda: {"icon": b64("icon0", "512x512"), "pic": b64("pic0", "1920x1080"), "over": b64("pic2", "2560x1440")})
+
+    # Steam's own names for a shortcut's artwork, in userdata/<account>/config/grid. SteamGridDB and Steam's "Set custom
+    # artwork" put theirs there too.
+    STEAM_ART = {"capsule": "%dp", "hero": "%d_hero", "wide": "%d", "logo": "%d_logo"}
+
+    async def art_in_steam(self, appid):
+        """The kinds that this shortcut has already, whoever set them: those stay."""
+        def work():
+            number = int(appid) & 0xffffffff
+            found = set()
+            for base in (".local/share/Steam", ".steam/steam"):
+                for grid in glob.glob(os.path.join(glob.escape(os.path.join(HOME, base)), "userdata/*/config/grid")):
+                    names = {os.path.splitext(n)[0] for n in os.listdir(grid) if not n.endswith(".json")}  # (.json: where the logo is)
+                    found |= {kind for kind, name in self.STEAM_ART.items() if name % number in names}
+            return sorted(found)
+        return await asyncio.to_thread(work)
 
     # --- display ----------------------------------------------------------------------------------
 

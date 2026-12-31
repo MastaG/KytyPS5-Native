@@ -2,7 +2,7 @@
 //   1. an include of graphics/picture/ points to the file's own or a lower layer, and one of anything else in the emulator is in kOutside;
 //   2. only a source file of control/ reads an environment variable. (Not a header: its code runs wherever it is included.)
 //   3. no title id: what a title needs is data (the option catalog, generated from data, may name them);
-//   4. a file has at most 800 lines, a function at most 120, from its first line, wherever it stands: in a class too;
+//   4. a file has at most 800 lines (not a compiled shader, *.spv.h: a list of numbers that nobody writes or reads), a function at most 120, from its first line, wherever it stands: in a class too;
 //   5. state lives in an object with an owner: no variable at namespace scope. In run/ no function keeps one either.
 // What broke them when they were written is in tests/picture-rules-known.txt, one "<rule> <file> <count>" a line. A count may only go down: more
 // than listed fails, less is said so that the commit that got there writes it into the list.
@@ -60,6 +60,7 @@ constexpr struct {
     {"framegen/fsr3/", "FidelityFX/"},
     {"framegen/helix/", "graphics/host_gpu/"},
     {"framegen/helix/", "common/childLauncher.h"},                  // starts the program that has HelixSR's library
+    {"framegen/helix/", "common/standstill.h"},                     // whether the whole machine stood still while the program was waited for
     {"framegen/hud/", "graphics/host_gpu/"},
     {"framegen/mako/", "graphics/host_gpu/"},
     {"framegen/mako/", "FidelityFX/"},
@@ -309,7 +310,7 @@ void Scan(const std::string& text, const std::string& name, Found& found, bool r
 		if (!reads_environment && std::regex_search(c, kGetenv)) found["getenv " + name]++;
 		if (name != kGeneratedCatalog && std::regex_search(l.substr(0, l.find("//")), kTitle)) found["title " + name]++; // (strings count, comments do not)
 	}
-	if (n > kFileLines) found["lines " + name] = n;
+	if (n > kFileLines && !name.ends_with(".spv.h")) found["lines " + name] = n;
 	const Shape shape = Reader(code).Read();
 	if (!shape.read) found["unread " + name] = 1;
 	if (shape.longest > kFunctionLines) found["function " + name] = shape.longest;
@@ -345,6 +346,9 @@ int OwnFailures() {
 	const std::string ledger = "graphics/picture/ledger/a.h", control = "graphics/picture/control/a.cpp", run = "graphics/picture/run/a.cpp";
 	const std::string body = Repeated("\tx();\n", 119);
 	const Case        cases[] = {
+        // 4: the length of a file
+        {"graphics/picture/framegen/hud/shaders/a.spv.h", Repeated("\t0x07230203,\n", 801), {}},
+        {"graphics/picture/framegen/hud/shaders/a.h", Repeated("\t0x07230203,\n", 801), {{"lines graphics/picture/framegen/hud/shaders/a.h", 801}}},
         // 1
         {"graphics/picture/framegen/mako/a.h", "#include \"graphics/native_gpu/nativeUpscaler.h\"\n", {{"outside graphics/picture/framegen/mako/a.h", 1}}},
         {"graphics/picture/control/a.cpp", "#include \"graphics/presentation/window/makoVariant.h\"\n", {{"outside " + control, 1}}},

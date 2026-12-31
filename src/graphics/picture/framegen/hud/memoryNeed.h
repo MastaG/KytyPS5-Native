@@ -16,7 +16,7 @@ struct Grid {
 Grid GridFor(Size picture);
 
 // The one buffer: the lists, whose size is fixed, then four words a cell; and the small one that the counts come back in.
-constexpr uint64_t kListBytes = 224 + uint64_t {kElements} * (2 * 64 + 32), kCountBytes = 64;
+constexpr uint64_t kListBytes = 160 + 224 + uint64_t {kElements} * (2 * 64 + 32), kCountBytes = 64;
 uint64_t           BufferBytes(const Grid& grid);
 uint64_t           BytesFor(Size picture); // all of it
 

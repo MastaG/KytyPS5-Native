@@ -266,7 +266,9 @@ export const FLAG_TABS: FlagTab[] = [
             ["0", "Off"],
           ]),
           {
-            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "Off", "With five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. New, not tried in every game"),
+            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "On", "With five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. Off: the former one. Which level is shown, if any, is the row below", [
+              ["0", "Off"],
+            ]),
             needs: "overlay_new",
           },
           {
@@ -692,6 +694,9 @@ export const FLAG_TABS: FlagTab[] = [
               ["full", "Full"],
             ]),
           },
+          f("KYTY_HLX_FG_ONE_COPY", "HelixSR FG saves memory", "On", "HelixSR keeps each picture once, not twice: about 100 MB less at 4K. Its frames are slightly less exact. Off: as before", [
+            ["0", "Off"],
+          ]),
           {
             ...f("KYTY_HLX_BACKEND", "HLX DLSS backend", "D3D12", "Vulkan: HLX DLSS through HelixSR's own Vulkan kernels instead of D3D12 on vkd3d-proton; HLX FSR 4 stays on D3D12. The next start builds those kernels once (about 25 minutes on a BC-250)", [
               ["vulkan", "Vulkan"],

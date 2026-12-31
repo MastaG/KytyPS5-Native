@@ -94,10 +94,11 @@ enum class RateLimit : uint8_t { None, Gpu, Cpu };
 // An upscaler or a frame generation beside what was asked for.
 enum class State : uint8_t { AsAsked, Starts, Paused, Off, NotNeeded, Instead };
 struct Feature {
-	std::string name;    // as the player reads it: "FSR 4", "DLSS", "2x"; empty: nothing was asked for (the game's own upscaler, no frame generation)
+	std::string name {};    // as the player reads it: "FSR 4", "DLSS", "2x"; empty: nothing was asked for (the game's own upscaler, no frame generation)
 	State       state = State::AsAsked;
-	std::string reason;  // measured, one to three words; may be empty
-	std::string instead; // State::Instead: what runs
+	std::string reason {};  // one to three words, for the player; may be empty
+	std::string instead {}; // State::Instead: what runs
+	bool        needs_memory = false; // the reason is that memory is short
 };
 struct Running {
 	Feature upscaler, frame_generation;

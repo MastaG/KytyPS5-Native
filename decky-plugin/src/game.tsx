@@ -528,7 +528,7 @@ function SettingsTab(props: {
   const envNote = (key: string, menu: string, valueName: (v: string) => string) => {
     const v = envValue(key, menu);
     if (v === undefined) return "";
-    return envPinned(key) ? ` Fixed for this game in its settings file: ${valueName(v)}` : ` Until you choose here, the game starts with ${valueName(v)}`;
+    return envPinned(key) ? ` Fixed in this game's settings file: ${valueName(v)}.` : ` Starts with ${valueName(v)} until you choose.`;
   };
   // KYTY_RENDER_RESOLUTION's value as the rows say it.
   const rrName = (value: string) => {
@@ -624,20 +624,19 @@ function SettingsTab(props: {
         <DropdownItem
           label="Render resolution"
           description={
-            `Game: as on a PS5. ${game.rr_scales.length ? "Scale: a share of that. " : ""}Fixed: one height in every mode. ` +
+            "The size the game draws at. " +
             (mode && !game.rr_second_mode
-              ? "Up to the PS5's size; the picture stays 4K."
+              ? "Up to the PS5's size."
               : mode
-              ? "Scale changes the Performance mode; the Cinematic mode stays 4K. Fixed changes both."
+              ? "Scale: Performance only. Fixed: both modes."
               : bounds
-              ? `This game changes its size by itself (${game.rr_game_floor}p to ${game.rr_ps5}p on a PS5): this sets the upper limit` +
-                `${floorRow ? ", Lowest the lower one" : "; Scale moves both limits"}.`
+              ? `${floorRow ? "Sets the upper limit" : "Scale moves both limits"}; ${game.rr_game_floor}-${game.rr_ps5}p on a PS5.`
               : tier
-              ? "On Game the size changes with the scene; Fixed holds one size."
+              ? "Fixed holds one size."
               : step
-              ? "On Game the size changes with the scene; Scale and Fixed hold one size, as near as the game's mode allows."
+              ? "Scale and Fixed hold the nearest size."
               : table
-              ? "The size changes with the scene: this sets the upper limit, and the game's mode can stay below it."
+              ? "Sets the upper limit."
               : "Up to 1440p, as on a PS5.") +
             note
           }
@@ -656,7 +655,7 @@ function SettingsTab(props: {
         {shown !== "game" && (
           <DropdownItem
             label={shown === "scale" ? "Scale" : "Height"}
-            description="Smaller runs faster and looks softer"
+            description="Smaller: faster, softer"
             rgOptions={values}
             selectedOption={kind === "default" ? "default" : rr}
             disabled={pinned}
@@ -667,8 +666,7 @@ function SettingsTab(props: {
           <DropdownItem
             label="Lowest"
             description={
-              `The smallest size the game may drop to in a heavy scene (${game.rr_game_floor}p on a PS5). Never above the upper limit` +
-              (note && `.${note}`)
+              `The smallest size in heavy scenes (${game.rr_game_floor}p on a PS5)` + (note && `.${note}`)
             }
             rgOptions={floorValues}
             selectedOption={floor}
@@ -715,7 +713,7 @@ function SettingsTab(props: {
         <DropdownItem
           label="Render resolution"
           description={
-            "The size the game draws at. Larger is sharper, smaller runs faster." + envNote("KYTY_UPSCALE_PRESET", game.preset, name)
+            "Larger: sharper. Smaller: faster." + envNote("KYTY_UPSCALE_PRESET", game.preset, name)
           }
           rgOptions={options}
           selectedOption={value}
@@ -731,7 +729,7 @@ function SettingsTab(props: {
         description={
           game.preset_versions.includes(game.version)
             ? "Needs a newer Kyty: update it in Setup"
-            : `Works with version ${game.preset_versions.join(", ")} of the game; this copy is ${game.version || "another version"}`
+            : `Needs version ${game.preset_versions.join(", ")}; this is ${game.version || "another"}`
         }
         focusable
       />

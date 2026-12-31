@@ -111,10 +111,10 @@ std::vector<Case> Cases() {
 	const Running dlss {As("DLSS"), As("2x")};
 	add("fg_even", "fg_even").figures.running     = dlss;
 	add("fg_uneven", "fg_uneven").figures.running = dlss;
-	add("reasons", "hard_case").figures.running         = {As("FSR 4", State::Paused, "restart the game"), As("2x", State::Paused, "can't use picture")}; // (the longest)
+	add("reasons", "hard_case").figures.running         = {As("FSR 4", State::Off, "other game version"), As("2x", State::Paused, "can't use picture")}; // (the longest)
 	add("reasons_quiet", "smooth60").figures.running = {As("FSR 4", State::Paused, "no 3D scene yet"), As("2x", State::Paused, "upscaler first")};
 	auto& hard                                    = add("hard", "hard_case");
-	hard.figures.running                          = {As("FSR 4"), As("2x", State::Paused, "memory")};
+	hard.figures.running                          = {As("FSR 4"), As("2x", State::Paused, "needs memory")};
 	hard.figures.memory                           = Warn::Near;
 	hard.figures.free_bytes                       = 184ull << 20;
 	auto& loads                                   = add("loading", "freeze_loading");
@@ -132,7 +132,7 @@ std::vector<Case> Cases() {
 	Connect(add("headset_weak", "smooth60"), true, true);
 	cases.back().figures.running = dlss;
 	Connect(add("headset_reasons", "hard_case"), true, true);
-	cases.back().figures.running = {As("FSR 4", State::Paused, "restart the game"), As("2x", State::Paused, "can't use picture")};
+	cases.back().figures.running = {As("FSR 4", State::Off, "other game version"), As("2x", State::Paused, "can't use picture")};
 	// Nobody knows anything of the machine.
 	auto& bare   = add("nothing_known", "smooth60");
 	bare.figures = {};

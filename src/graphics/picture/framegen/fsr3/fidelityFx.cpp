@@ -59,6 +59,10 @@ bool FidelityFx::MakeBackend() {
 	device_context.vkDevice         = static_cast<VkDevice>(g.device);
 	device_context.vkPhysicalDevice = static_cast<VkPhysicalDevice>(g.physical_device);
 	device_context.vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+	if (queues == Queues::Any && g.present_queue != nullptr) {
+		device_context.kytySharedFamilies    = g.both_queue_families.data();
+		device_context.kytySharedFamilyCount = static_cast<uint32_t>(g.both_queue_families.size());
+	}
 	const size_t size               = (ffxGetScratchMemorySizeVK(device_context.vkPhysicalDevice, 3) + 63u) & ~size_t {63};
 	scratch.reset(static_cast<uint8_t*>(std::aligned_alloc(64, size)));
 	if (!scratch) {

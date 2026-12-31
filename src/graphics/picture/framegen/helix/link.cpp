@@ -17,6 +17,7 @@ namespace {
 constexpr double kStartSeconds = 60; // the program's start, with Wine's, and its shaders
 constexpr int    kPictureMs    = 1000;
 constexpr double kEndSeconds   = 3;
+constexpr double kLookSeconds  = 0.02; // a patient wait looks so often whether the machine stood still
 
 bool Readable(int socket, int ms) {
 	pollfd p {socket, POLLIN, 0};
@@ -25,6 +26,12 @@ bool Readable(int socket, int ms) {
 		r = poll(&p, 1, ms);
 	} while (r < 0 && errno == EINTR);
 	return r > 0;
+}
+
+// The other end is closed. (After a shutdown of this end's writing alone.)
+bool PeerGone(int socket) {
+	pollfd p {socket, 0, 0};
+	return poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLERR)) != 0;
 }
 
 VkFormat FormatOf(Wire::Image image, bool ten_bit) {
@@ -42,8 +49,10 @@ int32_t DeviceLocalType(const vk::PhysicalDeviceMemoryProperties& memory, uint32
 
 } // namespace
 
-void Link::Fail(const std::string& why) {
-	if (!m_failed.exchange(true)) std::fprintf(stderr, "[HelixSR FG] off: %s\n", why.c_str());
+void Link::Fail(const std::string& why, bool late) {
+	Over none = Over::No;
+	if (!m_over.compare_exchange_strong(none, late && m_settings.patient ? Over::Late : Over::Failed)) return;
+	std::fprintf(stderr, "[HelixSR FG] %s: %s\n", HowEnded() == Ended::Late ? "given up for now" : "off", why.c_str());
 }
 
 // ---- PRESENT
@@ -75,8 +84,8 @@ void Link::Ask(uint64_t input, const Wire::Frame& frame) {
 
 // ---- The stage's thread
 
-bool Link::IsOver(const std::string& why) {
-	Fail(why);
+bool Link::IsOver(const std::string& why, bool late) {
+	Fail(why, late);
 	return true;
 }
 
@@ -107,7 +116,7 @@ bool Link::Spawn(std::string* why) {
 	return false;
 }
 
-bool Link::Connect(const Kind& kind, std::string* why) {
+bool Link::Connect(const Kind& kind, std::string* why, bool* late) {
 	int status = 0;
 	if (Common::ChildLauncher::Exited(m_child, 0, &status)) {
 		*why = "the program ended at its start (its log: " + m_settings.log + ")";
@@ -118,7 +127,7 @@ bool Link::Connect(const Kind& kind, std::string* why) {
 	at.sun_family = AF_UNIX;
 	std::strncpy(at.sun_path, m_settings.socket.c_str(), sizeof(at.sun_path) - 1);
 	if (connect(s.Get(), reinterpret_cast<const sockaddr*>(&at), sizeof(at)) != 0) {
-		if (MonoSec() >= m_until) *why = "the program does not answer";
+		if (*late = MonoSec() >= m_until; *late) *why = "the program does not answer";
 		return false;
 	}
 	const Wire::Open open {Wire::kOpenMagic, kind.hdr ? 1u : 0u, kind.extent.width, kind.extent.height, kind.planes.width, kind.planes.height, kind.inverted ? 1u : 0u, kind.ten_bit ? 1u : 0u};
@@ -209,17 +218,18 @@ std::string Link::TakeImages(const Kind& kind) {
 bool Link::StepOpen(const Kind& kind) {
 	if (m_leaving.load() || Failed()) return true;
 	std::string why;
+	bool        late = false;
 	if (m_at == At::Spawn) {
 		if (!Spawn(&why)) return IsOver(why);
 		m_until = MonoSec() + kStartSeconds;
 		m_at    = At::Connect;
 	}
 	if (m_at == At::Connect) {
-		if (!Connect(kind, &why)) return why.empty() ? false : IsOver(why);
+		if (!Connect(kind, &why, &late)) return why.empty() ? false : IsOver(why, late);
 		m_until = MonoSec() + kStartSeconds;
 		m_at    = At::Answer;
 	}
-	if (!Readable(m_socket.Get(), 0)) return MonoSec() < m_until ? false : IsOver("the program does not get ready");
+	if (!Readable(m_socket.Get(), 0)) return MonoSec() < m_until ? false : IsOver("the program does not get ready", true);
 	if (why = TakeImages(kind); !why.empty()) return IsOver(why);
 	m_kind   = kind;
 	m_stop   = false;
@@ -240,13 +250,17 @@ bool Link::StepClose(uint64_t last_tick) {
 			m_more.notify_one();
 			m_worker.join();
 		}
-		m_socket.Reset(); // at which the program ends
+		if (m_socket) (void)shutdown(m_socket.Get(), SHUT_WR); // at which the program ends
 		m_until = MonoSec() + kEndSeconds;
 	}
 	if (m_child.pid > 0 && !Common::ChildLauncher::Exited(m_child, 0)) {
 		if (MonoSec() < m_until) return false;
-		(void)Common::ChildLauncher::Kill(m_child, 1000);
+		// One that is stuck in the kernel has its memory still. Its end of the socket says when it has gone.
+		if (!Common::ChildLauncher::Kill(m_child, 1000) && m_settings.patient && m_socket) {
+			m_errands.LeaveBehind([socket = std::make_shared<OwnedFd>(std::move(m_socket))] { return !PeerGone(socket->Get()); });
+		}
 	}
+	m_socket.Reset();
 	if (!m_scheduler.IsFree(last_tick)) return false;
 	if (m_vk.vkDestroyImage != nullptr) {
 		for (auto& i: m_images) i.Destroy(m_vk, m_device);
@@ -289,12 +303,42 @@ void Link::Signal(uint64_t value) {
 	if (m_vk.vkSignalSemaphore(m_device, &signal) != VK_SUCCESS) Fail("the timeline could not be signalled");
 }
 
+// Its answer is there, or its end. One that is patient gives the time once more, once, when the machine stood still for most of it (common/standstill.h).
+bool Link::AnswerIsThere() {
+	if (!m_settings.patient) return Readable(m_socket.Get(), kPictureMs);
+	constexpr double kSeconds = kPictureMs / 1e3;
+	for (int time = 0; time < 2; time++) {
+		const double began = MonoSec();
+		m_still.Begin(ToUs(began));
+		for (double now = began; now - began < kSeconds;) {
+			if (Readable(m_socket.Get(), static_cast<int>(kLookSeconds * 1e3))) return true;
+			m_still.Look(ToUs(MonoSec()), ToUs(now + kLookSeconds));
+			now = MonoSec();
+		}
+		const double end = MonoSec();
+		if (!m_still.Since(ToUs(end)).Explains((end - began) * 1e3)) return false;
+	}
+	return false;
+}
+
 bool Link::Make(const Job& job) {
+	const auto ended = [this](const char* when) { return Fail(std::string("the program ended ") + when + " (its log: " + m_settings.log + ")"), false; };
 	Wire::Done done {};
-	if (send(m_socket.Get(), &job.frame, sizeof(job.frame), MSG_NOSIGNAL) != static_cast<ssize_t>(sizeof(job.frame))) return false;
-	if (!Readable(m_socket.Get(), kPictureMs)) return false;
-	if (recv(m_socket.Get(), &done, sizeof(done), 0) != static_cast<ssize_t>(sizeof(done))) return false;
-	if (done.magic != Wire::kDoneMagic || done.status != 0 || done.id != job.frame.id) return false;
+	if (send(m_socket.Get(), &job.frame, sizeof(job.frame), MSG_NOSIGNAL) != static_cast<ssize_t>(sizeof(job.frame))) return ended("before a picture");
+	if (!AnswerIsThere()) {
+		Fail("the program gave no picture within " + std::to_string(kPictureMs) + " ms", true);
+		return false;
+	}
+	const ssize_t got = recv(m_socket.Get(), &done, sizeof(done), 0);
+	if (got <= 0) return ended("at a picture");
+	if (got != static_cast<ssize_t>(sizeof(done)) || done.magic != Wire::kDoneMagic || done.id != job.frame.id) {
+		Fail("the program gave an answer that is none");
+		return false;
+	}
+	if (done.status != 0) {
+		Fail("the program could not make a picture: " + std::to_string(done.status) + " (its log: " + m_settings.log + ")");
+		return false;
+	}
 	if ((done.made_w != 0 || m_made > Wire::kLooksForSize) && !m_leaving.load() && !std::exchange(m_told, true)) {
 		std::fprintf(stderr, "[HelixSR FG] pictures made at %ux%u (0x0: not known; %s size asked for)\n", done.made_w, done.made_h, m_settings.full ? "full" : "half");
 		if (m_settings.made_at != nullptr) m_settings.made_at(m_settings.full, done.made_w, m_kind.extent.width);
@@ -319,7 +363,7 @@ void Link::Work() {
 		const VkResult there = Await(job.input);
 		if (there == VK_ERROR_DEVICE_LOST) return Fail("the device is lost"); // (nobody waits for a signal then)
 		if (there != VK_SUCCESS) Fail("the wait for a frame's images failed");
-		if (!Failed() && !Make(job)) Fail("the program made no picture in time, or has ended (its log: " + m_settings.log + ")");
+		if (!Failed()) (void)Make(job);
 		Signal(job.input + 1);
 	}
 }

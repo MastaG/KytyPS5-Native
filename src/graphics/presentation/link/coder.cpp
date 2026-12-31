@@ -30,7 +30,7 @@ std::string BesideTheEmulator() {
 Coder::Made Failed(const char* what, vk::Result result, std::string& why) {
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: {}: Vulkan says {}\n", what, static_cast<int>(result)));
 	const bool memory = result == vk::Result::eErrorOutOfDeviceMemory || result == vk::Result::eErrorOutOfHostMemory || result == vk::Result::eErrorTooManyObjects;
-	why               = memory ? "No memory for the pictures" : "The pictures cannot be made";
+	why               = memory ? "No memory" : "No pictures";
 	return memory ? Coder::Made::NoRoom : Coder::Made::Cannot;
 }
 
@@ -80,7 +80,7 @@ struct Coder::Parts {
 	pyrowave_encoder             encoder = nullptr;
 	std::array<Slot, SLOTS>      slots;
 	uint32_t                     width = 0, height = 0;
-	bool                         hdr = false, full = false;
+	bool                         hdr = false, fine = false, full = false;
 	std::vector<pyrowave_packet> packets;
 };
 
@@ -93,8 +93,8 @@ bool Coder::IsThere(std::string& why) {
 	return access(BesideTheEmulator().c_str(), R_OK) == 0 || library.Load(why);
 }
 
-Coder::Made Coder::Make(uint32_t width, uint32_t height, bool hdr, bool full, const Images& images, std::string& why) {
-	if (m->encoder != nullptr && m->width == width && m->height == height && m->hdr == hdr && m->full == full) {
+Coder::Made Coder::Make(uint32_t width, uint32_t height, bool hdr, bool fine, bool full, const Images& images, std::string& why) {
+	if (m->encoder != nullptr && m->width == width && m->height == height && m->hdr == hdr && m->fine == fine && m->full == full) {
 		return Made::Yes;
 	}
 	Free(images);
@@ -110,15 +110,16 @@ Coder::Made Coder::Make(uint32_t width, uint32_t height, bool hdr, bool full, co
 		(void)m->library.device_set_queue_type(m->device, VK_QUEUE_COMPUTE_BIT); // beside the title's work
 	}
 	m->full = full;
-	m->hdr  = hdr; // (another colour takes another encoder as well: PyroWave keeps to the planes of its first picture)
+	m->fine = fine;
+	m->hdr  = hdr; // (another colour, or more bits, takes another encoder as well: PyroWave keeps to the planes of its first picture)
 	const pyrowave_encoder_create_info create {m->device, static_cast<int>(width), static_cast<int>(height), full ? PYROWAVE_CHROMA_SUBSAMPLING_444 : PYROWAVE_CHROMA_SUBSAMPLING_420};
 	Made                               made = Made::Yes;
-	for (int i = 0; i < SLOTS && made == Made::Yes; i++) {
+	for (int i = 0; i < SLOTS && images[static_cast<size_t>(i)] != nullptr && made == Made::Yes; i++) {
 		made = MakeImage(i, width, height, *images[static_cast<size_t>(i)], why);
 	}
 	if (made == Made::Yes && m->library.encoder_create(&create, &m->encoder) != PYROWAVE_SUCCESS) {
 		m->encoder = nullptr;
-		why        = "No memory for the coder"; // (it has one word for all that fails there, and all that it does is to take memory)
+		why        = "No memory"; // (it has one word for all that fails there, and all that it does is to take memory)
 		made       = Made::NoRoom;
 	}
 	if (made != Made::Yes) {
@@ -138,7 +139,7 @@ Coder::Made Coder::MakeImage(int slot, uint32_t width, uint32_t height, Graphics
 	vk::ImageCreateInfo info {};
 	info.pNext       = &external;
 	info.imageType   = vk::ImageType::e2D;
-	info.format      = Format(m->hdr);
+	info.format      = Format(m->hdr, m->fine);
 	info.extent      = vk::Extent3D {width, height, 1};
 	info.mipLevels   = 1;
 	info.arrayLayers = 1;
@@ -200,7 +201,7 @@ Coder::Made Coder::MakeImage(int slot, uint32_t width, uint32_t height, Graphics
 			close(fd);
 		}
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: PyroWave does not take an image of {}x{}: {}\n", width, height, static_cast<int>(said)));
-		why = "PyroWave takes no pictures"; // (not the memory: it is there already, and shared)
+		why = "No pictures"; // (not the memory: it is there already, and shared)
 		return Made::Cannot;
 	}
 	return Made::Yes;
@@ -215,7 +216,7 @@ bool Coder::Code(int slot, uint32_t bytes, uint32_t most_packet, KytyLink::Coder
 	}
 	// The same on both sides: only to Y'CbCr, by BT.709 or BT.2020. PQ's numbers stay as they are.
 	from.input_color_space = from.output_color_space = m->hdr ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-	from.intermediate_plane_format = m->hdr ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
+	from.intermediate_plane_format = m->hdr || m->fine ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
 	from.ycbcr_chroma_midpoint     = 0.5f;
 	from.force_linear_filtering    = true;
 	from.skip_dither               = true;
@@ -247,7 +248,7 @@ void Coder::Free(const Images& images) {
 		m->library.encoder_destroy(m->encoder);
 		m->encoder = nullptr;
 	}
-	for (size_t i = 0; i < images.size(); i++) {
+	for (size_t i = 0; i < images.size() && images[i] != nullptr; i++) {
 		auto& s = m->slots[i];
 		if (s.shared != nullptr) {
 			m->library.image_destroy(s.shared);
