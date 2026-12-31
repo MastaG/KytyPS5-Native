@@ -206,6 +206,76 @@ private:
 	pw_stream*    m_stream    = nullptr;
 };
 
+// ---- The part of a session program (WirePlumber) that puts gamescope's node to sleep: what is agreed on goes, and its buffers with it. It hears from PipeWire when the node is idle, and when it is not any
+// more, and its order goes out in the same moment: one that comes by a program of its own arrives when pictures flow again.
+
+class Sleeper {
+public:
+	static constexpr uint64_t AFTER_US = 1000000; // (WirePlumber: 5 seconds)
+
+	explicit Sleeper(const std::atomic<bool>& may): m_may(may) {
+		pw_init(nullptr, nullptr);
+		static constexpr pw_registry_events registry_events {.version = PW_VERSION_REGISTRY_EVENTS, .global = OnGlobal};
+		m_loop    = pw_thread_loop_new("sleeper", nullptr);
+		m_context = pw_context_new(pw_thread_loop_get_loop(m_loop), nullptr, 0);
+		m_core    = pw_context_connect(m_context, nullptr, 0);
+		CHECK(m_core != nullptr);
+		m_registry = pw_core_get_registry(m_core, PW_VERSION_REGISTRY, 0);
+		pw_registry_add_listener(m_registry, &m_registry_hook, &registry_events, this);
+		auto*          timer = pw_loop_add_timer(pw_thread_loop_get_loop(m_loop), [](void* d, uint64_t) { static_cast<Sleeper*>(d)->Look(); }, this);
+		timespec       every {0, 20000000};
+		pw_loop_update_timer(pw_thread_loop_get_loop(m_loop), timer, &every, &every, false);
+		CHECK(pw_thread_loop_start(m_loop) == 0);
+	}
+	~Sleeper() {
+		pw_thread_loop_stop(m_loop);
+		if (m_node != nullptr) {
+			spa_hook_remove(&m_node_hook);
+			pw_proxy_destroy(m_node);
+		}
+		spa_hook_remove(&m_registry_hook);
+		pw_proxy_destroy(reinterpret_cast<pw_proxy*>(m_registry));
+		pw_core_disconnect(m_core);
+		pw_context_destroy(m_context);
+		pw_thread_loop_destroy(m_loop);
+	}
+	Sleeper(const Sleeper&)            = delete;
+	Sleeper& operator=(const Sleeper&) = delete;
+
+private:
+	static void OnGlobal(void* d, uint32_t id, uint32_t, const char* type, uint32_t, const spa_dict* words) {
+		auto&       me   = *static_cast<Sleeper*>(d);
+		const char* name = words != nullptr ? spa_dict_lookup(words, PW_KEY_NODE_NAME) : nullptr;
+		if (me.m_node != nullptr || std::strcmp(type, PW_TYPE_INTERFACE_Node) != 0 || name == nullptr || std::strcmp(name, "gamescope") != 0) {
+			return;
+		}
+		static constexpr pw_node_events node_events {.version = PW_VERSION_NODE_EVENTS, .info = OnInfo};
+		me.m_node = static_cast<pw_proxy*>(pw_registry_bind(me.m_registry, id, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, 0));
+		pw_node_add_listener(reinterpret_cast<pw_node*>(me.m_node), &me.m_node_hook, &node_events, &me);
+	}
+	static void OnInfo(void* d, const pw_node_info* info) {
+		if ((info->change_mask & PW_NODE_CHANGE_MASK_STATE) != 0) {
+			static_cast<Sleeper*>(d)->m_idle_at = info->state == PW_NODE_STATE_IDLE ? NowUs() : 0;
+		}
+	}
+	void Look() {
+		if (m_idle_at != 0 && m_may && NowUs() - m_idle_at > AFTER_US) {
+			m_idle_at          = 0;
+			const auto suspend = SPA_NODE_COMMAND_INIT(SPA_NODE_COMMAND_Suspend);
+			pw_node_send_command(reinterpret_cast<pw_node*>(m_node), &suspend);
+		}
+	}
+
+	const std::atomic<bool>& m_may;
+	uint64_t                 m_idle_at = 0; // 0: it is not
+	pw_thread_loop*          m_loop     = nullptr;
+	pw_context*              m_context  = nullptr;
+	pw_core*                 m_core     = nullptr;
+	pw_registry*             m_registry = nullptr;
+	pw_proxy*                m_node     = nullptr;
+	spa_hook                 m_registry_hook {}, m_node_hook {};
+};
+
 // ---- What the machine plays: 400 Hz on the left and 1000 Hz on the right, until it is ended. `player`
 
 constexpr double LEFT_HZ = 400, RIGHT_HZ = 1000;
@@ -328,12 +398,6 @@ public:
 	bool JoinIfThere() const {
 		std::string from, to;
 		return Ports(from, to, 1) && Wait(Start({"pw-link", from, to})) == 0;
-	}
-	// gamescope's node is put to sleep: what is agreed on goes, and its buffers with it.
-	void Suspend() const {
-		if (const auto id = Node("gamescope"); !id.empty()) {
-			(void)Wait(Start({"pw-cli", "send-command", id, "Suspend", "{}"})); // (without the last it only writes how it is used, and gives 0)
-		}
 	}
 	// The same for the sound: left to left, right to right.
 	bool JoinSoundIfThere() const {

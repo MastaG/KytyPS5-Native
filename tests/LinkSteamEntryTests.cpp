@@ -235,23 +235,19 @@ public:
 		CHECK(pairing.Begin({.key = keys / "host-key", .devices = keys / "devices"}, "Machine", no_screen, error));
 		CHECK(service.Listen({KytyLink::Address::Loopback(KytyLink::Family::V4, 0)}, &pairing, error));
 		port = service.Status().ports[0];
-		m_joins = std::thread([this] { // what a session program does (WirePlumber): it joins who asks with the node, and puts the node to sleep when nothing has flowed for a while
-			for (uint64_t rests = 0; !m_over; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
+		m_joins = std::thread([this] { // what a session program does (WirePlumber): it joins who asks with the node. (And puts the node to sleep when nothing has flowed for a while: Sleeper)
+			for (; !m_over; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
 				(void)world.JoinIfThere();
 				(void)world.JoinSoundIfThere();
-				const auto log = Read(screen);
-				rests          = log.ends_with("rests\n") ? (rests != 0 ? rests : NowUs()) : 0;
-				if (rests != 0 && sleeps && NowUs() - rests > 1000000) {
-					world.Suspend();
-					rests = NowUs() + 3600000000ull;
-				}
 			}
 		});
+		m_sleeper.emplace(sleeps);
 		Begin();
 	}
 	~Scene() {
 		m_over = true;
 		m_joins.join();
+		m_sleeper.reset();
 		if (entry > 0) {
 			End(entry);
 		}
@@ -295,8 +291,9 @@ public:
 	}
 
 private:
-	std::atomic_bool m_over {false};
-	std::thread      m_joins;
+	std::atomic_bool       m_over {false};
+	std::thread            m_joins;
+	std::optional<Sleeper> m_sleeper;
 };
 
 KytyLink::PadDescription Pad(uint8_t number) {
