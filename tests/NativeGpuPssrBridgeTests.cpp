@@ -621,6 +621,16 @@ void TestPssrUnlockSteps() {
 	U::g_active.store(nullptr);
 }
 
+// PPSA26344 02.002.000: no blocks for the library, compressed images.
+void TestPssrUnlockWithoutBlocks() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA26344", "02.002.000");
+	Check(t != nullptr && U::Find("PPSA26344", "02.001.000") == nullptr, "PPSA26344 02.002.000 only");
+	Check(t->sites.empty() && t->patches.size() == 4 && t->title_render_size && t->auto_exposure && t->jitter_order.empty(), "patches, its own render size");
+	Check(U::BlocksMiB(*t) == 0, "nothing for the library");
+	Check(U::RenderSizeOk(*t, 3840, 2160) && U::RenderSizeOk(*t, 2304, 1296) && U::RenderSizeOk(*t, 1280, 720), "its sizes");
+}
+
 // An output below the context's, which a title that sets its render size itself may ask for (a 2560x1440 one with a 3840x2160 context).
 void TestSmallerOutput() {
 	namespace U = Loader::PssrUnlock;
@@ -803,6 +813,7 @@ int main() {
 	TestPssrUnlock();
 	TestPssrUnlockSaros();
 	TestPssrUnlockSteps();
+	TestPssrUnlockWithoutBlocks();
 	TestSmallerOutput();
 	TestBaseViews();
 	TestPackSwitches();

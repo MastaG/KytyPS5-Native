@@ -949,7 +949,7 @@ class Launch(unittest.TestCase):
         everyone = main._flags("")
         gates = main._flag_titles()
         self.assertEqual(set(gates["pssr_base"]), {n.split("-")[0] for n in pssr})
-        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]), (("PPSA38500",), ("PPSA03671", "PPSA07631", "PPSA38500")))
+        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]), (("PPSA38500",), ("PPSA03671", "PPSA07631", "PPSA26344", "PPSA38500")))
         for key, titles in gates.items():
             for t in titles:
                 for tid in regions(t):
