@@ -180,13 +180,20 @@ void Notices::FollowJitterRound(bool title_stands_in) {
 	                                        (forced != 0 ? " (KYTY_TAA_JITTER_ROUND)" : ""));
 }
 
+// What Kyty changes in the title's code for its upscalers follows who makes the picture. Each way out of a tick comes here: else the title's own TAA would go on with steps,
+// places and a pattern that are meant for an upscaler.
+void Notices::FollowPicture(bool by_title) {
+	FollowJitterRound(by_title);
+	emulator_.picture_by_kyty(!by_title);
+}
+
 void Notices::Tick() {
 	const std::unique_lock lock(ticks_, std::try_to_lock);
 	if (!lock) return;
 	const double time = MonoSec();
 	if (last_ >= 0 && time - last_ < 0.5) return;
 	last_ = time;
-	if (ToldWithoutWay()) return;
+	if (ToldWithoutWay()) return FollowPicture(true);
 	if (title_.PssrRoute()) choices_.Load(); // (the upscaler the settings choose, before the first packet)
 	const auto up = choices_.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
@@ -196,7 +203,7 @@ void Notices::Tick() {
 	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
 	if (const auto run = upscaler_.Session().Now(); run.failed != Upscale::FailedAt::None) {
 		// (nor is what runs instead, until the game's own upscaler has its memory back or there was none for it)
-		if (Upscale::StopAhead(run) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return;
+		if (Upscale::StopAhead(run) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return FollowPicture(true);
 	}
 	const auto facts = Facts();
 	const auto state = Control::UpscalerState(facts);
@@ -204,9 +211,7 @@ void Notices::Tick() {
 	LogIdle(!facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
 	const bool title_stands_in = state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between;
 	SharpenWith(title_stands_in); // (between: the next scene's picture is Kyty's at once)
-	const bool by_title = up == UpscalerKind::Game || title_stands_in;
-	FollowJitterRound(by_title);
-	emulator_.picture_by_kyty(!by_title);
+	FollowPicture(up == UpscalerKind::Game || title_stands_in);
 }
 
 } // namespace Picture::Run
