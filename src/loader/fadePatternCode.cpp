@@ -123,8 +123,8 @@ uint64_t HashOf(const uint8_t* bytes, size_t n) { // FNV-1a
 
 Result Apply(const std::optional<Pattern>& pattern, bool wanted, const LoadedCode& code) {
 	const auto own = [](const std::string& why) { return Result {Outcome::Own, "the pattern of fading see-through objects stays the game's own: " + why, {}}; };
-	if (!pattern) return wanted ? own("the title's profile has no taa.fade_pattern") : Result {};
-	if (!wanted) return own("KYTY_FADE_PATTERN_ORDER is not 1");
+	if (!pattern) return {};
+	if (!wanted) return own("KYTY_FADE_PATTERN_ORDER is 0");
 
 	// Everything is compared before the first byte is written.
 	std::vector<BytePatch> reads;
@@ -174,7 +174,7 @@ Result Apply(const std::optional<Pattern>& pattern, bool wanted, const LoadedCod
 	bool flushed = code.flush(place.code, generated.Bytes()) && Write(code, frame);
 	for (const auto& read: reads) flushed = flushed && Write(code, read);
 	if (!flushed) return {Outcome::Failed, "the instruction cache could not be flushed", {}};
-	return {Outcome::Written, "the pattern of fading see-through objects moves with the frame while one of Kyty's upscalers runs (KYTY_FADE_PATTERN_ORDER=1)", Follower(work)};
+	return {Outcome::Written, "the pattern of fading see-through objects moves with the frame while one of Kyty's upscalers runs (KYTY_FADE_PATTERN_ORDER=0: it stays in its place)", Follower(work)};
 }
 
 } // namespace Loader::FadePattern

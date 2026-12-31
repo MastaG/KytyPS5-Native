@@ -1,7 +1,7 @@
 #pragma once
 
 // The pattern of see-through objects that fade between two detail levels, moved with the frame while one of Kyty's upscalers makes the picture
-// (KYTY_FADE_PATTERN_ORDER=1; off unless set).
+// (KYTY_FADE_PATTERN_ORDER=0: it stays in its place, as the title has it; also in play, by common/liveFlags.h, unless the title was started with 0).
 //
 // Such an object is drawn twice, each time with some pixels of every block of 2x2: a quarter, a half or three quarters of them, and the other draw has the rest.
 // Which ones is a table of the title's by the level of the fade, a word a level with four bits a pixel. A title that never changes it draws the same pixels for as
@@ -68,13 +68,13 @@ public:
 	Follower() = default;
 	explicit Follower(Work* work): work_(work) {}
 
-	// `upscaler`: one of Kyty's makes the picture, or is about to. It counts from the next frame that the title begins. What there is to say, or "".
+	// `upscaler`: one of Kyty's makes the picture, or is about to, and the pattern shall move for it. It counts from the next frame that the title begins. What there is to say, or "".
 	std::string Follow(bool upscaler) {
 		if (work_ == nullptr || upscaler == moves_) return {};
 		moves_ = upscaler;
 		__atomic_store_n(&work_->moves, upscaler ? 1u : 0u, __ATOMIC_RELAXED);
 		const std::string from = " from the title's frame " + std::to_string(__atomic_load_n(&work_->frames, __ATOMIC_RELAXED) + 1);
-		return upscaler ? "the pattern moves" + from + ", for Kyty's upscaler" : "the pattern stays in its place" + from + ", for the game's own TAA";
+		return upscaler ? "the pattern moves" + from + ", for Kyty's upscaler" : "the pattern stays in its place" + from;
 	}
 
 private:
@@ -83,7 +83,7 @@ private:
 };
 
 enum class Outcome {
-	Nothing, // not asked for, and the profile has no such entry
+	Nothing, // the profile has no such entry
 	Written,
 	Own,    // the title's code stays as it is: `line` says why
 	Failed, // written, and the instruction cache not flushed
