@@ -19,6 +19,7 @@
 #include "loader/pssrUnlockFile.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderResolution.h"
+#include "loader/renderStepTable.h"
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 
@@ -129,15 +130,19 @@ inline bool TakeBlocksStage(Stage stage, const uint64_t* offsets, uint64_t count
 	return ok;
 }
 
-// title_render_size entries (PPSA07631): the largest render size the title's dynamic resolution allows now, from its
-// bounds as the Render resolution rows' backend last read them (percent of the 3840x2160 output per axis); the entry's
-// default height at 16:9 until they are read.
+// title_render_size entries: the largest render size the title's dynamic resolution allows now, as the backend of the Render resolution rows
+// knows it: from its bounds (PPSA07631: percent of the 3840x2160 output per axis), or the best step of the graphics mode it is in (PPSA03671);
+// the entry's default height at 16:9 until that is read, and where nothing reads it.
 inline void MaxRenderNow(uint32_t* w, uint32_t* h) {
 	const auto* s = Active();
 	const auto  d = RenderDrsBounds::State();
+	const auto  t = RenderStepTable::State();
 	if (d.status == 1 && d.max > 0) {
 		*w = static_cast<uint32_t>(std::ceil(3840.0 * d.max / 100.0));
 		*h = static_cast<uint32_t>(std::ceil(2160.0 * d.max / 100.0));
+	} else if (t.status == 1 && t.ready) {
+		*w = static_cast<uint32_t>(RenderResolution::StepWidth(t.base));
+		*h = static_cast<uint32_t>(RenderResolution::StepHeight(t.base));
 	} else if (s != nullptr) {
 		*h = s->title->default_render_h;
 		*w = (s->title->default_render_h * s->title->output_w + s->title->output_h - 1) / s->title->output_h;

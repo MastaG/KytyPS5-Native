@@ -957,7 +957,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	}
 	c.pssr_path           = Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(t.id.c_str()), t.version.c_str()) != nullptr; // (pssrUnlock.h)
 	c.pssr_runs           = PssrRoute() && UpscalerCanChange();
-	c.pssr_live           = Loader::LiveRenderScale::Pssr() || v.backend == RrBackend::Bounds; // (the bounds hold on either path)
+	c.pssr_live           = Loader::LiveRenderScale::Pssr() || v.backend == RrBackend::Bounds || v.backend == RrBackend::Step; // (these two hold on either path)
 	c.fg_guides           = c.profile; // (the menu offers FSR 3 on every title with a profile)
 	c.hudless             = FgHasHudless();
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = MakoPackage();

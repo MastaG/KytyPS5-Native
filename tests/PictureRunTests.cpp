@@ -1775,6 +1775,11 @@ PICTURE_TEST(RunInFrameMakesNoLessThanTheGameRenders) {
 		g.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 1600, r.height = 900; };
 		CHECK(g.Runs() && g.upscaler.starts == 1 && g.upscaler.asked.makes == makes);
 	}
+	// It renders more than it said: that is no measure then, and it is ready for any size at once.
+	g_largest_lines = 720;
+	InFrameGame more({{"KYTY_UPSCALE_OUTPUT", "1440"}});
+	more.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 1600, r.height = 900; };
+	CHECK(more.Runs() && more.upscaler.asked.makes == Size {});
 	g_own_sizes = false, g_largest_lines = 0;
 }
 

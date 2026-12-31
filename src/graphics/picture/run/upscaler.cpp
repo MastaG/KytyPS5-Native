@@ -147,6 +147,8 @@ uint32_t Upscaler::CreateFlags(uint32_t packet_flags) {
 // now, so the size can change without a new layout (as the TAA route lays out for dynamic resolution). Never more than the output, which can be a smaller one.
 Size Upscaler::PacketRender(const CapturedFrame& s) const {
 	const Size largest = emulator_.pssr_session().own_render_size ? emulator_.pssr_largest_render() : Size {};
+	// More than the game said that it would render: what it said is no measure, and to follow it size by size would start the upscaler again with each.
+	if (largest != Size {} && (s.n.render.w > largest.w || s.n.render.h > largest.h)) return s.n.output;
 	return {std::max(s.n.render.w, std::min(largest.w, s.n.output.w)), std::max(s.n.render.h, std::min(largest.h, s.n.output.h))};
 }
 // What the layout of the shared images depends on, for the invocation that starts the upscaler.
