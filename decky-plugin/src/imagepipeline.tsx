@@ -1,7 +1,7 @@
 import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, Navigation } from "@decky/ui";
 import { ReactNode, useEffect, useState } from "react";
 import catalog from "./imageOptions.json"; // (beta/image-options.json, copied by tools/image-options/gen_image_options.py)
-import { getImagePlan, ImagePlanInfo, MAKO_LICENSE_URL, PlanFallback, PlanOption, PlanRow, Result, setImageOption } from "./api";
+import { getImagePlan, ImagePlanInfo, MAKO_LICENSE_URL, PlanFallback, PlanOption, PlanRow, Result, setImageOption, setQssrAgain } from "./api";
 import { capLabel, capOffered, capText } from "./framecap";
 import { askMakoDownload, MakoWhat, makoStatus } from "./setup";
 
@@ -93,8 +93,13 @@ export function ImagePipelineSection(props: {
     };
   }, [titleId]);
   if (!info) return null;
+  const qssr = info.qssr;
+  // Which options a row has not got at all: QSSR while it is switched off. (Asked now, not from the plan: that is of the last start.)
+  const absent = (row: CatRow, value: string) => row.key === "upscaler" && value === "qssr" && !qssr?.on;
   const greyed = (po: PlanOption | undefined) => {
     if (!po || po.ok) return false;
+    if (po.hidden) return false; // (switched on since that start: it has not looked)
+    if (po.reason === "not_with:upscaler=game" && qssr?.may_pick) return false; // (PS5 Pro: Kyty picks then)
     const what = missingOf(po.reason);
     return !(what && have[what]);
   };
@@ -136,9 +141,21 @@ export function ImagePipelineSection(props: {
     setInfo(await getImagePlan(titleId)); // (another row's default can depend on this one)
     props.written(row.menu_key);
   };
+  const again = async () => {
+    const r: Result = await setQssrAgain(titleId);
+    if (!r.ok) props.toast(r.log || "failed", name);
+    setInfo(await getImagePlan(titleId));
+  };
   // What a row uses without a line: the backend's defaults, but PSSR where a Kyty upscaler runs on nothing else (the plan greys PS5).
   const defaultOf = (row: CatRow) =>
     row.key === "source" && planRow(row.key)?.options.find((o) => o.value === "standard")?.ok === false ? "pssr" : info.defaults[row.menu_key] ?? "";
+  // What the Upscaler row runs without a choice of the player's on a game's PSSR path: which of the two is known from a start that had the same choices.
+  const picked = () => {
+    const row = catalog.rows.find((r) => r.key === "upscaler");
+    const po = planRow("upscaler")?.options.find((o) => o.value === "qssr");
+    const which = !po || po.hidden || info.stale ? undefined : row?.options.find((o) => o.value === (po.ok ? "qssr" : "fsr3"))?.label;
+    return which ? `Kyty's pick (${which})` : "Kyty's pick";
+  };
   // (with PSSR as the source the game has no upscaler of its own to name)
   const source = catalog.rows.find((r) => r.key === "source");
   const chosenSource = source && (info.env_sets[source.menu_key] ?? info.values[source.menu_key] ?? defaultOf(source));
@@ -151,15 +168,16 @@ export function ImagePipelineSection(props: {
     // a 2160 line (the option value ""): over a title default's size it must be written (G41).
     const raw = env ?? info.values[row.menu_key] ?? "default";
     // Sharpening's "Game" is Off but for a Kyty upscaler in place of the game's own FSR 3: left out elsewhere. (The plan is from the last start, the upscaler as chosen now.)
-    const noGame = row.key === "sharpen" && (!isKytyUpscaler(info.env_sets.KYTY_UPSCALER ?? info.values.KYTY_UPSCALER ?? info.defaults.KYTY_UPSCALER ?? "game")
+    const noGame = row.key === "sharpen" && ((!qssr?.picks && !isKytyUpscaler(info.env_sets.KYTY_UPSCALER ?? info.values.KYTY_UPSCALER ?? info.defaults.KYTY_UPSCALER ?? "game"))
       || pr?.options.find((o) => o.value === "game")?.reason === "no_hook");
     const asShown = (v: string) => (noGame && v === "game" ? "off" : v);
     const selected = raw === "default" ? undefined : optionOf(row, asShown(raw));
     const value = selected?.value ?? raw;
     const def = asShown(defaultOf(row));
+    const picks = row.key === "upscaler" && !!qssr?.picks;
     const opts = [
-      { data: "default", label: `Default: ${defaultLabel(row, def)}` },
-      ...row.options.filter((o) => !(noGame && o.value === "game")).filter((o) => row.key !== "fps_cap" || capOffered(o.value, value, !!pr?.options.find((x) => x.value === o.value)?.ok)).map((o) => {
+      { data: "default", label: `Default: ${picks ? picked() : defaultLabel(row, def)}` },
+      ...row.options.filter((o) => !(noGame && o.value === "game") && (!absent(row, o.value) || o.value === value)).filter((o) => row.key !== "fps_cap" || capOffered(o.value, value, !!pr?.options.find((x) => x.value === o.value)?.ok)).map((o) => {
         const po = pr?.options.find((x) => x.value === o.value);
         // The reason is in the toast when it is chosen. A usable option with a note (a profile not checked on this copy)
         // keeps the note in its label.
@@ -169,7 +187,7 @@ export function ImagePipelineSection(props: {
       }),
     ];
     if (raw !== "default" && !selected) opts.push({ data: raw, label: raw }); // (a value written by hand)
-    const po = pr?.options.find((x) => x.value === (raw === "default" ? optionOf(row, def)?.value : value));
+    const po = picks ? undefined : pr?.options.find((x) => x.value === (raw === "default" ? optionOf(row, def)?.value : value));
     // (the pin is said from the env file as it is now, not from the plan's set_by_env)
     const reason = pr && pr.reason !== "set_by_env" ? pr.reason : "";
     const pause = info.running && raw !== "off" ? pauseOf(row.key, plan?.fallbacks) : undefined;
@@ -220,6 +238,15 @@ export function ImagePipelineSection(props: {
         ) : null}
         {shown("render") ? props.renderRows : null}
         {rows("graphics")}
+        {qssr?.bad_end ? ( // (the Home menu asks the same: Try again)
+          <Field label="QSSR" description={qssr.again ? "It tries again at the next start." : `${catalog.fallback_reasons.find((r) => r.code === "bad_end")?.text}.`} childrenContainerWidth="fixed" focusable={qssr.again}>
+            {qssr.again ? null : (
+              <DialogButton onClick={again} style={{ minWidth: "11em" }}>
+                Try again
+              </DialogButton>
+            )}
+          </Field>
+        ) : null}
         {shown("framegen") ? (
           <Field label="MAKO FG licence" description="MAKO FG by Eugenio Segala, CC BY-NC 4.0: non-commercial use, with credit to the author" childrenContainerWidth="fixed">
             <DialogButton onClick={() => Navigation.NavigateToExternalWeb(MAKO_LICENSE_URL)} style={{ minWidth: "11em" }}>

@@ -218,6 +218,64 @@ class Launch(unittest.TestCase):
         self.assertEqual((info["defaults"]["KYTY_FRAMEGEN"], info["defaults"]["KYTY_SHARPEN"], info["defaults"]["KYTY_FLIP_RATE"]), ("fsr3", "3", "title"))
         self.assertEqual((info["env_sets"], info["env_starts"]), ({"KYTY_FLIP_RATE": "2"}, {"KYTY_FRAMEGEN": "fsr3", "KYTY_SHARPEN": "3"}))
 
+    def test_qssr(self):
+        """The Upscaler row's QSSR: whether it is there, when Kyty picks the upscaler itself, and that a pick is never written as the player's choice."""
+        saved = main.ENV_DEFAULT, main.PLAN_DIR, main.QSSR_STATE, main._ids, main._game_pids
+        self.addCleanup(lambda: [setattr(main, k, v) for k, v in zip(("ENV_DEFAULT", "PLAN_DIR", "QSSR_STATE", "_ids", "_game_pids"), saved)])
+        main.ENV_DEFAULT, main.PLAN_DIR, main.QSSR_STATE = (os.path.join(self.root, x) for x in ("env-default", "plan", "state.json"))
+        main._ids, main._game_pids = (lambda: (os.getuid(), os.getgid())), (lambda: [])
+        tid, p = "PPSA00001", main.Plugin()
+        info = lambda: main._image_plan(tid)
+        choose = lambda key, value: self.assertTrue(asyncio.run(p.set_image_option(tid, key, value))["ok"])
+        menu = lambda: main._keys_read(os.path.join(main.MENU_DIR, tid))
+        self.put("kyty/title-defaults/PPSA00001.json", {"upscale_output_pssr": "2560x1440"})
+        self.put("menu/PPSA00001", "KYTY_IMAGE_SOURCE=pssr\n")
+        usual = main.SWITCHES["KYTY_QSSR"]
+        self.assertEqual(info()["qssr"], {"on": usual, "may_pick": False, "picks": False, "bad_end": "", "again": False})  # (no PSSR path here)
+        self.put("kyty/title-profiles/PPSA00001-01.000.000.pssr.json", {"schema": "kyty-pssr-route"})
+        self.put("env/PPSA00001", "KYTY_QSSR=0\n")
+        self.put("env-default", "KYTY_QSSR=1\n")
+        self.assertFalse(info()["qssr"]["on"] or info()["qssr"]["picks"])  # (the game's own file first)
+        os.remove(os.path.join(main.ENV_DIR, tid))
+        # None chosen: Kyty picks, and the title's output for that path counts.
+        self.assertEqual((info()["qssr"]["picks"], info()["defaults"]["KYTY_UPSCALE_OUTPUT"]), (True, "1440"))
+        self.assertNotIn("KYTY_UPSCALER", info()["values"])
+        # A choice, and back to none. "Game" beside PS5 Pro in a file is a choice; PS5 Pro chosen after it is one against it.
+        choose("KYTY_UPSCALER", "qssr")
+        self.assertFalse(info()["qssr"]["picks"])
+        choose("KYTY_UPSCALER", "default")
+        self.assertTrue(info()["qssr"]["picks"] and menu() == {"KYTY_IMAGE_SOURCE": "pssr"})
+        choose("KYTY_UPSCALER", "game")
+        self.assertFalse(info()["qssr"]["picks"])
+        self.assertEqual(menu()["KYTY_UPSCALER"], "game")
+        choose("KYTY_IMAGE_SOURCE", "standard")
+        self.assertEqual(menu()["KYTY_UPSCALER"], "game")
+        choose("KYTY_IMAGE_SOURCE", "pssr")
+        self.assertTrue(info()["qssr"]["picks"] and "KYTY_UPSCALER" not in menu())
+        for upscaler, line in (("hlx_fsr4", ""), ("game", "KYTY_QSSR_PICK=0\n")):  # (his own stays; and without the pick both do)
+            choose("KYTY_UPSCALER", upscaler)
+            self.put("env/PPSA00001", line)
+            choose("KYTY_IMAGE_SOURCE", "pssr")
+            self.assertEqual((menu()["KYTY_UPSCALER"], info()["qssr"]["picks"]), (upscaler, False))
+        self.put("env/PPSA00001", "")
+        # The last run with it did not end in order: it is asked for that run alone, and not while a game runs.
+        self.put("menu/PPSA00001", "KYTY_IMAGE_SOURCE=pssr\n")
+        for since in ("2026-12-30T10:00:00Z", "2026-12-31T10:00:00Z"):
+            self.put("state.json", {"in_use": {"title": tid, "since": since}})
+            self.assertEqual((info()["qssr"]["bad_end"], info()["qssr"]["again"]), (since, False))
+            self.assertTrue(asyncio.run(p.set_qssr_again(tid))["ok"])
+            self.assertEqual((menu()["KYTY_QSSR_AGAIN"], info()["qssr"]["again"]), (since, True))
+        main._game_pids = lambda: [1]
+        self.assertEqual(info()["qssr"]["bad_end"], "")
+        self.assertFalse(asyncio.run(p.set_qssr_again(tid))["ok"])
+        main._game_pids = lambda: []
+        choose("KYTY_UPSCALER", "hlx_fsr4")  # (nobody is waiting for it)
+        self.assertEqual(info()["qssr"]["bad_end"], "")
+        choose("KYTY_UPSCALER", "default")
+        for text in ('{"in_use": {"since": "x\\nKYTY_UPSCALER=game"}}', '{"in_use": 1}', "[]", "{", '{"copies": []}'):
+            self.put("state.json", text)
+            self.assertEqual(info()["qssr"]["bad_end"], "", text)
+
     def test_title_rates(self):
         """The rates the Frame rate cap row counts in, by the rate set by hand and who gets 120 Hz (Kyty's vrr.h)."""
         saved = (main.ENV_DEFAULT, main.PLAN_DIR)
@@ -1857,7 +1915,7 @@ class ImagePipelineTest(unittest.TestCase):
         """What the run script and the plugin know of the options is what gen_image_options.py writes from the catalog."""
         gen, said = self.generator(), io.StringIO()
         repository = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-        files = (gen.SOURCE, gen.HEADER, gen.DECKY, gen.RUN_SCRIPT, gen.PLUGIN)
+        files = (gen.SOURCE, gen.HEADER, gen.DECKY, gen.RUN_SCRIPT, gen.PLUGIN, gen.FLAGS)
         with contextlib.redirect_stdout(said):
             self.assertEqual(gen.main(["--check", repository]), 0, said.getvalue())
             root = tempfile.mkdtemp(dir=TMP)
@@ -1872,7 +1930,8 @@ class ImagePipelineTest(unittest.TestCase):
                 with open(os.path.join(root, name), "w", encoding="utf-8") as f:
                     f.write(text.replace(old, new, 1))
             # One written by hand is found, and written anew.
-            for name, old, new in ((gen.RUN_SCRIPT, "'FSR 3.1.6 (Kyty)'", "'FSR 3'"), (gen.PLUGIN, '"mako_dynamic"', '"mako_60"'), (gen.HEADER, "FSR 3.1.6 FG (2x)", "FSR")):
+            for name, old, new in ((gen.RUN_SCRIPT, "'FSR 3.1.6 (Kyty)'", "'FSR 3'"), (gen.PLUGIN, '"mako_dynamic"', '"mako_60"'), (gen.HEADER, "FSR 3.1.6 FG (2x)", "FSR"),
+                                   (gen.FLAGS, 'f("KYTY_QSSR", "QSSR"', 'f("KYTY_QSSR", "Q"')):
                 change(name, old, new)
                 self.assertEqual(gen.main(["--check", root]), 1, name)
                 self.assertEqual((gen.main([root]), gen.main(["--check", root])), (0, 0), name)

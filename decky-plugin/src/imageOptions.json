@@ -5,6 +5,12 @@
   "switches": {
     "KYTY_QSSR": false
   },
+  "switch_rows": {
+    "KYTY_QSSR": {
+      "label": "QSSR",
+      "text": "Sony's upscaler for the PS5, from one of your games: an entry of the Upscaler row. With Upscaling mode PS5 Pro and no upscaler chosen it is what runs, and FSR 3.1.6 (Kyty) where it can't. Off: the row does not have it, and PS5 Pro needs an upscaler that you choose"
+    }
+  },
   "groups": [
     {
       "key": "graphics",

@@ -675,6 +675,39 @@ def _plan_steps(tid, backend):
     return {"scales": scales, "heights": heights, "floors": floors} if scales or heights else None
 
 
+# What Kyty knows of its copy of QSSR and of the last run with it (picture/upscale/qssr/library.h).
+QSSR_STATE = os.path.join(SHARE, "qssr", "state.json")
+
+
+def _qssr_bad_end():
+    """When the run with QSSR began that did not end in order; "" when there was none, or while a game runs (its own mark is there)."""
+    try:
+        with open(QSSR_STATE, encoding="utf-8") as f:
+            mark = json.loads(f.read(1 << 20)).get("in_use")
+        since = mark.get("since") if isinstance(mark, dict) else ""
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return since if isinstance(since, str) and re.fullmatch(r"[0-9A-Za-z:.+-]{1,40}", since) and not _game_pids() else ""
+
+
+def _qssr(tid, menu, env):
+    """What the Upscaler row needs to know of QSSR here, as the launch wrapper sees it: "on" (KYTY_QSSR), "may_pick" (Kyty picks an upscaler with
+    Upscaling mode PS5 Pro where none is chosen; KYTY_QSSR_PICK), "picks" (it does with what is chosen now), "bad_end" (the last run with it did not
+    end in order, so that it waits for the player's word), "again" (he has given it, for that run)."""
+    every_game = _keys_read(ENV_DEFAULT)
+
+    def on(name, usual):
+        value = env.get(name) or every_game.get(name)
+        return value != "0" if usual and value else value == "1" if value else usual
+
+    starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
+    switched_on = on("KYTY_QSSR", SWITCHES["KYTY_QSSR"])
+    may_pick = switched_on and on("KYTY_QSSR_PICK", True) and _canon(tid) in _flag_titles()[FLAG_TITLES_PSSR[0]]
+    picks = may_pick and starts("KYTY_IMAGE_SOURCE") == "pssr" and not starts("KYTY_UPSCALER")
+    bad_end = _qssr_bad_end() if picks or (switched_on and starts("KYTY_UPSCALER") == "qssr") else ""
+    return {"on": switched_on, "may_pick": may_pick, "picks": picks, "bad_end": bad_end, "again": bool(bad_end) and menu.get("KYTY_QSSR_AGAIN") == bad_end}
+
+
 def _image_plan(tid):
     """The game page's image pipeline rows: Kyty's plan file for the game (None before its first start with a Kyty that
     writes one), the menu file's values of the rows' keys, the ones its env file pins (which win) or starts with, and what
@@ -689,6 +722,7 @@ def _image_plan(tid):
         pass
     menu = _names_now(_keys_read(os.path.join(MENU_DIR, tid)))
     env = _names_now(_keys_read(os.path.join(ENV_DIR, tid)))
+    qssr = _qssr(tid, menu, env)
     values = {k: menu[k] for k in IMAGE_KEYS if k in menu}
     if any(k in menu for k in ("KYTY_SHARPEN", "KYTY_UPSCALER_SHARPNESS", "KYTY_POSTFX_SHARPEN")):
         values["KYTY_SHARPEN"] = _sharpen_start(menu)
@@ -712,7 +746,7 @@ def _image_plan(tid):
                 running = mtime(os.path.join(PLAN_DIR, tid + ".json")) >= time.time() - int(seconds) - 1
     return {"plan": plan, "running": running, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
             "env_starts": {k: env[k] for k in IMAGE_KEYS if k in env and not _env_pinned(env, k) and k not in menu},
-            "defaults": _image_defaults(menu, env, _title_defaults(tid), plan), "stale": stale, "title_rates": _title_rates(tid, env)}
+            "qssr": qssr, "defaults": _image_defaults(menu, env, _title_defaults(tid), plan, qssr["picks"]), "stale": stale, "title_rates": _title_rates(tid, env)}
 
 
 def _title_rates(tid, env):
@@ -736,11 +770,12 @@ IMAGE_KYTY_DEFAULTS = {
 }
 
 
-def _image_defaults(menu, env, defaults, plan):
+def _image_defaults(menu, env, defaults, plan, picks=False):
     """What a start without a line in the menu file uses for each image row, taken in the launch wrapper's order (as its
     export(): the first value of a name stays): the env file's unpinned lines, the title defaults, env-default, Kyty's own.
     The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the Upscaling mode PS5 Pro: so it
-    depends on what those two rows start with (menu file, else their default)."""
+    depends on what those two rows start with (menu file, else their default). `picks`: Kyty picks the upscaler, which is one of its own; a title's default
+    is not asked then."""
     out = {}
 
     def take(key, value):
@@ -752,11 +787,11 @@ def _image_defaults(menu, env, defaults, plan):
             take(k, v)
     for k, v in (defaults.get("env") if isinstance(defaults.get("env"), dict) else {}).items():
         take(k, v)
-    take("KYTY_UPSCALER", _upscaler_default(defaults, plan))
+    take("KYTY_UPSCALER", "game" if picks else _upscaler_default(defaults, plan))
     take("KYTY_FRAMEGEN", defaults.get("framegen"))
     starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
     upscaler = starts("KYTY_UPSCALER") or out["KYTY_UPSCALER"]
-    if _kyty_upscaler(upscaler):
+    if picks or _kyty_upscaler(upscaler):
         size = lambda name: str(defaults.get(name) or "").split("x")[-1]
         if (env.get("KYTY_PSSR_BASE") or ("1" if starts("KYTY_IMAGE_SOURCE") == "pssr" else "")) == "1":
             take("KYTY_UPSCALE_OUTPUT", size("upscale_output_pssr"))
@@ -5032,9 +5067,29 @@ class Plugin:
                     await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER_BEFORE", before)
             await asyncio.to_thread(_keys_write, menu_file, key,
                                     None if value in ("default", "") else value)
+            # PS5 Pro chosen after "Game": the game has no upscaler of its own there, so the choice of it is over and Kyty picks. (A file that has both, from
+            # before, keeps the game's: kytyps5-run.sh.) Kyty's menu does the same.
+            if key == "KYTY_IMAGE_SOURCE" and value == "pssr":
+                menu, env = _keys_read(menu_file), _keys_read(os.path.join(ENV_DIR, title_id))
+                if menu.get("KYTY_UPSCALER") == "game" and _qssr(title_id, menu, env)["may_pick"]:
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER", None)
             if key in FLAG_FORMER:  # (both names for one release, for a player who goes back to an older Kyty: menuFile.h, FrameGenLines)
                 await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), FLAG_FORMER[key],
                                         None if value in ("default", "") else value)
+        except OSError as e:
+            decky.logger.exception("menu file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
+
+    async def set_qssr_again(self, title_id):
+        """The player's word that QSSR may start again after the run that did not end in order. It is for that run: after another one he is asked anew."""
+        if not _title_ok(title_id):
+            return {"ok": False, "log": "not a game"}
+        since = await asyncio.to_thread(_qssr_bad_end)
+        if not since:
+            return {"ok": False, "log": "Nothing to try again"}
+        try:
+            await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), "KYTY_QSSR_AGAIN", since)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}
