@@ -239,6 +239,9 @@ int SharpenStep() {
 }
 void SetSharpenStep(int, bool) { Golden::NotUnderTheLock("the Sharpening row"); }
 } // namespace Libs::Graphics::PostFx
+namespace Libs::Vr {
+bool TitleShowsInHeadset() { return false; } // (no case is about a headset: headset_tests, picture_run_tests)
+} // namespace Libs::Vr
 namespace Picture::Upscale::Fsr31 {
 int  Host::Start() { return ::open("/dev/null", O_RDWR | O_CLOEXEC); } // (its end of the socket: send and recvmsg answer)
 bool Host::Join(double) { return true; }
