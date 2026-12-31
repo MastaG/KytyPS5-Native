@@ -1225,6 +1225,7 @@ protected:
     title.blocks_apart = true;
     title.output_w = 3840;
     title.output_h = 2160;
+    Loader::PssrUnlock::g_refusal = {};
     asked.clear();
   }
   void TearDown() override { Loader::PssrUnlock::g_active.store(nullptr); }
@@ -1264,8 +1265,10 @@ TEST_F(PsmlMfsr2BaseTest, BlockNumbersAreTheTitlesOwn) {
     shared_params.blocks = count != 0 ? blocks.data() : nullptr;
     shared_params.block_count = 123;
     EXPECT_EQ(Function<Create>("gMduXCLYrNg")(&shared, &shared_params), MFSR2_INVALID_PARAMETER);
+    EXPECT_EQ(Loader::PssrUnlock::StandingRefusal().why, Loader::PssrUnlock::Refused::Memory);
     shared_params.block_count = count;
     ASSERT_EQ(Function<Create>("gMduXCLYrNg")(&shared, &shared_params), 0);
+    EXPECT_EQ(Loader::PssrUnlock::StandingRefusal().why, Loader::PssrUnlock::Refused::No);
 
     Mfsr2ContextParameters context_params;
     context_params.shared = shared;
@@ -1325,6 +1328,7 @@ TEST_F(PsmlMfsr2BaseTest, OutputsBelow4K) {
   EXPECT_EQ(Pssr::OutputOf(ext), std::pair(2560u, 1440u));
   EXPECT_EQ(ext.context_width, 3840u);
   EXPECT_EQ(dispatch(context, Texture(2560, 1440, 0x10000), 2688, 1512), MFSR2_RENDER_SIZE); // (more than it writes)
+  EXPECT_EQ(Loader::PssrUnlock::StandingRefusal().why, Loader::PssrUnlock::Refused::Frame);
   EXPECT_EQ(dispatch(context, Texture(2560, 1600, 0x10000), 1920, 1080), MFSR2_INVALID_TEXTURE);
   // A title whose render size Kyty sets: the context's output, and just the space that GetDispatchDwords says.
   title.title_render_size = false;
@@ -1344,6 +1348,7 @@ protected:
     title.shared_blocks = title.context_blocks = 1;
     title.output_w = 3840;
     title.output_h = 2160;
+    Loader::PssrUnlock::g_refusal = {};
     title.form.source = Pssr::Source::PsmlLegacy;
     asked.clear();
     refuse_state = false;
@@ -1424,6 +1429,55 @@ TEST_F(PsmlBaseTest, OneContextWithTheFilesBlocksAndOutput) {
   context = first;
 }
 
+// What Kyty refuses a title is kept for the menu: the first of what follows from it, until the title gets that far once more.
+TEST_F(PsmlBaseTest, RefusalsAreKeptUntilTheTitleGetsFurther) {
+  using Loader::PssrUnlock::Refused;
+  using Loader::PssrUnlock::Stage;
+  const auto standing = [] { return Loader::PssrUnlock::StandingRefusal().why; };
+  const auto dispatch = [&](const char *nid) {
+    uint32_t command[4]{};
+    const CommandSpace space{command, 4}; // (no space for a packet)
+    const DispatchParameters none{};
+    return Function<Dispatch>(nid)(context, &space, &none);
+  };
+  Loader::PssrUnlock::g_refusal = {};
+  EXPECT_NE(MakeShared(blocks.data(), 2), 0);
+  EXPECT_EQ(standing(), Refused::Memory);
+  EXPECT_NE(MakeContext(&blocks[1]), 0); // (it goes on without them: still the first)
+  EXPECT_NE(dispatch("RUNLFro+qok"), 0);
+  EXPECT_EQ(standing(), Refused::Memory);
+  ASSERT_EQ(MakeShared(blocks.data(), 1), 0);
+  EXPECT_EQ(standing(), Refused::No);
+  EXPECT_NE(MakeContext(&blocks[1], 1920, 1080 + 2), 0);
+  EXPECT_EQ(standing(), Refused::Output);
+  EXPECT_NE(MakeShared(blocks.data(), 1), 0); // (there are some)
+  EXPECT_EQ(standing(), Refused::Output);
+  Loader::PssrUnlock::Accept(Stage::Shared); // resources made anew do not help the context
+  EXPECT_EQ(standing(), Refused::Output);
+  Loader::PssrUnlock::g_refusal = {};
+  EXPECT_NE(MakeContext(&blocks[1], 3840, 2160, 1), 0);
+  EXPECT_EQ(standing(), Refused::Library);
+  Loader::PssrUnlock::g_refusal = {};
+  refuse_state = true;
+  EXPECT_NE(MakeContext(&blocks[1]), 0);
+  EXPECT_EQ(standing(), Refused::State);
+  refuse_state = false;
+  ASSERT_EQ(MakeContext(&blocks[1]), 0);
+  EXPECT_EQ(standing(), Refused::No);
+  EXPECT_NE(dispatch("RUNLFro+qok"), 0);
+  EXPECT_EQ(standing(), Refused::Frame);
+  Loader::PssrUnlock::g_refusal = {};
+  EXPECT_NE(dispatch("94iBp3KvIuI"), 0); // the later call: not the one of its file
+  EXPECT_EQ(standing(), Refused::Library);
+  for (const auto why : {Refused::Library, Refused::Output, Refused::Memory, Refused::State, Refused::Frame}) EXPECT_STRNE(Loader::PssrUnlock::Words(why), "");
+  Loader::PssrUnlock::Accept(Stage::Dispatch);
+  EXPECT_EQ(standing(), Refused::No);
+  Loader::PssrUnlock::g_active.store(nullptr); // without the route there is nothing to tell
+  Loader::PssrUnlock::Refuse(Stage::Dispatch, Refused::Frame);
+  EXPECT_EQ(standing(), Refused::No);
+  Loader::PssrUnlock::g_active.store(&session);
+}
+
 // A title with less than its blocks of 2 MiB left: it is told of the size that its file says, takes that much, and both checks go by it.
 TEST_F(PsmlBaseTest, BlocksOfTheSizeThatTheFileSays) {
   constexpr uint64_t kSmall = 0x10000;
@@ -1501,6 +1555,9 @@ TEST_F(PsmlBaseTest, DispatchCarriesWhatTheOlderCallHas) {
   ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
   EXPECT_EQ(ParseV2(command, &ext).flags, Pssr::kReset);
   EXPECT_EQ(ext.title_reset, 1u);
+  Loader::PssrUnlock::Refuse(Loader::PssrUnlock::Stage::Dispatch, Loader::PssrUnlock::Refused::Frame);
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  EXPECT_EQ(Loader::PssrUnlock::StandingRefusal().why, Loader::PssrUnlock::Refused::No); // a packet ends it
 
   // An exposure of one pixel in a 1D image: the same as a 2D one. A longer 1D image is none.
   for (const uint32_t width : {1u, 4u}) {

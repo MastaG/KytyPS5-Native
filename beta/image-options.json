@@ -776,6 +776,11 @@
       "text": "The game doesn't use PSSR here. It makes the picture its own way"
     },
     {
+      "code": "pssr_refused",
+      "short": "PSSR refused",
+      "text": "Kyty refused the game its PSSR: {x}"
+    },
+    {
       "code": "only_pssr",
       "short": "only with PS5 Pro",
       "text": "It works only with Upscaling mode PS5 Pro"

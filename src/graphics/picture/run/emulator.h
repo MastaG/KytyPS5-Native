@@ -37,6 +37,11 @@ struct Emulator {
 	bool (*pssr_undecided)()                      = nullptr; // it was asked for, and the game's code is not in place yet
 	std::optional<bool> (*display_mirrored)()     = nullptr; // whether the game mirrors its picture on the way to the display, by its own setting. Null or none: the profile says it
 	bool (*pssr_not_in_headset)()                 = nullptr; // the game shows its picture in a VR headset now, for which it makes no PSSR
+	struct PssrRefusal {
+		std::string why; // in the player's words; empty: there is none
+		double      seconds = 0; // since when
+	};
+	PssrRefusal (*pssr_refused)() = nullptr; // what Kyty's PSSR library has refused the game on that way, as long as that stands
 	// An engine whose bounds of its dynamic resolution the loader holds (loader/renderDrsBounds.h).
 	void (*want_upsampling)(bool on) = nullptr; // its own TAA writes at the output's size
 	bool (*writes_own_target)()      = nullptr; // it takes the height of "Upscale to" itself

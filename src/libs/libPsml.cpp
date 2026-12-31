@@ -163,13 +163,14 @@ bool TakeBaseBlocks(Base::Stage stage, const DirectMemoryBlock* blocks, uint64_t
 	const uint64_t        expected = shared ? Base::SharedBlocks() : Base::ContextBlocks();
 	const char*           what     = shared ? "shared resources" : "context";
 	std::vector<uint64_t> offsets;
-	const auto            refuse = [&](const char* why) {
+	const auto            refuse = [&](const char* why, Base::Refused kind = Base::Refused::Memory) {
 		std::fprintf(stderr, "[pssr-base] refused %s: %s\n", what, why);
+		Base::Refuse(stage, kind);
 		return false;
 	};
 	if (count != expected) return refuse("not as many blocks as it was asked for");
 	if (expected == 0) { // (no block, so nothing of one to check)
-		if (!Base::Check(stage)) return refuse("the state above");
+		if (!Base::Check(stage)) return refuse("the state above", Base::Refused::State);
 	} else {
 		const bool apart = Base::BlocksApart();
 		if (apart ? !Base::Apart(blocks, count, expected, Base::DirectTotal(), g_base_shared.data(), shared ? 0 : g_base_shared.size(), Base::BlockBytes())
@@ -178,15 +179,15 @@ bool TakeBaseBlocks(Base::Stage stage, const DirectMemoryBlock* blocks, uint64_t
 		}
 		for (uint64_t i = 0; i < count; ++i) offsets.push_back(blocks[i].offset);
 		if (!shared && std::ranges::find_first_of(offsets, g_base_shared) != offsets.end()) return refuse("a block is one of the shared resources'");
-		if (apart ? !Base::TakeBlocks(stage, offsets.data(), count) || !Base::Check(stage) : !Base::Check(stage, blocks[0].offset, count * Base::BlockBytes())) {
-			return refuse("the state above");
-		}
+		if (apart && !Base::TakeBlocks(stage, offsets.data(), count)) return refuse("the kernel's record above");
+		if (apart ? !Base::Check(stage) : !Base::Check(stage, blocks[0].offset, count * Base::BlockBytes())) return refuse("the state above", Base::Refused::State);
 	}
 	if (shared) {
 		g_base_shared = std::move(offsets);
 	} else {
 		Base::HeldBackIsTaken();
 	}
+	Base::Accept(stage);
 	return true;
 }
 
@@ -331,9 +332,10 @@ Pssr::Extension NewExtension(Pssr::Source source, uint32_t title_flags, uint32_t
 }
 
 // On the route: a call with parameters that its file does not name. False, and the reason in the log.
-bool BaseProfile(uint32_t profile) {
+bool BaseProfile(Base::Stage stage, uint32_t profile) {
 	if (!Base::Enabled() || profile == 0) return true;
 	std::fprintf(stderr, "[pssr-base] refused: profile %u of the older library; the route has profile 0\n", profile);
+	Base::Refuse(stage, Base::Refused::Library);
 	return false;
 }
 
@@ -384,14 +386,17 @@ int KYTY_SYSV_ABI Initialize() {
 	std::lock_guard lock(g_mutex);
 	const bool      base = !Loader::SystemContentIsTrinityMode();
 	if (base && !Base::OpenForPsml()) {
+		Base::Refuse(Base::Stage::Initialize, Base::Refused::Library);
 		return NOT_TRINITY_MODE;
 	}
 	if (g_initialized) {
 		return ALREADY_INITIALIZED;
 	}
 	if (base && !Base::Check(Base::Stage::Initialize)) {
+		Base::Refuse(Base::Stage::Initialize, Base::Refused::State);
 		return NOT_TRINITY_MODE;
 	}
+	Base::Accept(Base::Stage::Initialize);
 	g_initialized = true;
 	return OK;
 }
@@ -405,7 +410,7 @@ int KYTY_SYSV_ABI GetSharedRequirements(MemoryRequirements* out, const MemoryPar
 		return ARGUMENT_NULL;
 	}
 	const auto blocks = SharedBlockCount(params->profile);
-	if (!BaseProfile(params->profile) || (blocks == 0 && !Base::Enabled())) {
+	if (!BaseProfile(Base::Stage::Shared, params->profile) || (blocks == 0 && !Base::Enabled())) {
 		return INVALID_PARAMETER;
 	}
 	*out = {Base::BlockBytes(), Base::BlockBytes(), blocks};
@@ -421,10 +426,11 @@ int KYTY_SYSV_ABI CreateSharedResources(void** out, const SharedParameters* para
 	if (out == nullptr || params == nullptr || (params->memory.blocks == nullptr && !(Base::Enabled() && required == 0))) {
 		return ARGUMENT_NULL;
 	}
-	if ((required == 0 && !Base::Enabled()) || params->memory.flags != 0 || !BaseProfile(params->memory.profile)) {
+	if ((required == 0 && !Base::Enabled()) || params->memory.flags != 0 || !BaseProfile(Base::Stage::Shared, params->memory.profile)) {
 		return INVALID_PARAMETER;
 	}
 	if (params->memory.block_count < required) {
+		Base::Refuse(Base::Stage::Shared, Base::Refused::Memory);
 		return INSUFFICIENT_BUFFER;
 	}
 	if (g_shared) {
@@ -477,16 +483,18 @@ int CreateContext(void** out, const MemoryParameters* memory, uint32_t width, ui
 	if (out == nullptr || memory == nullptr || (memory->blocks == nullptr && !no_blocks)) {
 		return ARGUMENT_NULL;
 	}
-	if (memory->profile > 2 || !BaseProfile(memory->profile)) {
+	if (memory->profile > 2 || !BaseProfile(Base::Stage::Context, memory->profile)) {
 		return INVALID_PARAMETER;
 	}
 	if (memory->block_count == 0 && !no_blocks) {
+		Base::Refuse(Base::Stage::Context, Base::Refused::Memory);
 		return INSUFFICIENT_BUFFER;
 	}
 	if (width == 0 || height == 0 || width > 16384 || height > 16384) {
 		return UNSUPPORTED_OUTPUT_SIZE;
 	}
 	if (use_shared && (!g_shared || shared != g_shared.get())) {
+		Base::Refuse(Base::Stage::Context, Base::Refused::State);
 		return INVALID_SHARED_RESOURCES;
 	}
 	if (g_contexts.size() == 4) {
@@ -497,14 +505,17 @@ int CreateContext(void** out, const MemoryParameters* memory, uint32_t width, ui
 		// (One context, of the file's output, with the shared resources that were checked: as for the newer library.)
 		if (!Base::AcceptsOutput(width, height)) {
 			std::fprintf(stderr, "[pssr-base] refused context: an output of %ux%u, which its file does not name\n", width, height);
+			Base::Refuse(Base::Stage::Context, Base::Refused::Output);
 			return UNSUPPORTED_OUTPUT_SIZE;
 		}
 		if (!use_shared) {
 			std::fprintf(stderr, "[pssr-base] refused context: one without shared resources\n");
+			Base::Refuse(Base::Stage::Context, Base::Refused::State);
 			return INVALID_SHARED_RESOURCES;
 		}
 		if (!g_contexts.empty()) {
 			std::fprintf(stderr, "[pssr-base] refused context: there is one already\n");
+			Base::Refuse(Base::Stage::Context, Base::Refused::State);
 			return TOO_MANY_CONTEXTS;
 		}
 		if (!TakeBaseBlocks(Base::Stage::Context, memory->blocks, memory->block_count)) {
@@ -685,6 +696,7 @@ int WriteDispatch(Pssr::Source source, const void* context, const CommandSpace* 
 	}
 	if (base) {
 		if (g_base_dispatch == 0 && !Base::Check(Base::Stage::Dispatch)) {
+			Base::Refuse(Base::Stage::Dispatch, Base::Refused::State);
 			return INVALID_CONTEXT;
 		}
 		if (Base::Active()->title->form.mask_left_out) {
@@ -721,8 +733,15 @@ int DispatchFrom(Pssr::Source source, const void* context, const CommandSpace* s
 	int error = INVALID_CONTEXT;
 	if (Base::OpenFor(source == Pssr::Source::Psml ? Base::Interface::Psml : Base::Interface::PsmlLegacy)) {
 		error = WriteDispatch(source, context, space, params);
+	} else {
+		Base::Refuse(Base::Stage::Dispatch, Base::Refused::Library);
 	}
-	if (error != OK) std::fprintf(stderr, "[pssr-base] dispatch rejected 0x%x\n", unsigned(error));
+	if (error == OK) {
+		Base::Accept(Base::Stage::Dispatch);
+	} else {
+		std::fprintf(stderr, "[pssr-base] dispatch rejected 0x%x\n", unsigned(error));
+		Base::Refuse(Base::Stage::Dispatch, Base::Refused::Frame);
+	}
 	return error;
 }
 
@@ -815,13 +834,14 @@ bool Active(const Context* context) {
 }
 
 // Why the base console's path did not take what the title asked for. A title that does not look at the result would else run without PSSR and nobody knew why.
-void SayRefused(const char* what, uint32_t width, uint32_t height, uint64_t blocks) {
+void SayRefused(Base::Stage stage, Base::Refused why, uint32_t width, uint32_t height, uint64_t blocks) {
 	static uint32_t said = 0;
+	Base::Refuse(stage, why);
 	if (!Base::Enabled() || said >= 8) return;
 	++said;
 	const auto* s = Base::Active();
 	std::fprintf(stderr, "[pssr-base] refused %s: %ux%u with %llu blocks of memory; this route has outputs up to %ux%u of that shape, %u shared blocks and %u for a context\n",
-	             what, width, height, static_cast<unsigned long long>(blocks), s->title->output_w, s->title->output_h, Base::SharedBlocks(), Base::ContextBlocks());
+	             stage == Base::Stage::Shared ? "shared resources" : "a context", width, height, static_cast<unsigned long long>(blocks), s->title->output_w, s->title->output_h, Base::SharedBlocks(), Base::ContextBlocks());
 }
 
 int CheckSharedParameters(const void* out, const SharedParameters* params) {
@@ -829,10 +849,11 @@ int CheckSharedParameters(const void* out, const SharedParameters* params) {
 		return ARGUMENT_NULL;
 	}
 	if (params->memory.profile != 0) {
+		Base::Refuse(Base::Stage::Shared, Base::Refused::Library);
 		return INVALID_PROFILE;
 	}
 	if (Base::Enabled() && !Base::AcceptsOutput(params->max_width, params->max_height)) {
-		SayRefused("shared resources", params->max_width, params->max_height, params->memory.block_count);
+		SayRefused(Base::Stage::Shared, Base::Refused::Output, params->max_width, params->max_height, params->memory.block_count);
 		return INVALID_PARAMETER;
 	}
 	return params->max_width < 960 || params->max_width > 7680 || params->max_height < 540 ||
@@ -846,13 +867,15 @@ int CheckContextParameters(const void* out, const ContextParameters* params) {
 		return ARGUMENT_NULL;
 	}
 	if (params->profile != 0) {
+		Base::Refuse(Base::Stage::Context, Base::Refused::Library);
 		return INVALID_PROFILE;
 	}
 	if (Base::Enabled() && !Base::AcceptsOutput(params->width, params->height)) {
-		SayRefused("a context", params->width, params->height, params->block_count);
+		SayRefused(Base::Stage::Context, Base::Refused::Output, params->width, params->height, params->block_count);
 		return INVALID_PARAMETER;
 	}
 	if (params->shared == nullptr || (Base::Enabled() && (!g_shared || params->shared != &g_shared))) {
+		Base::Refuse(Base::Stage::Context, Base::Refused::State);
 		return INVALID_SHARED_RESOURCES;
 	}
 	return params->reserved != 0 || params->width == 0 || params->height == 0 ||
@@ -937,8 +960,13 @@ int KYTY_SYSV_ABI Initialize() {
 	if (g_initialized) {
 		return ALREADY_INITIALIZED;
 	}
-	if (!Loader::SystemContentIsTrinityMode() && (!Base::OpenFor(Base::Interface::Mfsr2) || !Base::Check(Base::Stage::Initialize))) {
-		return NOT_AVAILABLE;
+	if (!Loader::SystemContentIsTrinityMode()) {
+		const bool open = Base::OpenFor(Base::Interface::Mfsr2);
+		if (!open || !Base::Check(Base::Stage::Initialize)) {
+			Base::Refuse(Base::Stage::Initialize, open ? Base::Refused::State : Base::Refused::Library);
+			return NOT_AVAILABLE;
+		}
+		Base::Accept(Base::Stage::Initialize);
 	}
 	g_initialized = true;
 	return OK;
@@ -968,7 +996,7 @@ int KYTY_SYSV_ABI CreateSharedResources(void** out, const SharedParameters* para
 		return error;
 	}
 	if (params->reserved != 0 || params->memory.block_count != SharedBlockCount()) {
-		SayRefused("shared resources", params->max_width, params->max_height, params->memory.block_count);
+		SayRefused(Base::Stage::Shared, Base::Refused::Memory, params->max_width, params->max_height, params->memory.block_count);
 		return INVALID_PARAMETER;
 	}
 	if (Base::Enabled() && !TakeBaseBlocks(Base::Stage::Shared, params->memory.blocks, params->memory.block_count)) {
@@ -1018,12 +1046,15 @@ int KYTY_SYSV_ABI CreateContext(Context** out, const ContextParameters* params) 
 		return error;
 	}
 	if (params->block_count != ContextBlockCount(*params)) {
-		SayRefused("a context", params->width, params->height, params->block_count);
+		SayRefused(Base::Stage::Context, Base::Refused::Memory, params->width, params->height, params->block_count);
 		return INVALID_PARAMETER;
 	}
-	if (Base::Enabled() && (std::ranges::any_of(g_contexts, &Context::used) ||
-	                        !TakeBaseBlocks(Base::Stage::Context, params->blocks, params->block_count))) {
-		return INVALID_PARAMETER;
+	if (Base::Enabled()) {
+		if (std::ranges::any_of(g_contexts, &Context::used)) {
+			Base::Refuse(Base::Stage::Context, Base::Refused::State);
+			return INVALID_PARAMETER;
+		}
+		if (!TakeBaseBlocks(Base::Stage::Context, params->blocks, params->block_count)) return INVALID_PARAMETER;
 	}
 	*slot = {true, params->width, params->height, false, params->color_space, NextOf(g_generation)};
 	*out  = slot;
@@ -1060,7 +1091,10 @@ int KYTY_SYSV_ABI GetDispatchPackets(Context* context, const CommandSpace* space
 	}
 	if (!space || !space->cmd) return ARGUMENT_NULL;
 	if (const int error = CheckDispatch(context, space, params); error != OK) {
-		if (Base::Enabled()) std::fprintf(stderr, "[pssr-base] dispatch rejected 0x%x\n", unsigned(error));
+		if (Base::Enabled()) {
+			std::fprintf(stderr, "[pssr-base] dispatch rejected 0x%x\n", unsigned(error));
+			Base::Refuse(Base::Stage::Dispatch, Base::Refused::Frame);
+		}
 		if (space->dwords != 0) {
 			space->cmd[0] = KYTY_PM4(space->dwords, Pm4::IT_NOP, Pm4::R_ZERO);
 		}
@@ -1108,8 +1142,16 @@ int KYTY_SYSV_ABI GetDispatchPackets(Context* context, const CommandSpace* space
 	if (Base::Enabled()) {
 		// (PPSA38500 reserves just what GetDispatchDwords says. Any space that holds the packet will do, up to what one packet can fill.)
 		const bool fits = Base::DynamicInputs() ? space->dwords <= 0x4001 : space->dwords == DISPATCH_DWORDS; // (CheckDispatch: not too small)
-		if (!fits || !g_shared) return COMMAND_BUFFER_CORRUPTED;
-		if (g_base_dispatch == 0 && !Base::Check(Base::Stage::Dispatch)) return INVALID_CONTEXT;
+		if (!fits || !g_shared) {
+			std::fprintf(stderr, "[pssr-base] dispatch rejected: %u dwords of space, shared resources %d\n", space->dwords, g_shared ? 1 : 0);
+			Base::Refuse(Base::Stage::Dispatch, Base::Refused::Frame);
+			return COMMAND_BUFFER_CORRUPTED;
+		}
+		if (g_base_dispatch == 0 && !Base::Check(Base::Stage::Dispatch)) {
+			Base::Refuse(Base::Stage::Dispatch, Base::Refused::State);
+			return INVALID_CONTEXT;
+		}
+		Base::Accept(Base::Stage::Dispatch);
 		ext.dispatch_id = NextOf(g_base_dispatch);
 		ext.title_reset = params->reset;
 		TraceDispatch("mfsr2_dispatch", request, ext);

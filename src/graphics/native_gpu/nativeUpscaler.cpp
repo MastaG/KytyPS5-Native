@@ -3,6 +3,7 @@
 #include "common/shippedFile.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 
+#include <chrono>
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -140,6 +141,12 @@ constexpr Emulator kEmulator {
         [] {
 	        const auto* s = Loader::PssrUnlock::Active();
 	        return s != nullptr && s->title->headset_without_pssr && Libs::Vr::TitleShowsInHeadset();
+        },
+    .pssr_refused =
+        [] {
+	        const auto now = Loader::PssrUnlock::StandingRefusal();
+	        if (now.why == Loader::PssrUnlock::Refused::No) return Emulator::PssrRefusal {};
+	        return Emulator::PssrRefusal {Loader::PssrUnlock::Words(now.why), std::chrono::duration<double>(std::chrono::steady_clock::now() - now.since).count()};
         },
     .want_upsampling    = Loader::RenderDrsBounds::WantUpsampling,
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },

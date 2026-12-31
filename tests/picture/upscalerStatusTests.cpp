@@ -304,6 +304,16 @@ PICTURE_TEST(StatusOfPackets) {
 	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits) && GoesItsOwnWay(f.packets));
 	f.no_place = {Because::QssrUnknown}; // (what an upscaler lacks is not the reason)
 	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits));
+	// It is not the game's choice when Kyty has refused it something: for a moment nothing is said of that, and never the wrong thing.
+	f.packets.refused         = "the memory it gives does not fit";
+	f.packets.refused_seconds = 4.9;
+	CHECK(!Is(f, "Game", "doesn't use PSSR", Lasts::Waits) && !GoesItsOwnWay(f.packets));
+	f.packets.refused_seconds = 5;
+	CHECK(Is(f, "Game", "Kyty refused the game its PSSR: the memory it gives does not fit"));
+	f.packets.in_headset = true;
+	CHECK(!Is(f, "Game", "Kyty refused"));
+	f.packets.in_headset = false;
+	f.packets.refused.clear();
 	f                         = RunsWithPssr();
 	f.packets.own_taa_seconds = 60;
 	f.packets.idle_seconds    = 4.9;

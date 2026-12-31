@@ -40,11 +40,13 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -276,6 +278,41 @@ inline bool Check(Stage stage, uint64_t addr = 0, uint64_t bytes = 0) {
 	const auto* s = Active();
 	return s != nullptr && s->check(stage, addr, bytes);
 }
+// What this side has refused the title on the route, for the menu: a title that then goes on with its own anti-aliasing looks like one that has no use for PSSR.
+// The first refusal stands, for the later ones follow from it, until the title gets as far as that once more (Accept). Libpsml's calls, on any thread.
+enum class Refused : uint8_t { No, Library, Output, Memory, State, Frame };
+struct Refusal {
+	Refused                               why = Refused::No;
+	Stage                                 at  = Stage::Initialize;
+	std::chrono::steady_clock::time_point since {};
+};
+inline std::mutex g_refusal_mutex;
+inline Refusal    g_refusal;
+inline void       Refuse(Stage at, Refused why) {
+	if (!Enabled()) return;
+	std::lock_guard lock(g_refusal_mutex);
+	if (g_refusal.why == Refused::No) g_refusal = {why, at, std::chrono::steady_clock::now()};
+}
+inline void Accept(Stage at) {
+	std::lock_guard lock(g_refusal_mutex);
+	if (g_refusal.why != Refused::No && at >= g_refusal.at) g_refusal = {};
+}
+inline Refusal StandingRefusal() {
+	std::lock_guard lock(g_refusal_mutex);
+	return g_refusal;
+}
+inline const char* Words(Refused why) { // for the player, after "Kyty refused the game its PSSR: "
+	switch (why) {
+		case Refused::Library: return "it asks for another PSSR than Kyty opens for it";
+		case Refused::Output: return "it wants another picture size";
+		case Refused::Memory: return "the memory it gives does not fit";
+		case Refused::State: return "it is not in the state that Kyty expects";
+		case Refused::Frame: return "its pictures do not fit";
+		case Refused::No: break;
+	}
+	return "";
+}
+
 // The route is open for the calls of this library. A title that asks the other one gets the base console's answer, and the log says why.
 inline bool OpenFor(Interface library) {
 	const auto* s = Active();

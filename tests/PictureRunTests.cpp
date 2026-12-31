@@ -94,6 +94,7 @@ constexpr Libs::Graphics::Pssr::PacketForm kOlderForm {.source = Libs::Graphics:
 std::atomic<bool>     g_exposed {false}; // and the game takes its output for exposed
 std::atomic<Size>     g_largest {Size {}}; // where the game moves its render size by itself on that way: the largest it goes to now
 std::atomic<bool>     g_in_headset {false}; // the game shows its picture in a VR headset, for which it makes no PSSR
+std::atomic<double>   g_refused_seconds {0}; // since when Kyty's PSSR library has refused the game something; 0: it has not
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
 std::atomic<Run::GameRun*> g_shares {nullptr}; // what the frame generation of this one holds is missing in the system
 thread_local int      t_looks = 0;    // how often this thread has read what memory there is
@@ -149,6 +150,7 @@ constexpr Run::Emulator kEmulator {
     .pssr_largest_render = [] { return g_largest.load(); },
     .pssr_undecided      = [] { return false; },
     .pssr_not_in_headset = [] { return g_in_headset.load(); },
+    .pssr_refused        = [] { return g_refused_seconds.load() > 0 ? Run::Emulator::PssrRefusal {"its pictures do not fit", g_refused_seconds} : Run::Emulator::PssrRefusal {}; },
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
     .own_jitter_round    = [] { return 8u; },
@@ -1538,6 +1540,10 @@ PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 	CHECK(RowOfUpscaler(run).empty());
 	plays(12, true);
 	CHECK(run.frames.OwnTaaSeconds() > 5 && RowOfUpscaler(run) == own);
+	g_refused_seconds = 6; // (Kyty's library has refused it, and that is why)
+	CHECK(RowOfUpscaler(run) == "Game: Kyty refused the game its PSSR: its pictures do not fit");
+	g_refused_seconds = 0;
+	CHECK(RowOfUpscaler(run) == own);
 	game.Send();
 	CHECK(RowOfUpscaler(run).empty());
 	later = later + 100; // the game stands still: nothing is known of its next picture
