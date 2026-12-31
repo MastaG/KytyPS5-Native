@@ -291,9 +291,7 @@ TEST_F(QssrHost, AStartWithoutWhatItNeeds) {
 	host_.emplace(Store(place_.root / "none", {}), Functions(), "TEST00001", Block::For::Processor);
 	EXPECT_EQ(host_->Start({.output = kOutput}, RoomForAll), "there is no copy of it");
 
-	const auto state = place_.root / "qssr" / "state.json";
-	std::filesystem::remove(state);
-	std::filesystem::create_directories(state / "in the way");
+	std::filesystem::create_directories(place_.root / "qssr" / "state.json.tmp" / "in the way"); // (it is written under that name first)
 	const std::string wrong = New().Start({.output = kOutput}, RoomForAll);
 	EXPECT_EQ(wrong.rfind("the mark of this run cannot be written: ", 0), 0u) << wrong;
 }
@@ -302,12 +300,18 @@ TEST_F(QssrHost, AStartWithoutWhatItNeeds) {
 TEST_F(QssrHost, ACopyThatIsNotCheckedDoesNotRun) {
 	Checked(false);
 	const std::string why = "this copy has not passed its check yet (Kyty makes it by itself at the start of a game; by hand: kyty_emulator --qssr-check)";
+	const auto state = place_.root / "qssr" / "state.json", kept = place_.root / "kept";
+	std::filesystem::create_hard_link(state, kept); // (a write puts another file in its place)
 	EXPECT_EQ(New().Start({.output = kOutput}, RoomForAll), why);
 	EXPECT_FALSE(store_->LastMark());
-	std::filesystem::remove(place_.root / "qssr" / "state.json");
+	EXPECT_TRUE(std::filesystem::equivalent(state, kept)) << "nothing runs, so there is nothing to mark, not even for a moment";
+	std::filesystem::remove(state);
 	EXPECT_EQ(host_->Start({.output = kOutput}, RoomForAll), why);
+	EXPECT_FALSE(std::filesystem::exists(state));
 	Checked(true);
-	EXPECT_EQ(host_->Start({.output = kOutput}, RoomForAll), "");
+	bool marked = false;
+	EXPECT_EQ(host_->Start({.output = kOutput}, [&](uint64_t) { return marked = store_->LastMark().has_value(), std::string(); }), "");
+	EXPECT_TRUE(marked) << "before it runs";
 }
 
 // A yes by another rule is none: the bare `true` of the first one, or another number.

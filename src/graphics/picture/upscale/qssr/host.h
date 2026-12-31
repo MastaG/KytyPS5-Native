@@ -63,7 +63,8 @@ public:
 
 private:
 	std::string Begin(const Ask& ask, const std::function<std::string(uint64_t bytes)>& room);
-	std::string LoadLibrary();
+	static std::string AgainstCopy(const Loaded& copy); // why it is not loaded
+	std::string LoadLibrary(const Loaded& copy);
 	using Room = std::function<std::string(uint64_t bytes)>;
 	enum class Way : uint8_t { Whole, Own, Kyty }; // to the output: at once, or by one of the two above
 	struct Refusal {
