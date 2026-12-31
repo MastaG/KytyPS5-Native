@@ -4,6 +4,7 @@
 // no particle mask, flags 1) with the image formats libPsml requires (11_11_10 float output, standard 256B).
 #include "graphics/picture/adapters/pssr/packetCheck.h"
 #include "loader/pssrUnlockFile.h"
+#include "loader/renderResolution.h"
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -292,6 +293,10 @@ void TestPssrFiles() {
 		if (entry.title == nullptr) std::fprintf(stderr, "%s: %s\n", name.c_str(), entry.problem.c_str());
 		Check(entry.title != nullptr && entry.problem.empty() && name == entry.title->title_id + "-" + entry.title->app_ver + ".pssr.json", "a shipped file");
 		Check(U::Find(entry.title->title_id.c_str(), entry.title->app_ver.c_str()) != nullptr, "is found");
+		if (entry.title != nullptr && entry.title->min_render_h > static_cast<uint32_t>(std::ranges::min(RenderResolution::kFixedHeights))) {
+			std::fprintf(stderr, "%s: PSSR runs from %u lines on\n", name.c_str(), entry.title->min_render_h);
+			Check(false, "PSSR runs at the smallest size that the Render resolution rows offer");
+		}
 
 		const std::string path = std::filesystem::temp_directory_path() / ("kyty-pssr-" + std::to_string(getpid()) + ".json");
 		std::ifstream     in(e.path());
@@ -817,7 +822,22 @@ void TestPssrUnlockOlder() {
 	Check(U::BlocksMiB(*a) == 4 && U::BlocksMiB(*b) == 1, "what the menu counts for them");
 	const auto scene = std::ranges::find(b->patches, 0xc80db6u, &U::Title::Patch::rva);
 	Check(scene != b->patches.end() && scene->len == 8 && scene->from[4] == 0 && scene->to[4] == 1, "PPSA21564: a scene does not switch PSSR off");
-	Check(U::RenderSizeOk(*a, 2560, 1440) && U::RenderSizeOk(*a, 3840, 2160) && !U::RenderSizeOk(*a, 1920, 1078), "PPSA01341: 1080 lines and more");
+	Check(U::RenderSizeOk(*a, 2560, 1440) && U::RenderSizeOk(*a, 3840, 2160) && U::RenderSizeOk(*a, 1280, 720) && !U::RenderSizeOk(*a, 1264, 711), "PPSA01341: 720 lines and more");
+	const auto least = std::ranges::find(a->patches, 0xa5371du, &U::Title::Patch::rva);
+	Check(least != a->patches.end() && least->len == 4, "PPSA01341: its own smallest size, 1080 lines, is changed");
+	int32_t from = 0, to = 0;
+	if (least != a->patches.end()) {
+		std::memcpy(&from, least->from, 4);
+		std::memcpy(&to, least->to, 4);
+	}
+	Check(0xa53721 + from == 0x237e77c && 0xa53721 + to == 0x237e6c8, "the comparison reads the program's 720.0 where it read 1080.0");
+	{
+		namespace RR = RenderResolution;
+		for (const int n: RR::kScaleSteps) {
+			const auto h = static_cast<uint32_t>(std::min(RR::ModeTableHeight({RR::Kind::Scale, n}, RR::kModeTableHeight), 2160));
+			Check(U::RenderSizeOk(*a, static_cast<uint32_t>(RR::ModeTableWidth(static_cast<int>(h))), h), "PPSA01341: PSSR runs at every Scale of the rows");
+		}
+	}
 	Check(U::RenderSizeOk(*b, 2432, 1368) && U::RenderSizeOk(*b, 3328, 1872), "PPSA21564: the sizes it plays at");
 
 	static const U::Session older {0x10000000, a, 0, 0, 12000 * U::kMiB, nullptr}, other {0x10000000, b, 0, 0, 12000 * U::kMiB, nullptr};
