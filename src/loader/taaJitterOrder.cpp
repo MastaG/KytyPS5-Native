@@ -1,5 +1,6 @@
 #include "loader/taaJitterOrder.h"
 
+#include <cstdio>
 #include <mutex>
 
 #include "graphics/picture/control/switches.h"
@@ -35,9 +36,9 @@ uint32_t OwnRound() {
 	const std::scoped_lock lock(g_mutex);
 	return g_round.Own();
 }
-void SetRound(uint32_t length, const std::string& why) {
+void SetRound(Steps steps, const std::string& why) {
 	const std::scoped_lock lock(g_mutex);
-	Say(g_round.Set(length, why));
+	Say(g_round.Set(steps, why));
 }
 
 } // namespace Loader::TaaJitterOrder

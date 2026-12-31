@@ -308,7 +308,7 @@ PICTURE_TEST(FadePatternOfTheShippedTitles) {
 		CHECK(r.follower.Follow(false).empty() && r.follower.Follow(true) == "the pattern moves from the title's frame 4, for Kyty's upscaler" && r.follower.Follow(true).empty());
 		check(); // (the frames that are begun stay as they are)
 		for (uint32_t i = 0; i < 2 * kFrames + 5; i++) begins(true), check();
-		CHECK(r.follower.Follow(false) == "the pattern stays in its place from the title's frame " + std::to_string(frame + 1) + ", for the game's own TAA");
+		CHECK(r.follower.Follow(false) == "the pattern stays in its place from the title's frame " + std::to_string(frame + 1));
 		check();
 		for (int i = 0; i < 3; i++) begins(false), check();
 		CHECK(!r.follower.Follow(true).empty());
@@ -392,12 +392,12 @@ PICTURE_TEST(FadePatternAndOtherBytes) {
 
 		Title off(p);
 		auto  r = Apply(p, false, off.Code());
-		CHECK(r.outcome == Outcome::Own && r.line.ends_with("KYTY_FADE_PATTERN_ORDER is not 1") && off.Untouched() && r.follower.Follow(true).empty());
+		CHECK(r.outcome == Outcome::Own && r.line.ends_with("KYTY_FADE_PATTERN_ORDER is 0") && off.Untouched() && r.follower.Follow(true).empty());
 		Title fails(p);
 		fails.flush_fails = true;
 		CHECK(Apply(p, true, fails.Code()).outcome == Outcome::Failed);
 		Title none(p);
-		CHECK(Apply(std::nullopt, false, none.Code()).line.empty() && Apply(std::nullopt, true, none.Code()).line.ends_with("no taa.fade_pattern") && none.Untouched());
+		CHECK(Apply(std::nullopt, false, none.Code()).line.empty() && Apply(std::nullopt, true, none.Code()).line.empty() && none.Untouched());
 	}
 	Follower none; // before Setup, and without an entry
 	CHECK(none.Follow(true).empty() && none.Follow(false).empty());
@@ -415,6 +415,7 @@ PICTURE_TEST(FadePatternIsApartFromOtherChanges) {
 		};
 		CHECK(taa.jitter_order.has_value());
 		apart(taa.jitter_order->code.rva, taa.jitter_order->code.len);
+		apart(taa.jitter_order->places->code.rva, taa.jitter_order->places->code.len);
 		const std::string version = name.substr(0, name.rfind('-')); // <title id>-<version>
 		for (const auto& e: std::filesystem::directory_iterator(KYTY_TITLE_PROFILES)) {
 			const std::string file = e.path().filename().string();

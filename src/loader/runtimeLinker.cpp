@@ -2113,7 +2113,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	if (!TaaJitterOrder::Setup(m_programs.empty() ? nullptr : m_programs.front(), PssrUnlock::Enabled())) {
 		EXIT("Order of the TAA's jitters: instruction cache flush failed after the code was changed\n");
 	}
-	if (!FadePattern::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_FADE_PATTERN_ORDER, behind the same
+	if (!FadePattern::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_FADE_PATTERN_ORDER=0 leaves it, behind the same
 		EXIT("Pattern of fading objects: instruction cache flush failed after the code was changed\n");
 	}
 #endif

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <mutex>
 
+#include "common/liveFlags.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/titles/profileReader.h"
 #include "loader/loadedCode.h"
@@ -31,8 +32,9 @@ bool Setup(Program* program) {
 }
 
 void Follow(bool upscaler) {
-	const std::scoped_lock lock(g_mutex);
-	Say(g_follower.Follow(upscaler));
+	static const Common::Live::Int wanted("KYTY_FADE_PATTERN_ORDER", 1);
+	const std::scoped_lock         lock(g_mutex);
+	Say(g_follower.Follow(upscaler && wanted.Get() != 0));
 }
 
 } // namespace Loader::FadePattern

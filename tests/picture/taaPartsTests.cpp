@@ -73,9 +73,10 @@ constexpr Size  k4K {3840, 2160};
 constexpr auto  Lines = [](uint32_t h) { return Size {h * 16 / 9, h}; };
 struct Rounds { // of a game whose own is 8, as the loader is told
 	uint32_t length = 8;
+	bool     spread  = false;
 	int      changes = 0;
-	bool     Take(const std::optional<uint32_t>& to) {
-		if (to) CHECK(*to != length), length = *to, changes++;
+	bool     Take(const std::optional<JitterRound::Steps>& to) {
+		if (to) CHECK(to->frames != length || to->spread != spread), length = to->frames, spread = to->spread, changes++;
 		return to.has_value();
 	}
 	uint32_t Upscaling(Size render, Size output = k4K, uint32_t run = 1, uint32_t forced = 0) {
@@ -86,51 +87,56 @@ struct Rounds { // of a game whose own is 8, as the loader is told
 };
 } // namespace
 
-// 8 x (output / render)^2, cut, and one more where that is even: odd for every ratio, never fewer than the game's own, and no longer than a missing jitter is known from.
+// 8 x (output / render)^2, cut: never fewer than the game's own, and no longer than a missing jitter is known from. NVIDIA's guide for DLSS has the same numbers.
 PICTURE_TEST(TaaJitterRoundOfTheSizes) {
-	for (const auto& [render, output, round]: {std::tuple {k4K, k4K, 9u}, {Size {3072, 1728}, k4K, 13u}, {Size {2880, 1620}, k4K, 15u}, {Size {2560, 1440}, k4K, 19u},
-	                                           {Size {2304, 1296}, k4K, 23u}, {Size {2176, 1224}, k4K, 25u}, {Size {2112, 1188}, k4K, 27u}, {Size {1920, 1080}, k4K, 33u},
-	                                           {Size {1536, 864}, k4K, 51u}, {Size {1280, 720}, k4K, 73u}, {Size {1920, 1080}, Size {2560, 1440}, 15u},
-	                                           {Size {1408, 792}, Size {2560, 1440}, 27u}, {Size {768, 432}, k4K, 73u}, {k4K, Size {1920, 1080}, 9u}}) {
+	for (const auto& [render, output, round]: {std::tuple {k4K, k4K, 8u}, {Size {3072, 1728}, k4K, 12u}, {Size {2880, 1620}, k4K, 14u}, {Size {2560, 1440}, k4K, 18u},
+	                                           {Size {2304, 1296}, k4K, 22u}, {Size {2227, 1253}, k4K, 23u}, {Size {2176, 1224}, k4K, 24u}, {Size {2112, 1188}, k4K, 26u},
+	                                           {Size {1920, 1080}, k4K, 32u}, {Size {1536, 864}, k4K, 50u}, {Size {1280, 720}, k4K, 72u}, {Size {1920, 1080}, Size {2560, 1440}, 14u},
+	                                           {Size {1408, 792}, Size {2560, 1440}, 26u}, {Size {768, 432}, k4K, 72u}, {k4K, Size {1920, 1080}, 8u}}) {
 		CHECK(JitterRound::For(render, output, 8) == round);
 	}
-	CHECK(JitterRound::For({1920, 1080}, k4K, 40) == 41 && JitterRound::For({}, k4K, 8) == 9 && JitterRound::For({1, 1}, {65535, 65535}, 8) == JitterRound::kLongest);
+	CHECK(JitterRound::For({1920, 1080}, k4K, 40) == 40 && JitterRound::For({}, k4K, 8) == 8 && JitterRound::For({1, 1}, {65535, 65535}, 8) == JitterRound::kLongest);
 	for (uint32_t h = 300; h <= 2160; h++) {
 		for (const uint32_t to: {1080u, 1440u, 2160u}) {
 			const uint32_t round = JitterRound::For(Lines(h), Lines(to), 8);
-			CHECK(round % 2 == 1 && round > 8 && round <= JitterRound::kLongest);
+			CHECK(round >= 8 && round <= JitterRound::kLongest && round <= JitterRound::For(Lines(h - 1), Lines(to), 8));
 		}
 	}
 }
 
-// Both sizes change in play, and who makes the picture: the round of the moment, at once with another output or another run of the upscaler, and the game's own with its own TAA.
+// Both sizes change in play, and who makes the picture: the steps of the moment, at once with another output or another run of the upscaler, and the game's own with its
+// own TAA. An upscaler that asks for as many as the game's still has them in Kyty's order.
 PICTURE_TEST(TaaJitterRoundInPlay) {
 	Rounds r;
-	CHECK(!r.round.Upscaling({}, 8, 0)); // (no frame yet: the game's own stays)
-	CHECK(r.Upscaling({1920, 1080}) == 33 && r.Upscaling({1920, 1080}, {2560, 1440}) == 15 && r.Upscaling({1920, 1080}) == 33);
-	CHECK(!r.round.Upscaling({}, 8, 0)); // (between two runs: it stays)
-	CHECK(r.Upscaling({2560, 1440}, k4K, 2) == 19 && r.Upscaling({1280, 720}, k4K, 2) == 73);
-	CHECK(r.Take(r.round.GamesOwn(8)) && r.length == 8 && !r.round.GamesOwn(8));
-	CHECK(r.Upscaling({2560, 1440}, k4K, 2) == 19 && r.changes == 7);
-	CHECK(r.Upscaling({1920, 1080}, k4K, 2, 19) == 19 && r.Upscaling({1280, 720}, k4K, 3, 32) == 32); // (a trial's)
+	CHECK(!r.round.Upscaling({}, 8, 0)); // (no frame yet: the game's own stay)
+	CHECK(r.Upscaling({1920, 1080}) == 32 && r.spread && r.Upscaling({1920, 1080}, {2560, 1440}) == 14 && r.Upscaling({1920, 1080}) == 32);
+	CHECK(!r.round.Upscaling({}, 8, 0)); // (between two runs: they stay)
+	CHECK(r.Upscaling({2560, 1440}, k4K, 2) == 18 && r.Upscaling({1280, 720}, k4K, 2) == 72);
+	CHECK(r.Take(r.round.GamesOwn(8)) && r.length == 8 && !r.spread && !r.round.GamesOwn(8));
+	CHECK(r.Upscaling({2560, 1440}, k4K, 2) == 18 && r.changes == 7);
+	CHECK(r.Upscaling({1920, 1080}, k4K, 2, 19) == 19 && r.Upscaling({1280, 720}, k4K, 3, 33) == 33); // (a trial's)
 	CHECK(!Rounds().round.GamesOwn(8));
+	Rounds same;
+	CHECK(same.Upscaling(k4K) == 8 && same.spread && same.changes == 1 && same.Upscaling(k4K) == 8 && same.changes == 1);
+	CHECK(same.Take(same.round.GamesOwn(8)) && !same.spread);
 }
 
 // A render size that moves all the time: small steps change nothing, a much smaller picture has its round at once and keeps it, and a size that stays has the rule's.
 PICTURE_TEST(TaaJitterRoundOfAMovingSize) {
 	Rounds r;
-	CHECK(r.Upscaling(Lines(1188)) == 27);
-	for (int i = 0; i < 200; i++) CHECK(r.Upscaling(Lines(i % 2 == 0 ? 1152 : 1224)) == 27); // 29 and 25
+	CHECK(r.Upscaling(Lines(1188)) == 26);
+	for (int i = 0; i < 200; i++) CHECK(r.Upscaling(Lines(i % 2 == 0 ? 1152 : 1224)) == 26); // 28 and 24
 	CHECK(r.changes == 1);
-	for (int i = 0; i < 200; i++) (void)r.Upscaling(Lines(i % 3 == 0 ? 1080 : 1440)); // 33 and 19
-	CHECK(r.length == 27 && r.changes == 1); // (33 is not a quarter more)
-	for (int i = 0; i < 200; i++) (void)r.Upscaling(Lines(i % 7 == 0 ? 864 : 1440)); // 51 and 19
-	CHECK(r.length == 51 && r.changes == 2);
+	for (int i = 0; i < 200; i++) (void)r.Upscaling(Lines(i % 3 == 0 ? 1080 : 1440)); // 32 and 18
+	CHECK(r.length == 26 && r.changes == 1); // (32 is not a quarter more)
+	for (int i = 0; i < 200; i++) (void)r.Upscaling(Lines(i % 7 == 0 ? 864 : 1440)); // 50 and 18
+	CHECK(r.length == 50 && r.changes == 2);
 	for (unsigned i = 1; i < JitterRound::kLooks; i++) (void)r.Upscaling(Lines(1440));
-	CHECK(r.Upscaling(Lines(1440)) == 19 && r.changes == 3);
-	for (unsigned i = 1; i < JitterRound::kLooks; i++) CHECK(r.Upscaling(Lines(1368)) == 19); // 19.9 without the cut
+	CHECK(r.Upscaling(Lines(1440)) == 18 && r.changes == 3);
+	for (unsigned i = 1; i < JitterRound::kLooks; i++) CHECK(r.Upscaling(Lines(1368)) == 18); // 19
+	CHECK(r.Upscaling(Lines(1368)) == 19 && r.changes == 4);
 	for (unsigned i = 1; i < JitterRound::kLooks; i++) CHECK(r.Upscaling(Lines(1296)) == 19);
-	CHECK(r.Upscaling(Lines(1296)) == 23 && r.changes == 4);
+	CHECK(r.Upscaling(Lines(1296)) == 22 && r.changes == 5);
 
 	// Whatever the sizes do, it gets shorter after getting longer only when kLooks have passed.
 	Rounds   any;

@@ -6,6 +6,7 @@
 #include "graphics/picture/titles/profileReader.h"
 #include "picture/check.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -25,34 +26,34 @@ using Json = nlohmann::json;
 namespace {
 constexpr Start kStart {.wanted = true, .pssr_route = false, .pro_mode = false};
 
-// An executable of zeros, but for the bytes that the change expects.
+constexpr uint32_t kBytes = 8192 + 100, kSpare = 4096 - 100, kLine = kBytes + kSpare - 64; // where Kyty's piece comes to lie
+
+// An executable of zeros, but for the bytes that the change expects, with what a page has left behind them.
 struct Title {
-	explicit Title(const Order& order): file(order.code.rva + order.code.len + 16) {
+	explicit Title(const Order& order): file(kBytes + kSpare) {
 		std::memcpy(file.data() + order.code.rva, order.code.from, order.code.len);
 		loaded = file;
 	}
 	LoadedCode Code() {
 		return {.text      = loaded.data(),
-		        .bytes     = loaded.size(),
+		        .bytes     = kBytes,
+		        .spare     = spare,
 		        .read_file = [this](uint32_t at, uint8_t* to, uint32_t n) { std::memcpy(to, file.data() + at, n); },
 		        .flush     = [this](uint32_t, uint32_t) { return ++flushes > 0 && !flush_fails; }};
 	}
 	Result Run(const Order& order, Start start = kStart) { return Apply(order, start, Code()); }
 	[[nodiscard]] bool Untouched() const { return loaded == file && flushes == 0; }
-	[[nodiscard]] std::vector<uint8_t> With(const Order& order, uint32_t length) const { // the file with the change, and this length in it
-		auto all = file;
-		std::memcpy(all.data() + order.code.rva, order.code.to, order.code.len);
-		std::memcpy(all.data() + order.code.rva + order.number_at, &length, sizeof(length));
-		return all;
-	}
 
 	std::vector<uint8_t> file, loaded;
+	uint64_t             spare       = kSpare;
 	int                  flushes     = 0;
 	bool                 flush_fails = false;
 };
 Order SomeOrder() {
-	return {.code = {.rva = 31, .len = 6, .from = {1, 2, 3, 4, 5, 6}, .to = {0xb8, 0, 0, 0, 0, 6}}, .number_at = 1, .own = 8};
+	return {.code = {.rva = 31, .len = 6, .from = {0x49, 0xff, 0xc0, 0x48, 0xf7, 0xf7}}, .own = 8};
 }
+constexpr Steps Kytys(uint32_t frames) { return {.frames = frames, .spread = true}; }
+constexpr Steps Games(uint32_t frames) { return {.frames = frames}; }
 // The shipped profiles with such an entry, by their file's name; and how many have none.
 std::map<std::string, Order> Shipped(int* without = nullptr) {
 	std::map<std::string, Order> out;
@@ -65,77 +66,161 @@ std::map<std::string, Order> Shipped(int* without = nullptr) {
 	}
 	return out;
 }
-// PPSA38500's instruction with what stands round it, as code that can be run: what it stores for a round of `length`. The entry's last three bytes begin that store.
-// It lies on the page as it does in the title's memory, so that its number is as aligned.
-class Stored {
+// PPSA38500's instructions with what stands round them, as code that can be run and that the change is made in: the count of frames, in r8, divided by the number that
+// the title has stored when it set its TAA up. Where they are in a page is as in the title's memory.
+class Division {
 public:
-	Stored(const uint8_t (&code)[BytePatch::kMost], uint32_t rva): page_(::mmap(nullptr, 8192, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) {
+	explicit Division(const Order& order, bool changes = true)
+	    : order_(order), page_(::mmap(nullptr, kBytes + kSpare, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) {
 		CHECK(page_ != MAP_FAILED);
-		std::vector<uint8_t> all = {0x41, 0x56, 0x49, 0x89, 0xfe}; // push r14; mov r14, rdi
-		const size_t         in  = all.size();
-		all.insert(all.end(), code, code + BytePatch::kMost);
-		for (const uint8_t b: {0x08, 0, 0, 0, 0x41, 0x5e, 0xc3}) all.push_back(b); // ... [r14 + 8], eax; pop r14; ret
-		at_    = static_cast<uint8_t*>(page_) + rva % 4096 + (rva % 4096 < in ? 4096 : 0);
-		begin_ = at_ - in;
+		text_           = static_cast<uint8_t*>(page_);
+		order_.code.rva = order.code.rva % 4096 + 4096;
+		if (order_.places) {
+			order_.places->code.rva = 64;
+			std::memcpy(text_ + 64, order_.places->code.from, order_.places->code.len);
+		}
+		// push rbx; mov [rsp-16], rcx (in the red zone); mov rbx, rsp; mov r8, rdi; mov rax, r8; mov edi, esi; mov rsi, rdx; xor edx, edx
+		std::vector<uint8_t> all = {0x53, 0x48, 0x89, 0x4c, 0x24, 0xf0, 0x48, 0x89, 0xe3, 0x49, 0x89, 0xf8, 0x4c, 0x89, 0xc0, 0x89, 0xf7, 0x48, 0x89, 0xd6, 0x31, 0xd2};
+		begin_                   = text_ + order_.code.rva - all.size();
+		all.insert(all.end(), order.code.from, order.code.from + order.code.len);
+		// mov [rsi], r8; mov [rsi+8], rcx; mov rcx, [rsp-16]; mov [rsi+16], rcx; sub rbx, rsp; mov [rsi+24], rbx; mov eax, edx; pop rbx; ret
+		for (const uint8_t b: {0x4c, 0x89, 0x06, 0x48, 0x89, 0x4e, 0x08, 0x48, 0x8b, 0x4c, 0x24, 0xf0, 0x48, 0x89, 0x4e, 0x10, 0x48, 0x29, 0xe3, 0x48, 0x89, 0x5e, 0x18, 0x89, 0xd0, 0x5b, 0xc3}) all.push_back(b);
 		std::memcpy(begin_, all.data(), all.size());
+		file_.assign(text_, text_ + kBytes);
+		if (!changes) return;
+		auto r = Apply(order_, kStart,
+		               {.text      = text_,
+		                .bytes     = kBytes,
+		                .spare     = kSpare,
+		                .read_file = [this](uint32_t at, uint8_t* to, uint32_t n) { std::memcpy(to, file_.data() + at, n); },
+		                .flush     = [](uint32_t, uint32_t) { return true; }});
+		CHECK(r.outcome == Outcome::Written);
+		round = r.round;
 	}
-	~Stored() { ::munmap(page_, 8192); }
-	Stored(const Stored&)            = delete;
-	Stored& operator=(const Stored&) = delete;
+	~Division() { ::munmap(page_, kBytes + kSpare); }
+	Division(const Division&)            = delete;
+	Division& operator=(const Division&) = delete;
 
-	uint32_t operator()(float length) const {
-		uint32_t object[4] {};
-		reinterpret_cast<void (*)(void*, float)>(begin_)(object, length);
-		CHECK(object[0] == 0 && object[1] == 0 && object[3] == 0);
-		return object[2];
+	// The step of frame `n`. Whatever else the code uses is as the title left it, but for its count, which is one more.
+	uint32_t operator()(uint64_t n, uint32_t stored = 8) const {
+		uint64_t       after[4] {};
+		constexpr auto kKept = 0x123456789abcdef0ull;
+		const auto     step  = reinterpret_cast<uint32_t (*)(uint64_t, uint32_t, uint64_t*, uint64_t)>(begin_)(n, stored, after, kKept);
+		CHECK(after[0] == n + 1 && after[1] == kKept && after[2] == kKept && after[3] == 0);
+		return step;
 	}
-	[[nodiscard]] uint8_t* Code() const { return at_; }
+	Round round;
 
 private:
-	void*    page_;
-	uint8_t *at_ = nullptr, *begin_ = nullptr;
+	Order                order_;
+	void*                page_;
+	uint8_t *            text_ = nullptr, *begin_ = nullptr;
+	std::vector<uint8_t> file_;
 };
-// The title's place in frame `n` of its count, in a round of `round` (R2).
-Picture::Adapters::Taa::Jitter Place(uint64_t n, uint64_t round) {
-	const auto i    = static_cast<float>(n % round);
+// The title's place in frame `n` of its count (R2).
+Picture::Adapters::Taa::Jitter Place(uint64_t n, Steps steps) {
+	const auto i    = static_cast<float>(Step(n, steps));
 	const auto part = [i](float step) { const float v = i * step + 0.5f; return v - std::floor(v) - 0.5f; };
 	return {part(0.754878f), part(0.56984f)};
 }
 bool Same(const Picture::Adapters::Taa::Jitter& a, const Picture::Adapters::Taa::Jitter& b) { return a.x == b.x && a.y == b.y; }
 } // namespace
 
-// The title begins with its own round. Then the number, and nothing else, is the one that it is told, as often as that changes.
+// The even frames go through the first half of the steps and the odd ones through the second; every step comes once.
+PICTURE_TEST(StepsOfKytysOrder) {
+	const auto all = [](Steps steps) {
+		std::vector<uint32_t> out;
+		for (uint64_t n = 0; n < steps.frames; n++) out.push_back(Step(n, steps));
+		return out;
+	};
+	using List = std::vector<uint32_t>;
+	CHECK((all(Kytys(8)) == List {0, 4, 1, 5, 2, 6, 3, 7} && all(Games(8)) == List {0, 1, 2, 3, 4, 5, 6, 7}));
+	CHECK((all(Kytys(9)) == List {0, 5, 1, 6, 2, 7, 3, 8, 4} && all(Kytys(1)) == List {0} && all(Kytys(2)) == List {0, 1}));
+	for (uint32_t frames = 1; frames <= Order::kLongest; frames++) {
+		const auto steps = all(Kytys(frames));
+		CHECK(std::set<uint32_t>(steps.begin(), steps.end()).size() == frames && *std::ranges::max_element(steps) == frames - 1);
+		CHECK(Step(uint64_t {frames} * 1000003 + 1, Kytys(frames)) == steps[1 % frames]);
+	}
+	// What it is for: sideways, no part of a pixel that is wider than a third of it is seen by one half only. In the title's order that is so in every even round.
+	const auto widest = [](Steps steps, uint64_t parity) {
+		std::vector<float> x;
+		for (uint64_t n = parity; n < steps.frames; n += 2) x.push_back(Place(n, steps).x);
+		std::ranges::sort(x);
+		float gap = x.front() + 1 - x.back();
+		for (size_t i = 1; i < x.size(); i++) gap = std::max(gap, x[i] - x[i - 1]);
+		return gap;
+	};
+	for (const uint32_t frames: {8u, 14u, 18u, 26u, 32u}) {
+		for (const uint64_t parity: {0, 1}) CHECK(widest(Kytys(frames), parity) < 0.27f && widest(Games(frames), parity) > 0.37f);
+	}
+}
+
+// The title begins with its own steps. Then the number and the order, and nothing else, are what it is told, as often as that changes.
 PICTURE_TEST(JitterOrderFollowsTheUpscaler) {
 	const auto order = SomeOrder();
 	Title      t(order);
 	auto       r = t.Run(order);
-	CHECK(r.outcome == Outcome::Written && t.flushes == 1 && r.line.find("KYTY_TAA_JITTER_ORDER=0") != std::string::npos && t.loaded == t.With(order, 8));
-	CHECK(r.round.Own() == 8 && r.round.Set(8, "why").empty() && t.loaded == t.With(order, 8));
-	for (const uint32_t length: {33u, 19u, 73u}) {
-		CHECK(r.round.Set(length, "for a trial") == "a round of " + std::to_string(length) + " frames, for a trial" && t.loaded == t.With(order, length));
-		CHECK(r.round.Set(length, "for a trial").empty() && r.round.Set(0, "none").empty() && t.loaded == t.With(order, length));
+	CHECK(r.outcome == Outcome::Written && t.flushes == 2 && r.line.find("KYTY_TAA_JITTER_ORDER=0") != std::string::npos);
+	for (uint32_t at = 0; at < t.loaded.size(); at++) CHECK(t.loaded[at] == t.file[at] || (at >= order.code.rva && at < order.code.rva + order.code.len) || at >= kLine);
+	const auto first = t.loaded;
+	uint32_t   value = kLine;
+	const auto Told  = [&] { uint32_t v = 0; return std::memcpy(&v, t.loaded.data() + value, sizeof(v)), v; };
+	while (value < t.loaded.size() - 4 && Told() != 8) value += 4;
+	CHECK(Told() == 8);
+	const auto apart = [&] { // from what it was, in those four bytes only
+		auto now = t.loaded;
+		std::memcpy(now.data() + value, first.data() + value, 4);
+		return now == first;
+	};
+	CHECK(r.round.Own() == 8 && r.round.Set(Games(8), "why").empty() && t.loaded == first);
+	for (const uint32_t frames: {32u, 18u, 72u, 8u}) {
+		CHECK(r.round.Set(Kytys(frames), "for a trial") == std::to_string(frames) + " steps in Kyty's order, for a trial" && Told() == Round::Value(Kytys(frames)) && apart());
+		CHECK(r.round.Set(Kytys(frames), "for a trial").empty() && r.round.Set({}, "none").empty() && r.round.Set(Kytys(Round::kSpread), "").empty() && Told() == Round::Value(Kytys(frames)));
 	}
-	CHECK(r.round.Set(8, "for the game's own TAA") == "a round of 8 frames, for the game's own TAA" && t.loaded == t.With(order, 8));
-	CHECK(t.flushes == 1 && r.round.Own() == 8);
+	CHECK(r.round.Set(Games(8), "for the game's own TAA") == "8 steps in the game's order, for the game's own TAA" && t.loaded == first);
+	CHECK(t.flushes == 2 && r.round.Own() == 8);
 
-	t.loaded[32] = 7; // by somebody else, while the title runs: it is his from then on
+	t.loaded[value] = 7; // by somebody else, while the title runs: it is his from then on
 	const auto his = t.loaded;
-	CHECK(!r.round.Set(19, "").empty() && t.loaded == his && r.round.Own() == 0);
-	t.loaded[32] = 8;
-	CHECK(r.round.Set(19, "").empty() && t.loaded == t.With(order, 8));
+	CHECK(!r.round.Set(Kytys(18), "").empty() && t.loaded == his && r.round.Own() == 0);
+	t.loaded[value] = 8;
+	CHECK(r.round.Set(Kytys(18), "").empty() && t.loaded == first);
+}
+
+// With another sequence of places in the title's code: that byte goes with the number. What does not fit there stops all of it.
+PICTURE_TEST(JitterOrderWithOtherPlaces) {
+	auto order = SomeOrder();
+	order.places = Order::Places {.code = {.rva = 200, .len = 6, .from = {0x8b, 0x97, 0xb0, 1, 0, 0}, .to = {0xba, 3, 0, 0, 0, 0x90}}, .kind_at = 1, .halton = 2, .first = 1};
+	const auto title = [&] {
+		Title t(order);
+		std::memcpy(t.file.data() + 200, order.places->code.from, 6);
+		t.loaded = t.file;
+		return t;
+	};
+	Title t = title();
+	auto  r = Apply(order, kStart, t.Code());
+	CHECK(r.outcome == Outcome::Written && t.loaded[200] == 0xba && t.loaded[201] == 3 && t.loaded[205] == 0x90);
+	CHECK(r.round.Set(Kytys(32), "why") == "32 steps in Kyty's order at Halton's places, why" && t.loaded[201] == 2);
+	CHECK(!r.round.Set(Kytys(18), "").empty() && t.loaded[201] == 2 && !r.round.Set(Games(8), "").empty() && t.loaded[201] == 3);
+	t.loaded[201] = 1; // by somebody else
+	CHECK(!r.round.Set(Kytys(32), "").empty() && t.loaded[201] == 1 && r.round.Own() == 0);
+
+	Title other = title();
+	other.file[202] = other.loaded[202] = 9;
+	CHECK(Apply(order, kStart, other.Code()).line == "the game's own steps stay: its code is another one at 0xc8" && other.Untouched());
 }
 
 PICTURE_TEST(JitterOrderWithoutAnEntry) {
 	Title t(SomeOrder());
 	auto  r = Apply(std::nullopt, kStart, t.Code());
-	CHECK(r.outcome == Outcome::Nothing && r.line.empty() && r.round.Own() == 0 && r.round.Set(19, "").empty() && t.Untouched());
+	CHECK(r.outcome == Outcome::Nothing && r.line.empty() && r.round.Own() == 0 && r.round.Set(Kytys(18), "").empty() && t.Untouched());
 }
 
 PICTURE_TEST(JitterOrderThatIsNotForThisStart) {
 	const auto why = [](Start start) {
 		Title t(SomeOrder());
 		auto  r = t.Run(SomeOrder(), start);
-		CHECK(r.outcome == Outcome::Own && r.round.Own() == 0 && r.round.Set(19, "").empty() && t.Untouched() && r.line.starts_with("the game's own order stays: "));
+		CHECK(r.outcome == Outcome::Own && r.round.Own() == 0 && r.round.Set(Kytys(18), "").empty() && t.Untouched() && r.line.starts_with("the game's own steps stay: "));
 		return r.line.substr(r.line.find(": ") + 2);
 	};
 	CHECK(why({.wanted = false, .pssr_route = false, .pro_mode = false}) == "KYTY_TAA_JITTER_ORDER=0");
@@ -149,11 +234,11 @@ PICTURE_TEST(JitterOrderAndOtherBytes) {
 	const auto refused = [&](Title& t, const Order& o, const char* why) {
 		const auto before = t.loaded;
 		auto       r      = t.Run(o);
-		CHECK(r.outcome == Outcome::Own && r.line == std::string("the game's own order stays: ") + why);
-		CHECK(r.round.Own() == 0 && r.round.Set(19, "").empty() && t.loaded == before && t.flushes == 0);
+		CHECK(r.outcome == Outcome::Own && r.line == std::string("the game's own steps stay: ") + why);
+		CHECK(r.round.Own() == 0 && r.round.Set(Kytys(18), "").empty() && t.loaded == before && t.flushes == 0);
 	};
 	Title other(order);
-	other.file[36] = other.loaded[36] = 9;
+	other.file[33] = other.loaded[33] = 9;
 	refused(other, order, "its code is another one at 0x1f");
 
 	Title patched(order); // by a plan of the player's, say
@@ -164,24 +249,24 @@ PICTURE_TEST(JitterOrderAndOtherBytes) {
 	made_to_fit.file[33] = 9;
 	refused(made_to_fit, order, "another patch changed the code at 0x1f");
 
-	for (const uint32_t length: {8u, 19u}) { // a render plan that has the like of it: its round is the player's choice
-		Title before(order);
-		before.loaded = before.With(order, length);
-		refused(before, order, "another patch changed the code at 0x1f");
+	for (const bool full: {false, true}) { // no line left, or something in it
+		Title t(order);
+		if (full) t.file[kLine + 40] = t.loaded[kLine + 40] = 1;
+		else t.spare = 63;
+		refused(t, order, "there is no room behind its code");
 	}
+	auto small = order; // no room for a jump
+	std::memcpy(small.code.from, small.code.from + 2, small.code.len = 4);
+	Title tight(small);
+	refused(tight, small, "there is no room behind its code");
 
 	Title behind(order); // of a smaller executable
 	auto  far     = order;
-	far.code.rva  = static_cast<uint32_t>(behind.file.size());
+	far.code.rva  = kBytes - 3;
 	CHECK(behind.Run(far).outcome == Outcome::Own && behind.Untouched());
 	far.code.rva = ~0u;
 	CHECK(behind.Run(far).outcome == Outcome::Own && behind.Untouched());
 	CHECK(Apply(order, kStart, {}).outcome == Outcome::Own); // no code at all
-
-	auto aside      = order; // a number that one store could not change as a whole
-	aside.number_at = 2;
-	Title t(aside);
-	CHECK(t.Run(aside).outcome == Outcome::Own && t.Untouched());
 }
 
 PICTURE_TEST(JitterOrderThatCannotBeFlushed) {
@@ -190,60 +275,65 @@ PICTURE_TEST(JitterOrderThatCannotBeFlushed) {
 	CHECK(t.Run(SomeOrder()).outcome == Outcome::Failed);
 }
 
-// PPSA38500, both versions: its code gives a round as long as the ratio of the sizes says, 8 on this route; the changed code gives 8 with the game's own TAA, as
-// that does, and what it is told with one of Kyty's.
+// PPSA38500, both versions: its code divides each frame's count by the number that it stored when its TAA was set up, 8 on this route. The changed code takes the step
+// that it is told to, from the next frame on, whatever is stored: the title does not set its TAA up again when an upscaler starts.
 PICTURE_TEST(ShippedJitterOrders) {
 	int        without = 0;
 	const auto shipped = Shipped(&without);
 	CHECK(shipped.size() == 2 && shipped.contains("PPSA38500-01.002.001-4a8b2d1dc72d.json") && shipped.contains("PPSA38500-01.003.001-a8a89fac5b24.json"));
 	CHECK(without >= 6); // the other titles stay as they are
-	CHECK(shipped.begin()->second.code.rva == 0x62e809f && shipped.rbegin()->second.code.rva == 0x61f6bbf);
+	CHECK(shipped.begin()->second.code.rva == 0x62ecb68 && shipped.rbegin()->second.code.rva == 0x61fb688);
+	constexpr uint64_t kLate = uint64_t {1} << 40;
 	for (const auto& [name, order]: shipped) {
-		CHECK(order.code.len == BytePatch::kMost && order.own == 8);
-		const Stored own(order.code.from, order.code.rva);
-		CHECK(own(8.0f) == 8 && own(32.5f) == 32);
-		auto changed = order.code;
-		std::memcpy(changed.to + order.number_at, &order.own, sizeof(order.own));
-		const Stored now(changed.to, order.code.rva);
-		Round        round(now.Code() + order.number_at, order.own);
-		for (const uint32_t told: {8u, 33u, 8u, 73u, 9u}) {
-			(void)round.Set(told, "");
-			for (const float length: {8.0f, 18.0f, 32.0f, 72.0f}) CHECK(now(length) == told);
+		CHECK(order.code.len == 6 && order.own == 8 && order.places);
+		// mov edx, [rdi + 0x1b0], and mov edx, 3; nop
+		const std::vector<uint8_t> from(order.places->code.from, order.places->code.from + 6), to(order.places->code.to, order.places->code.to + 6);
+		CHECK((from == std::vector<uint8_t> {0x8b, 0x97, 0xb0, 1, 0, 0} && to == std::vector<uint8_t> {0xba, 3, 0, 0, 0, 0x90}));
+		CHECK(order.places->code.len == 6 && order.places->kind_at == 1 && order.places->halton == 2 && order.places->first == 1);
+		const auto step = [](uint64_t n, Steps steps) { return Step(n, steps) + (steps.spread ? 1u : 0u); }; // (from 1 on, at Halton's places)
+		const Division own(order, false);
+		Division       now(order);
+		for (const uint64_t n: {uint64_t {0}, uint64_t {7}, uint64_t {33}, kLate + 5}) CHECK(own(n, 8) == n % 8 && own(n, 32) == n % 32 && now(n) == n % 8);
+		for (const Steps told: {Kytys(32), Games(8), Kytys(18), Kytys(72), Kytys(8), Kytys(19), Kytys(1), Games(32)}) {
+			CHECK(!now.round.Set(told, "").empty());
+			for (const uint32_t stored: {8u, 18u, 72u}) {
+				for (uint64_t n = 0; n < 150; n++) CHECK(now(n, stored) == step(n, told) && now(kLate + n, stored) == step(kLate + n, told));
+			}
 		}
 	}
 }
 
-// The number changes while another thread runs the code: it sees one of the two lengths, and the last one soon.
+// The steps change while another thread runs the code: it takes each step by the old number and order or by the new ones, never by a mixture, and by the last ones soon.
 PICTURE_TEST(JitterOrderChangesUnderTheRunningTitle) {
-	const auto order   = Shipped().begin()->second;
-	auto       changed = order.code;
-	std::memcpy(changed.to + order.number_at, &order.own, sizeof(order.own));
-	const Stored          code(changed.to, order.code.rva);
-	constexpr uint32_t    kUpscaled = 33;
-	Round                 round(code.Code() + order.number_at, order.own);
+	auto order = Shipped().begin()->second;
+	order.places.reset();
+	Division   code(order);
+	const auto own = Games(8), upscaled = Kytys(18);
+	uint64_t   n = 0; // whose steps are four different ones: 18 in the title's order, and 8 in Kyty's, are what a mixture would give
+	while (std::set<uint32_t> {Step(n, own), Step(n, upscaled), Step(n, Games(18)), Step(n, Kytys(8))}.size() != 4) n++;
 	std::atomic<bool>     ends {false};
 	std::atomic<uint32_t> last {0}, others {0};
 	std::atomic<uint64_t> runs {0};
 	std::thread           title([&] {
         while (!ends) {
-            const uint32_t stored = code(8.0f);
-            if (stored != order.own && stored != kUpscaled) others++;
-            last = stored;
+            const uint32_t step = code(n);
+            if (step != Step(n, own) && step != Step(n, upscaled)) others++;
+            last = step;
             runs++;
         }
     });
-	const auto seen = [&](uint32_t length) {
-		for (int i = 0; i < 5000 && last != length; i++) std::this_thread::sleep_for(std::chrono::microseconds(200));
-		return last == length;
+	const auto seen = [&](Steps steps) {
+		for (int i = 0; i < 5000 && last != Step(n, steps); i++) std::this_thread::sleep_for(std::chrono::microseconds(200));
+		return last == Step(n, steps);
 	};
-	CHECK(seen(order.own));
+	CHECK(seen(own));
 	for (int i = 0; i < 200; i++) {
-		(void)round.Set(kUpscaled, "");
-		CHECK(seen(kUpscaled));
-		(void)round.Set(order.own, "");
-		CHECK(seen(order.own));
+		(void)code.round.Set(upscaled, "");
+		CHECK(seen(upscaled));
+		(void)code.round.Set(own, "");
+		CHECK(seen(own));
 	}
-	for (int i = 0; i < 200000; i++) (void)round.Set(i % 2 == 0 ? kUpscaled : order.own, "");
+	for (int i = 0; i < 200000; i++) (void)code.round.Set(i % 2 == 0 ? upscaled : own, "");
 	ends = true;
 	title.join();
 	CHECK(others == 0 && runs > 400);
@@ -262,6 +352,7 @@ PICTURE_TEST(ShippedJitterOrdersAreApartFromTheStartPlans) {
 				for (const auto& change: mod["memory"]) {
 					const uint64_t from = std::stoull(change["offset"].get<std::string>(), nullptr, 16), to = from + change["on"].get<std::string>().size() / 2;
 					CHECK(to <= order.code.rva || from >= order.code.rva + order.code.len);
+					CHECK(to <= order.places->code.rva || from >= order.places->code.rva + order.places->code.len);
 				}
 			}
 			seen++;
@@ -270,27 +361,18 @@ PICTURE_TEST(ShippedJitterOrdersAreApartFromTheStartPlans) {
 	CHECK(seen == 12);
 }
 
-// The places of a calculated round are the title's: each one comes in an even and in an odd frame, which it does not in a round of 8, and the one that could not be read
-// is known, up to the longest round.
+// The places of a calculated round are the title's, and the one that could not be read is known, up to the longest round.
 PICTURE_TEST(JitterOfTheCalculatedRounds) {
-	const auto parities = [&](uint64_t round) { // of each place, as a sum: 1 even frames, 2 odd ones
-		std::map<std::pair<float, float>, std::set<uint64_t>> frames;
-		for (uint64_t f = 0; f < 2 * round; f++) frames[{Place(f, round).x, Place(f, round).y}].insert(f % 2);
-		CHECK(frames.size() == round);
-		std::set<size_t> kinds;
-		for (const auto& [_, parity]: frames) kinds.insert(parity.size());
-		return kinds;
-	};
-	CHECK(parities(8) == std::set<size_t> {1});
-	for (const uint64_t round: {9, 19, 33, 51, 73}) {
-		CHECK(parities(round) == std::set<size_t> {2});
+	for (const uint32_t frames: {8u, 9u, 18u, 32u, 50u, 72u}) {
+		const auto                             steps = Kytys(frames);
+		const uint64_t                         round = frames;
 		Picture::Adapters::Taa::JitterSequence s;
-		for (uint64_t f = 0; f < 2 * round; f++) s.Add(f, Place(f, round));
+		for (uint64_t f = 0; f < 2 * round; f++) s.Add(f, Place(f, steps));
 		CHECK(!s.Predict(2 * round)); // the frame before the first is not known: two rounds, and one frame
-		s.Add(2 * round, Place(2 * round, round));
+		s.Add(2 * round, Place(2 * round, steps));
 		for (uint64_t f = 2 * round + 1; f < 4 * round; f++) {
 			const auto known = s.Predict(f);
-			CHECK(known && Same(*known, Place(f, round)));
+			CHECK(known && Same(*known, Place(f, steps)));
 		}
 	}
 }
@@ -300,9 +382,9 @@ PICTURE_TEST(JitterOfTheCalculatedRounds) {
 PICTURE_TEST(JitterOverAChangeOfTheOrder) {
 	for (const auto& [from, to]: {std::pair {8u, 19u}, {19u, 8u}}) {
 		for (uint64_t change = 100; change < 100 + 8 * 19; change++) {
-			const auto place = [&](uint64_t f) { return Place(f, f < change ? from : to); };
+			const auto place = [&](uint64_t f) { return Place(f, Games(f < change ? from : to)); };
 			uint64_t   shown = change; // the first frame whose place is not the one it would have had
-			while (Same(Place(shown, from), Place(shown, to))) shown++;
+			while (Same(Place(shown, Games(from)), Place(shown, Games(to)))) shown++;
 			for (uint64_t missing = shown + 1; missing < shown + 60; missing++) {
 				Picture::Adapters::Taa::JitterSequence s;
 				for (uint64_t f = change - 90; f < missing; f++) s.Add(f, place(f));
@@ -317,19 +399,19 @@ PICTURE_TEST(JitterOverAChangeOfTheOrder) {
 // Kyty changes the round, and the title's frames follow some later. The former one is forgotten before: a jitter that could not be read is never one of it, not in the
 // first frame of the new round either.
 PICTURE_TEST(JitterOverAChangeOfKytys) {
-	for (const auto& [from, to]: {std::pair {8u, 33u}, {33u, 19u}, {19u, 73u}, {73u, 9u}, {33u, 8u}}) {
+	for (const auto& [from, to]: {std::pair {Games(8), Kytys(32)}, {Kytys(32), Kytys(18)}, {Kytys(18), Kytys(72)}, {Kytys(72), Kytys(8)}, {Kytys(32), Games(8)}}) {
 		for (const uint64_t later: {0, 1, 3}) { // frames that were on their way
-			for (uint64_t change = 400; change < 400 + from; change++) {
+			for (uint64_t change = 400; change < 400 + from.frames; change++) {
 				const auto place = [&](uint64_t f) { return Place(f, f < change + later ? from : to); };
-				for (const uint64_t missing: {change, change + later, change + later + 1, change + later + to, change + later + 2 * to + 1}) {
+				for (const uint64_t missing: {change, change + later, change + later + 1, change + later + to.frames, change + later + 2 * to.frames + 1}) {
 					Picture::Adapters::Taa::JitterSequence s;
-					for (uint64_t f = change - 2 * from - 1; f < missing; f++) {
+					for (uint64_t f = change - 2 * from.frames - 1; f < missing; f++) {
 						if (f == change) s.Forget();
 						s.Add(f, place(f));
 					}
 					if (missing == change) s.Forget();
 					const auto known = s.Predict(missing);
-					CHECK(known.has_value() == (missing == change + later + 2 * to + 1) && (!known || Same(*known, place(missing))));
+					CHECK(known.has_value() == (missing == change + later + 2 * to.frames + 1) && (!known || Same(*known, place(missing))));
 				}
 			}
 		}

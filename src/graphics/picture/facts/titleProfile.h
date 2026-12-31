@@ -80,16 +80,33 @@ struct DrawHistory { // of a TAA that is a draw: it writes its result and a copy
 	uint32_t first_register = 8; // where the descriptor of what it reads begins
 	uint32_t format         = 71;
 };
-// Another order of its jitters, for an upscaler (loader/taaJitterOrder.h): a change of its code that has the length of their round in it as a number.
+// The steps of a title's jitters: how many there are, and whether they come in Kyty's order, at Kyty's places where it has some (loader/taaJitterOrder.h), or as the title has
+// them.
+struct JitterSteps {
+	uint32_t frames = 0;
+	bool     spread = false;
+	bool     operator==(const JitterSteps&) const = default;
+};
+// Where a title's code takes a frame's step, for another number of them and another order while an upscaler works (loader/taaJitterOrder.h).
 struct JitterOrder {
-	// Frames in a round: what three times the size asks for (adapters/taa/jitterRound.h). A jitter that could not be read is known from two rounds before it
-	// (adapters/taa/jitter.h), here 2.4 s at 60 frames a second, and a longer round would bring little: at five times the size the farthest sample of 201 places is
-	// 0.05 render pixels away, and that of 73 is 0.07.
-	static constexpr uint32_t kLongest = 73;
+	// Steps: what three times the size asks for (adapters/taa/jitterRound.h). A jitter that could not be read is known from two rounds before it
+	// (adapters/taa/jitter.h), here 2.4 s at 60 frames a second, and a longer round would bring little: at five times the size the farthest sample of 200 places is
+	// 0.05 render pixels away, and that of 72 is 0.07.
+	static constexpr uint32_t kLongest = 72;
+	// div rdi, which the bytes end with: rax the frames counted, rdi the title's number of steps, and rdx the step after it.
+	static constexpr uint8_t kDivision[3] = {0x48, 0xf7, 0xf7};
 
-	Loader::BytePatch code;
-	uint8_t           number_at = 0; // in `code.to`: four bytes, aligned in memory; none is there yet
-	uint32_t          own       = 0; // the length with the game's own TAA
+	// Where a title's code takes which sequence its places are of, and it has Halton's (2, 3) too: then an upscaler gets those. `to` has the title's own as a number.
+	struct Places {
+		Loader::BytePatch code;
+		uint8_t           kind_at = 0; // in `to`, one byte
+		uint8_t           halton  = 0; // what it is for Halton's
+		uint8_t           first   = 0; // the number of the first place to use: 1, where the title's code gives a corner of the pixel for 0
+	};
+
+	Loader::BytePatch     code; // (`to` is not used)
+	uint32_t              own = 0; // the number with the game's own TAA
+	std::optional<Places> places;
 };
 // The table of which pixels of a 2x2 block a fading see-through object has, and what moves it with the frame (loader/fadePattern.h). Places are offsets from the
 // executable's start.
