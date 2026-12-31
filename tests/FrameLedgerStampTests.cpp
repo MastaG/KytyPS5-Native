@@ -229,6 +229,8 @@ void     NoteDepthTarget(uint64_t, uint32_t, uint32_t, uint32_t) {}
 bool     CompositeDrawCount(uint32_t) { return g_last_pass || g_up.last_pass != 0; }
 uint32_t CompositeUserData() { return 0; }
 void     PssrObserveDispatch(uint64_t, uint64_t) {}
+bool     ToneCurveWanted() { return false; }
+bool     TakeToneTable(uint64_t, const uint32_t*, uint32_t, ToneDispatch*) { return false; }
 void     OutputComplete(uint64_t, bool) {}
 uint64_t StallStampAddr(uint64_t, unsigned) { return 0; }
 uint64_t RefDoneAddr(uint64_t id) { return g_up.images_done != 0 ? g_up.images_done : g_marks != 0 ? g_marks + id * 4 : 0; }
