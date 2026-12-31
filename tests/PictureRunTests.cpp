@@ -1762,6 +1762,25 @@ PICTURE_TEST(RunInFrameMakesASmallerPicture) {
 	CHECK(unset.Runs() && unset.upscaler.asked.makes == Size(1920, 1080) && unset.upscaler.asked.resizes_itself);
 }
 
+// Another render size alone: its context is for the output, and the next packet brings the size. A new history, and no start. Another output is another context.
+PICTURE_TEST(RunInFrameTakesAnyRenderSize) {
+	InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1440"}});
+	CHECK(g.Runs() && g.upscaler.starts == 1);
+	const long need = g.run.upscaler.NeedMiB(UpscalerKind::Qssr, 1080, 1440);
+	for (const int level: {15, 20}) {
+		(void)g.run.upscaler.TakeHistoryBegins();
+		g.run.changes.Apply({.render = {{.preset = Preset::Custom, .level = level}}});
+		CHECK(g.run.choices.Now().level == level && g.Session().Running());
+		const auto out = g.Take();
+		CHECK(out.call != nullptr && InFrameGame::First(out) == 1);
+		g.game.Passes(out);
+	}
+	CHECK(g.upscaler.starts == 1 && g.upscaler.stops == 0);
+	CHECK(need == 171 && g.run.upscaler.NeedMiB(UpscalerKind::Qssr, 720, 1440) == need); // (its own word holds for any of them)
+	g.run.changes.Apply({.output_h = 2160});
+	CHECK(g.game.Until([&] { return g.upscaler.starts == 2 && g.Session().Running(); }));
+}
+
 // A stop comes while it writes its commands: it says that it does not run any more, and the picture is scaled plainly.
 PICTURE_TEST(RunInFrameStopsDuringACall) {
 	InFrameGame g;

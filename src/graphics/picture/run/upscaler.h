@@ -99,6 +99,9 @@ public:
 	}
 	[[nodiscard]] bool ReadsSceneInPlace() const { return Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame; } // it has no colour image of Kyty's
 	[[nodiscard]] bool MadeInFrame(const Adapters::CapturedFrame& s) const { return PacketOutput() == s.n.output && color_space_.load() == s.pssr_color_space; }
+	// The one that runs takes pictures of any render size up to what it makes: on the packets' route its context is for the output alone, for a game may change its
+	// render size from one picture to the next. At the last pass it has images of Kyty's, which are for one size.
+	[[nodiscard]] bool TakesAnyRenderSize() const { return ReadsSceneInPlace() && title_.PssrSession(); }
 	void               CalledInFrame(Size picture) { made_lines_ = static_cast<int>(picture.h); } // one that it made is in the game's commands
 	void               GameWillEnd(); // run/start.h, as the next three
 	void               GameEnds();

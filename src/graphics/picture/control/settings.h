@@ -133,6 +133,7 @@ struct ChangeFacts {
 	Titles::Sizing sizing {};
 	int            written_level = Titles::kNoLevel;
 	int            best_level    = Titles::kNoLevel;
+	bool           any_render_size = false; // the upscaler that runs takes pictures of any (Run::Upscaler::TakesAnyRenderSize): a level is no reason to begin it again
 };
 struct Changed {
 	Choices next;                   // sharpness is not touched: it depends on who sharpens

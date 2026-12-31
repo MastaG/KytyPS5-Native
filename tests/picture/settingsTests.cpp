@@ -326,6 +326,11 @@ PICTURE_TEST(ChangeOfTheUpscaler) {
 	CHECK(!to.other_upscaler && to.other_images && to.next.level == 17 && to.next.output_h == 1440);
 	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Quality, 10, 1200), kTable).next.output_h == 0);
 	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Custom, 11), kTable).next.level == 11);
+	auto any            = kTable; // one that takes any render size: only its output is a reason to begin again
+	any.any_render_size = true;
+	to                  = ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Balanced, 10), any);
+	CHECK(to.next.level != 10 && !to.other_images);
+	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Quality, 10, 1440), any).other_images && ChangeTo(hlx, With(UpscalerKind::Qssr, Preset::Quality, 10), any).other_images);
 	auto written          = kTable;
 	written.written_level = 15; // holds until the next start, whatever is chosen
 	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Quality, 10), written).next.level == 15);

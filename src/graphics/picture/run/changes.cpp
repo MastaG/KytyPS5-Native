@@ -79,7 +79,8 @@ void Changes::ApplyNow(const Control::Change& asked) {
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
 		return;
 	}
-	const auto facts  = choices_.Facts();
+	auto facts            = choices_.Facts();
+	facts.any_render_size = upscaler_.TakesAnyRenderSize();
 	const auto decide = [&](const Control::Choices& now) { return Control::ChangeTo(now, asked.Of(now), facts); };
 	auto       to     = decide(choices_.Now());
 	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
@@ -88,7 +89,7 @@ void Changes::ApplyNow(const Control::Change& asked) {
 		frames_.EndRefusals();
 	}
 	// A helper goes, running or still starting, when the choice is no longer the one it was started for: another network gets a
-	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes. Asked for
+	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes (but any_render_size). Asked for
 	// before the new choice is stored (no frame of it goes to the old helper) and after (for a start in between that has read the
 	// old one). At worst one restart too many.
 	const auto stop_old = [&] {

@@ -438,7 +438,8 @@ void Upscaler::ImagesGone() {
 
 // ---- Memory ----
 long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const {
-	if (const auto asked = in_frame_asked_.load(); Upscale::Of(upscaler).server == Upscale::Server::InFrame && asked.mib != 0 && asked.render == render_h && asked.output == output_h) {
+	if (const auto asked = in_frame_asked_.load(); Upscale::Of(upscaler).server == Upscale::Server::InFrame && asked.mib != 0 && asked.output == output_h &&
+	    (asked.render == render_h || title_.PssrSession())) { // (there its context is for the output alone)
 		return asked.mib; // (its own word is better than the table's)
 	}
 	return Memory::CountedAgain(TableMiB(upscaler, render_h, output_h), LastTook(upscaler));
