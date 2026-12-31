@@ -756,7 +756,7 @@ def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL and (v != 'qssr
 
 
 # An empty line in the game's env file (NAME=) is a value too: "as Kyty does without it". The title's defaults and env-default leave it so (#109);
-# env_stock_kernel does not, it keeps the title from running into a kernel without the BC-250 patches.
+# env_stock_kernel does not, it keeps the title from running into a kernel without the BC-250 patches. Kyty does not see such a name (the end of this).
 EMPTY = {k for k in E if k.startswith('KYTY') and E[k] == ''}
 def export(name, value, force=False, over_empty=True):
     if force or (not E.get(name) and (over_empty or name not in EMPTY)):
@@ -1626,6 +1626,8 @@ export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no sta
 for notice in NOTICES:  # after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
     for k, v in zip(('KYTY_NOTICE_TITLE', 'KYTY_NOTICE_TEXT'), notice):
         export(k, (E[k] + '\n' if E.get(k) else '') + v, force=True)
+# What is still empty is not there for Kyty: some of its readers take a variable that is there but empty for an answer of its own.
+out += ['unset ' + k for k in sorted(EMPTY) if not E.get(k) and k.isidentifier() and k.isascii() and not any(o.startswith('export %s=' % k) for o in out)]
 print('\n'.join(out))
 PY
 ) && eval "$SETUP"
