@@ -510,15 +510,17 @@ struct RrView {
 
 // PPSA38500's output height: the render height over the scale that made it (1440 / 0.6667 = 2160). Not
 // NativeUpscaler::OutputSize(): with the game's own TAA that is the TAA's output, i.e. the render size itself, and every
-// height on the rows came out scaled twice (the box, 2026-12-12: "PS5 renders 960p", Fixed 720p rendered 1200p). Read
-// only while no change is being applied (Scale() is the one asked for, RenderSize() the one in use); the last good
-// value is kept meanwhile.
+// height on the rows came out scaled twice (the box, 2026-12-12: "PS5 renders 960p", Fixed 720p rendered 1200p). It is
+// one of the two that a console has: a size whose fraction was dropped (67 %: 964 lines) divides to 2158, and Fixed
+// 1080p came to 1081 lines then. Read only while no change is being applied (Scale() is the one asked for, RenderSize()
+// the one in use); the last good value is kept meanwhile.
 int Ppsa38500OutputHeight() {
 	namespace Live = Loader::LiveRenderScale;
 	static std::atomic<int> last {0};
-	const auto  r = Live::RenderSize();
-	const float s = Live::Scale();
-	if (!Live::Busy() && r.second != 0 && s > 0.0f) last = static_cast<int>(std::lround(r.second / static_cast<double>(s)));
+	if (const auto r = Live::RenderSize(); !Live::Busy() && r.second != 0) {
+		const auto seen = Live::OutputOf(r, Live::Scale());
+		if (seen != Live::Output::NotSeen) last = seen == Live::Output::Is4K ? 2160 : 1080;
+	}
 	const int h = last;
 	return h > 0 ? h : 2160;
 }
