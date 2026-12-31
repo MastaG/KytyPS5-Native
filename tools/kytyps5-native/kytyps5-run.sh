@@ -755,8 +755,11 @@ out = []
 def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL and (v != 'qssr' or qssr_may)
 
 
-def export(name, value, force=False):
-    if force or not E.get(name):
+# An empty line in the game's env file (NAME=) is a value too: "as Kyty does without it". The title's defaults and env-default leave it so (#109);
+# env_stock_kernel does not, it keeps the title from running into a kernel without the BC-250 patches.
+EMPTY = {k for k in E if k.startswith('KYTY') and E[k] == ''}
+def export(name, value, force=False, over_empty=True):
+    if force or (not E.get(name) and (over_empty or name not in EMPTY)):
         E[name] = str(value)
         out.append('export %s=%s' % (name, shlex.quote(str(value))))
 # Switches that were called something else. Each file's line gets the new name where the file is read: Kyty itself sees the names, not the files,
@@ -769,6 +772,7 @@ def name_now(name):
     return FORMER_NAMES.get(name, name)
 for k in FORMER_NAMES:
     if E.get(k): export(name_now(k), E[k])
+    elif k in EMPTY: EMPTY.add(name_now(k))
 # No silent fallbacks (gaps.md G47, design decision 9): a choice that does not run as asked is logged, shown as a notice
 # once the game is up, and passed to Kyty as KYTY_FALLBACKS ("row|asked|running|why;...", picture/control/fallbacks.h
 # ParseFallbacks), whose menu status line and plan file (Decky) say it. Labels as the catalog's.
@@ -830,7 +834,7 @@ def every_game(name):
     except OSError: return ''
 def switch_on(name, usual):
     title_has = (defaults.get('env') or {}).get(name) if isinstance(defaults, dict) else None
-    v = E.get(name) or str(title_has or '') or every_game(name)
+    v = '' if name in EMPTY else E.get(name) or str(title_has or '') or every_game(name)
     return not v.startswith('0') if usual else v.startswith('1')
 def load(path):
     try:
@@ -1350,13 +1354,13 @@ if stock_kernel:
     for k, v in (('KYTY_NATIVE_GPU_VA_DEFER', '0'), ('KYTY_NATIVE_GPU_CHUNK', 'off')): export(k, v)
 
 if isinstance(defaults, dict):
-    for k, v in (defaults.get('env') or {}).items(): export(k, v)
+    for k, v in (defaults.get('env') or {}).items(): export(k, v, over_empty=False)
     # env_16cpu: only on a host with 16 or more CPUs for Kyty (an 8-core BC-250). A layout that keeps CPUs for Kyty's own
     # threads leaves a 6-core board (12 CPUs) too few for the game; those boards keep Kyty's default.
     try: ncpu = len(os.sched_getaffinity(0))
     except OSError: ncpu = os.cpu_count() or 0
     if ncpu >= 16:
-        for k, v in (defaults.get('env_16cpu') or {}).items(): export(k, v)
+        for k, v in (defaults.get('env_16cpu') or {}).items(): export(k, v, over_empty=False)
     elif defaults.get('env_16cpu'):
         print('kytyps5-run: %d CPUs, title defaults for 16 CPUs left out (%s)' % (ncpu, ', '.join(defaults['env_16cpu'])), file=sys.stderr)
     # env_stock_kernel: only on a kernel without the BC-250 page-table patches (stock_kernel above), where DCBs are not
@@ -1390,7 +1394,7 @@ if isinstance(defaults, dict):
             if defaults.get('upscale_output'): export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output']).split('x')[-1])
         if defaults.get('framegen'): export('KYTY_FRAMEGEN', defaults['framegen'])
         if E.get('KYTY_FRAMEGEN', 'off') != 'off':
-            for k, v in (defaults.get('env_framegen') or {}).items(): export(k, v)
+            for k, v in (defaults.get('env_framegen') or {}).items(): export(k, v, over_empty=False)
     if defaults.get('present') in ('Fifo', 'Mailbox', 'Immediate') and E.get('PRESENT_SET') == '0':
         out.append('PRESENT_ARGS=(--present-mode %s)' % defaults['present'])
 
@@ -1406,7 +1410,7 @@ try:
     with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
         for line in f.read(1 << 20).splitlines():
             k, eq, v = line.split('#', 1)[0].strip().partition('=')
-            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(name_now(k), v.strip())
+            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(name_now(k), v.strip(), over_empty=False)
             elif eq and k in OWN:
                 print('kytyps5-run: env-default %s not taken (this script decides it: the env file or the menu sets it)' % k, file=sys.stderr)
 except OSError: pass
