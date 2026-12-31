@@ -62,8 +62,8 @@ Arrival Read(const uint32_t* body, uint32_t dwords, const Place& place, const Ba
 }
 
 void PacketRoute::BeginsAtCut(Arrival& p, const BaseSession& session) {
-	constexpr uint32_t kBoth = Packet::kHasMotionOffset | Packet::kHasPreviousJitter;
-	if (!session.Older() || !p.extended || !p.form.jitter_in_motion || (p.r.flags & Packet::kReset) != 0 || (p.e.present & kBoth) != kBoth ||
+	if (!session.Older() || !p.extended || !p.form.jitter_in_motion || (p.r.flags & Packet::kReset) != 0 ||
+	    (p.e.present & Packet::kHasPreviousJitter) == 0 || // (an offset of 0 has no bit of its own, and is one that may not fit)
 	    !Packet::Finite2(p.e.motion_offset) || OffsetIsTheChange(p.r, p.e)) {
 		return;
 	}

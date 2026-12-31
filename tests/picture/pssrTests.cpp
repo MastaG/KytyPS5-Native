@@ -203,6 +203,17 @@ PICTURE_TEST(PssrBeginsAtACut) {
 	for (uint64_t n = 3; n < 60; n++) CHECK(!cut(n, 0.5f, session)); // it lasts
 	CHECK(!cut(59 + PacketRoute::kCutsApart - 1, 0.5f, session) && cut(59 + 2 * PacketRoute::kCutsApart, 0.5f, session));
 	CHECK(!cut(200, std::numeric_limits<float>::quiet_NaN(), session));
+	// The other way about: the game's jitter ends, and its offset is 0, for which libPsml sets no bit.
+	Arrival still = Sent(250);
+	still.form    = session.form;
+	still.r.jitter[0] = still.r.jitter[1] = 0;
+	still.e.source                        = static_cast<uint32_t>(Packet::Source::PsmlLegacy);
+	still.e.title_flags                   = Packet::kReverseDepth << kOlderFlagsShift;
+	still.e.present                      |= Packet::kHasPreviousJitter;
+	still.e.previous_jitter[0]            = -0.1875f;
+	r.BeginsAtCut(still, session);
+	CHECK((still.r.flags & Packet::kReset) != 0);
+	CHECK(FormTrouble(still.r, still.e, still.form) == nullptr);
 	auto other = session;
 	other.form.jitter_in_motion = false; // (an offset that the file does not name is no cut)
 	CHECK(!cut(300, 0.5f, other) && !cut(301, 0.5f, {}));
