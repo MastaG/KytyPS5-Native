@@ -174,7 +174,8 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500", bool load
 	for (const auto& name: set) unsetenv(name.c_str());
 	set.clear();
 	const std::string profiles = KYTY_TITLE_PROFILES;
-	Env env = {{"KYTY_UPSCALER_PROFILE", profiles + "/PPSA38500-01.002.001-4a8b2d1dc72d.json"},
+	Env env = {{"KYTY_QSSR", "0"}, // (whatever it is without a word: what Kyty picks is for the cases that ask for it)
+	           {"KYTY_UPSCALER_PROFILE", profiles + "/PPSA38500-01.002.001-4a8b2d1dc72d.json"},
 	           {"KYTY_RENDER_PRESET_PATCH", profiles + "/PPSA38500-01.002.001-render-quality.json"},
 	           {"KYTY_UPSCALE_PRESET", "quality"},
 	           {"KYTY_UPSCALER_RUNTIME_RESULTS", ""}};
@@ -2096,7 +2097,7 @@ PICTURE_TEST(RunInFrameOnlyWhereItMay) {
 		return RowOfUpscaler(run);
 	};
 	const std::string own = std::string(Control::UpscalerName(UpscalerKind::Game)) + ": ";
-	CHECK(row({}, false, UpscalerKind::Game).starts_with(own + "It is still a test. KYTY_QSSR=1 "));
+	CHECK(row({}, false, UpscalerKind::Game).starts_with(own + (Control::Catalog::kQssrOn ? "KYTY_QSSR=0 " : "It is still a test. KYTY_QSSR=1 ")));
 	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_QSSR_PSSR", "0"}, {"KYTY_QSSR_TAA", "0"}}, false, UpscalerKind::Game) == own + "KYTY_QSSR_PSSR=0 turns it off");
 	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_QSSR_STORE", "0"}}, false, UpscalerKind::Game) == own + "KYTY_QSSR_STORE=0 turns it off");
 	(void)row({{"KYTY_QSSR", "1"}}, true, UpscalerKind::Qssr);

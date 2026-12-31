@@ -2393,6 +2393,7 @@ bool Spawn(const Case& c, std::string* text, std::string* said) {
 		}
 		if (const size_t at = e.find("@profiles"); at != std::string::npos) e.replace(at, 9, KYTY_GOLDEN_PROFILES);
 	}
+	if (std::none_of(env.begin(), env.end(), [](const std::string& e) { return e.starts_with("KYTY_QSSR="); })) env.push_back("KYTY_QSSR=0"); // (whatever it is without a word)
 	if (const char* path = std::getenv("LD_LIBRARY_PATH")) env.push_back(std::string("LD_LIBRARY_PATH=") + path);
 	std::vector<char*> argv, envp;
 	for (const char* a: {"picture_golden_tests", "--child", c.name, number.c_str()}) argv.push_back(const_cast<char*>(a));
