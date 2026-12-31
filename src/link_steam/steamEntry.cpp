@@ -23,6 +23,7 @@ constexpr uint64_t QUIET_US    = 1000000; // a picture that stands still goes ou
 constexpr int      PICTURE_MS  = 50;      // the longest wait for one, so that all else has its turn
 constexpr int      OWED_MS     = 4;       // and while the newest one has not gone out yet
 constexpr uint32_t MOST_FAILED = 3;       // pictures in a row
+constexpr uint64_t LATE_US     = 3000000; // the card is at one picture for so long: then the app is told. Until then it keeps the last whole one
 constexpr uint64_t SETTLES_US  = 2000000; // for gamescope to come to rest while somebody looks
 constexpr uint64_t ANEW_US     = 30000000; // in that time the capture begins anew three times at most: each time gamescope is told to let go of its buffers
 
@@ -109,8 +110,11 @@ bool SteamEntry::Run(int end) {
 		}
 		if (m_looks) {
 			Serve(now);
-		} else if (m_open && now >= m_away_at + RESTS_US && m_capture.Rest(0)) { // (else later: who is back meanwhile finds it open)
-			Close();
+		} else {
+			(void)LetsGo(0);
+			if (m_open && now >= m_away_at + RESTS_US && m_capture.Rest(0)) { // (else later: who is back meanwhile finds it open)
+				Close();
+			}
 		}
 	}
 	Finish();
@@ -161,6 +165,7 @@ bool SteamEntry::Open() {
 
 void SteamEntry::Close() {
 	m_last.reset();
+	m_in_hand.reset();
 	m_coder.End(); // first: its memory is wanted by the title that comes, and the capture may take seconds, or for ever with a gamescope that hangs
 	m_capture.End();
 	m_open = false;
@@ -242,9 +247,7 @@ void SteamEntry::LookAway(uint64_t now_us) {
 	}
 	pads.reset(); // first of all: a title that comes would take them for more players
 	m_still.End();
-	if (m_last) {
-		m_capture.GiveBack(std::exchange(m_last, std::nullopt)->buffer);
-	}
+	(void)LetsGo(0); // (else as soon as it can)
 	m_capture.Want(false);
 	m_sound.End();
 	m_owed    = false;
@@ -266,9 +269,34 @@ void SteamEntry::Offer(const Capture::Screen& screen) {
 	}
 }
 
+bool SteamEntry::LetsGo(int wait_ms) {
+	if (!m_coder.IsFree(wait_ms)) {
+		return false;
+	}
+	m_in_hand.reset();
+	if (m_last) {
+		m_capture.GiveBack(std::exchange(m_last, std::nullopt)->buffer);
+	}
+	return true;
+}
+
+void SteamEntry::SendAway(KytyLink::CloseReason reason, const std::string& why) {
+	Say(why.c_str());
+	KytyLink::Close word {.reason = reason};
+	KytyLink::SetText(word.text, why.c_str());
+	m_session.SendAway(word);
+	m_over = Over {KytyLink::RunEnd::Stopped, why};
+}
+
 void SteamEntry::Serve(uint64_t now_us) {
+	if (m_in_hand && m_in_hand->wanted.connection != m_connection && !LetsGo(PICTURE_MS)) { // it was for an app that has gone
+		if (NowUs() > m_in_hand->began_us + LATE_US) {
+			SendAway(KytyLink::CloseReason::Other, "No pictures");
+		}
+		return;
+	}
 	Capture::Picture picture;
-	const bool       fresh = m_capture.Take(picture, m_owed ? OWED_MS : PICTURE_MS);
+	const bool       fresh = !m_in_hand && m_capture.Take(picture, m_owed ? OWED_MS : PICTURE_MS);
 	const auto       gone  = m_capture.Gone();
 	m_coder.Forget(gone);
 	if (m_last && std::ranges::find(gone, m_last->buffer) != gone.end()) {
@@ -293,37 +321,47 @@ void SteamEntry::Serve(uint64_t now_us) {
 		Anew();
 		return;
 	}
-	const uint64_t now = std::max(NowUs(), now_us);
-	if (!m_last || (!m_owed && now < m_sent_at + QUIET_US)) {
-		return;
-	}
-	const auto wanted = m_session.NextPicture(now, !fresh);
-	if (wanted.connection == 0) { // the app shows fewer, or the network is busy: this one goes out all the same, unless a newer one comes first
-		return;
-	}
 	KytyLink::PictureFacts facts;
 	KytyLink::CoderOutput  coded;
 	std::string            why;
-	const auto             done = m_coder.Code(*m_last, wanted, facts, coded, why);
+	auto                   done = ScreenCoder::Done::Late;
+	if (m_in_hand) {
+		done = m_coder.Finish(PICTURE_MS, facts, coded, why);
+	} else {
+		const uint64_t now = std::max(NowUs(), now_us);
+		if (!m_last || (!m_owed && now < m_sent_at + QUIET_US)) {
+			return;
+		}
+		const auto wanted = m_session.NextPicture(now, !fresh);
+		if (wanted.connection == 0) { // the app shows fewer, or the network is busy: this one goes out all the same, unless a newer one comes first
+			return;
+		}
+		m_in_hand = InHand {.wanted = wanted, .from_us = fresh ? picture.at_us : now};
+		done      = m_coder.Code(*m_last, wanted, PICTURE_MS, facts, coded, why);
+		m_in_hand->began_us = NowUs(); // the card has it from now on. What comes before is not its fault: with the first picture the shaders are built, and that takes seconds on a busy machine
+	}
+	if (done == ScreenCoder::Done::Late) {
+		if (NowUs() > m_in_hand->began_us + LATE_US) {
+			SendAway(KytyLink::CloseReason::Other, "No pictures");
+		}
+		return;
+	}
+	const InHand one = *std::exchange(m_in_hand, std::nullopt);
 	if (done == ScreenCoder::Done::Yes) {
 		facts.frame   = ++m_number;
-		facts.code_us = static_cast<uint32_t>(fresh ? NowUs() - picture.at_us : NowUs() - now);
-		(void)m_session.SendPicture(NowUs(), wanted, facts, {}, coded);
+		facts.code_us = static_cast<uint32_t>(NowUs() - one.from_us);
+		(void)m_session.SendPicture(NowUs(), one.wanted, facts, {}, coded);
 		m_sent_at = NowUs();
 		m_owed    = false;
 		m_failed  = 0;
 		m_most.Made();
 		return;
 	}
-	const bool smaller = done == ScreenCoder::Done::NoRoom && m_most.Refused({wanted.width, wanted.height});
+	const bool smaller = done == ScreenCoder::Done::NoRoom && m_most.Refused({one.wanted.width, one.wanted.height});
 	if (smaller) {
 		Offer({m_capture.Width(), m_capture.Height(), m_capture.IsHdr()});
 	} else if (done == ScreenCoder::Done::NoRoom || ++m_failed >= MOST_FAILED) {
-		Say(why.c_str());
-		KytyLink::Close word {.reason = done == ScreenCoder::Done::NoRoom ? KytyLink::CloseReason::NoRoom : KytyLink::CloseReason::Other};
-		KytyLink::SetText(word.text, why.c_str());
-		m_session.SendAway(word);
-		m_over = Over {KytyLink::RunEnd::Stopped, why};
+		SendAway(done == ScreenCoder::Done::NoRoom ? KytyLink::CloseReason::NoRoom : KytyLink::CloseReason::Other, why);
 	}
 }
 

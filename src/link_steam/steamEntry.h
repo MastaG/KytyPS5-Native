@@ -72,6 +72,8 @@ private:
 	void                Close();                    // the capture and what is made of it
 	bool                Open();
 	void                Serve(uint64_t now_us);
+	bool                LetsGo(int wait_ms); // of the picture that it has, once the card is done with it
+	void                SendAway(KytyLink::CloseReason reason, const std::string& why); // the app, for good
 	void                Offer(const Capture::Screen& screen);
 	void                Anew(); // gamescope offers other pictures
 	void                Finish();
@@ -98,6 +100,11 @@ private:
 	uint64_t                        m_away_at = 0, m_checked_at = 0;
 	std::optional<Capture::Picture> m_last;         // the newest one, kept until the next: a screen that stands still goes out again
 	bool                            m_owed = false; // it has not gone out yet
+	struct InHand { // m_last is being drawn and coded
+		KytyLink::PictureWanted wanted;
+		uint64_t                from_us = 0, began_us = 0;
+	};
+	std::optional<InHand>           m_in_hand; // longer than one turn when the card is late with it
 	uint64_t                        m_sent_at = 0, m_number = 0;
 	uint32_t                        m_failed = 0;
 	std::array<uint64_t, 3>         m_anew {}; // when the last times were, the oldest first

@@ -6,6 +6,7 @@
 #include <array>
 #include <cstring>
 #include <unistd.h>
+#include <utility>
 
 namespace Libs::LinkSteam {
 
@@ -13,8 +14,6 @@ using Link::Coder;
 using Link::Size;
 
 namespace {
-
-constexpr uint64_t DRAWS_NS = 1000000000; // a picture that takes longer than that never comes
 
 // What images from another program need, and what the drawing (picturePass.cpp) and the coder's images do.
 constexpr std::array EXTENSIONS = {VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME};
@@ -138,6 +137,8 @@ void ScreenCoder::End() {
 	const auto device = m_graphics.device;
 	if (device != nullptr) {
 		(void)device.waitIdle();
+		m_drawing.reset();
+		m_forgotten.clear();
 		for (auto& [number, buffer]: m_buffers) {
 			Free(buffer);
 		}
@@ -175,7 +176,11 @@ void ScreenCoder::Free(Buffer& buffer) {
 }
 
 void ScreenCoder::Forget(const std::vector<uint32_t>& buffers) {
-	for (const uint32_t number: buffers) {
+	m_forgotten.insert(m_forgotten.end(), buffers.begin(), buffers.end());
+	if (m_drawing) {
+		return;
+	}
+	for (const uint32_t number: std::exchange(m_forgotten, {})) {
 		if (const auto at = m_buffers.find(number); at != m_buffers.end()) {
 			Free(at->second);
 			m_buffers.erase(at);
@@ -279,13 +284,33 @@ bool ScreenCoder::Draw(const Buffer& from, const Capture::Picture& picture, cons
 		return false;
 	}
 	const vk::SubmitInfo submit {.commandBufferCount = 1, .pCommandBuffers = &m_command};
-	return device.resetFences(1, &m_fence) == vk::Result::eSuccess && m_graphics.queue.submit(1, &submit, m_fence) == vk::Result::eSuccess &&
-	       device.waitForFences(1, &m_fence, VK_TRUE, DRAWS_NS) == vk::Result::eSuccess;
+	if (device.resetFences(1, &m_fence) != vk::Result::eSuccess || m_graphics.queue.submit(1, &submit, m_fence) != vk::Result::eSuccess) {
+		return false;
+	}
+	m_drawing = Drawing {wanted, shown};
+	return true;
 }
 
-ScreenCoder::Done ScreenCoder::Code(const Capture::Picture& picture, const KytyLink::PictureWanted& wanted, KytyLink::PictureFacts& facts, KytyLink::CoderOutput& coded, std::string& why) {
-	const Kind kind {wanted.width, wanted.height, wanted.colour == KytyLink::Colour::Hdr10, KytyLink::IsFullColour(wanted.codec)};
-	if (const auto made = MakeTarget(kind, why); made != Done::Yes) {
+vk::Result ScreenCoder::Wait(int wait_ms) const {
+	return m_graphics.device.waitForFences(1, &m_fence, VK_TRUE, static_cast<uint64_t>(wait_ms) * 1000000);
+}
+
+bool ScreenCoder::IsFree(int wait_ms) {
+	if (m_drawing) {
+		if (Wait(wait_ms) == vk::Result::eTimeout) {
+			return false;
+		}
+		m_drawing.reset();
+		Forget({});
+	}
+	return true;
+}
+
+ScreenCoder::Done ScreenCoder::Code(const Capture::Picture& picture, const KytyLink::PictureWanted& wanted, int wait_ms, KytyLink::PictureFacts& facts, KytyLink::CoderOutput& coded, std::string& why) {
+	if (m_drawing) {
+		return Done::Late;
+	}
+	if (const auto made = MakeTarget({wanted.width, wanted.height, wanted.colour == KytyLink::Colour::Hdr10, KytyLink::IsFullColour(wanted.codec)}, why); made != Done::Yes) {
 		return made;
 	}
 	const auto* from = Import(picture);
@@ -294,19 +319,29 @@ ScreenCoder::Done ScreenCoder::Code(const Capture::Picture& picture, const KytyL
 		why = "No pictures";
 		return Done::Cannot;
 	}
-	const Size shown = Link::FitInside({picture.width, picture.height}, {kind.width, kind.height}, false);
-	if (!Draw(*from, picture, wanted, shown) || !m_coder->Code(0, wanted.bytes, wanted.most_packet, coded)) {
+	(void)Draw(*from, picture, wanted, Link::FitInside({picture.width, picture.height}, {m_made.width, m_made.height}, false));
+	return Finish(wait_ms, facts, coded, why);
+}
+
+ScreenCoder::Done ScreenCoder::Finish(int wait_ms, KytyLink::PictureFacts& facts, KytyLink::CoderOutput& coded, std::string& why) {
+	const auto drawn = m_drawing ? Wait(wait_ms) : vk::Result::eErrorUnknown;
+	if (drawn == vk::Result::eTimeout) {
+		return Done::Late;
+	}
+	const auto one = std::exchange(m_drawing, std::nullopt);
+	Forget({});
+	if (drawn != vk::Result::eSuccess || !m_coder->Code(0, one->wanted.bytes, one->wanted.most_packet, coded)) {
 		Log::WriteToConsoleAndLog("KytyLink: Steam: the pictures cannot be coded\n");
 		why = "No pictures";
 		return Done::Cannot;
 	}
 	facts              = {};
-	facts.codec        = wanted.codec;
-	facts.colour       = wanted.colour;
-	facts.coded_width  = kind.width;
-	facts.coded_height = kind.height;
-	facts.flat_width   = shown.width;
-	facts.flat_height  = shown.height;
+	facts.codec        = one->wanted.codec;
+	facts.colour       = one->wanted.colour;
+	facts.coded_width  = m_made.width;
+	facts.coded_height = m_made.height;
+	facts.flat_width   = one->shown.width;
+	facts.flat_height  = one->shown.height;
 	return Done::Yes;
 }
 

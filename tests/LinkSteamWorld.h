@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -28,6 +29,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <thread>
 #include <utility>
@@ -330,6 +332,33 @@ constexpr double LEFT_HZ = 400, RIGHT_HZ = 1000;
 	const spa_pod*            format = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &stereo);
 	(void)pw_stream_connect(tone.stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), &format, 1);
 	return pw_main_loop_run(loop);
+}
+
+// ---- Threads that do not get on for a while: each one of this name in that program stands in a signal's handler. (SIGSYS: the only one that Mesa leaves to its threads)
+
+constexpr int HELD_MS = 1500;
+
+[[maybe_unused]] void CanBeHeld() {
+	struct sigaction is {};
+	is.sa_flags   = SA_RESTART;
+	is.sa_handler = [](int) {
+		const int before = errno;
+		timespec  left {HELD_MS / 1000, HELD_MS % 1000 * 1000000};
+		while (nanosleep(&left, &left) != 0 && errno == EINTR) {
+		}
+		errno = before;
+	};
+	CHECK(sigaction(SIGSYS, &is, nullptr) == 0);
+}
+std::string Read(const fs::path& file);
+// How many there are.
+[[maybe_unused]] int Hold(pid_t program, const char* name) {
+	int             count = 0;
+	std::error_code error;
+	for (fs::directory_iterator it("/proc/" + std::to_string(program) + "/task", error), end; !error && it != end; it.increment(error)) {
+		count += Read(it->path() / "comm").starts_with(name) && syscall(SYS_tgkill, program, std::atoi(it->path().filename().c_str()), SIGSYS) == 0 ? 1 : 0;
+	}
+	return count;
 }
 
 // ---- Programs around it

@@ -62,6 +62,7 @@ private:
 };
 
 int Entry(char** words) {
+	CanBeHeld();
 	sigset_t ends;
 	sigemptyset(&ends);
 	sigaddset(&ends, SIGTERM);
@@ -87,7 +88,9 @@ public:
 	KytyLink::AppSession                 session {"App"};
 	std::array<std::array<float, 3>, 4>  fields {}; // as they came last: upper left and right, lower left and right
 	KytyLink::PictureFacts               facts;
-	int                                  pictures = 0;
+	int                                  pictures = 0, wrong = 0; // wrong: something that came with it is not the screen (as it is without HDR, in its own shape). What the network has lost is not
+	std::array<bool, 4>                  came {};                 // of the fields, with the last one
+	uint64_t                             longest_us = 0;          // between two
 
 	explicit Viewer(uint16_t port, uint32_t width = 640, uint32_t height = 360, const KytyLink::Introduction& by = Secret(), uint8_t player = 1) {
 		session.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, port), by, {.width = width, .height = height, .most_packets = 4000, .player = player});
@@ -115,6 +118,16 @@ public:
 				Unpack(*p);
 				session.Player().Shown(p->number, NowUs());
 				pictures++;
+				if (!CameRight()) {
+					wrong++;
+					std::printf("  picture %u is wrong, %u of %zu packets missing:", p->number, p->missing, p->packets.size());
+					for (size_t i = 0; i < fields.size(); i++) {
+						std::printf(" %s(%.3f %.3f %.3f)", came[i] ? "" : "not here ", fields[i][0], fields[i][1], fields[i][2]);
+					}
+					std::printf("\n");
+				}
+				longest_us = std::max(longest_us, m_last_at != 0 ? NowUs() - m_last_at : 0);
+				m_last_at  = NowUs();
 				return true;
 			}
 		}
@@ -126,10 +139,15 @@ public:
 		return near(f[0], r) && near(f[1], g) && near(f[2], b);
 	}
 	[[nodiscard]] bool ShowsTheScreen() const { return Is(0, 1, 0, 0) && Is(1, 0, 1, 0) && Is(2, 0, 0, 1) && Is(3, 0.502f, 0.502f, 0.502f); }
+	// A field that has not come keeps what it was.
+	[[nodiscard]] bool CameRight() const { return (!came[0] || Is(0, 1, 0, 0)) && (!came[1] || Is(1, 0, 1, 0)) && (!came[2] || Is(2, 0, 0, 1)) && (!came[3] || Is(3, 0.502f, 0.502f, 0.502f)); }
 	bool               IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 private:
+	uint64_t m_last_at = 0;
+
 	void Unpack(const KytyLink::PictureToShow& p) {
+		came = {};
 		for (const auto& packet: p.packets) {
 			StandIn::Place place;
 			if (packet.size() < sizeof(place)) {
@@ -144,6 +162,7 @@ private:
 					const uint32_t fx = facts.flat_width * static_cast<uint32_t>(1 + field % 2 * 2) / 4, fy = facts.flat_height * static_cast<uint32_t>(1 + field / 2 * 2) / 4;
 					if (x <= fx && fx < x + place.step && y <= fy && fy < y + place.step) {
 						const auto* c = packet.data() + sizeof(place) + size_t {i} * 4;
+						came[static_cast<size_t>(field)] = true;
 						fields[static_cast<size_t>(field)] = {static_cast<float>(c[0]) / 255.0f, static_cast<float>(c[1]) / 255.0f, static_cast<float>(c[2]) / 255.0f};
 					}
 				}
@@ -312,7 +331,8 @@ void ThereAndBack(World& world) {
 		CHECK(viewer.facts.flat_width == 640 && viewer.facts.flat_height == 360 && viewer.facts.colour == KytyLink::Colour::Sdr709);
 		const int before = viewer.pictures;
 		CHECK(scene.IsSeen());
-		CHECK(Within(3000, [&] { return viewer.Next() && viewer.pictures > before + 30; }) && viewer.ShowsTheScreen());
+		CHECK(Within(3000, [&] { return viewer.Next() && viewer.pictures > before + 30; }));
+		CHECK(viewer.wrong == 0); // each one of them
 
 		KytyLink::PadState state;
 		viewer.session.Pads().Describe(Pad(3));
@@ -454,6 +474,28 @@ void HeldUp(World& world) {
 	std::this_thread::sleep_for(std::chrono::microseconds(Capture::CLOSES_US + 1500000));
 	CHECK(waitpid(scene.entry, nullptr, WNOHANG) == 0 && world.IsTaken());
 	kill(scene.gamescope, SIGCONT);
+	scene.HasEndedWell();
+}
+
+// The graphics card is late with one picture: the app keeps the last whole one, and none that is half drawn comes, neither then nor later.
+void SlowCard(World& world) {
+	Scene  scene(world, "slow");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+	if (scene.Drawers() == 0) {
+		std::printf("  not forced: a graphics card draws\n");
+		return;
+	}
+	viewer.longest_us = 0;
+	const int before  = viewer.pictures;
+	CHECK(Hold(scene.entry, "llvmpipe") > 0);
+	CHECK(Within(10000, [&] { return viewer.Next() && viewer.pictures > before + 100; }));
+	std::printf("  %d pictures, %d wrong, the longest wait %.2f s\n", viewer.pictures, viewer.wrong, static_cast<double>(viewer.longest_us) / 1e6);
+	CHECK(viewer.longest_us > 1000000 && viewer.wrong == 0 && viewer.IsConnected());
+	// And one is told to end while a picture is late.
+	CHECK(Hold(scene.entry, "llvmpipe") > 0);
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	kill(scene.entry, SIGTERM);
 	scene.HasEndedWell();
 }
 
@@ -746,6 +788,7 @@ int main(int count, char** words) {
 	run("service", ServiceEnds);
 	run("title", TitleComes);
 	run("held up", HeldUp);
+	run("slow card", SlowCard);
 	run("beside a recording", BesideARecording);
 	run("busy", Busy);
 	run("nothing there", NothingThere);
