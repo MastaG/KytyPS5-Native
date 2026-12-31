@@ -47,6 +47,9 @@ PICTURE_TEST(OptionRoomWords) {
 	CHECK(ReasonText("memory_fits:output=1440") == "Fits with Upscale to 1440p");
 	CHECK(ReasonText("memory_fits:output=1440,render=1080") == "Fits with Upscale to 1440p and Render resolution 1080p");
 	CHECK(ReasonText("memory_instead:upscaler=fsr3") == "Until then FSR 3.1.6 (Kyty) is off too");
+	for (const auto& d: Picture::Upscale::kUpscalers) { // (by its name, whether it is in the row or not)
+		CHECK(ReasonText(std::string("memory_instead:upscaler=") + d.key) == std::string("Until then ") + UpscalerName(d.kind) + " is off too");
+	}
 	CHECK(ReasonText("needs:output=game") == "Needs Upscale to: 4K" && ReasonText("needs:nothing=game") == "needs:nothing=game");
 }
 
@@ -212,7 +215,7 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 		b.fit            = any(true, false);
 		b.own_mib        = any(0, 200);
 		b.render_counts  = c.backend == Backend::Table;
-		if (random() % 3 == 0) b.upscaler = static_cast<UpscalerKind>(1 + random() % 4);
+		if (random() % 3 == 0) b.upscaler = static_cast<UpscalerKind>(1 + random() % (static_cast<unsigned>(UpscalerKind::Count) - 1));
 		ImageSettings s;
 		s.output = any(0, 0, 1440, 1800);
 		if (random() % 2 == 0) s.render = Fixed(any(2160, 1440, 1080)), s.render_h = s.render.value;
@@ -241,7 +244,7 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 			}
 			waits++;
 			CHECK(!said.empty() && said[0] == "memory_waits:+" + std::to_string(short_by));
-			CHECK((said.back() == std::string("memory_instead:upscaler=") + OptionValue(RowKey::Upscaler, static_cast<int>(b.upscaler))) == (b.upscaler != UpscalerKind::Game && b.upscaler != up));
+			CHECK((said.back() == std::string("memory_instead:upscaler=") + UpscalerKey(b.upscaler)) == (b.upscaler != UpscalerKind::Game && b.upscaler != up));
 			if (said.size() < 2 || !said[1].starts_with("memory_fits:")) continue;
 			ways++;
 			const auto value = [&](const char* row) {

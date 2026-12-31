@@ -1,6 +1,7 @@
 #include "graphics/picture/control/optionRows.h"
 
 #include "graphics/picture/control/imageOptionsCatalog.h"
+#include "graphics/picture/control/optionValues.h"
 
 #include <cstring>
 #include <iterator>
@@ -81,11 +82,11 @@ std::string Fill(std::string text, const char* what, const std::string& with) {
 	return text;
 }
 std::string LabelOf(RowKey k, const std::string& option) { // by the design's option key or the menu-file value
-	std::string label = option;
 	for (int i = 0; i < OptionCount(k); i++) {
-		if (option == CatRow(k).options[i].key || option == CatRow(k).options[i].value) label = OptionLabel(k, i);
+		if (option == CatRow(k).options[i].key || option == CatRow(k).options[i].value) return OptionLabel(k, i);
 	}
-	return label;
+	if (k == RowKey::Upscaler && UpscalerOfKey(option) != UpscalerKind::Game) return UpscalerName(UpscalerOfKey(option)); // (one that is in no row)
+	return option;
 }
 RowKey RowOf(const std::string& name) { // Count: none
 	int i = 0;

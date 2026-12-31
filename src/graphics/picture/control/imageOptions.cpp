@@ -169,7 +169,7 @@ void UpscalerOption(const Ask& a, const OptionRoom& room, UpscalerKind u, Option
 	SetMiB(o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
 	SayWaits(o, "memory_waits", room.For(u));
 	// (the one he has now is stopped for it, and does not come back meanwhile)
-	if (!o.memory.empty() && a.mem.upscaler != UpscalerKind::Game && a.mem.upscaler != u) o.memory.push_back("memory_instead:upscaler=" + std::string(OptionValue(RowKey::Upscaler, static_cast<int>(a.mem.upscaler))));
+	if (!o.memory.empty() && a.mem.upscaler != UpscalerKind::Game && a.mem.upscaler != u) o.memory.push_back(std::string("memory_instead:upscaler=") + UpscalerKey(a.mem.upscaler));
 	if (caps.profile && caps.profile_untested && o.ok) o.note = "untested";
 	if (builds && o.ok) o.note = "setup_at_start";
 }
