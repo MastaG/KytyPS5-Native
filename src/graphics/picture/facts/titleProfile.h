@@ -86,12 +86,17 @@ struct JitterSteps {
 	uint32_t frames = 0;
 	bool     spread = false;
 	bool     operator==(const JitterSteps&) const = default;
+
+	// The step that frame `n` gets.
+	[[nodiscard]] constexpr uint32_t Of(uint64_t n) const {
+		const auto step = static_cast<uint32_t>(n % frames);
+		return spread ? (step % 2 == 0 ? step : step + frames) / 2 : step;
+	}
 };
 // Where a title's code takes a frame's step, for another number of them and another order while an upscaler works (loader/taaJitterOrder.h).
 struct JitterOrder {
-	// Steps: what three times the size asks for (adapters/taa/jitterRound.h). A jitter that could not be read is known from two rounds before it
-	// (adapters/taa/jitter.h), here 2.4 s at 60 frames a second, and a longer round would bring little: at five times the size the farthest sample of 200 places is
-	// 0.05 render pixels away, and that of 72 is 0.07.
+	// Steps: what three times the size asks for (adapters/taa/jitterRound.h). A longer round would bring little: at five times the size the farthest sample of 200 places
+	// is 0.05 render pixels away, and that of 72 is 0.07.
 	static constexpr uint32_t kLongest = 72;
 	// div rdi, which the bytes end with: rax the frames counted, rdi the title's number of steps, which nothing needs behind it, and rdx 0 and then the step.
 	static constexpr uint8_t kDivision[3] = {0x48, 0xf7, 0xf7};

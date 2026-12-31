@@ -144,7 +144,7 @@ public:
 	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler. Not on the way of the packets, which tell themselves (Packets)
 	[[nodiscard]] bool                          JitterRefused() { return Taa().JitterRefused(); } // for so long that the player is told
 	[[nodiscard]] Adapters::Taa::UpscaledSizes  Upscaled(); // the last frame that the present run of the upscaler has taken from the game's TAA
-	void                                        JitterRoundEnds() { Taa().JitterRoundEnds(); } // the game's jitters are about to come in another round
+	void                                        JitterRoundBegins(Facts::JitterSteps steps) { Taa().JitterRoundBegins(steps); } // the game's jitters are about to come in these
 
 private:
 	using Frame    = Adapters::CapturedFrame;

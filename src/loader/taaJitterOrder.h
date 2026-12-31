@@ -48,10 +48,7 @@ using Order = Picture::Facts::JitterOrder;
 using Steps = Picture::Facts::JitterSteps;
 
 // The step of the title's sequence that frame `n` gets.
-constexpr uint32_t Step(uint64_t n, Steps steps) {
-	const auto step = static_cast<uint32_t>(n % steps.frames);
-	return steps.spread ? (step % 2 == 0 ? step : step + steps.frames) / 2 : step;
-}
+constexpr uint32_t Step(uint64_t n, Steps steps) { return steps.Of(n); }
 
 // The word that the pieces of code read. One thread at a time.
 class Round {
