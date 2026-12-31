@@ -1492,6 +1492,18 @@ TEST_F(PsmlBaseTest, DispatchCarriesWhatTheOlderCallHas) {
   ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
   EXPECT_EQ(ParseV2(command, &ext).flags, Pssr::kReset);
   EXPECT_EQ(ext.title_reset, 1u);
+
+  // An exposure of one pixel in a 1D image: the same as a 2D one. A longer 1D image is none.
+  for (const uint32_t width : {1u, 4u}) {
+    auto line = Texture(width, 1, 0x50000);
+    line[3] = (line[3] & 0x0fffffffu) | (8u << 28);
+    const uint32_t *line_at = line.data();
+    std::memcpy(reinterpret_cast<uint8_t *>(&params) + offsetof(DispatchParameters, exposure), &line_at, sizeof(line_at));
+    ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+    request = ParseV2(command, &ext);
+    EXPECT_EQ(ext.issues, width == 1 ? 0u : static_cast<uint32_t>(Pssr::kExposureInvalid));
+    EXPECT_EQ(std::to_array(request.exposure), width == 1 ? exposure : line);
+  }
 }
 
 } // namespace

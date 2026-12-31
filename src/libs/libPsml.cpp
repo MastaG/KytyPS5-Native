@@ -271,6 +271,13 @@ uint32_t CheckInputs(const Pssr::Request& request, Pssr::Extension& ext, uint32_
 	return flags;
 }
 
+// An exposure that a title keeps in a 1D image of one pixel (PPSA21564): the same pixel as a 2D image, which is what every reader of the packet takes.
+void OnePixelIn2D(uint32_t (&words)[8]) {
+	const auto t = Descriptor(words);
+	if (t.IsNull() || t.Type() != Graphics::Prospero::ImageType::kColor1D || t.Width5() != 0 || t.Height5() != 0 || t.LastLevel() != 0) return;
+	words[3] = (words[3] & 0x0fffffffu) | (static_cast<uint32_t>(Graphics::Prospero::ImageType::kColor2D) << 28u);
+}
+
 // Both dispatch parameter structs name their common fields alike. `offset_known`: a motion offset is looked at by the reader of the packet (packetCheck.h), which
 // knows what the title's file says of it.
 template <typename Parameters>
@@ -289,6 +296,7 @@ Pssr::Request MakeRequest(const void* context, const Parameters& params, uint32_
 	CopyDescriptor(request.depth, params.depth);
 	CopyDescriptor(request.motion, params.motion);
 	CopyDescriptor(request.exposure, params.exposure);
+	OnePixelIn2D(request.exposure);
 	if (params.reset != 0) {
 		flags |= Pssr::kReset;
 	}
