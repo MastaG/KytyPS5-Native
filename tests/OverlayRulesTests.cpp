@@ -636,6 +636,20 @@ void Sizes() {
 	Expect(width(864) == width(1296) && width(864) > width(0) && width(864, 2160) == width(1440, 2160) && width(864, 2160) == width(2160, 2160), "the panel's width goes with the size that the game renders at");
 }
 
+// Which threads are busy, and how much, changes all the time: the panel stays as wide.
+void Loads() {
+	const auto width = [](double load, std::string name, double cpu) {
+		Figures f;
+		f.cpu_percent = cpu;
+		f.cpu_celsius = 80;
+		f.threads     = {{std::move(name), load}, {"audio", 6}};
+		return Arrange(Judge {}, f, Level::Full, [](std::string_view text, float size) { return static_cast<float>(text.size()) * size; }).width;
+	};
+	const float usual = width(43, "guest_gpu", 24);
+	g_cases++;
+	Expect(usual > 0 && width(100, "guest_gpu", 24) == usual && width(9, "Foreground Work", 7) == usual && width(43, "a", 100) == usual, "the panel's width goes with the threads");
+}
+
 // The times in the list: a second of the day once told stays, however the looks fall between the seconds.
 void Times() {
 	DayClock     clock;
@@ -697,6 +711,7 @@ int main(int argc, char** argv) {
 	Changes();
 	Bounded();
 	Sizes();
+	Loads();
 	Times();
 	std::printf("OverlayRulesTests: %d cases, %zu moments, %d failed\n", g_cases, g_moments, g_failed);
 	return g_failed != 0 ? 1 : 0;

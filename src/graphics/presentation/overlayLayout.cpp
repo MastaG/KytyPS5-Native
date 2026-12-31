@@ -19,6 +19,9 @@ constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // the picture's edg
 constexpr float  HEADSET_ROUND = 14;                        // it hangs free there, and a screen's corners are a fifth of a degree: nobody would see them
 constexpr float  SIGN_WIDTH = 270, UNDER_SIGN = 58;       // KytyLink's sign is in the upper right corner, 16 to 50
 constexpr float  UNDER_STRIP = 60, BESIDE_BAR = 40;          // FKAT's strip is at the middle of the upper edge, its bar at the left one. They lie over the overlay
+// The places of a load and of a thread's name (Row::Value::place). A name has 15 characters at most, and hardly one is as wide as so many n.
+constexpr const char* A_LOAD = "100 %";
+constexpr const char* A_NAME = "nnnnnnnnnnnnnnn";
 constexpr float  PANEL_LEAST = 372, LABEL_LEAST = 84;
 constexpr double SHOWN_FOR = 10000;                            // the graph
 constexpr double STILL_AFTER = 30000, WANDERS = 180000;
@@ -208,7 +211,7 @@ void MachineRows(Rows& rows, const Judge& judge, const Figures& f, Level level) 
 	}
 	const bool hot = f.heat == Warn::Hot;
 	rows.Fact("GPU", Tint::Gpu, {{Degrees(f.gpu_celsius), TintOf(f.heat)}, {f.gpu_mhz && (hot || level == Level::Full) ? Text("%.0f MHz", *f.gpu_mhz) : "", hot ? Tint::Hot : Tint::Text}});
-	rows.Fact("CPU", Tint::Cpu, {{Percent(f.cpu_percent), Tint::Text}, {Degrees(f.cpu_celsius), Tint::Text}});
+	rows.Fact("CPU", Tint::Cpu, {{Percent(f.cpu_percent), Tint::Text, A_LOAD}, {Degrees(f.cpu_celsius), Tint::Text}});
 	if (level == Level::Full) {
 		if (!f.cores.empty()) {
 			auto& row   = rows.Add(Row::Kind::Fact, "Cores", Tint::Cpu);
@@ -219,12 +222,12 @@ void MachineRows(Rows& rows, const Judge& judge, const Figures& f, Level level) 
 		if (std::ranges::all_of(threads, [](const auto& t) { return t.name.empty(); })) { // (a title that names none: their loads alone)
 			std::vector<Row::Value> loads;
 			for (const auto& thread: threads) {
-				loads.push_back({Percent(thread.percent), Tint::Text});
+				loads.push_back({Percent(thread.percent), Tint::Text, A_LOAD});
 			}
 			rows.Fact("Threads", Tint::Cpu, std::move(loads), 1.2f);
 		} else {
 			for (size_t i = 0; i < threads.size(); i++) {
-				rows.Fact(i == 0 ? "Threads" : "", Tint::Cpu, {{Percent(threads[i].percent), Tint::Text}, {threads[i].name.empty() ? "no name" : threads[i].name, Tint::Dim}}, i == 0 ? 1.2f : 2.1f);
+				rows.Fact(i == 0 ? "Threads" : "", Tint::Cpu, {{Percent(threads[i].percent), Tint::Text, A_LOAD}, {threads[i].name.empty() ? "no name" : threads[i].name, Tint::Dim, A_NAME}}, i == 0 ? 1.2f : 2.1f);
 			}
 		}
 		rows.Next();
@@ -576,7 +579,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 				label      = std::max(label, wide(row.label) + (row.mark ? 18 : 0));
 				float have = row.columns.empty() ? Arranged::VALUE_GAP * static_cast<float>(row.values.size() - 1) : static_cast<float>(row.columns.size()) * Arranged::COLUMN;
 				for (const auto& v: row.values) {
-					have += wide(v.text);
+					have += std::max(wide(v.text), wide(v.place));
 				}
 				value = std::max({value, have, row.widest.empty() ? 0 : wide(row.widest)});
 			}

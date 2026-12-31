@@ -167,7 +167,7 @@ void PaintRow(const Painter& p, const Painting& painting, const Row& row, float 
 		x = left + a.values;
 		for (const auto& value: row.values) {
 			p.Text(value.text, x, base, Arranged::ROW_SIZE, ColorOf(value.tint));
-			x += p.Width(value.text, Arranged::ROW_SIZE) + Arranged::VALUE_GAP;
+			x += std::max(p.Width(value.text, Arranged::ROW_SIZE), p.Width(value.place, Arranged::ROW_SIZE)) + Arranged::VALUE_GAP;
 		}
 		for (size_t i = 0; i < row.columns.size(); i++) {
 			const float at = x + static_cast<float>(i) * Arranged::COLUMN, high = Arranged::COLUMN_HEIGHT * std::clamp(row.columns[i], 0.0f, 1.0f);

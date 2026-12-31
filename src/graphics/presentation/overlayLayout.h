@@ -97,6 +97,7 @@ struct Row {
 	struct Value {
 		std::string text;
 		Tint        tint = Tint::Text;
+		std::string place = {}; // of one that changes all the time: it gets the room of this, so what follows stays where it is, and the panel as wide
 	};
 	Kind                     kind = Kind::Fact;
 	std::string              label; // Trouble: its words
