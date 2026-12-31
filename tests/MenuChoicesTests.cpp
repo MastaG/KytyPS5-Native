@@ -199,6 +199,7 @@ void Request(int /*kind*/, int /*value*/) {}
 } // namespace RenderModeTable
 namespace GamePatch {
 std::string TakeNotice() { return {}; }
+std::string TakeUnread() { return {}; }
 } // namespace GamePatch
 namespace RenderFixedTier {
 Info State() { return g_run.tier; }

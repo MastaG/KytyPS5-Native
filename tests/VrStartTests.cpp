@@ -158,7 +158,7 @@ void AddContentLoad(const std::filesystem::path&, const std::vector<AddContentEn
 RuntimeLinker::RuntimeLinker()  = default;
 RuntimeLinker::~RuntimeLinker() = default;
 Program* RuntimeLinker::LoadProgram(const std::filesystem::path&) { return nullptr; }
-void     RuntimeLinker::Execute(const std::filesystem::path&) {}
+void     RuntimeLinker::Execute(const std::vector<std::filesystem::path>&) {}
 void     RuntimeLinker::Clear() {}
 } // namespace Loader
 namespace Libs {
