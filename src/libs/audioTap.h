@@ -64,6 +64,10 @@ inline void SDLCALL OnMix(void* stream, const SDL_AudioSpec* spec, float* buffer
 inline void Opened(SDL_AudioStream* stream) {
 	std::lock_guard lock(g_state.list);
 	g_state.streams.push_back(stream);
+	{
+		std::lock_guard mix(g_state.mix);
+		g_state.mixer.Forget(stream);
+	}
 	if (g_state.listening) {
 		(void)SDL_SetAudioPostmixCallback(SDL_GetAudioStreamDevice(stream), OnMix, stream);
 	}
