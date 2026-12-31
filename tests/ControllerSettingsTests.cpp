@@ -1583,7 +1583,7 @@ void TestSenseControllersComeWithTheHeadset() {
 		FarPads::Add(5, std::make_shared<Hands>());
 		Connect(5);
 		const auto plain = read(left);
-		Check(Profiles::PadKind(5) == "headset" && plain.StickX() == 140 && plain.bytes[8] == 153, "the headset's controllers have no kind, or are changed without a setting");
+		Check(Profiles::PadKind(5) == "headset" && plain.StickX() == 142 && plain.bytes[8] == 153, "the headset's controllers have no kind, or are changed without a setting");
 		{
 			ProfileFolder folder("controller_settings_headset");
 			Profiles::NoteHeadset(5);
@@ -1781,6 +1781,23 @@ void TestSenseFingers() {
 	Check(read().touch == 0x2, "a stick that is pushed has no thumb on it");
 	l.feels = 0xffffu;
 	Check(read().touch == 0, "the stick's own sensor does not decide");
+	// At the rim an axis is at its end stop within 24 degrees of straight, as a console's stick; the way to it is even, and the middle stays.
+	const auto axes = [&](float degrees, float way) {
+		const float at = degrees * 3.14159265f / 180.0f;
+		r.stick_x      = std::cos(at) * way;
+		r.stick_y      = std::sin(at) * way;
+		std::array<uint8_t, 104> bytes {};
+		Check(PadVrControllerReadState(right, reinterpret_cast<PadVrControllerData*>(bytes.data())) == OK, "the right one could not be read");
+		return std::array<int, 2> {bytes[4], bytes[5]};
+	};
+	Check(axes(0.0f, 0.0f) == std::array {128, 128}, "a stick at rest is not in the middle");
+	Check(axes(24.0f, 1.0f)[0] == 255 && axes(-24.0f, 1.0f)[0] == 255 && axes(156.0f, 1.0f)[0] == 0 && axes(204.0f, 1.0f)[0] == 0 && axes(90.0f, 1.0f)[1] == 0 &&
+	          axes(-114.0f, 1.0f)[1] == 255,
+	      "an axis is not at its end stop near the straight way");
+	Check(axes(30.0f, 1.0f)[0] < 255 && axes(0.0f, 0.9f)[0] < 255 && axes(0.0f, 0.5f)[0] == 198, "the end stop is too near");
+	g_vr_stick_edge = false; // KYTY_VR_STICK_EDGE=0
+	Check(axes(8.0f, 1.0f)[0] == 254 && axes(0.0f, 1.0f)[0] == 255 && axes(0.0f, 0.5f)[0] == 191, "without the edge the stick is not as the headset tells it");
+	g_vr_stick_edge = true;
 	// How near a finger is, where they tell it.
 	rest();
 	l.near_grip = 10, l.near_trigger = 20, r.near_grip = 30, r.near_trigger = 40;
