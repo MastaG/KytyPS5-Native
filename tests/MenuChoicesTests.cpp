@@ -607,6 +607,12 @@ static void KytysPick() {
 	Close();
 	CHECK(Has("KYTY_UPSCALER=hlx_fsr4") && Has("KYTY_IMAGE_SOURCE=pssr"));
 
+	// It waits for memory, and another one runs meanwhile: the row says so, and no dialog comes for it.
+	IP::ReportFallback("upscaler", {.asked = IP::UpscalerName(UpscalerKind::Hlx), .runs = IP::RunsAs(UpscalerKind::Fsr3), .why = {IP::Because::Memory}, .keeps = true});
+	for (int i = 0; i < 100; i++) g_ticks += 50000000, FallbackNoticeTick();
+	CHECK(GetState().page == Page::Closed && Row(RowKey::Upscaler).desc.find("It waits for free memory") != std::string::npos);
+	IP::ClearFallback("upscaler");
+
 	// It has failed: one dialog, with OK first. The row has the same press.
 	const auto fails = [](UpscalerKind asked, IP::Because why) {
 		IP::ReportFallback("upscaler", {.asked = IP::UpscalerName(asked), .runs = IP::RunsAs(UpscalerKind::Fsr3), .why = {why}, .keeps = true});

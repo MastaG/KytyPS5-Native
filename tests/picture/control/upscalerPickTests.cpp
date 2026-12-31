@@ -144,3 +144,15 @@ PICTURE_TEST(PickOffersAnotherTry) {
 	other.row = "framegen";
 	CHECK(!OfferOf(other, true).again);
 }
+
+// One runs in the place of another until something has passed: there is no dialog for that. There is one for what has failed, and for a choice that Kyty does not keep.
+PICTURE_TEST(PickThatComesBack) {
+	const auto instead = [](Because why, bool keeps, FallbackState state) {
+		return AsFallback("upscaler", {.asked = UpscalerName(UpscalerKind::Hlx), .runs = RunsAs(UpscalerKind::Qssr), .why = {why}, .state = state, .keeps = keeps});
+	};
+	for (const auto why: {Because::Memory, Because::NoAnswer, Because::QssrChecking}) {
+		CHECK(ComesBack(instead(why, true, FallbackState::Off)) && FallbackLasting(instead(why, true, FallbackState::Off)));
+		CHECK(!ComesBack(instead(why, false, FallbackState::Off)) && !ComesBack(instead(why, true, FallbackState::Paused)));
+	}
+	for (const auto why: {Because::NoMemory, Because::Stopped, Because::FilesMissing, Because::BadEnd, Because::QssrNoCopy}) CHECK(!ComesBack(instead(why, true, FallbackState::Off)));
+}

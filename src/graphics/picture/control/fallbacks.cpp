@@ -162,6 +162,10 @@ UpscalerOffer OfferOf(const Fallback& f, bool on_pssr) {
 bool FallbackLasting(const Fallback& f) {
 	return f.state == FallbackState::Off;
 }
+bool ComesBack(const Fallback& f) {
+	static constexpr Because kPasses[] = {Because::Memory, Because::NoAnswer, Because::QssrChecking};
+	return FallbackLasting(f) && f.keeps && std::find(std::begin(kPasses), std::end(kPasses), f.code) != std::end(kPasses);
+}
 
 std::string UpscalerRunning(const Fallback& f) {
 	return f.value == kSwitchedOff ? "no upscaler" : f.running;

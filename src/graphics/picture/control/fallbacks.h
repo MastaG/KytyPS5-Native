@@ -101,6 +101,9 @@ struct UpscalerOffer {
 UpscalerOffer OfferOf(const Fallback& f, bool on_pssr);
 // Whether it lasts: the Home menu then shows it in a dialog and sets its row back to what runs. Not one that waits, nor a paused frame generation.
 bool FallbackLasting(const Fallback& f);
+// It lasts, and another one runs in its place, but only until something passes: memory that is short, a server that is late, a copy that is being looked at. Its row and
+// the overlay say so all the time, and there is no dialog in the middle of the game for it, as there is none for one that waits.
+bool ComesBack(const Fallback& f);
 // What the fallback leaves running on the Upscaler row, by name.
 std::string UpscalerRunning(const Fallback& f);
 // What runs on row `k`, for the menu's "Now: ...": its lasting fallback's, else `chosen` (the option in use); "" while it waits.

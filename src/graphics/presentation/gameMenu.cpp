@@ -5873,7 +5873,7 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 
 // Fallbacks (G47): the plan file is written again on each report. A lasting one (IP::FallbackLasting) that is still
 // there 2 s later opens a dialog with OK once per run, over the game or the menu page (not over another dialog), and
-// its row is set back to what runs (G66). A pause that ends by itself gets no dialog; one of frame generation that is worth it (IP::PauseIsNews) a short
+// its row is set back to what runs (G66). A pause that ends by itself gets no dialog, nor does one that another upscaler fills (IP::ComesBack); one of frame generation that is worth it (IP::PauseIsNews) a short
 // notice, once a run for each cause, and its row and the performance overlay say it all the time. Nor does one
 // without a row in the menu ("hdr", "present_mode", "framegen_hud", "present_queue", "present_priority"): HDR refused by the display, a HUD that moves with the scene, a GPU
 // queue of Kyty's own that had to be left and one that did not get the priority asked for are short notices, once a run.
@@ -5909,7 +5909,7 @@ void FallbackNoticeTick() {
 	const IP::Fallback* ready = nullptr;
 	for (const auto& f: all) {
 		const bool pause = !IP::FallbackLasting(f);
-		if (pause && !IP::PauseIsNews(f)) continue;
+		if ((pause && !IP::PauseIsNews(f)) || IP::ComesBack(f)) continue;
 		const std::string key = pause ? key_of(f) + "|" + f.why : key_of(f);
 		if (std::find(told.begin(), told.end(), key) != told.end()) continue;
 		auto it = std::find_if(waiting.begin(), waiting.end(), [&](const auto& w) { return w.first == key; });
