@@ -55,6 +55,7 @@ struct CapturedFrame {
 	float                      pssr_range[2] {}; // the depth range it names, for frame generation's camera
 	float                      pssr_fov = 0;     // the vertical field of view of the projection that was found to be its own; 0: none was
 	uint32_t                   pssr_flags = 0;   // the flags an upscaler for it is made with (Pssr::UpscalerFlags)
+	std::optional<bool>        display_mirrored; // the game's last pass mirrors the picture of this frame, or it does not, as the game says itself. None: the profile's
 	uint32_t                   pssr_color_space = 0; // of the game's PSSR context
 	uint32_t                   pssr_pack  = 0;   // what the copy of its colours does besides copying (Pssr::PackMode)
 	Gpu::Texture               pssr_exposure {}; // its exposure image, where that copy compresses

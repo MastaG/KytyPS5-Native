@@ -41,7 +41,7 @@ bool Readable(const CapturedFrame& frame, const TitleProfile& title) {
 // Whether depth and motion are mirrored for frame generation, which works on what the display shows: the title's last pass mirrors the picture,
 // and the frame comes from before it. The images and the numbers go by the same answer.
 bool Mirrored(const CapturedFrame& frame, const TitleProfile& title) {
-	return title.framegen.mirrored && frame.stage != kLastPassStage;
+	return frame.display_mirrored.value_or(title.framegen.mirrored) && frame.stage != kLastPassStage;
 }
 
 // A plane of the guide buffer as the programs write it.

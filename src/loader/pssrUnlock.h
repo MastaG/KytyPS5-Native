@@ -83,6 +83,9 @@ struct Title {
 	// A title that takes all of its direct memory at its start, and the library's blocks after that: its question for what is there is answered with so much less,
 	// until it has given the library its context's blocks. 0: nothing is held back.
 	uint32_t held_back_mib = 0;
+	// Where the title says that its last pass mirrors the picture from left to right: a pointer at this RVA leads to a 32-bit value, and this one means mirrored. (For
+	// a title that has the mirroring as a setting, which its upscaler profile can only have one value of.) 0: the profile says it.
+	uint32_t mirror_pointer = 0, mirror_value = 0;
 	uint32_t output_w = 0, output_h = 0; // the PSSR context's output (the title's 4K)
 	// Renderer state read at each PSSR stage (RVAs of 32-bit values)
 	uint32_t support = 0, mode = 0, render_w = 0, render_h = 0, post_w = 0, post_h = 0, display_w = 0, display_h = 0, pool = 0;
@@ -262,6 +265,14 @@ inline uint64_t WithoutHeldBack(uint64_t size) {
 }
 inline void HeldBackIsTaken() { g_held_back.store(0, std::memory_order_release); }
 
+// Where the title says that it mirrors its picture. False: its file does not name a place.
+inline bool MirrorAt(uint64_t* pointer, uint32_t* mirrored) {
+	const auto* s = Active();
+	if (s == nullptr || s->title->mirror_pointer == 0) return false;
+	*pointer  = s->base + s->title->mirror_pointer;
+	*mirrored = s->title->mirror_value;
+	return true;
+}
 inline bool BlocksApart() {
 	const auto* s = Active();
 	return s != nullptr && s->title->blocks_apart;

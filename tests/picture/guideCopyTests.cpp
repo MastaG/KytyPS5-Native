@@ -111,6 +111,12 @@ PICTURE_TEST(GuideNumbersMirrored) {
 	CHECK(f.jitter[0] == 0.25f && f.jitter[1] == 0.125f && f.mv_scale[0] == -1280.0f && f.mv_scale[1] == -720.0f);
 	frame.stage = kLastPassStage; // upscaled before the pass that mirrors: the scene's own orientation
 	CHECK(NumbersOf(frame, title, world.images.Layout(), 0, 2).jitter[0] == -0.25f);
+	frame.stage            = kPssrStage; // a game that says itself what its setting is now
+	frame.display_mirrored = false;
+	CHECK(NumbersOf(frame, title, world.images.Layout(), 0, 2).jitter[0] == -0.25f);
+	title.framegen.mirrored = false;
+	frame.display_mirrored  = true;
+	CHECK(NumbersOf(frame, title, world.images.Layout(), 0, 2).jitter[0] == 0.25f);
 }
 
 PICTURE_TEST(GuideNumbersOfAPacket) {

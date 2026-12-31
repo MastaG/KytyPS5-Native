@@ -68,6 +68,7 @@ Frames::FramePtr Frames::FrameOfPacket(const Pssr::Arrival& p, uint64_t packet, 
 	    Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress, .shadow_repair = title_.Switches().pssr.repair_shadows,
 	                             .auto_exposure = meters,
 	                             .near_plane = camera.near_plane, .far_plane = camera.far_plane, .fov_y = camera.fov_y}));
+	s->display_mirrored = title_.DisplayMirrored();
 	guides_.PacketFlags(s->pssr_flags);
 	s->pssr_fov = packets_.FieldOfView(p, LiveFovWanted());
 	return s;

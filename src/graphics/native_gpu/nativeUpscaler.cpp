@@ -90,6 +90,15 @@ Adapters::Pssr::BaseSession PssrSessionNow() {
 	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .auto_exposure = Loader::PssrUnlock::AutoExposure(), .output = {s->title->output_w, s->title->output_h},
 	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk, .form = s->title->form};
 }
+std::optional<bool> DisplayMirrored() {
+	uint64_t at = 0, to = 0;
+	uint32_t mirrored = 0, value = 0;
+	if (!Loader::PssrUnlock::MirrorAt(&at, &mirrored) || Picture::Gpu::TryRead(at, &to, sizeof(to)) != sizeof(to) || to == 0 ||
+	    Picture::Gpu::TryRead(to, &value, sizeof(value)) != sizeof(value)) {
+		return std::nullopt;
+	}
+	return value == mirrored;
+}
 std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 	const auto table = Loader::RenderModeTable::State();
 	if (!table.decided) return std::nullopt;
@@ -124,6 +133,7 @@ constexpr Emulator kEmulator {
 	        return largest;
         },
     .pssr_undecided     = Loader::PssrUnlock::Deciding,
+    .display_mirrored   = DisplayMirrored,
     .want_upsampling    = Loader::RenderDrsBounds::WantUpsampling,
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },
     .own_jitter_round   = Loader::TaaJitterOrder::OwnRound,

@@ -35,6 +35,7 @@ struct Emulator {
 	Adapters::Pssr::BaseSession (*pssr_session)() = nullptr;
 	Size (*pssr_largest_render)()                 = nullptr; // that the game's own dynamic resolution allows now; {0, 0}: not known, or it has none
 	bool (*pssr_undecided)()                      = nullptr; // it was asked for, and the game's code is not in place yet
+	std::optional<bool> (*display_mirrored)()     = nullptr; // whether the game mirrors its picture on the way to the display, by its own setting. Null or none: the profile says it
 	// An engine whose bounds of its dynamic resolution the loader holds (loader/renderDrsBounds.h).
 	void (*want_upsampling)(bool on) = nullptr; // its own TAA writes at the output's size
 	bool (*writes_own_target)()      = nullptr; // it takes the height of "Upscale to" itself

@@ -38,7 +38,7 @@ bool Hudless::ComesBeforeHud(const TitleProfile& title, uint64_t shader) {
 	return composites_.Of(title, shader) == Pass::Composite || title.framegen.without_hud->hdr_hud_passes.empty();
 }
 
-bool Hudless::CopyScene(const TitleProfile& title, uint64_t shader, const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+bool Hudless::CopyScene(const TitleProfile& title, uint64_t shader, const uint32_t* ud, uint32_t have, bool mirrored, Gpu::Words& out) {
 	if (composites_.Of(title, shader) != Pass::Composite) return false;
 	const uint64_t frame = images_.sets.Newest();
 	if (!Wants(frame)) return false;
@@ -49,7 +49,7 @@ bool Hudless::CopyScene(const TitleProfile& title, uint64_t shader, const uint32
 		if (scene_refused_()) LogJson("{\"event\":\"hudless_skipped\",\"why\":\"scene T# not as the profile says\",\"format\":%u}", FormatOf(scene));
 		return false;
 	}
-	return Copy(scene, frame, {.mirrored = title.framegen.mirrored}, out);
+	return Copy(scene, frame, {.mirrored = mirrored}, out);
 }
 
 // Before anything is drawn for a copy, and before the copy.

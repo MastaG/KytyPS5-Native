@@ -153,6 +153,12 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 
 	if (root.contains("auto_exposure")) t.auto_exposure = f.Flag(root, "auto_exposure");
 
+	if (root.contains("display_mirror_x")) {
+		const Json& mirror = f.Of(root, "display_mirror_x");
+		t.mirror_pointer   = f.Number(mirror, 1, image, "pointer");
+		t.mirror_value     = f.Number(mirror, 0, kMost, "value");
+	}
+
 	const std::string size = f.Text(root, "render_size");
 	t.title_render_size    = size == "game";
 	if (!t.title_render_size) {
