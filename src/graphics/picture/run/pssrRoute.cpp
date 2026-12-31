@@ -70,6 +70,10 @@ Frames::FramePtr Frames::FrameOfPacket(const Pssr::Arrival& p, uint64_t packet, 
 	s->pssr_fov = packets_.FieldOfView(p, LiveFovWanted());
 	return s;
 }
+// Whether the history of upscaled packets outlives another render size (PacketRoute::Follow). A network that is built for one size begins anew with it.
+bool Frames::KeepsHistoryOverSizes() const {
+	return emulator_.pssr_session().own_render_size && !Upscale::Of(choices_.Now().upscaler).per_size;
+}
 // To the upscaler. None: its work is in `out`.
 Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, const FramePtr& s, Boundary* out) {
 	using Pssr::Reason;
@@ -79,7 +83,7 @@ Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, const FramePtr& s, Bo
 
 	const bool compressed = (s->pssr_pack & Pssr::kPackTonemap) != 0, wants = Upscale::Of(choices_.Now().upscaler).tonemapped;
 	packets_.NoteColourWay(p, *s, title_.Switches().pssr.tonemap && !compressed ? (wants ? "exposure" : "upscaler") : nullptr);
-	const auto step = packets_.Follow(p, MonoSec());
+	const auto step = packets_.Follow(p, MonoSec(), Pssr::PacketRoute::To::Upscaler, KeepsHistoryOverSizes());
 	s->n.reset      = step.reset ? 1 : 0;
 	s->n.frame_ms   = step.frame_ms;
 	if (upscaler_.Ask(*s, Unchecked()) != Admission::Takes) return Reason::Starting;
@@ -117,7 +121,7 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 		return Reason::Layout;
 	}
 	if (choices_.Now().sharpness >= 0) asked->picture.sharpen = false; // (the player's row: the filter after the picture has its steps, Choices::PassSharpenOn)
-	asked->step  = packets_.Follow(p, MonoSec());
+	asked->step  = packets_.Follow(p, MonoSec(), Pssr::PacketRoute::To::Upscaler, KeepsHistoryOverSizes());
 	asked->reset = upscaler_.TakeHistoryBegins() || asked->step->reset;
 	asked->frame = s.id;
 	return Reason::None;
@@ -144,7 +148,7 @@ void Frames::InsertPacketGuides(const Pssr::Arrival& p, const FramePtr& s, Frame
 	using To          = Pssr::PacketRoute::To;
 	const auto images = guides_.ForPackets() ? guides_.ImagesFor(s->n.output) : Gpu::LateBuffer::Use {}; // (until the copies are written)
 	if (!ChooseWriter({.way = Way::Packet, .guides = images && page_.Page().Ready()}).guides) return;
-	const auto step = packets_.Follow(p, MonoSec(), To::FrameGen);
+	const auto step = packets_.Follow(p, MonoSec(), To::FrameGen, emulator_.pssr_session().own_render_size);
 	s->n.reset      = step.reset ? 1 : 0;
 	s->n.frame_ms   = step.frame_ms;
 	SetExtents(*s);

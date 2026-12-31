@@ -141,6 +141,34 @@ PICTURE_TEST(PssrFollows) {
 	CHECK(next(p, 1.08).reset);
 }
 
+// A title with a dynamic resolution of its own changes the size every few frames, inside images that stay as they are.
+PICTURE_TEST(PssrKeepsItsHistoryOverSizes) {
+	using To = PacketRoute::To;
+	for (const To to: {To::Upscaler, To::FrameGen}) {
+		PacketRoute r;
+		const auto  next = [&](Arrival p, double now, bool any_size) {
+			const auto step = r.Follow(p, now, to, any_size);
+			r.HandedOver(step, to);
+			return step.reset;
+		};
+		Arrival p = Sent(1);
+		CHECK(next(p, 1, true)); // the first has none, whatever its size
+		p.number = 2, p.r.width = 2432, p.r.height = 1368;
+		CHECK(!next(p, 1.02, true));
+		p.number = 3, p.r.width = 2304, p.r.height = 1296;
+		CHECK(next(p, 1.04, false)); // for one who cannot follow
+		p.number = 4, p.r.width = 2432, p.r.height = 1368;
+		CHECK(!next(p, 1.06, true));
+		// The rest begins one as ever: a packet that is missing, another context, the game's own word.
+		p.number = 6, p.r.width = 2304;
+		CHECK(next(p, 1.08, true));
+		p.number = 7, p.e.context_generation = 2;
+		CHECK(next(p, 1.10, true));
+		p.number = 8, p.r.flags |= Packet::kReset;
+		CHECK(next(p, 1.12, true));
+	}
+}
+
 // Packets that are scaled plainly give frame generation their guides, one following the other. The upscaler has missed them.
 PICTURE_TEST(PssrFollowsForFrameGen) {
 	using To = PacketRoute::To;

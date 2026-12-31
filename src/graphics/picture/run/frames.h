@@ -212,6 +212,7 @@ private:
 	void                         NoteRun(Size render, bool captured, WrittenNow written);
 	// pssrRoute.cpp
 	bool                         LiveFovWanted();
+	bool                         KeepsHistoryOverSizes() const;
 	Adapters::Pssr::Reason       PacketsClosed() const;
 	FramePtr                     FrameOfPacket(const Adapters::Pssr::Arrival& p, uint64_t packet, uint64_t id);
 	Adapters::Pssr::Reason       UpscalePacket(const Adapters::Pssr::Arrival& p, const FramePtr& s, Boundary* out);

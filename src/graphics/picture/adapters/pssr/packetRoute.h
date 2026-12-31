@@ -71,7 +71,9 @@ public:
 		bool     reset      = false;
 		float    frame_ms   = 0;
 	};
-	Step Follow(const Arrival& packet, double now, To to = To::Upscaler) const;
+	// `any_size`: another render size alone begins no new history. For a game that changes its size from frame to frame inside images that stay (BaseSession::
+	// own_render_size), and one who can follow that: the game's own PSSR keeps its history over it as well, and says itself when it does not (Packet::kReset).
+	Step Follow(const Arrival& packet, double now, To to = To::Upscaler, bool any_size = false) const;
 	void HandedOver(const Step& step, To to = To::Upscaler); // it has got it: the next one follows it
 
 	struct Status {
