@@ -89,6 +89,7 @@ std::atomic<int>      g_rounds {0};   // how often the run has changed it
 std::atomic<int>      g_by_kyty {-1}; // who makes the picture, as the run has told the loader; -1: not yet
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
+std::atomic<Size>     g_largest {Size {}}; // where the game moves its render size by itself on that way: the largest it goes to now
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
 std::atomic<Run::GameRun*> g_shares {nullptr}; // what the frame generation of this one holds is missing in the system
 thread_local int      t_looks = 0;    // how often this thread has read what memory there is
@@ -140,8 +141,8 @@ constexpr Run::Emulator kEmulator {
     .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return g_mode_sizes; },
-    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load()}; },
-    .pssr_largest_render = [] { return Size {}; },
+    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_largest.load() != Size {}}; },
+    .pssr_largest_render = [] { return g_largest.load(); },
     .pssr_undecided      = [] { return false; },
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
@@ -1786,6 +1787,25 @@ PICTURE_TEST(RunInFrameTakesAnyRenderSize) {
 
 // "Upscale to" below the game's render size: no upscaler makes a picture smaller, so it makes the whole output, and refuses none. So it does once a render size that
 // moves has been above it, without another start for each turn; a size that the player chooses is tried anew.
+namespace {
+std::string RowOfOutput(Run::GameRun& run) { // as the player reads it, beside his choice and in its details; empty: it runs as asked
+	std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (a tick does something every half second)
+	run.notices.Tick();
+	for (const auto& f: Control::RunningFallbacks().All()) {
+		if (f.row == "output") return f.asked + ", " + Control::RowStateOf(f).word + ": " + Control::RowStateOf(f).below + (Control::ComesBack(f) ? "" : " (a dialog)");
+	}
+	return {};
+}
+constexpr const char* kKept = "1080p, makes 4K: Render size larger";
+std::atomic<double>   g_later {0};
+struct Later { // the time can be moved on
+	Later() {
+		g_later = 0;
+		MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + g_later; });
+	}
+	~Later() { MonoSetSource(nullptr); }
+};
+} // namespace
 PICTURE_TEST(RunInFrameKeepsTheOutputForTheRenderSize) {
 	const auto large = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 2560, r.height = 1440; }; // (else 1920x1080)
 	{
@@ -1795,9 +1815,11 @@ PICTURE_TEST(RunInFrameKeepsTheOutputForTheRenderSize) {
 		const auto out = g.Take();
 		CHECK(out.call != nullptr && g.upscaler.last.render == Size(2560, 1440));
 		g.game.Passes(out);
+		CHECK(RowOfOutput(g.run) == kKept && g.run.choices.LinesWith(g.run.choices.Now()) == 2160);
 	}
 	InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
 	CHECK(g.Runs() && g.upscaler.asked.makes == Size(1920, 1080));
+	CHECK(RowOfOutput(g.run).empty() && g.run.choices.LinesWith(g.run.choices.Now()) == 1080);
 	for (int turn = 0; turn < 3; turn++) {
 		g.game.change = large;
 		CHECK(g.game.Until([&] { return g.upscaler.starts == 2 && g.Session().Running() && g.upscaler.last.render.h == 1440; }));
@@ -1805,8 +1827,70 @@ PICTURE_TEST(RunInFrameKeepsTheOutputForTheRenderSize) {
 		CHECK(g.game.Until([&] { return g.upscaler.last.render.h == 1080; }));
 	}
 	CHECK(g.upscaler.asked.makes == Size {} && g.run.upscaler.MadeLines() == 2160);
+	// The rows and what they count say so, of this size and of any smaller one; a larger one is not kept.
+	const auto now = g.run.choices.Now();
+	auto       at  = [&](int level, int output_h) { return g.run.choices.LinesWith({.upscaler = now.upscaler, .level = level, .output_h = output_h}); };
+	CHECK(RowOfOutput(g.run) == kKept && at(now.level, 1080) == 2160 && at(now.level, 1440) == 1440);
+	CHECK(at(Titles::LevelOfSize({2560, 1440}), 1080) == 2160 && at(Titles::LevelOfSize({1920, 1080}), 1080) == 1080); // (a render size that is fixed says so before a packet does)
+	auto&      room    = *new Run::MenuRoom(g.run.title, g.run.choices, g.run.guides, g.run.upscaler, {.every = 0.02, .asked = 0.3, .old = 1}); // (never freed: its thread)
+	const auto counted = room.Now();
+	CHECK(counted.kept_output == 1080 && counted.now.output_h == 2160 && counted.staged.output_h == 2160);
 	g.run.changes.Apply({.render = {{.preset = Preset::Custom, .level = 15}}});
 	CHECK(g.game.Until([&] { return g.upscaler.starts == 3 && g.Session().Running(); }) && g.upscaler.asked.makes == Size(1920, 1080));
+	CHECK(RowOfOutput(g.run).empty());
+}
+
+// That ends a minute after the last picture that was larger, and not before; one larger picture begins the minute anew.
+PICTURE_TEST(RunInFrameFreesTheOutputAfterAMinute) {
+	const Later later;
+	InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
+	const auto  large = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 2560, r.height = 1440; };
+	const auto  send  = [&](bool is_large) {
+		g.game.change = is_large ? std::function(large) : nullptr;
+		for (int i = 0; i < 5; i++) g.game.Send();
+	};
+	CHECK(g.Runs());
+	g.game.change = large;
+	CHECK(g.game.Until([&] { return g.upscaler.starts == 2 && g.Session().Running() && g.upscaler.last.render.h == 1440; }));
+	send(false);
+	g_later = g_later + 55;
+	send(false);
+	send(true);
+	send(false);
+	g_later = g_later + 55;
+	send(false);
+	CHECK(g.upscaler.starts == 2 && g.Session().Running() && g.run.choices.LinesWith(g.run.choices.Now()) == 2160);
+	g_later = g_later + 6;
+	CHECK(g.game.Until([&] { return g.upscaler.starts == 3 && g.Session().Running(); }) && g.upscaler.asked.makes == Size(1920, 1080));
+	CHECK(RowOfOutput(g.run).empty() && g.run.choices.LinesWith(g.run.choices.Now()) == 1080);
+}
+
+// The same of an upscaler with images of its own, in a game that moves its render size: the images are for the largest it goes to.
+PICTURE_TEST(RunPacketsKeepAndFreeTheOutput) {
+	const Later later;
+	g_pssr    = true;
+	g_largest = Size {2560, 1440};
+	Env env   = WithPackets("fsr3");
+	env.emplace_back("KYTY_UPSCALE_OUTPUT", "1080");
+	auto&      run     = NewRun(env, "PPSA38500", false);
+	auto&      session = run.upscaler.Session();
+	Packets    game {.run = run};
+	FakeBoard::g_server.there = true;
+	const auto lines = [&] { return Gpu::SizeOf(run.upscaler.Images().image[Adapters::kOutput]).h; };
+	run.frames.Prepare();
+	run.frames.StartWorker();
+	CHECK(game.Until([&] { return session.Running() && run.frames.Packets().Upscaled() > 0; }) && lines() == 2160);
+	CHECK(RowOfOutput(run) == kKept && run.choices.LinesWith(run.choices.Now()) == 2160);
+	g_largest = Size {1920, 1080};
+	for (int i = 0; i < 5; i++) game.Send();
+	CHECK(session.Running() && lines() == 2160);
+	g_later = 61;
+	CHECK(game.Until([&] { return session.Running() && lines() == 1080; }));
+	CHECK(RowOfOutput(run).empty() && run.choices.LinesWith(run.choices.Now()) == 1080);
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }));
+	g_pssr    = false;
+	g_largest = Size {};
 }
 
 // A stop comes while it writes its commands: it says that it does not run any more, and the picture is scaled plainly.

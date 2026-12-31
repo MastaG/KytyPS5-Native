@@ -164,7 +164,7 @@ bool FallbackLasting(const Fallback& f) {
 	return f.state == FallbackState::Off;
 }
 bool ComesBack(const Fallback& f) {
-	static constexpr Because kPasses[] = {Because::Memory, Because::NoAnswer, Because::QssrChecking};
+	static constexpr Because kPasses[] = {Because::Memory, Because::NoAnswer, Because::QssrChecking, Because::RenderLarger};
 	return FallbackLasting(f) && f.keeps && std::find(std::begin(kPasses), std::end(kPasses), f.code) != std::end(kPasses);
 }
 
@@ -203,7 +203,8 @@ const char* StateWord(FallbackState s) {
 }
 } // namespace
 RowState RowStateOf(const Fallback& f) {
-	return {.word = f.asked.empty() ? "not confirmed" : StateWord(f.state), .below = Capital(!f.brief.empty() ? f.brief : Nothing(f) ? std::string() : Said(f, f.running)), .why = f.why};
+	const bool other = f.row == RowName(RowKey::Output) && FallbackLasting(f) && !Nothing(f); // (it is not off: the picture has another size)
+	return {.word = f.asked.empty() ? "not confirmed" : other ? "makes " + f.running : StateWord(f.state), .below = Capital(!f.brief.empty() ? f.brief : Nothing(f) ? std::string() : Said(f, f.running)), .why = f.why};
 }
 
 std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all) {

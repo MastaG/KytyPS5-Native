@@ -75,6 +75,7 @@ Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, const FramePtr& s, Bo
 	using Pssr::Reason;
 	if (!choices_.Upscales()) return Reason::Own;
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
+	if (upscaler_.OutputFreed(*s)) return Reason::Layout;
 	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
 
 	const bool compressed = (s->pssr_pack & Pssr::kPackTonemap) != 0, wants = Upscale::Of(choices_.Now().upscaler).tonemapped;
@@ -106,6 +107,7 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 	calls_in_frame_.LastAnswered();
 	if (!choices_.Upscales()) return Reason::Own;
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
+	if (upscaler_.OutputFreed(s)) return Reason::Layout;
 	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
 	if (const std::string wrong = Pssr::QssrInputs(p.r, p.e, &asked->picture); !wrong.empty()) {
 		calls_in_frame_.Refused(wrong);

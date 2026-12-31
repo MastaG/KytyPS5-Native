@@ -203,6 +203,7 @@ void Notices::Tick() {
 	if (const auto& taa = title_.Profile().taa; taa && !taa->upscaling_shaders.empty()) emulator_.want_upsampling(up != UpscalerKind::Game);
 	TellGuides();
 	TellBackend();
+	Report("output", Upscale::IsUp(upscaler_.Session().Now()) && choices_.KeepsOutput(choices_.Now()) ? std::optional(Control::KeptOutputRow(choices_.Now().output_h)) : std::nullopt);
 	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that. One that works in the game's frame has said why before
 	// it stops, and that can take for ever: while the GPU owes it a frame. Nothing else can start until then.)
 	const auto run   = upscaler_.Session().Now();

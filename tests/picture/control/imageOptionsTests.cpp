@@ -209,6 +209,17 @@ PICTURE_TEST(OptionsASmallerOutputShowsItsOwnMemory) {
 	CHECK(Option(WithProfile(), s, RowKey::Output, "1440").mib == -1);
 }
 
+// The game renders larger than the "Upscale to" of now, so the whole output is made: each figure counts that, of this size and of a smaller one.
+PICTURE_TEST(OptionsAKeptOutputCountsAs4K) {
+	const ImageSettings s {.render_h = 1080, .upscaler = UpscalerKind::Fsr3, .output = 1440};
+	const MemBudget     kept {.kept_output = 1440};
+	const auto          plan = Resolve(WithProfile(), s, {}, kept);
+	const auto          mib  = [&](const char* value) { return plan.Row(RowKey::Output).options.at(static_cast<size_t>(OptionIndex(RowKey::Output, value))).mib; };
+	const int           whole = UpscalerMiB(UpscalerKind::Fsr3, 1080, 2160, true);
+	CHECK(plan.output_h == 2160 && plan.upscaler_mib == whole && mib("1440") == whole && mib("1080") == whole);
+	CHECK(Resolve(WithProfile(), s, {}, {}).upscaler_mib == UpscalerMiB(UpscalerKind::Fsr3, 1080, 1440, true) && whole != UpscalerMiB(UpscalerKind::Fsr3, 1080, 1440, true));
+}
+
 // Who can make 1080 lines: Kyty's upscalers, the game told of such a screen, both, or nobody.
 PICTURE_TEST(OptionsAnOutputByWhoMakesIt) {
 	const auto why = [](std::vector<int> kytys, std::vector<int> games, UpscalerKind up, int render_h) {

@@ -159,6 +159,7 @@ struct MemBudget {
 	int  own_mib    = 0;  // of that, what the game's own upscaler has: not there for the others when that one is chosen
 	Sizes now {};                 // of an upscaler that starts now. The rows may have other sizes for the next start
 	Sizes staged {};              // ... once the Render resolution row is applied with it
+	int   kept_output   = 0;      // "Upscale to" at which the game's render size makes an upscaler take the whole output (Choices::LinesWith), so any smaller one too; 0: none
 	bool  render_counts = false;  // a height of that row is one of these sizes; elsewhere room is kept for the largest
 	bool  fit           = true;   // KYTY_UPSCALER_FIT=0: no size counts
 	std::array<Memory::Took, static_cast<size_t>(UpscalerKind::Count)> took {}; // by each upscaler, when it last ran here

@@ -155,6 +155,18 @@ PICTURE_TEST(OptionRoomOfASizeThatIsLive) {
 	CHECK(O(Resolve(c, s, {}, Room(100)), RowKey::Output, "").memory.empty());
 }
 
+// Where the game's render size makes the upscaler take the whole output, that is what it is short for.
+PICTURE_TEST(OptionRoomOfAKeptOutput) {
+	TitleCaps c        = Of(Backend::None);
+	c.output_apply     = true;
+	auto          room = Room(500, {2160, 1440});
+	ImageSettings s {.render_h = 2160, .upscaler = UpscalerKind::Hlx, .output = 1440};
+	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::Hlx).memory.empty());
+	room             = Room(500, {2160, 2160});
+	room.kept_output = 1440;
+	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::Hlx).memory == Codes({"memory_waits:+177"})); // (and no size of that row makes room)
+}
+
 // Frame generation runs beside the upscaler chosen; beside the game's own as long as that one waits.
 PICTURE_TEST(OptionRoomOfFrameGen) {
 	TitleCaps     c = Of(Backend::Table);

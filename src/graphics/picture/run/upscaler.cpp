@@ -171,7 +171,7 @@ Upscale::LayoutFacts Upscaler::FactsOf(const CapturedFrame& s) const {
 	}
 	f.target = choices_.Target();
 	f.packet = s.stage == kPssrStage;
-	if (f.packet && ReadsSceneInPlace() && outgrown_.load() == SizeChoice {choices_.Now().level, choices_.Now().output_h}) f.output_lines = Titles::kFullLines;
+	if (f.packet && ReadsSceneInPlace() && choices_.KeepsOutput(choices_.Now())) f.output_lines = Titles::kFullLines;
 	if (f.packet) {
 		f.packet_render       = PacketRender(s);
 		f.packet_keeps_output = title_.Switches().pssr.tonemap;
@@ -284,6 +284,7 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	if (facts.packet) {
 		packet_output_w_.store(facts.output.w);
 		packet_output_h_.store(facts.output.h);
+		choices_.OutputKept(choices_.Now(), layout.note == Upscale::OutputNote::KeptForRender);
 	}
 	LogLayout(facts, fit, layout);
 	const auto mode  = choices_.Mode();
@@ -314,18 +315,37 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 // One without a server of its own. It says itself how much memory it takes, so there is room to be made only once it is asked.
 // "Upscale to" is `makes`, and the game's pictures are larger: an upscaler does not make one smaller, so it makes the whole output, as every other does
 // (Upscale::OutputNote::KeptForRender). A game that moves its render size may have been below it at the start; once it was above, this holds until the player
-// chooses another size, or the upscaler would start again with every turn.
+// chooses another size or OutputFreed ends it, or the upscaler would start again with every turn.
 bool Upscaler::KeepsOutput(const CapturedFrame& s, Size makes) const {
 	const Size render = PacketRender(s);
-	const auto now    = choices_.Now();
-	return render.w > makes.w || render.h > makes.h || outgrown_.load() == SizeChoice {now.level, now.output_h};
+	return render.w > makes.w || render.h > makes.h || choices_.KeepsOutput(choices_.Now());
+}
+// Each end of the hold costs a start of the upscaler, and its next turn another one: about a second of plainly scaled pictures for each, more with one that has a
+// process of its own. A render size that follows the load comes and goes within seconds; after a minute without one that is larger it is another scene or mode of the
+// game, and at worst there are two starts a minute. (The row says "a minute" too: beta/image-options.json, render_larger.)
+bool Upscaler::OutputFreed(const CapturedFrame& s) {
+	constexpr double kSmallForSec = 60;
+	const auto       now          = choices_.Now();
+	const Size       render = PacketRender(s), makes = Upscale::AtLines(s.n.output, static_cast<uint32_t>(Control::TargetLines(now, static_cast<int>(s.n.output.h))));
+	if (!choices_.KeepsOutput(now) || render.w > makes.w || render.h > makes.h) {
+		small_since_ = 0;
+		return false;
+	}
+	const double time = MonoSec();
+	if (small_since_ == 0) small_since_ = time;
+	if (time - small_since_ < kSmallForSec) return false;
+	small_since_ = 0;
+	choices_.OutputKept(now, false);
+	LogJson("{\"event\":\"hlx_output_freed\",\"route\":\"pssr\",\"render_max_h\":%u,\"output_h\":%u}", render.h, makes.h);
+	AskStop();
+	BeginHistory();
+	return true;
 }
 bool Upscaler::MadeInFrame(const CapturedFrame& s) {
 	if (PacketOutput() != s.n.output || color_space_.load() != s.pssr_color_space) return false;
 	const Size makes = in_frame_makes_.load();
 	if (makes == Size {} || (s.n.render.w <= makes.w && s.n.render.h <= makes.h)) return true;
-	const auto now = choices_.Now();
-	outgrown_.store({now.level, now.output_h});
+	choices_.OutputKept(choices_.Now(), true);
 	return false;
 }
 bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
@@ -340,12 +360,14 @@ bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 		const bool there = MakeRoom(s);
 		return game_ends_ ? "the game ends" : there ? "" : "there is too little memory for it";
 	};
-	const int  full  = static_cast<int>(s.n.output.h), lines = Control::TargetLines(choices_.Now(), full); // ("Upscale to")
+	const auto now  = choices_.Now();
+	const int  full = static_cast<int>(s.n.output.h), lines = Control::TargetLines(now, full); // ("Upscale to")
 	Size       makes = lines < full ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {};
 	const bool kept  = makes != Size {} && KeepsOutput(s, makes);
 	if (kept) {
 		LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"render above output\",\"render_max_h\":%u,\"output_h\":%d}", PacketRender(s).h, lines);
 		makes = {};
+		choices_.OutputKept(now, true);
 	}
 	in_frame_makes_ = makes, output_kept_ = kept;
 	const auto& qssr = title_.Switches().qssr;

@@ -81,7 +81,7 @@ void Off(OptionState& o, std::string reason) {
 int OutputHeight(const Ask& a, UpscalerKind u, int output) {
 	const bool kyty = u != UpscalerKind::Game;
 	if (kyty && a.caps.pass_output_h > 0) return a.caps.pass_output_h;
-	return Titles::TargetLines(kyty, output, a.caps.output_h);
+	return kyty ? LinesMade(a.caps, a.mem, output) : a.caps.output_h;
 }
 
 struct Added { // MiB Kyty adds to the game's memory

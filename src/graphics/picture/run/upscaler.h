@@ -99,6 +99,9 @@ public:
 	}
 	[[nodiscard]] bool ReadsSceneInPlace() const { return Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame; } // it has no colour image of Kyty's
 	bool               MadeInFrame(const Adapters::CapturedFrame& s); // RECORD, of a packet. False: it has to start again for this one
+	// RECORD, of each packet: whether the game has rendered no larger than "Upscale to" for long enough after it was larger. True: what runs has been told to stop, and
+	// the next start makes that size.
+	bool               OutputFreed(const Adapters::CapturedFrame& s);
 	// The one that runs takes pictures of any render size up to what it makes: on the packets' route its context is for the output alone, for a game may change its
 	// render size from one picture to the next. At the last pass it has images of Kyty's, which are for one size. Where the render size has kept it from "Upscale to"
 	// (KeepsOutput), another may allow that.
@@ -193,15 +196,10 @@ private:
 	std::atomic<uint32_t>                      packet_output_w_ {0}, packet_output_h_ {0};
 	std::atomic<uint32_t>                      flags_ {0};
 	std::atomic<uint32_t>                      color_space_ {0}; // of the context of one that works in the game's frame
-	// Of the same one: the size below the output that it was started for ("Upscale to"; all 0: the output itself), whether the render size has kept it from that, and
-	// the choice whose size a picture has turned out to be larger than.
-	struct SizeChoice {
-		int         level, output_h;
-		friend bool operator==(const SizeChoice&, const SizeChoice&) = default;
-	};
+	// Of the same one: the size below the output that it was started for ("Upscale to"; all 0: the output itself), and whether the render size has kept it from that.
 	std::atomic<Size>                          in_frame_makes_ {};
 	std::atomic<bool>                          output_kept_ {false};
-	std::atomic<SizeChoice>                    outgrown_ {};
+	double                                     small_since_ = 0; // RECORD's (OutputFreed); 0: the last picture was larger, or nothing keeps the output
 	struct InFrameAsked { // what it has asked for at its last start, and for which picture. All 0: it has not said yet
 		uint16_t render, output;
 		int32_t  mib;

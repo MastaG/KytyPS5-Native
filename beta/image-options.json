@@ -916,6 +916,11 @@
       "text": "Its profile is from an older Kyty. Update all of Kyty"
     },
     {
+      "code": "render_larger",
+      "short": "render size larger",
+      "text": "The game renders larger than that. Kyty makes that size once the game has rendered no larger for a minute"
+    },
+    {
       "code": "size_moves",
       "short": "size not steady",
       "text": "It is built for one render size, and the game keeps changing it"

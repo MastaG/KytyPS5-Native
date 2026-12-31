@@ -92,6 +92,11 @@ public:
 	[[nodiscard]] Control::Sizes       SizesWith(const Control::Settings& s) const;
 	// Whether a height of the Render resolution row, applied now, is that size: the table is mapped, or the upscaler follows the game to it (Frames::FollowRenderSize).
 	[[nodiscard]] bool                 RowSizesUpscaler() const { return title_.Profile().render_sizes || title_.FollowsSize() || title_.WritesInPlay(); }
+	// On the packets' route: the game's pictures are, or have just been, larger than the "Upscale to" of `of`, so the upscaler makes the whole output with it
+	// (Upscale::OutputNote::KeptForRender). It is said of these choices alone: another size, of the picture or of the render size, is tried anew. Who says it takes it back
+	// too (Upscaler::OutputFreed).
+	void                               OutputKept(const Control::Settings& of, bool kept);
+	[[nodiscard]] bool                 KeepsOutput(const Control::Settings& s) const;
 	// The height that the game's own upscaling pass writes, where Kyty's takes that pass's place and "Upscale to" therefore changes nothing: the pass writes less than 4K.
 	// 0: another way, or no frame has shown it yet.
 	[[nodiscard]] int                  PassLines() const;
@@ -120,6 +125,11 @@ private:
 	std::atomic<Control::UpscalerKind> stood_in_for_ {Control::UpscalerKind::Game};
 	std::atomic<Control::UpscalerKind> switched_off_ {Control::UpscalerKind::Game}; // Control::StartChoices::refused, his choice all the same
 	std::atomic<uint32_t>    output_ {0}; // (w << 16) | h
+	struct SizeChoice {
+		int         level, output_h;
+		friend bool operator==(const SizeChoice&, const SizeChoice&) = default;
+	};
+	std::atomic<SizeChoice>  kept_ {}; // OutputKept; all 0: nothing ("Upscale to" is 0 for 4K, which nothing keeps)
 	std::atomic<int>         player_ {-1}; // his choice while Kyty picks; < 0: not taken from the start yet
 	mutable std::mutex       copy_mutex_; // for what follows
 	Upscale::Qssr::CopyFacts copy_;
