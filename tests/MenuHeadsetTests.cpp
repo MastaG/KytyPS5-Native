@@ -109,12 +109,14 @@ static void PlanFile() {
 	std::getline(std::ifstream(path), json);
 	CHECK(std::sscanf(json.c_str(), R"({"choice":%d,"time":%lld})", &value, &time) == 2 && value == 4 && time > 0);
 
-	// A poll arriving during discovery must not suppress publication. Hold the follow-up
-	// at the same boundary so neither it nor shutdown can make the first check pass.
+	// A poll arriving during discovery must not suppress publication. Make the blocked
+	// first run produce different content (99) so a stale overwrite fails the assertion.
+	int poll_run = 0;
 	PlanWorker<std::function<void(bool)>> polling([&](bool) {
+		const int my_val = (++poll_run == 1) ? 99 : 5;
 		probing.release();
 		CHECK(resume.try_acquire_for(10s));
-		if (!polling.Superseded()) publish(5);
+		if (!polling.Superseded()) publish(my_val);
 	});
 	polling.Start();
 	CHECK(!polling.Tick(first));
@@ -124,9 +126,11 @@ static void PlanFile() {
 	resume.release();
 	CHECK(probing.try_acquire_for(5s));
 	std::getline(std::ifstream(path), json);
-	CHECK(json.starts_with(R"({"choice":5,)") && writes == 2);
+	CHECK(json.starts_with(R"({"choice":99,)") && writes == 2); // second poll still blocked
 	resume.release();
 	polling.Stop();
+	std::getline(std::ifstream(path), json);
+	CHECK(json.starts_with(R"({"choice":5,)") && writes == 3);
 
 	// Apply followed immediately by exit: no tick to turn dirty into a request.
 	PlanWorker<std::function<void(bool)>> closing([&](bool) {
@@ -137,8 +141,11 @@ static void PlanFile() {
 	closing.MarkDirty();
 	closing.Stop();
 	std::getline(std::ifstream(path), json);
-	CHECK(json.starts_with(R"({"choice":6,)") && writes == 3);
-	CHECK(!std::filesystem::exists(path + ".new"));
+	CHECK(json.starts_with(R"({"choice":6,)") && writes == 4);
+	for (const auto& entry: std::filesystem::directory_iterator(root)) {
+		const auto name = entry.path().filename().string();
+		CHECK(!name.starts_with("plan.json.new"));
+	}
 	std::filesystem::remove_all(root);
 
 	setenv("KYTY_GAME_MENU_BG_PLAN", "0", 1);

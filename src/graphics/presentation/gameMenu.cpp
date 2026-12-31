@@ -74,6 +74,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -94,6 +97,8 @@ __attribute__((weak)) const char* KytyBuildInfo() {
 }
 
 namespace Libs::Graphics {
+
+void EnsureMenuFileMigrated();
 
 namespace {
 namespace MakoVariant = Picture::Control::MakoVariant;
@@ -228,7 +233,6 @@ const char* FrameGenStart(int i) {
 	return nullptr;
 }
 std::mutex g_next_mutex;
-unsigned   g_next_generation = 0; // migration invalidates in-flight reads too
 NextStart  g_next;
 NextStart  g_next0; // what this start began with: the menu file's choices, else the start's own values (menu V2's restart count)
 
@@ -245,17 +249,31 @@ bool ScreenOf1080() {
 	return StartOutputHeight() == 1080 && told != nullptr && told[0] != '\0';
 }
 
-// Concurrent first readers may race on disk. Only the first result for this generation
-// initializes the cache; a late reader must not overwrite a menu edit or undo migration.
+// Open only regular files without blocking on a FIFO so background plan refreshes cannot stall Stop().
+FILE* OpenRegularRead(const char* path) {
+	if (path == nullptr || path[0] == '\0') return nullptr;
+	const int fd = ::open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) return nullptr;
+	struct stat st {};
+	if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		::close(fd);
+		return nullptr;
+	}
+	FILE* f = ::fdopen(fd, "r");
+	if (f == nullptr) ::close(fd);
+	return f;
+}
+
+// Migration completes before any NextStartChoice load or menu edit can populate g_next,
+// eliminating post-edit cache invalidation races.
 NextStart NextStartChoice() {
-	std::unique_lock lock(g_next_mutex);
-	while (!g_next.loaded) {
-		const auto generation = g_next_generation;
-		NextStart  next       = g_next;
-		lock.unlock();
+	EnsureMenuFileMigrated();
+	std::scoped_lock lock(g_next_mutex);
+	if (!g_next.loaded) {
+		NextStart next;
 		next.loaded      = true;
 		const char* path = std::getenv("KYTY_MENU_SETTINGS");
-		if (FILE* f = path != nullptr && path[0] != '\0' ? std::fopen(path, "r") : nullptr) {
+		if (FILE* f = OpenRegularRead(path)) {
 			char                       line[256];
 			std::array<std::string, 4> former;
 			while (std::fgets(line, sizeof(line), f) != nullptr) {
@@ -299,8 +317,6 @@ NextStart NextStartChoice() {
 			if (initial.framegen_rows[i].empty()) initial.framegen_rows[i] = e != nullptr ? e : "1";
 		}
 
-		lock.lock();
-		if (g_next.loaded || generation != g_next_generation) continue;
 		g_next  = std::move(next);
 		g_next0 = std::move(initial);
 	}
@@ -2020,6 +2036,7 @@ void KeepResolve(bool keep) {
 		g_user_set.store(k.user_set);
 		g_fb_over.store(k.fb_over);
 		SaveMenuChoice();
+		MarkPlanDirty();
 	}
 	std::fprintf(stderr, "game menu: %s\n", keep ? "kept" : "reverted");
 	SetState(k.after);
@@ -4938,14 +4955,14 @@ void MigrateMenuFile() {
 	if (FILE* o = std::fopen(tmp.c_str(), "w")) {
 		for (const auto& [k, v]: lines) std::fprintf(o, "%s=%s\n", k.c_str(), v.c_str());
 		if (std::fclose(o) == 0 && std::rename(tmp.c_str(), path) == 0) {
-			{
-				std::scoped_lock lock(g_next_mutex);
-				++g_next_generation;
-				g_next.loaded = false; // (read again)
-			}
 			std::fprintf(stderr, "game menu: menu file moved to the image pipeline's keys (old file: %s)\n", bak.c_str());
 		}
 	}
+}
+
+void EnsureMenuFileMigrated() {
+	static std::once_flag migrated;
+	std::call_once(migrated, MigrateMenuFile);
 }
 
 // The plan file (image-pipeline-design.md section 7): what the image pipeline resolved for this title, as JSON
@@ -5113,14 +5130,25 @@ void PublishPlan(const std::string& to, std::string& written, PlanTimer& timer, 
 	if (content == written) return;
 	std::error_code ec;
 	std::filesystem::create_directories(std::filesystem::path(to).parent_path(), ec);
-	const std::string tmp = to + ".new";
-	if (FILE* f = std::fopen(tmp.c_str(), "w")) {
-		timer.End(PlanTimer::Write);
-		const std::string dated = json(static_cast<long long>(std::time(nullptr)));
-		timer.End(PlanTimer::Serialize);
-		const bool wrote  = std::fputs(dated.c_str(), f) >= 0 && !std::ferror(f);
-		const bool closed = std::fclose(f) == 0;
-		if (wrote && closed && std::rename(tmp.c_str(), to.c_str()) == 0) written = content;
+	std::string tmp = to + ".new.XXXXXX";
+	const int   fd  = ::mkstemp(tmp.data());
+	if (fd >= 0) {
+		FILE* f = ::fdopen(fd, "w");
+		if (f == nullptr) {
+			::close(fd);
+			::unlink(tmp.c_str());
+		} else {
+			timer.End(PlanTimer::Write);
+			const std::string dated = json(static_cast<long long>(std::time(nullptr)));
+			timer.End(PlanTimer::Serialize);
+			const bool wrote  = std::fputs(dated.c_str(), f) >= 0 && !std::ferror(f);
+			const bool closed = std::fclose(f) == 0;
+			if (wrote && closed && std::rename(tmp.c_str(), to.c_str()) == 0) {
+				written = content;
+			} else {
+				::unlink(tmp.c_str());
+			}
+		}
 	}
 	timer.End(PlanTimer::Write);
 }
@@ -5218,22 +5246,19 @@ PlanWorker g_plan_worker(RefreshPlan);
 
 void MarkPlanDirty() { g_plan_worker.MarkDirty(); }
 
-void RefreshPlan(bool background) {
+void RefreshPlan(bool) {
 	static std::string written; // the last content (without its time)
 	PlanTimer          timer;
-	// RunningTitle's lazy strings belong to the presenter. Read the locked PSF directly on the worker.
+	// Always read the locked PSF directly rather than RunningTitle()'s unsynchronized lazy strings.
 	RunningTitleInfo title;
-	if (background) {
-		Loader::SystemContentParamSfoGetString("APP_VER", &title.version);
-		Loader::SystemContentParamSfoGetString("TITLE_ID", &title.id);
-	}
-	const auto&       t  = background ? title : RunningTitle();
-	const std::string to = PlanPath(t.id);
+	Loader::SystemContentParamSfoGetString("APP_VER", &title.version);
+	Loader::SystemContentParamSfoGetString("TITLE_ID", &title.id);
+	const std::string to = PlanPath(title.id);
 	if (to.empty()) {
 		timer.End(PlanTimer::Probe);
 		return;
 	}
-	const V2Image im = V2ImageNow(false, t, &timer);
+	const V2Image im = V2ImageNow(false, title, &timer);
 	timer.End(PlanTimer::Resolve);
 	if (g_plan_worker.Superseded()) return; // resample rather than publishing a known stale snapshot
 	const std::string status = IP::StatusLine(im.plan_run, im.caps, im.run, im.disp); // what ran, not what was requested
@@ -5334,8 +5359,7 @@ void GameMenuTick() noexcept {
 	static std::mutex            tick_mutex; // (the present thread, and GameMenuIdleTick from a direct flip or its thread)
 	const std::unique_lock<std::mutex> tick(tick_mutex, std::try_to_lock);
 	if (!tick.owns_lock()) return;
-	static std::once_flag migrated;
-	std::call_once(migrated, [] { MigrateMenuFile(); });
+	EnsureMenuFileMigrated();
 	static TickCost cost; // (tick_mutex)
 	uint64_t        t[4];
 	t[0] = SDL_GetTicksNS();
