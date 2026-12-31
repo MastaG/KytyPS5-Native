@@ -78,6 +78,11 @@ where that is known, at which size on offer it would fit (`control/optionRoom`, 
 stopped for the one chosen, and does not come back for it. Frame generation that runs gives way to an upscaler's start only where that makes the room it needs
 (`memory/order.h`). `control/stagedRows` applies what is staged together, the render size first.
 
+On a title's PSSR path the game has no upscaler of its own to go back to, so Kyty picks one there (`control/upscalerPick`): the player's choice, else QSSR, else FSR 3.1.6.
+One that failed is passed over until its reason is gone; for one without room only those that need less stand in. `Choices::Chosen()` is what the player chose (`Game`: nothing),
+`Choices::Now().upscaler` what runs. Only the first is saved. `Changes::Settle` picks again at each tick of the notices, and the row tells of a pick where the player
+asked for something else, or QSSR failed.
+
 ## The way of one frame
 
 From the game's packet to the screen, with an upscaler and frame generation. Each step has its thread (see Threads) and its files. Paths beside this folder begin
@@ -178,7 +183,8 @@ One that works in the game's own frame (`Server::InFrame`) is an `InFrame` that 
 its end. Which packets, registers and memory its commands may use, `native_gpu/libraryCall.h` says, and what it takes of a packet its adapter (`adapters/pssr/qssrInputs.h`,
 asked in `Frames::AskInFrame`); of a frame at the last pass, `adapters/composite/inFramePicture.h`. A second one needs a choice there and in `Upscaler`'s constructor.
 
-`without_row` is for one that the player cannot choose yet: `KYTY_UPSCALER` alone does, and step 2 above waits.
+`without_row` is for one that the player cannot choose yet: `KYTY_UPSCALER` alone does, and step 2 above waits. A catalog's option with a `switch` is in the row only
+while that switch is on.
 
 **A frame generator**: a folder and a driver of its own, and six files that are there; ten with settings and files of its own.
 
@@ -239,7 +245,7 @@ The locks, in the order in which they are taken. Whoever holds one takes only lo
 
 | | Lock | Taken by | What it covers, and how long |
 |---|---|---|---|
-| 1 | `Changes::mutex_` (`run/changes.h`) | the menu, the automatic start's thread | a whole change of the player's choices; it can take the time of reading `/proc`. RECORD, MARK and PRESENT never want it |
+| 1 | `Changes::mutex_` (`run/changes.h`) | the menu, the automatic start's thread, the notices' tick where Kyty picks (`Changes::Settle`, on the menu's thread) | a whole change of the player's choices; it can take the time of reading `/proc`. RECORD, MARK and PRESENT never want it |
 | 2 | `Frames::mutex_` (`run/frames.h`) | RECORD at each boundary, the game's threads at its FSR 3's jobs, MARK at a packet's end, the frame worker once a turn | the frames that wait, their numbers, and the adapters without a lock; from the question whether the upscaler takes a frame until it is owed. No file, no wait, no line of the log, and no upscaler that writes its commands (`Frames::CallInFrame`) |
 | 3 | `Late::mutex_` (`run/late.h`) | whoever asks first | while the value is made, once in a run; from then on nobody takes it |
 | 4 | the leaves: `Session`, `FrameWorker` (what is owed; its work), `SharedImages`, `TierNote`, `Upscaler` (the watch's), `Stage` (its state; its waking), `Errands`, `RoleImages` (sets; pictures), `LentMemory`, `ControlPage` (its opening), `FlipPairing`, `PacketRoute`, the TAA's and the last pass's readers, the calibrator, the stores of `control/`, the log | any thread | a few words each; under one nobody calls out of its module, or takes another |
@@ -248,7 +254,7 @@ Before all of these comes one that is not of this folder: `Shadow::m_mutex` (`na
 RECORD has it at every boundary, and so also while an upscaler of the game's own frame writes its commands (`InFrame::Record`; 0.03 to 0.05 ms in QSSR's own
 title). What runs there stays well under a millisecond and waits for nothing; one that takes longer has to be asked ahead, on another thread.
 
-Three stand outside of that order. `Notices::ticks_` is only ever tried, by whoever draws the menu's line: who does not get it leaves. `Fsr31::Host::mutex_` is held
+Three stand outside of that order. `Notices::ticks_` is only ever tried, by whoever draws the menu's line, and before all others: who does not get it leaves. `Fsr31::Host::mutex_` is held
 while a server's end is waited for, by the frame worker or a start's thread, neither with a lock then. And the ledger has an order of its own: `FlipLedger`, then
 `FrameLedger`; `WriterSearch` is held while it asks what is outside of it, which waits for nothing.
 
