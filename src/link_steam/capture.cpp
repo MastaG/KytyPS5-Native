@@ -65,7 +65,8 @@ struct Capture::Inside {
 	uint64_t                   paused_at = 0;
 	bool                       node_runs = false; // gamescope's, as PipeWire says it: with its answer to a pause this is over
 	uint64_t                   node_rested_at = 0;
-	int                        pause_asked = -1; // the sync behind the last pause: once it is answered PipeWire knows of the pause
+	int                        pause_asked = -1; // the sync behind the last pause
+	bool                       pause_known = false; // it was answered: PipeWire has heard of the pause, and what it says of gamescope's node is not older
 	std::map<uint32_t, std::pair<uint32_t, uint32_t>> links; // all that there are, from node to node
 	uint32_t                   own_id = SPA_ID_INVALID; // our stream's node
 	uint64_t                   withdrawn_at = 0; // the format that was agreed on, and there is no other yet; 0: there is one, or was none
@@ -100,6 +101,7 @@ struct Capture::Inside {
 		{
 			const std::lock_guard lock(in.mutex);
 			in.done = sequence;
+			in.pause_known |= sequence == in.pause_asked;
 		}
 		in.news.notify_all();
 	}
@@ -267,11 +269,11 @@ struct Capture::Inside {
 		if (state == State::Lost || !asked) {
 			return true;
 		}
-		if (wanted || flows) {
+		if (wanted || flows || !pause_known) {
 			return false;
 		}
 		if (HasCompany()) {
-			return done == pause_asked && NowUs() >= paused_at + RESTS_US;
+			return NowUs() >= paused_at + RESTS_US;
 		}
 		return !node_runs && NowUs() >= std::max(paused_at, node_rested_at) + (buffers.empty() ? RESTS_US : CLOSES_US);
 	}
@@ -482,6 +484,7 @@ void Capture::Want(bool pictures) {
 		const int             asked = in.Sync();
 		const std::lock_guard lock(in.mutex);
 		in.pause_asked = asked;
+		in.pause_known = false;
 	}
 	in.pw->thread_loop_unlock(in.loop);
 }

@@ -213,6 +213,21 @@ void TheStopgap() {
 
 } // namespace
 
+// Wanted and not any more, before PipeWire has heard of either: that nothing is said to run counts for nothing then.
+void Unheard(World& world) {
+	const pid_t gamescope = world.Gamescope("unheard");
+	Capture     capture;
+	std::string why;
+	CHECK(capture.Begin(why));
+	world.ServerHangs(true);
+	capture.Want(true);
+	const bool rests = capture.Rest(4 * Capture::RESTS_US);
+	world.ServerHangs(false);
+	CHECK(!rests && capture.Rest(2000000));
+	capture.End();
+	End(gamescope);
+}
+
 int main(int count, char** words) {
 	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
 		return MadeUp(words[2], {words + 3, words + count}).Run();
@@ -241,6 +256,7 @@ int main(int count, char** words) {
 	run("pictures and the end", [&] { PicturesAndTheEnd(world); });
 	run("killed", [&] { Killed(world); });
 	run("hangs", [&] { Hangs(world, false); });
+	run("unheard", [&] { Unheard(world); });
 	run("beside another", [&] { BesideAnother(world); });
 	run("hdr", [&] { Hdr(world); });
 	run("hangs, and PipeWire goes", [&] { Hangs(world, true); }); // the last one: there is none after it

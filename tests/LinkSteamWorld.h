@@ -421,6 +421,7 @@ public:
 		m_server = Start({"pipewire"});
 		return Within(5000, [&] { return fs::exists(folder / "pipewire-0"); }) && Wait(Start({"pw-link", "-o"})) == 0;
 	}
+	void ServerHangs(bool is) const { kill(m_server, is ? SIGSTOP : SIGCONT); }
 	void ServerEnds() {
 		if (m_server > 0) {
 			::End(std::exchange(m_server, -1));
