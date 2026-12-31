@@ -161,6 +161,10 @@ Control::Cause Choices::AgainstInFrame() const {
 	const std::lock_guard lock(copy_mutex_);
 	return Control::AgainstCopy(copy_, again);
 }
+std::string Choices::UntestedInFrame() const {
+	const std::lock_guard lock(copy_mutex_);
+	return copy_.untested;
+}
 std::string Choices::Although() const {
 	const std::lock_guard lock(copy_mutex_);
 	return tried_again_ ? copy_.bad_end : title_.Switches().qssr.again;

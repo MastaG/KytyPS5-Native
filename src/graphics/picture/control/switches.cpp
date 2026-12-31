@@ -64,6 +64,7 @@ QssrSwitches ReadQssr(const Variables& v) {
 	QssrSwitches s;
 	s.on    = Catalog::kQssrOn ? v.NotOff("KYTY_QSSR") : v.On("KYTY_QSSR");
 	s.store = v.NotOff("KYTY_QSSR_STORE");
+	s.untested = v.NotOff("KYTY_QSSR_UNTESTED");
 	s.pssr  = v.NotOff("KYTY_QSSR_PSSR");
 	s.taa   = v.NotOff("KYTY_QSSR_TAA");
 	s.pick  = v.NotOff("KYTY_QSSR_PICK");

@@ -85,6 +85,7 @@ KnownBuild BuildOf(const Bytes& file, int rank = 1) { // the row that a table wo
 	auto found = Recognise(file, {});
 	CHECK(found.verdict == Verdict::UnknownBuild);
 	found.build.rank                = rank;
+	found.build.tested              = true;
 	found.build.may_stay_unanswered = {"abc"};
 	found.build.weights_at          = 0x4000;
 	found.build.weights_bytes       = 0x100;
@@ -453,6 +454,107 @@ PICTURE_TEST(QssrThreeBuildsAtMost) {
 }
 
 // ---- state.json ----
+// Builds that are not in the table, where Kyty may try them (Untested::Take).
+PICTURE_TEST(QssrUntestedIsTaken) {
+	const Place      place;
+	const Bytes      library = Library(), sixth = Library({.text = "1.2.3.4 build 6"}), tenth = Library({.text = "1.2.3.4 build 10"});
+	const Bytes      nameless = Library({.text = ""}), newer = Library({.text = "1.2.10.4 build 1"});
+	const auto       known    = BuildOf(library);
+	const Store      store(place.Folder(), {known}, Untested::Take, "a"), strict(place.Folder(), {known});
+	const auto       take = [&](const Bytes& file) { return store.TakeFrom(Game(place, "game", file), How::GameStart); };
+	const auto       sum  = [](const Bytes& file) { return BuildOf(file).checksum; };
+	const auto       best = [&] { return store.Load().library->build.checksum; };
+	const auto       has  = [&](const Bytes& file) { return fs::exists(place.Copy(BuildOf(file))); };
+	const auto       says = [&](const Bytes& file, uint32_t rule) { return store.KeepContextSizes(sum(file), {1, 0, "a", {}, rule}).empty(); };
+	const auto       is   = [&](Copy copy, const std::string& untested, const std::string& detail = "") {
+        return store.Facts("a") == CopyFacts {.copy = copy, .detail = detail, .untested = untested};
+	};
+	const auto first = take(sixth);
+	CHECK(first.step == Step::Stored && first.found.verdict == Verdict::UnknownBuild && !first.found.build.tested);
+	CHECK(is(Copy::Unchecked, "1.2.3.4 build 6") && !store.Load().library->build.tested && best() == sum(sixth) && take(sixth).step == Step::AlreadyThere);
+	// The switch off: not used, and not stored.
+	CHECK(strict.Load().state == Is::NoCopy && !strict.KeepContextSizes(sum(sixth), {1, 0, "a", {}}).empty());
+	CHECK(strict.TakeFrom(Game(place, "game", tenth), How::GameStart).step == Step::Refused && !has(tenth) && strict.Facts("a").copy == Copy::UnknownBuild);
+	CHECK(is(Copy::Unchecked, "1.2.3.4 build 6")); // (what that one refused does not matter here)
+
+	// Among those that nobody has looked at the higher number, as a number; then one with a yes, and last one with a no.
+	CHECK(take(tenth).step == Step::Stored && best() == sum(tenth));
+	CHECK(take(nameless).step == Step::Stored && best() == sum(tenth) && store.Load(sum(nameless)).library->build.build_text.empty());
+	CHECK(says(sixth, kDispatchRule) && best() == sum(sixth) && is(Copy::Ready, "1.2.3.4 build 6"));
+	CHECK(says(sixth, 0) && best() == sum(tenth));
+	CHECK(says(tenth, 0) && best() == sum(nameless) && is(Copy::Unchecked, "without a name"));
+	CHECK(says(nameless, 0) && best() == sum(tenth) && is(Copy::Refused, "1.2.3.4 build 10"));
+	CHECK(store.KeepWhy(sum(tenth), "a", "start: it lacks something").empty() && is(Copy::Refused, "1.2.3.4 build 10", "start: it lacks something"));
+	CHECK(store.KeepWhy(sum(tenth), "b", "not this one").empty() && is(Copy::Refused, "1.2.3.4 build 10", "start: it lacks something")); // (that Kyty gave no answer)
+	const Store later(place.Folder(), {known}, Untested::Take, "b");
+	CHECK(says(tenth, kDispatchRule) && is(Copy::Ready, "1.2.3.4 build 10") && later.Facts("b").copy == Copy::Unchecked && later.Load().dispatch_rule == 0); // (nor its yes)
+	std::string error;
+	CHECK(later.BeginLook("b", &error) == Store::Look::Yes && error.empty());
+	CHECK(says(tenth, 0) && later.Load().library->build.checksum == sum(tenth) && later.Facts("b").copy == Copy::Unchecked); // (another Kyty begins anew)
+	CHECK(later.KeepContextSizes(sum(tenth), {1, 0, "b", {}}).empty() && later.Load().library->build.checksum == sum(sixth));
+	CHECK(says(tenth, 0) && says(tenth, kDispatchRule) && store.KeepWhy(sum(tenth), "a", "no").empty() && is(Copy::Ready, "1.2.3.4 build 10")); // (a yes has no such reason)
+
+	// Three at most: the last in order goes, and one that would be the last is not stored.
+	CHECK(take(newer).step == Step::Stored && has(newer) && has(tenth) && has(sixth) && !has(nameless) && best() == sum(tenth));
+	CHECK(take(nameless).step == Step::Outranked && !has(nameless)); // (its no is remembered: it does not come back to be looked at once more)
+	CHECK(take(Library({.text = "1.2.3.4 build 2"})).step == Step::Stored && !has(sixth) && take(sixth).step == Step::Outranked);
+
+	// A file that is not what its name says is passed over, and that is told.
+	WriteFile(place.Copy(BuildOf(tenth)), sixth);
+	CHECK(best() == sum(newer) && Holds(store.Load().reason, "an untested version") && store.Load(sum(tenth)).state != Is::Ready);
+	WriteFile(place.Copy(BuildOf(tenth)), With(tenth, kCodeAt, 0));
+	CHECK(best() == sum(newer) && !store.KeepContextSizes(sum(tenth), {1, 0, "a", {}}).empty());
+	WriteFile(place.Copy(BuildOf(tenth)), {1, 2, 3});
+	CHECK(best() == sum(newer));
+
+	// A tested one always goes first, whatever the look said, and beside it none is stored.
+	CHECK(take(library).step == Step::Stored && best() == known.checksum && is(Copy::Unchecked, ""));
+	CHECK(says(newer, kDispatchRule) && says(library, 0) && best() == known.checksum && is(Copy::Refused, ""));
+	const auto late = take(sixth);
+	CHECK(late.step == Step::Outranked && Holds(late.reason, "tested") && !has(sixth) && take(library).step == Step::AlreadyThere);
+	WriteFile(place.Copy(known), {1});
+	CHECK(best() == sum(newer) && is(Copy::Ready, "1.2.10.4 build 1") && Holds(store.Load().reason, "1.2.3.4 build 5"));
+	fs::remove(place.Copy(BuildOf(tenth)));
+	CHECK(take(sixth).step == Step::Stored && best() == sum(newer)); // (a tested copy that is broken is no reason)
+	CHECK(take(library).step == Step::Stored && best() == known.checksum);
+}
+PICTURE_TEST(QssrNoesOfCopiesThatAreGone) {
+	const Place place;
+	const Store store(place.Folder(), {}, Untested::Take, "a");
+	const auto  entries = [&] {
+		const auto text = ReadText(place.Folder() / "state.json");
+		size_t     n    = 0;
+		for (size_t at = text.find("\"checksum\""); at != std::string::npos; at = text.find("\"checksum\"", at + 1)) n++;
+		return n;
+	};
+	for (int i = 1; i <= 20; i++) { // each a higher version, and each gets a no
+		const Bytes file = Library({.text = "1.2.3.4 build " + std::to_string(i)});
+		CHECK(store.TakeFrom(Game(place, "game", file), How::GameStart).step == Step::Stored);
+		CHECK(store.KeepContextSizes(BuildOf(file).checksum, {1, 0, "a", {}}).empty());
+	}
+	CHECK(entries() == 3 + 8); // (not one for each version there ever was)
+	CHECK(store.TakeFrom(Game(place, "game", Library({.text = "1.2.3.4 build 17"})), How::GameStart).step == Step::Outranked);
+}
+PICTURE_TEST(QssrUntestedHasToBeWhole) {
+	const Place place;
+	const Bytes library = Library(), other = Library({.text = "1.2.3.4 build 6"});
+	const Store store(place.Folder(), {BuildOf(library)}, Untested::Take, "a");
+	const auto  take = [&](const Bytes& file) { return store.TakeFrom(Game(place, "game", file), How::GameStart).step; };
+	CHECK(take(With(library, kCodeAt, 0)) == Step::Refused && store.Facts("a").copy == Copy::Damaged); // (a changed file of a tested build)
+	CHECK(take(With(other, 64, 0x06)) == Step::Refused && store.Facts("a").copy == Copy::Encrypted);
+	CHECK(take(Bytes(other.begin(), other.begin() + kDataAt)) == Step::Refused && store.Facts("a").copy == Copy::Damaged);
+	CHECK(store.Load().state == Is::NoCopy);
+	// Of the two places in a game a tested build goes first, then one that is whole.
+	const auto two = [&](const Bytes& root, const Bytes& modules) {
+		const fs::path game = place.root / "two";
+		fs::remove_all(game);
+		WriteFile(game / kLibraryName, root);
+		WriteFile(game / "sce_module" / kLibraryName, modules);
+		return store.TakeFrom(game, How::GameStart).found;
+	};
+	CHECK(two(With(library, kCodeAt, 0), other).build.build_text == "1.2.3.4 build 6" && store.Facts("a").copy == Copy::Unchecked);
+	CHECK(two(other, library).verdict == Verdict::Known && store.Load().library->build.tested);
+}
 PICTURE_TEST(QssrStateUnreadable) {
 	const Place    place;
 	const Bytes    library = Library();
@@ -513,7 +615,7 @@ PICTURE_TEST(QssrLookOfItsOwn) {
 	CHECK(store.TakeFrom(Game(place, "game", library), How::GameStart).step == Step::Stored);
 	for (uint32_t i = 0; i < 2 * Store::kMostTries; i++) CHECK(look("a") == Look::Yes);
 	CHECK(store.Facts("a").copy == Copy::Unchecked);
-	for (uint32_t i = 0; i < Store::kMostTries; i++) CHECK(look("a") == Look::Yes && store.LookFailed("a", "signal 11").empty());
+	for (uint32_t i = 0; i < Store::kMostTries; i++) CHECK(look("a") == Look::Yes && store.LookFailed(build.checksum, "a", "signal 11").empty());
 	CHECK(look("a") == Look::No && look("b") == Look::Yes);
 	ContextSizes no {1, 0, "b", {}};
 	CHECK(store.KeepContextSizes(build.checksum, no).empty() && look("b") == Look::No && look("a") == Look::Yes);

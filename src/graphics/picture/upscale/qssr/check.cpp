@@ -49,7 +49,8 @@ bool LookAtItsResizing(const Module& module, Gpu::CallWalk walk, std::FILE* out)
 	return LookAtResizing(module, kFull, kNetworks, walk, out);
 }
 
-bool SayWeights(const Module& module, std::FILE* out) {
+bool SayWeights(const Module& module, const KnownBuild& build, std::FILE* out) {
+	if (!build.tested) return std::fprintf(out, "weights: Kyty does not know where this build has them\n") > 0;
 	const WeightsLook look = module.LookForWeights(kOutputs[0], kColorSpace, kProfile);
 	if (!look.error.empty()) return Failed(out, "weights", look.error) == 0;
 	std::fprintf(out, "weights: read in place: %s (%u of %u pieces are in a context as well)\n", look.found == 0 ? "yes" : "no, the library copies them", look.found,
@@ -103,12 +104,20 @@ int Check(const Store& store, const Loader::SymbolDatabase& functions, Gpu::Call
 	}
 	if (!copy.library) return Failed(out, "library", copy.reason);
 	const KnownBuild& build = copy.library->build;
-	std::fprintf(out, "library: %s, checksum %s\n", build.build_text.c_str(), build.checksum.c_str());
+	std::fprintf(out, "library: %s, checksum %s%s\n", build.build_text.empty() ? "without a name" : build.build_text.c_str(), build.checksum.c_str(),
+	             build.tested ? "" : ", not tested with Kyty");
 	if (!copy.reason.empty()) std::fprintf(out, "passed over: %s\n", copy.reason.c_str());
 
 	Module::Loaded loaded = Module::Load(*copy.library, functions);
-	if (loaded.module == nullptr) return Failed(out, "start", loaded.error);
-	std::fprintf(out, "start: done\nunanswered imports: %zu, all allowed for this build%s", loaded.unanswered.size(), loaded.unanswered.empty() ? "" : ":");
+	if (loaded.module == nullptr) {
+		// Of a tested build it is not the library's fault, and the next look can do better. Of another it is the answer, unless this process lacked something.
+		if (!build.tested && !loaded.passing) {
+			if (const auto error = store.KeepContextSizes(build.checksum, {kColorSpace, kProfile, kyty, {}}); !error.empty()) return Failed(out, "answers in state.json", error);
+		}
+		return Failed(out, "start", loaded.error);
+	}
+	std::fprintf(out, "start: done\nunanswered imports: %zu, %s%s", loaded.unanswered.size(), build.tested ? "all allowed for this build" : "none of which it may call",
+	             loaded.unanswered.empty() ? "" : ":");
 	for (const std::string& code: loaded.unanswered) std::fprintf(out, " %s", code.c_str());
 	std::fprintf(out, "\n");
 
@@ -130,7 +139,7 @@ int Check(const Store& store, const Loader::SymbolDatabase& functions, Gpu::Call
 	}
 
 	ContextSizes answers {kColorSpace, kProfile, kyty, {}};
-	const bool   asked = AskSizes(*loaded.module, out, &answers.sizes), looked = SayWeights(*loaded.module, out);
+	const bool   asked = AskSizes(*loaded.module, out, &answers.sizes), looked = SayWeights(*loaded.module, build, out);
 	const bool as_it_should = LookAtDispatch(*loaded.module, kOutputs, walk, out);
 	answers.dispatch_rule   = as_it_should ? kDispatchRule : 0;
 	const auto [rule, well] = resizing(as_it_should); // (what the plain calls get wrong these would too)

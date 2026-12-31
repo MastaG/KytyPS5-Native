@@ -212,7 +212,9 @@ void UpscalerOption(const Ask& a, const OptionRoom& room, UpscalerKind u, Option
 	}
 	if (Upscale::Of(u).server == Upscale::Server::InFrame) {
 		SetMiB(o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
-		return InFrameOption(a, room, u, o);
+		InFrameOption(a, room, u, o);
+		if (o.ok && !caps.in_frame_untested.empty()) o.note = ReasonOf({Because::QssrUntested, caps.in_frame_untested});
+		return;
 	}
 	if (Upscale::Of(u).server == Upscale::Server::Helper && !caps.hlx_missing.empty()) Off(o, caps.hlx_missing);
 	// One that is built here comes with the next start, or from Decky, and never during play: HLX DLSS's took PPSA38500 from 31 to 27 fps, and the box to

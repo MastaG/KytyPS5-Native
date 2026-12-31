@@ -96,6 +96,7 @@ enum class QssrResize : uint8_t { Kyty, Own };
 struct QssrSwitches {
 	bool        on    = Catalog::kQssrOn; // KYTY_QSSR; without it what beta/image-options.json says ("switches")
 	bool        store = true;  // KYTY_QSSR_STORE=0: Kyty takes no copy of the library out of a game and uses none
+	bool        untested = true; // KYTY_QSSR_UNTESTED=0: only the builds that Kyty was tested with (beta/qssr/known-builds.json)
 	bool        pssr  = true;  // KYTY_QSSR_PSSR=0: not for the packets of a game's PSSR
 	bool        taa   = true;  // KYTY_QSSR_TAA=0: not at the last pass of a game with a TAA
 	QssrResize  resize = QssrResize::Own; // KYTY_QSSR_RESIZE=kyty: with "Upscale to" below the output Kyty stretches its picture, not a filter of its own

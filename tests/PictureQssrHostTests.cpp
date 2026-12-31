@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include "graphics/native_gpu/libraryCall.h"
 #include "graphics/picture/adapters/pssr/qssrInputs.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/upscale/qssr/check.h"
@@ -62,6 +63,15 @@ Inputs With(const std::function<void(Inputs&)>& change) {
 	return in;
 }
 
+std::string Written(const std::function<void(std::FILE*)>& by) { // into a file of its own
+	std::FILE* const out = std::tmpfile();
+	by(out);
+	std::string all(static_cast<size_t>(std::ftell(out)), 0);
+	std::rewind(out);
+	all.resize(std::fread(all.data(), 1, all.size(), out));
+	std::fclose(out);
+	return all;
+}
 std::string RoomForAll(uint64_t /*bytes*/) {
 	return {};
 }
@@ -77,6 +87,7 @@ protected:
 		const Bytes file = Usual().ResizesItself().File();
 		KnownBuild  build = Recognise(file, {}).build;
 		build.build_text = "1.2.3.4 build 5";
+		build.tested     = true;
 		store_.emplace(place_.root / "qssr", std::vector {build});
 		std::ofstream(place_.root / "game" / kLibraryName, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 		ASSERT_EQ(store_->TakeFrom(place_.root / "game", How::GameStart).step, Taken::Step::Stored);
@@ -617,11 +628,13 @@ TEST_F(QssrHost, KytyLooksByItselfOnce) {
 
 	// A copy from before there was such a look, or one just taken out of a game.
 	std::filesystem::remove(place_.root / "qssr" / "state.json");
-	is = look("abc123", [&] { return (void)says(0)(), LookEnd {"1920x1080: an image does not suit it"}; }); // (a no says what it found, and is an answer)
+	is = look("abc123", [&] {
+		return (void)store_->KeepContextSizes(checksum, {.kyty = "abc123"}), LookEnd {"1920x1080: an image does not suit it"};
+	}); // (a no says what it found, and is an answer)
 	EXPECT_TRUE(Has(is, "\"step\":\"done\",\"why\":\"\"") && Has(is, "\"dispatch\":0,\"own_resizing\":0}") && told.empty()) << is;
 	EXPECT_EQ(look("abc123", says(0)), "");
 	EXPECT_EQ(runs, 0);
-	EXPECT_EQ(store_->Facts("abc123"), (CopyFacts {.copy = Copy::Refused}));
+	EXPECT_EQ(store_->Facts("abc123"), (CopyFacts {.copy = Copy::Refused, .detail = "1920x1080: an image does not suit it"}));
 	for (uint32_t i = 0; i < Store::kMostTries; i++) {
 		EXPECT_EQ(store_->Facts("silent").copy, Copy::Unchecked);
 		is = look("silent", dies);
@@ -630,6 +643,80 @@ TEST_F(QssrHost, KytyLooksByItselfOnce) {
 	std::filesystem::remove_all(place_.root / "qssr");
 	EXPECT_EQ(look("abc123", dies), "") << "no copy, nothing to look at";
 	EXPECT_EQ(runs, 0);
+}
+// Three builds that Kyty was not tested with: each no gives the next its turn in the same start, and the one that passes runs like any other.
+TEST_F(QssrHost, UntestedCopiesHaveTheirTurn) {
+	const Bytes tested = Usual().ResizesItself().File();
+	KnownBuild  row    = Recognise(tested, {}).build;
+	row.tested         = true;
+	std::filesystem::remove_all(place_.root / "qssr");
+	store_.emplace(place_.root / "qssr", std::vector {row}, Untested::Take, "abc123");
+	const auto of = [](const char* text, auto change) {
+		MadeUp m    = change(Usual());
+		m.constants = Weights();
+		std::copy_n(text, std::strlen(text) + 1, m.constants.begin());
+		return m.File();
+	};
+	const auto same = [](MadeUp m) { return m; };
+	const auto game = place_.root / "game" / kLibraryName;
+	const auto take = [&](const Bytes& file) {
+		std::ofstream(game, std::ios::binary | std::ios::trunc).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+		return store_->TakeFrom(place_.root / "game", How::GameStart).step;
+	};
+	ASSERT_EQ(take(of("9.0.0.0 build 3", [](MadeUp m) { return m.Export("Function001").Call("LackingData", STT_OBJECT), m; })), Taken::Step::Stored); // nothing can stand in for data
+	ASSERT_EQ(take(of("9.0.0.0 build 2", [](MadeUp m) { return m.Export("Function001").Call("Lacking0001"), m; })), Taken::Step::Stored);            // a function nobody calls
+	ASSERT_EQ(take(of("9.0.0.0 build 1", same)), Taken::Step::Stored);
+	const auto version = [&] { return store_->Load().library->build.build_text; };
+	ASSERT_EQ(version(), "9.0.0.0 build 3");
+
+	int        runs = 0;
+	const auto look = [&] {
+		runs++;
+		const auto written = Written([&](std::FILE* out) { (void)Check(*store_, Functions(), &Libs::Graphics::NativeGpu::WalkCall, "abc123", out, true); });
+		return LookEnd {WhyNoAnswer(written)};
+	};
+	EXPECT_EQ(LookAtEach(*store_, "abc123", [] { return 8000L; }, look), "");
+	EXPECT_EQ(runs, 2);
+	EXPECT_EQ(version(), "9.0.0.0 build 2");
+	EXPECT_EQ(store_->Facts("abc123"), (CopyFacts {.copy = Copy::Ready, .untested = "9.0.0.0 build 2"}));
+	const Bytes third = of("9.0.0.0 build 3", [](MadeUp m) { return m.Export("Function001").Call("LackingData", STT_OBJECT), m; });
+	const auto  no    = store_->Load(Recognise(third, {}).build.checksum);
+	EXPECT_TRUE(no.looked == "abc123" && no.dispatch_rule == 0 && no.refused_why.starts_with("start: ")) << no.looked << " " << no.refused_why;
+	EXPECT_EQ(LookAtEach(*store_, "abc123", [] { return 8000L; }, look), "");
+	EXPECT_EQ(runs, 2) << "it has its answers";
+
+	Host& host = Running();
+	EXPECT_EQ(host.Record(Good(), 1, false).answer, Answer::Ready);
+	const auto mark = store_->LastMark();
+	ASSERT_TRUE(mark);
+	host_.reset(); // the process ends here, in the middle of it: the mark stays
+	EXPECT_EQ(store_->Mark("TEST00001"), "");
+	Host& next = New();
+	EXPECT_NE(next.Start({.output = kOutput}, RoomForAll), "") << "not again by itself";
+	EXPECT_EQ(next.Start({.output = kOutput, .although = store_->LastMark()->since}, RoomForAll), "");
+}
+// One that calls what Kyty lacks is refused, and the player is told that.
+TEST_F(QssrHost, UntestedThatCallsWhatKytyLacks) {
+	std::filesystem::remove_all(place_.root / "qssr");
+	store_.emplace(place_.root / "qssr", std::vector<KnownBuild> {}, Untested::Take, "abc123");
+	MadeUp m;
+	m.Start().Enter().Leave(0).Export(kInit).Enter().Call("Lacking0001").Leave(0).AnswersSize().MakesContexts();
+	const Bytes file = m.File();
+	std::ofstream(place_.root / "game" / kLibraryName, std::ios::binary | std::ios::trunc).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+	ASSERT_EQ(store_->TakeFrom(place_.root / "game", How::GameStart).step, Taken::Step::Stored);
+	const auto look = [&] {
+		return LookEnd {WhyNoAnswer(Written([&](std::FILE* out) { (void)Check(*store_, Functions(), &Libs::Graphics::NativeGpu::WalkCall, "abc123", out, true); }))};
+	};
+	{ // The process has no place for it now: that says nothing of the library, and the next start of a game asks again.
+		const auto other = Module::Load(QssrTest::Checked(Usual()), Functions());
+		ASSERT_NE(other.module, nullptr) << other.error;
+		EXPECT_NE(LookAtEach(*store_, "abc123", [] { return 8000L; }, look).find("it is loaded already"), std::string::npos);
+		EXPECT_EQ(store_->Facts("abc123").copy, Copy::Unchecked);
+	}
+	EXPECT_EQ(LookAtEach(*store_, "abc123", [] { return 8000L; }, look), "");
+	const auto facts = store_->Facts("abc123");
+	EXPECT_TRUE(facts.copy == Copy::Refused && facts.untested == "without a name" && facts.detail.find("Kyty lacks") != std::string::npos) << facts.detail;
+	EXPECT_NE(New().Start({.output = kOutput}, RoomForAll), "");
 }
 TEST(QssrLook, IsAnotherProcess) {
 	Common::ChildLauncher::Start(0, nullptr);

@@ -878,6 +878,16 @@
       "text": "Its file did not pass Kyty's check"
     },
     {
+      "code": "qssr_refused_why",
+      "short": "file didn't pass",
+      "text": "Its file did not pass Kyty's check: {x}"
+    },
+    {
+      "code": "qssr_untested",
+      "short": "version not tested",
+      "text": "Not tested with Kyty: version {x}"
+    },
+    {
       "code": "qssr_look_failed",
       "short": "check broke off",
       "text": "Kyty began to check its file three times and never got an answer: {x}"

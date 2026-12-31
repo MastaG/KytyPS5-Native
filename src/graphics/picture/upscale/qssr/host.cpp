@@ -85,7 +85,7 @@ std::string Host::MakeContext(const Ask& ask, const Room& room) {
 	ContextNeed       own;
 	if (smaller) {
 		if (resize_rule_ != kResizeRule) { // (Kyty's own look may have come to its end since the library was loaded)
-			if (const Loaded copy = store_.Load(); copy.library && copy.library->build.checksum == checksum_) resize_rule_ = copy.resize_rule;
+			if (const Loaded copy = store_.Load(checksum_); copy.library) resize_rule_ = copy.resize_rule;
 		}
 		own = resize_rule_ == kResizeRule ? module_->AskContextNeed(ask.output, ask.color_space, kProfile, makes)
 		                                  : ContextNeed {.error = "this copy has not passed its check for its own resizing (Kyty makes it by itself at the start of a game; by hand: kyty_emulator --qssr-check)"};
