@@ -164,19 +164,21 @@ struct Title {
 	}
 };
 
+// How often a queue has started over or run dry.
+uint64_t Broken() {
+	using namespace Libs::Audio::Counts;
+	return g_underruns.load() + g_dry.load() + g_stalled.load() + g_backlog.load();
+}
+
 // Plays on until the app has so many frames in a row in which no queue started over or ran dry and the device did not stand still: a machine that is busy with other things brings that about, and it is not
 // what is measured here. (0.2 s more: what is put in now is heard so much later at most, and the second stream of a port begins with silence.)
 bool PlayWhole(App& app, int with, size_t frames, const std::function<void(double)>& play) {
-	const auto broken = [] {
-		using namespace Libs::Audio::Counts;
-		return g_underruns.load() + g_dry.load() + g_stalled.load() + g_backlog.load();
-	};
 	size_t from = app.Whole(with); // (what came before this does not count)
 	for (int i = 0; i < 100; i++) {
-		const auto before = broken();
+		const auto before = Broken();
 		play(0.1);
 		const size_t whole = app.Whole(with);
-		if (broken() != before || whole < from) {
+		if (Broken() != before || whole < from) {
 			from = whole;
 		} else if (whole >= from + frames + 9600) {
 			return true;
@@ -443,6 +445,101 @@ void OutOfStep() {
 	}
 }
 
+// Noise in whole steps of 16 bits: each place in it is like no other, and nothing on the way rounds it.
+float Noise(size_t port, uint64_t frame) {
+	uint64_t v = (frame * 2 + port + 1) * 0x9e3779b97f4a7c15u;
+	v          = (v ^ (v >> 29)) * 0xbf58476d1ce4e5b9u;
+	return static_cast<float>(static_cast<int>((v ^ (v >> 32)) % 8001) - 4000) / 32768.0f;
+}
+// Where in the port's noise `said` begins on that side, and how many frames from there on are the noise without a break.
+std::pair<uint64_t, size_t> InNoise(const std::vector<float>& said, int channels, size_t side, uint64_t until) {
+	const size_t frames = said.size() / static_cast<size_t>(channels);
+	const auto   run    = [&](uint64_t from, size_t most) {
+		size_t n = 0;
+		while (n < most && std::abs(said[n * static_cast<size_t>(channels) + side] - Noise(side, from + n)) == 0.0f) {
+			n++;
+		}
+		return n;
+	};
+	for (uint64_t from = until > 480000 ? until - 480000 : 0; frames >= 64 && from < until; from++) {
+		if (run(from, 64) == 64) {
+			return {from, run(from, frames)};
+		}
+	}
+	return {0, 0};
+}
+
+// How many frames of the app's from its first one on are the TV's front left and right, one after the other, wherever that begins in `tv`. (The app has them in 16 bits.)
+size_t AsOnTv(const std::vector<float>& app, int channels, const std::vector<float>& tv) {
+	const size_t frames = app.size() / static_cast<size_t>(channels), there = tv.size() / 2;
+	const auto   same   = [&](size_t n, size_t at) {
+		const float* const a = &app[n * static_cast<size_t>(channels)];
+		return std::abs(a[0] - tv[at * 2]) <= 1.5f / 32768 && std::abs(a[1] - tv[at * 2 + 1]) <= 1.5f / 32768;
+	};
+	size_t sound = 0; // (the first one that is not silent, for silence is like any other)
+	while (sound < frames && app[sound * static_cast<size_t>(channels)] == 0.0f) {
+		sound++;
+	}
+	size_t most = 0;
+	for (size_t from = 0; from + sound + 64 < there && sound + 64 < frames; from++) {
+		size_t n = sound;
+		while (n < sound + 64 && same(n, from + n)) {
+			n++;
+		}
+		if (n == sound + 64) {
+			for (n = 0; n < frames && from + n < there && same(n, from + n);) {
+				n++;
+			}
+			most = std::max(most, n);
+		}
+	}
+	return most;
+}
+
+// The device's thread is held up between two ports for more than half a period, twice. The app has what the TV has, frame by frame, and the TV has the title's samples to the bit.
+void HeldUp() {
+	const auto noise = [](size_t port, int c, uint64_t i) { return c == static_cast<int>(port) ? Noise(port, i) : 0.0f; }; // left from the first, right from the second
+	for (const int with: {2, 6, 8}) {
+		App   app;
+		Title title;
+		app.Has(with);
+		title.Open(Format::Float8Ch, 8);
+		title.Open(Format::FloatStereo, 2);
+		bool again = true;
+		for (int i = 0; i < 20 && again; i++) {
+			title.Play(0.3, noise); // (what was put in before is through)
+			const auto   before = Broken();
+			const size_t on_tv  = OnTv().size() / 2;
+			const size_t from   = app.Whole(with);
+			for (int n = 0; n < 2; n++) {
+				app.stands_still = 14; // ms. (A period is 21.3. The mix is handed on in the first port's turn, so this is before the second one's)
+				title.Play(0.1, noise);
+			}
+			title.Play(0.1, noise);
+			const size_t now    = app.Whole(with);
+			const size_t frames = now > from ? now - from : 0; // (0: it stood still for so long that the mix has let go of a period)
+			const bool   whole  = frames != 0 && Broken() == before;
+			const auto   there  = app.Last(with, frames);
+			auto         tv     = OnTv();
+			tv.erase(tv.begin(), tv.begin() + static_cast<ptrdiff_t>(std::min((on_tv > 9600 ? on_tv - 9600 : 0) * 2, tv.size()))); // (the app gets a period after the TV)
+			const size_t same = AsOnTv(there, with, tv);
+			const bool   good = same >= 9600 && same + 1024 >= frames; // (the file's last ones may not be written yet)
+			// Where a queue starts over or runs dry, a second stream may be a moment behind its first one (Beside::Take). In stereo there is none.
+			again = !good && (frames == 0 || (with != 2 && !whole));
+			std::printf("held up twice for 14 ms, an app with %d channels: %zu frames, of which %zu as on the TV one after the other%s\n", with, frames, same, again ? "; once more, for the machine did not keep up" : "");
+			if (whole) {
+				tv.erase(tv.begin(), tv.begin() + static_cast<ptrdiff_t>(std::min<size_t>(9600 * 2, tv.size())));
+				const auto [left, left_whole]   = InNoise(tv, 2, 0, title.at);
+				const auto [right, right_whole] = InNoise(tv, 2, 1, title.at);
+				std::printf("the TV: %zu frames, %zu left and %zu right to the bit as the title said them\n", tv.size() / 2, left_whole, right_whole);
+				CHECK(left_whole >= 9600 && left_whole == tv.size() / 2 && right_whole == left_whole);
+			}
+			CHECK(good || again);
+		}
+		CHECK(!again);
+	}
+}
+
 // The app's loudspeakers change while a title plays, and back; then the app goes.
 void Changes() {
 	Title title;
@@ -478,6 +575,7 @@ int main(int argc, char** argv) {
 	if (only.empty() || only == "stereo") StereoStays();
 	if (only.empty() || only == "step") InStep();
 	if (only.empty() || only == "race") OutOfStep();
+	if (only.empty() || only == "held") HeldUp();
 	if (only.empty() || only == "changes") Changes();
 	std::error_code ignored;
 	std::filesystem::remove(File(), ignored);
