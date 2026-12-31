@@ -1405,12 +1405,13 @@ OWN = {'KYTY_UPSCALER', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT', 'KYTY_UPSC
        'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH', 'KYTY_RENDER_RESOLUTION', 'KYTYPS5_TRINITY'}
 # The Home menu's rows for every game (Console tab: Pause in menu, Headphones) write env-default too. A value this game
 # already has here (its env file) wins: Kyty is told which, and greys those rows.
-export('KYTY_EVERY_GAME_OVERRIDDEN', ','.join(k for k in ('KYTY_MENU_PAUSE', 'KYTY_AUDIO_HEADPHONES', 'KYTY_OVERLAY_LEVEL', 'KYTY_OVERLAY_SCALE', 'KYTY_OVERLAY_POSITION') if E.get(k)), force=True)
+EVERY_GAME = ('KYTY_MENU_PAUSE', 'KYTY_AUDIO_HEADPHONES', 'KYTY_OVERLAY_LEVEL', 'KYTY_OVERLAY_SCALE', 'KYTY_OVERLAY_POSITION')
+export('KYTY_EVERY_GAME_OVERRIDDEN', ','.join(k for k in EVERY_GAME if E.get(k)), force=True)
 try:
     with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
         for line in f.read(1 << 20).splitlines():
             k, eq, v = line.split('#', 1)[0].strip().partition('=')
-            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(name_now(k), v.strip(), over_empty=False)
+            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(name_now(k), v.strip(), over_empty=k in EVERY_GAME)
             elif eq and k in OWN:
                 print('kytyps5-run: env-default %s not taken (this script decides it: the env file or the menu sets it)' % k, file=sys.stderr)
 except OSError: pass
