@@ -14,11 +14,11 @@ namespace Picture::Upscale {
 // In the order of the menu's row, those behind it that are not in it (Description::without_row). Files hold the keys, never these numbers.
 enum class Kind : uint8_t {
 	Game,    // none of Kyty's: the game's own
+	Qssr,    // Sony's QSSR, as a game of the player's brings it
 	Fsr3,    // FidelityFX FSR 3.1
 	Hlx,     // HLX FSR 4
 	HlxFull, // the same with its larger network
 	HlxDlss, // HLX DLSS
-	Qssr,    // Sony's QSSR, as a game of the player's brings it
 	Count
 };
 
@@ -58,6 +58,7 @@ struct Description {
 
 inline constexpr Description kUpscalers[] = {
     {.kind = Kind::Game, .key = "game"},
+    {.kind = Kind::Qssr, .key = "qssr", .server = Server::InFrame, .comes = Library::FromAGame},
     {.kind = Kind::Fsr3, .key = "fsr3", .server = Server::Here, .backend = Wire::kBackendFsr3},
     {.kind         = Kind::Hlx,
      .key          = "hlx_fsr4",
@@ -82,7 +83,6 @@ inline constexpr Description kUpscalers[] = {
      .on_vulkan  = true,
      .per_size   = true, // (hlx_dlss_ngx.h Ensure)
      .tonemapped = true},
-    {.kind = Kind::Qssr, .key = "qssr", .server = Server::InFrame, .comes = Library::FromAGame},
 };
 
 constexpr const Description& Of(Kind kind) {

@@ -221,7 +221,7 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 		if (random() % 2 == 0) s.render = Fixed(any(2160, 1440, 1080)), s.render_h = s.render.value;
 		if (b.render_counts && c.backend_live && s.render_h > 0) b.staged.render_h = s.render_h;
 		if (random() % 8 == 0) s.env_set = 1u << static_cast<unsigned>(any(RowKey::Output, RowKey::Render, RowKey::HlxBackend));
-		s.upscaler      = static_cast<UpscalerKind>(random() % 5);
+		s.upscaler      = any(UpscalerKind::Game, UpscalerKind::Fsr3, UpscalerKind::Hlx, UpscalerKind::HlxFull, UpscalerKind::HlxDlss); // (QSSR is off without room: OptionsQssrNeedsRoom)
 		s.framegen      = static_cast<FrameGenMode>(random() % 5);
 		const Plan p = Resolve(c, s, {}, b), without = Resolve(c, s, {}, {});
 		for (size_t k = 0; k < p.rows.size(); k++) {

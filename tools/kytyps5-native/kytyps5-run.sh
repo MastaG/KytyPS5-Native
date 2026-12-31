@@ -776,11 +776,11 @@ for k in FORMER_NAMES:
 # BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
 UPSCALER_LABEL = {
     'game': 'Game',
+    'qssr': 'QSSR',
     'fsr3': 'FSR 3.1.6 (Kyty)',
     'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
     'hlx_fsr4_full': 'HLX FSR 4.1.2 Full',
     'hlx_dlss_e': 'HLX DLSS (Model E)',
-    'qssr': 'QSSR',
 }
 SWITCHES = {'KYTY_QSSR': False}  # what each is where nobody has set it
 KYTY_OUTPUTS = ('1800', '1440', '1080')  # the outputs below 4K that Kyty's upscalers can fill

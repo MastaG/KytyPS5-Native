@@ -73,11 +73,11 @@ inline constexpr Option kOptions_render[] = {
 };
 inline constexpr Option kOptions_upscaler[] = {
     {"game", "game", "Game", "As on a PS5.", ""},
+    {"qssr", "qssr", "QSSR", "Sony's upscaler for the PS5, from one of your games.", "missing:qssr"},
     {"fsr31", "fsr3", "FSR 3.1.6 (Kyty)", "AMD FSR 3.1.6.", ""},
     {"fsr4_lite", "hlx_fsr4", "HLX FSR 4.1.2 Lite", "AMD FSR 4, faster than Full.", ""},
     {"fsr4_full", "hlx_fsr4_full", "HLX FSR 4.1.2 Full", "AMD FSR 4: sharper, slower than Lite.", "missing:hlx_full"},
     {"dlss", "hlx_dlss_e", "HLX DLSS (Model E)", "NVIDIA DLSS, Model E.", "missing:hlx_dlss"},
-    {"qssr", "qssr", "QSSR", "Sony's upscaler for the PS5, from one of your games.", "missing:qssr"},
 };
 inline constexpr Option kOptions_source[] = {
     {"taa", "standard", "PS5", "The game's usual picture.", ""},

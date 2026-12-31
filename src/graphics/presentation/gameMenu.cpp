@@ -2918,7 +2918,10 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		r.value         = k == RowKey::FpsCap ? IP::CapLabel(im.now.fps_cap, im.disp) : IP::OptionLabel(k, sel);
 		r.step          = [k](int d) { V2StepImage(k, d); };
 		const auto& row = im.plan.Row(k);
-		V2Sides(r, sel, static_cast<int>(std::count_if(row.options.begin(), row.options.end(), [](const auto& o) { return !o.hidden; }))); // (those stand at the end)
+		const auto seen = [&row](size_t from, size_t to) { return std::any_of(row.options.begin() + static_cast<long>(from), row.options.begin() + static_cast<long>(to), [](const auto& o) { return !o.hidden; }); };
+		const auto at   = std::min(static_cast<size_t>(std::max(sel, 0)), row.options.size());
+		r.can_left      = sel < 0 || seen(0, at); // (an option that is not offered may stand anywhere in the row)
+		r.can_right     = sel < 0 || seen(std::min(at + 1, row.options.size()), row.options.size());
 		if (!row.reason.empty()) {
 			r.enabled = false;
 			r.desc    = IP::ReasonText(row.reason) + ". " + IP::RowDescription(k);

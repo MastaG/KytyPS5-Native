@@ -84,6 +84,14 @@
           "description": "As on a PS5."
         },
         {
+          "key": "qssr",
+          "value": "qssr",
+          "label": "QSSR",
+          "description": "Sony's upscaler for the PS5, from one of your games.",
+          "missing": "missing:qssr",
+          "switch": "KYTY_QSSR"
+        },
+        {
           "key": "fsr31",
           "value": "fsr3",
           "label": "FSR 3.1.6 (Kyty)",
@@ -108,14 +116,6 @@
           "label": "HLX DLSS (Model E)",
           "description": "NVIDIA DLSS, Model E.",
           "missing": "missing:hlx_dlss"
-        },
-        {
-          "key": "qssr",
-          "value": "qssr",
-          "label": "QSSR",
-          "description": "Sony's upscaler for the PS5, from one of your games.",
-          "missing": "missing:qssr",
-          "switch": "KYTY_QSSR"
         }
       ]
     },

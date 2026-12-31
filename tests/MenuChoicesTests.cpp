@@ -601,8 +601,21 @@ static void SwitchedOff() {
 	ApplyStaged({Page::Settings});
 	KeepResolve(true);
 	CHECK(V2Opt(V2ImageNow().plan, RowKey::Upscaler, IP::OptionIndex(RowKey::Upscaler, "qssr")).hidden);
+	// The row goes on past the one that is not offered, and its arrows end at its first and last entry.
+	CHECK(!Row(RowKey::Upscaler).can_left && Row(RowKey::Upscaler).can_right);
+	V2StepImage(RowKey::Upscaler, 1);
+	CHECK(Row(RowKey::Upscaler).value == IP::UpscalerName(UpscalerKind::Fsr3) && Row(RowKey::Upscaler).can_left);
+	V2StepImage(RowKey::Upscaler, -1);
+	CHECK(Row(RowKey::Upscaler).value == IP::UpscalerName(UpscalerKind::Game));
 	Close();
 	CHECK(Has("KYTY_UPSCALER=game"));
+	for (const auto last: {UpscalerKind::HlxFull, UpscalerKind::HlxDlss}) {
+		g_run.settings.upscaler = last;
+		Open();
+		CHECK(Row(RowKey::Upscaler).can_left && Row(RowKey::Upscaler).can_right == (last != UpscalerKind::HlxDlss));
+		Close();
+	}
+	g_run.settings.upscaler = UpscalerKind::Game;
 }
 
 // Where Kyty picks the upscaler, its pick is never written as the player's choice, whatever is changed and saved. His own is, whatever runs in its place.
