@@ -31,8 +31,9 @@ def main():
                 if n == 0:
                     first.append(m)
     names = {m.get('Name') for m in first}
-    if names != set(port['patches']):
-        sys.exit('merge.py: patches differ from the port: %s' % ', '.join(sorted(names ^ set(port['patches']))))
+    ported = set(port['patches']) - set(skip)
+    if names != ported:
+        sys.exit('merge.py: patches differ from the port: %s' % ', '.join(sorted(names ^ ported)))
     for m in first:
         c = ET.SubElement(out, 'Metadata', dict(m.attrib, AppVer=port['version']))
         lines = ET.SubElement(c, 'PatchList')
