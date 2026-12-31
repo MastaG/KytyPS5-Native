@@ -4002,7 +4002,7 @@ def _patch_xml_mods(text):
     for m in re.finditer(r"<Metadata\b([^>]*)>", text):
         end = text.find("</Metadata>", m.end())
         a = attributes(m.group(1))
-        if end < 0 or not a.get("name") or not a.get("switch", "KYTY_").startswith("KYTY_") or a.get("coderoom", "written") not in ("", "written"):
+        if end < 0 or not a.get("name") or not (a.get("switch") or "KYTY_").startswith("KYTY_") or a.get("coderoom", "written") not in ("", "written"):
             raise ValueError("Metadata")
         elf = elf or a.get("appelf") or "eboot.bin"  # (one executable a file: the first patch's)
         if (a.get("appelf") or elf).lower() != elf.lower():

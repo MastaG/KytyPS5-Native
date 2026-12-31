@@ -160,6 +160,7 @@ class Patches(unittest.TestCase):
                      '<Line Type="float32" Address="0x400000" Value="1.5"/>', '<Line Type="utf8" Address="0x400000" Value=""/>'):
             with self.subTest(line):
                 self.assertEqual(self.own(line, " Switch='KYTY_X' CodeRoom=''"), {"Any": False})
+        self.assertEqual(self.own(more=' Switch=""'), {"Any": False})
         self.write(os.path.join(self.mine, TID + ".xml"), f"<ID>{TID.lower()}</ID><Metadata Name='A \"b\"' AppVer='mask'><Line Type='byte' Address='0x400000' Value='1'/></Metadata>")
         self.assertEqual(self.on("mine"), {'A "b"': False})
 
