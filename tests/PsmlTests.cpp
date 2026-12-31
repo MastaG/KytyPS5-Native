@@ -1443,6 +1443,7 @@ TEST_F(PsmlBaseTest, BlocksOfTheSizeThatTheFileSays) {
 
 // What the older call has and only the route's packets carry: the mask, near and far, whose packet it is, and the jitter of the dispatch before.
 TEST_F(PsmlBaseTest, DispatchCarriesWhatTheOlderCallHas) {
+  title.form.mask_left_out = true;
   ASSERT_EQ(MakeShared(blocks.data(), 1), 0);
   ASSERT_EQ(MakeContext(&blocks[1]), 0);
   const auto output = Texture(3840, 2160, 0x10000), input = Texture(3840, 2160, 0x20000), motion = Texture(3840, 2160, 0x30000), depth = Texture(3840, 2160, 0x40000),
@@ -1480,12 +1481,20 @@ TEST_F(PsmlBaseTest, DispatchCarriesWhatTheOlderCallHas) {
   const auto id = ext.dispatch_id;
   EXPECT_NE(id, 0u);
 
+  // A title whose file does not say that it gives a mask: what stands there need not be an address, and is not read.
+  title.form.mask_left_out = false;
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  (void)ParseV2(command, &ext);
+  EXPECT_EQ(ext.present & Pssr::kHasParticleMask, 0u);
+  EXPECT_EQ(ext.particle_mask[0], 0u);
+  title.form.mask_left_out = true;
+
   params.jitter[0] = -0.25f, params.jitter[1] = 0.375f;
   params.motion_offset[0] = -0.5f, params.motion_offset[1] = 0.5f;
   ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
   request = ParseV2(command, &ext);
   EXPECT_EQ(request.flags, 0u); // (without the route an offset makes it spatial)
-  EXPECT_EQ(ext.dispatch_id, id + 1);
+  EXPECT_EQ(ext.dispatch_id, id + 2);
   EXPECT_EQ(ext.present, Pssr::kHasParticleMask | Pssr::kHasDepthRange | Pssr::kHasMotionOffset | Pssr::kHasPreviousJitter);
   EXPECT_EQ(std::to_array(ext.previous_jitter), std::to_array({0.25f, -0.125f}));
   params.reset = 1;

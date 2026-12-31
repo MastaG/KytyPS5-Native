@@ -687,7 +687,11 @@ int WriteDispatch(Pssr::Source source, const void* context, const CommandSpace* 
 		if (g_base_dispatch == 0 && !Base::Check(Base::Stage::Dispatch)) {
 			return INVALID_CONTEXT;
 		}
-		CopyDescriptor(ext.particle_mask, params->reactive_mask);
+		if (Base::Active()->title->form.mask_left_out) {
+			CopyDescriptor(ext.particle_mask, params->reactive_mask);
+		} else if (params->reactive_mask != nullptr && g_base_dispatch == 0) {
+			std::fprintf(stderr, "[pssr-base] the dispatch has something at its mask's place, and the title's file does not say that it gives a mask: not read\n");
+		}
 		NoteDepthRange(ext, params->depth_range);
 		ext.dispatch_id        = NextOf(g_base_dispatch);
 		ext.title_reset        = params->reset;
