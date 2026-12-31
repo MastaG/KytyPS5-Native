@@ -33,7 +33,7 @@ struct UpscalerFacts {
 	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
 	std::string why_not;           // an upscaler that works in the game's frame: why it failed, in its own words
-	Cause no_place;                // such a one: why there is nowhere in this game's frames for it. None: there is
+	Cause no_place;                // such a one: why there is nowhere in this game's frames for it, or nothing to start (its library). None: there is
 	bool runs           = false;
 	bool size_moves     = false; // its network is for one render size, and the game changes that faster than it can be built again (upscale/networkSize.h)
 	double build_seconds = 0;    // how long it has been built again so far

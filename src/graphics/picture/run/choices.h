@@ -19,6 +19,7 @@
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/late.h"
 #include "graphics/picture/run/title.h"
+#include "graphics/picture/upscale/qssr/copyFacts.h"
 
 namespace Picture::Run {
 
@@ -62,6 +63,12 @@ public:
 	// One that works in the game's own frame (Upscale::Server::InFrame) takes the place of a PSSR packet, or makes the picture for a last pass whose TAA Kyty knows
 	// exactly. Why it can do neither with the choices of now; None: it can.
 	[[nodiscard]] Control::Cause       NoPlaceInFrame() const;
+	// The same for its library: Kyty's copy, its checks, and how the last run with it ended. Not on RECORD, which goes by copy_off_ (Mode).
+	[[nodiscard]] Control::Cause       AgainstInFrame() const;
+	void                               CopyIs(const Upscale::Qssr::CopyFacts& facts); // told at the start of the game (run/start.h, TakeQssr)
+	// The run that did not end in order after which it may start all the same: "" for none, the player's word (TryAgain) or KYTY_QSSR_AGAIN.
+	[[nodiscard]] std::string          Although() const;
+	void                               TryAgain();
 	// Such a one at a last pass that shows SDR: how those colours are encoded is not something it can be told yet.
 	[[nodiscard]] bool                 RefusesSdr() const;
 	// The height of the picture that Kyty's upscaler would make with these settings, as far as the game's frames have shown their output; 4K where none has come.
@@ -98,6 +105,10 @@ private:
 	Control::AutomaticStart  automatic_;
 	std::atomic<Control::UpscalerKind> stood_in_for_ {Control::UpscalerKind::Game};
 	std::atomic<uint32_t>    output_ {0}; // (w << 16) | h
+	mutable std::mutex       copy_mutex_; // for what follows
+	Upscale::Qssr::CopyFacts copy_;
+	bool                     tried_again_ = false;
+	std::atomic<bool>        copy_off_ {true}; // AgainstInFrame has something
 	Late<Control::Start>     start_;
 	mutable std::array<Late<const bool>, static_cast<size_t>(Control::UpscalerKind::Count)> library_missing_;
 };

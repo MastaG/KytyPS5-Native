@@ -55,7 +55,7 @@ std::string MemoryJson(const Plan& p) {
 	       ", \"source_mib\": " + std::to_string(p.source_mib) + ", \"partial\": " + Json(p.mib_partial) + ", \"budget_mib\": " + MiB(p.budget_mib) + "}";
 }
 std::string OptionJson(const char* value, const OptionState& o) {
-	return "{\"value\": " + Json(value) + ", \"ok\": " + Json(o.ok) + ", \"reason\": " + Json(o.reason) +
+	return "{\"value\": " + Json(value) + ", \"ok\": " + Json(o.ok) + (o.hidden ? ", \"hidden\": true" : "") + ", \"reason\": " + Json(o.reason) +
 	       ", \"hint\": " + Json(o.ok ? "" : ReasonText(o.reason)) + ", \"note\": " + Json(o.note) +
 	       ", \"note_text\": " + Json(o.note.empty() ? "" : ReasonText(o.note)) + ", \"mib\": " + MiB(o.mib) + ", \"when\": " + Json(WhenKey(o.when)) + "}";
 }

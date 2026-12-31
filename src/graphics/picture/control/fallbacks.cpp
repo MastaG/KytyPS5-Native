@@ -33,6 +33,27 @@ std::string WhyText(const Cause& cause) {
 std::string BriefText(const Cause& cause) {
 	return WithDetail(Catalog::kFallbackReasons[static_cast<size_t>(cause.code)].brief, cause.detail);
 }
+Cause AgainstCopy(const Upscale::Qssr::CopyFacts& facts, const std::string& again) {
+	using enum Upscale::Qssr::Copy;
+	if (facts.in_game) return {Because::QssrInGame};
+	switch (facts.copy) {
+		case NotKnownYet:
+		case BeingChecked: return {Because::QssrChecking};
+		case None: return {Because::QssrNoCopy};
+		case UnknownBuild: return {Because::QssrUnknown, facts.detail};
+		case Damaged: return {Because::QssrDamaged};
+		case Encrypted: return {Because::QssrEncrypted};
+		case Unusable: return {Because::QssrUnusable, facts.detail};
+		case Unchecked: return {Because::QssrUnchecked};
+		case Refused: return {Because::QssrRefused};
+		case Ready: break;
+	}
+	return facts.bad_end.empty() || facts.bad_end == again ? Cause {} : Cause {Because::BadEnd};
+}
+std::string ReasonOf(const Cause& cause) {
+	if (cause.code == Because::None) return "";
+	return std::string("because:") + Catalog::kFallbackReasons[static_cast<size_t>(cause.code)].code + (cause.detail.empty() ? "" : ":" + cause.detail);
+}
 Because BecauseOf(const std::string& code) {
 	for (size_t i = 0; i < std::size(Catalog::kFallbackReasons); i++) {
 		if (code == Catalog::kFallbackReasons[i].code) return static_cast<Because>(i);

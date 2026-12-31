@@ -195,6 +195,7 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500", bool load
 	static auto& runs = *new std::vector<Run::GameRun*>; // (held, so that a leak checker finds nothing lost)
 	auto&        run  = *runs.emplace_back(new Run::GameRun(kEmulator));
 	run.title.ReadFiles();
+	run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready});
 	if (loads) run.choices.Load();
 	return run;
 }
@@ -1968,7 +1969,7 @@ PICTURE_TEST(RunInFrameOnlyWhereItMay) {
 	(void)row({{"KYTY_QSSR", "1"}}, true, UpscalerKind::Qssr);
 	// The way itself is what is missing: the one of the two that the game takes is off, or it takes neither.
 	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_QSSR_TAA", "0"}}, false, UpscalerKind::Qssr) == own + "KYTY_QSSR_TAA=0 turns it off");
-	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}}, false, UpscalerKind::Qssr) == own + "It works only with Upscaling mode PS5 Pro");
+	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}}, false, UpscalerKind::Qssr) == own + "QSSR needs one fixed size");
 	const auto no_place = [](const Env& env, bool pssr, int level) {
 		g_pssr    = pssr;
 		Env all   = {{"KYTY_NATIVE_PSSR", pssr ? "hlx-hdr" : ""}, {"KYTY_UPSCALER", "qssr"}, {"KYTY_QSSR", "1"}};
@@ -2502,6 +2503,7 @@ PICTURE_TEST(RunMenuJudgesAsTheStart) {
 		int        waits = 0;
 		for (int u = 1; u < static_cast<int>(Upscale::kInTheRow); u++) {
 			const auto up   = static_cast<UpscalerKind>(u);
+			if (Upscale::Of(up).server == Upscale::Server::InFrame) continue; // (off without room: control/imageOptionsTests.cpp)
 			const long back = run.upscaler.GameMemory().MiB() + run.guides.Stage().HeldMiB() + run.upscaler.HoldsMiB();
 			const bool fits = run.upscaler.RoomFor(up, 1440, run.choices.LinesWith({.upscaler = up}), back) == Memory::Room::Fits;
 			const auto& o   = plan.Row(Control::RowKey::Upscaler).options[static_cast<size_t>(u)];

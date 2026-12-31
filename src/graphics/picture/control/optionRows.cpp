@@ -1,5 +1,6 @@
 #include "graphics/picture/control/optionRows.h"
 
+#include "graphics/picture/control/fallbackReasons.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/optionValues.h"
 
@@ -105,6 +106,13 @@ std::string ReasonText(const std::string& code) {
 	const auto        colon = code.find(':');
 	const std::string kind = code.substr(0, colon), rest = code.substr(colon + 1); // (without a colon both are the whole code)
 	if (kind == "memory_waits" || kind == "memory_size") return Fill(CatalogText(kind), "{mib}", rest.starts_with('+') ? rest.substr(1) : rest);
+	if (kind == "because") {
+		const auto at = rest.find(':');
+		for (const auto& r: C::kFallbackReasons) {
+			if (rest.substr(0, at) == r.code) return Fill(r.text, "{x}", at == std::string::npos ? "" : rest.substr(at + 1));
+		}
+		return code;
+	}
 	if (kind == "unlocked_limit") return Fill(CatalogText(kind), "{fps}", rest);
 	if (kind == "memory_fits") return Fill(CatalogText(kind), "{way}", WayText(rest));
 	if (kind != "needs" && kind != "not_with" && kind != "memory_instead") return CatalogText(code);
@@ -115,7 +123,7 @@ std::string ReasonText(const std::string& code) {
 }
 
 bool OfAnotherChoice(const std::string& code) {
-	return code.starts_with("needs:") || code.starts_with("not_with:") || code == "not_with_mako_program" || code == "below_render";
+	return code.starts_with("needs:") || code.starts_with("not_with:") || code == "not_with_mako_program" || code == "below_render" || code == "because:too_small" || code == "because:too_large";
 }
 
 const char* WhenKey(When w) {

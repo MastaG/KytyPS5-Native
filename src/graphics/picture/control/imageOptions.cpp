@@ -5,6 +5,7 @@
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/optionRoom.h"
 #include "graphics/picture/titles/renderSize.h"
+#include "graphics/picture/upscale/qssr/limits.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -27,13 +28,13 @@ struct Ask {
 	bool                 kyty;      // one of Kyty's upscalers is chosen
 	bool                 pssr_only; // TitleCaps::PssrOnly: choosing an upscaler means PSSR
 	bool                 pssr;      // PSSR is asked for, by the Source row or by pssr_only
-	bool                 on_pssr;   // and it can run: the title has the path, and a Kyty upscaler works on it
+	bool                 on_pssr;   // and it can run: the title has the path, and a Kyty upscaler works on it, or will
 };
 Ask AskOf(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem) {
 	const bool kyty      = want.upscaler != UpscalerKind::Game;
 	const bool pssr_only = caps.PssrOnly();
 	const bool pssr      = want.source == Source::Pssr || (pssr_only && kyty);
-	return {caps, want, disp, mem, kyty, pssr_only, pssr, pssr && caps.pssr_path && kyty};
+	return {caps, want, disp, mem, kyty, pssr_only, pssr, pssr && caps.pssr_path && (kyty || caps.picks_upscaler)};
 }
 
 bool MakoChosen(const Ask& a) {
@@ -91,7 +92,7 @@ struct Added { // MiB Kyty adds to the game's memory
 Added AddedMiB(const Ask& a, UpscalerKind u, int output, FrameGenMode fg, Source src) {
 	Added m;
 	if (u != UpscalerKind::Game && (a.caps.profile || a.pssr_only)) {
-		const int mib = UpscalerMiB(u, a.want.render_h, OutputHeight(a, u, output), a.mem.fit);
+		const int mib = UpscalerAddsMiB(a.caps, u, a.want.render_h, OutputHeight(a, u, output), a.mem.fit);
 		m.upscaler    = std::max(mib, 0);
 		m.partial     = mib < 0;
 	}
@@ -147,13 +148,60 @@ void RenderRows(const Ask& a, Plan& p) {
 	SetRow(p, RowKey::Lowest, shown && !caps.backend_unavailable && caps.backend == Backend::Bounds, when);
 }
 
+// What QSSR says to a picture of so many lines.
+Because SizeTrouble(const Ask& a, int output_h) {
+	namespace Qssr   = Upscale::Qssr;
+	const auto lines = static_cast<uint32_t>(output_h);
+	if (!Qssr::MakesOutput({lines * 16 / 9, lines})) return Because::TooLarge;
+	return Qssr::TooFewLines(static_cast<uint32_t>(std::max(a.want.render_h, 0)), lines) ? Because::TooSmall : Because::None;
+}
+// Why it has no place in the game's frames, as a reason. Where a row for the next start gives it one, it is for that start as well.
+std::string NoPlaceNow(const Ask& a, OptionState& o) {
+	const auto& caps = a.caps;
+	const auto  code = caps.in_frame_place.code;
+	if (code == Because::NotHere && caps.pssr_path && !caps.pssr_runs) {
+		if (!a.pssr_only && a.want.source != Source::Pssr) return Needs(RowKey::Source, "pssr");
+		o.when = When::NextStart;
+		return "";
+	}
+	if (code == Because::NeedsFixed || code == Because::SizeRefused) { // (a picture of 4K has nothing to gain at the last pass)
+		const bool fixed = a.want.render.kind == RR::Kind::Fixed || a.want.render.kind == RR::Kind::Scale, smaller = a.want.render_h > 0 && a.want.render_h < Titles::kFullLines;
+		if (fixed && smaller && !caps.backend_live) {
+			o.when = When::NextStart;
+			return "";
+		}
+		return code == Because::NeedsFixed && !fixed ? Needs(RowKey::Render, "fixed") : "below_render";
+	}
+	return ReasonOf(caps.in_frame_place);
+}
+// It lives inside Kyty. Without room for it the system would end Kyty, or programs beside it, and not a helper: so it is off then, before anybody chooses it. That
+// passes, so a choice of it stays.
+void InFrameOption(const Ask& a, const OptionRoom& room, UpscalerKind u, OptionState& o) {
+	const auto& caps = a.caps;
+	o.hidden         = !caps.in_frame_on;
+	if (o.hidden) return Off(o, OptionMissing(RowKey::Upscaler, static_cast<int>(u)));
+	if (caps.in_frame_copy.code != Because::None) Off(o, ReasonOf(caps.in_frame_copy));
+	if (auto way = NoPlaceNow(a, o); !way.empty()) Off(o, std::move(way));
+	if (caps.in_frame_last_pass && o.when != When::NextStart && !a.disp.hdr) Off(o, "hdr_only");
+	if (const auto wrong = SizeTrouble(a, OutputHeight(a, u, a.want.output)); wrong != Because::None) Off(o, ReasonOf({wrong}));
+	if (room.NeedMiB(u) < 0) Off(o, ReasonOf({Because::NotMeasured}));
+	const auto wait = room.For(u);
+	if (!o.ok || o.when == When::NextStart || wait.short_by == 0) return;
+	o.ok     = false;
+	o.reason = ReasonOf({Because::NoRoom, std::to_string(wait.short_by)});
+	if (!wait.way.empty()) o.memory.push_back("memory_fits:" + wait.way);
+}
 void UpscalerOption(const Ask& a, const OptionRoom& room, UpscalerKind u, OptionState& o) {
 	const auto& caps = a.caps;
 	if (u == UpscalerKind::Game) {
 		// PSSR feeds Kyty's upscalers only (pssrUnlockInstall.h). With pssr_only the next start simply leaves it off. Beside the game's own upscaler it is
 		// kept and not used (the run script), so it is in the way only where this start runs on it.
-		if (a.pssr && caps.pssr_path && !a.pssr_only && (a.kyty || caps.pssr_runs)) Off(o, NotWith(RowKey::Source, "pssr"));
+		if (a.pssr && caps.pssr_path && !a.pssr_only && (a.kyty || caps.pssr_runs || caps.picks_upscaler)) Off(o, NotWith(RowKey::Source, "pssr"));
 		return;
+	}
+	if (Upscale::Of(u).server == Upscale::Server::InFrame) {
+		SetMiB(o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
+		return InFrameOption(a, room, u, o);
 	}
 	if (Upscale::Of(u).server == Upscale::Server::Helper && !caps.hlx_missing.empty()) Off(o, caps.hlx_missing);
 	// One that is built here comes with the next start, or from Decky, and never during play: HLX DLSS's took PPSA38500 from 31 to 27 fps, and the box to
@@ -179,6 +227,9 @@ void UpscalerRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	auto&      r    = SetRow(p, RowKey::Upscaler, a.caps.profile || a.pssr_only, when, at < Upscale::kInTheRow ? static_cast<int>(at) : -1);
 	for (size_t i = 0; i < r.options.size(); i++) UpscalerOption(a, room, static_cast<UpscalerKind>(i), r.options[i]);
 	if (a.pssr_only) Option(p, {RowKey::Upscaler, "game"}).when = When::NextStart; // (nothing else writes the picture there)
+	if (a.want.picked && r.selected >= 0) {
+		if (auto& o = r.options[static_cast<size_t>(r.selected)]; o.ok && o.note.empty()) o.note = "kyty_pick";
+	}
 }
 
 // With the game's own upscaler the row stays. PSSR that was chosen before is still shown then, greyed, and says why.
@@ -197,7 +248,7 @@ void SourceRow(const Ask& a, Plan& p) {
 		Off(o, a.pssr_only ? Needs(RowKey::FrameGen, "off") : "not_with_mako_program");
 	}
 	if (!a.caps.pssr_path) Off(o, "no_hook");
-	if (!a.kyty) Off(o, NotWith(RowKey::Upscaler, "game"));
+	if (!a.kyty && !a.caps.picks_upscaler) Off(o, NotWith(RowKey::Upscaler, "game"));
 	SetMiB(o, AddedMiB(a, s.upscaler, s.output, s.framegen, Source::Pssr));
 }
 
@@ -268,6 +319,7 @@ void OutputRow(const Ask& a, const OptionRoom& room, Plan& p) {
 		}
 		if (!kytys) Off(o, Needs(RowKey::Upscaler, "game"));
 		if (!s.render_follows && !TakesOutput(caps, h, s.render_h)) Off(o, "below_render");
+		if (const auto wrong = Upscale::Of(s.upscaler).server == Upscale::Server::InFrame ? SizeTrouble(a, h) : Because::None; wrong != Because::None) Off(o, ReasonOf({wrong}));
 		if (h != caps.ps5_h && PassKeepsItsSize(caps, s)) Off(o, Needs(RowKey::Render, "fixed")); // (ps5_h: what that pass writes)
 		SetMiB(o, AddedMiB(a, s.upscaler, h, s.framegen, s.source));
 	}
@@ -367,6 +419,11 @@ void EnvRows(const Ask& a, Plan& p) {
 }
 
 } // namespace
+
+int UpscalerAddsMiB(const TitleCaps& caps, UpscalerKind upscaler, int render_h, int output_h, bool fit) {
+	const int mib = UpscalerMiB(upscaler, render_h, output_h, fit);
+	return mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && caps.in_frame_last_pass ? mib + LastPassImagesMiB(render_h > 0 ? render_h : Titles::kFullLines, output_h) : mib;
+}
 
 Plan Resolve(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem) {
 	const Ask a = AskOf(caps, want, disp, mem);

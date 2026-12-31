@@ -332,7 +332,39 @@ PICTURE_TEST(QssrRefusedIsNotStored) {
 		const auto taken = store.TakeFrom(Game(place, "game", bytes), How::LookedFor);
 		CHECK(taken.step == Step::Refused && taken.found.verdict == verdict && !taken.reason.empty());
 	}
-	CHECK(!fs::exists(place.Folder()));
+	CHECK(Names(place.Folder()) == std::set<std::string>({"state.json"})); // (why, and nothing of the file)
+}
+// What the menu goes by: the last file that was of no use is remembered for other games, for as long as there is no copy and this Kyty does not know it.
+PICTURE_TEST(QssrWhatIsKnownOfTheCopy) {
+	const Place place;
+	const Bytes library = Library(), other = Library({.text = "1.2.3.4 build 6"});
+	const auto  build = BuildOf(library);
+	const Store store(place.Folder(), {build});
+	const auto  is = [&](Copy copy, const std::string& detail = "") { return store.Facts("a") == CopyFacts {.copy = copy, .detail = detail}; };
+	CHECK(is(Copy::None) && !fs::exists(place.Folder()));
+	(void)store.TakeFrom(Game(place, "game", other), How::GameStart);
+	CHECK(is(Copy::UnknownBuild, "1.2.3.4 build 6"));
+	CHECK(Store(place.Folder(), {build, BuildOf(other)}).Facts("a").copy == Copy::None); // (a later Kyty: it needs the game once more)
+	(void)store.TakeFrom(Game(place, "game", With(library, kCodeAt, 0)), How::GameStart);
+	CHECK(is(Copy::Damaged));
+	(void)store.TakeFrom(Game(place, "game", With(library, 64, 0x06)), How::GameStart);
+	CHECK(is(Copy::Encrypted));
+	const auto before = ReadText(place.Folder() / "state.json");
+	(void)store.TakeFrom(Game(place, "game", With(library, 64, 0x06)), How::GameStart);
+	CHECK(ReadText(place.Folder() / "state.json") == before); // (nothing new: not written)
+
+	const fs::path game = Game(place, "game", library);
+	CHECK(store.TakeFrom(game, How::GameStart).step == Step::Stored && is(Copy::Unchecked) && !Holds(ReadText(place.Folder() / "state.json"), "refused"));
+	(void)store.TakeFrom(Game(place, "another", other), How::GameStart);
+	CHECK(is(Copy::Unchecked)); // (there is a copy: what another game brings is no reason)
+	ContextSizes sizes {0, 0, "a", {}};
+	CHECK(store.KeepContextSizes(build.checksum, sizes).empty() && is(Copy::Refused) && store.Facts("b").copy == Copy::Unchecked); // (another Kyty looks again)
+	sizes.dispatch_rule = kDispatchRule;
+	CHECK(store.KeepContextSizes(build.checksum, sizes).empty() && is(Copy::Ready));
+	CHECK(store.Mark("TEST00001").empty() && store.Facts("a").bad_end.size() == 20 && store.Facts("a").copy == Copy::Ready);
+	CHECK(store.ClearMark().empty() && is(Copy::Ready));
+	WriteFile(place.Copy(build), {1});
+	CHECK(store.Facts("a").copy == Copy::Unusable && !store.Facts("a").detail.empty());
 }
 
 // ---- The copy ----

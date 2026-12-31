@@ -973,6 +973,11 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	c.own_upscaler        = GameUpscalerLabel();
 	c.sdr_composite_only  = CompositeSdrOnly();
 	c.hlx_backend_row     = HlxBackendOffered();
+	const auto in_frame   = UpscalerInFrame();
+	c.in_frame_on         = in_frame.on;
+	c.in_frame_place      = in_frame.place;
+	c.in_frame_copy       = in_frame.copy;
+	c.in_frame_last_pass  = in_frame.last_pass;
 	c.preset_rows         = v.backend == RrBackend::None && RenderChoices().size() > 1; // (the preset patches: G15)
 	c.ps5_h               = v.ps5_h;
 	c.render_heights      = v.heights;
@@ -1767,7 +1772,8 @@ void V2StepImage(IP::RowKey k, int step) {
 			break;
 		}
 		case IP::RowKey::Upscaler: {
-			const int  to   = cyc(static_cast<int>(im.want.upscaler), IP::OptionCount(k));
+			int to = cyc(static_cast<int>(im.want.upscaler), IP::OptionCount(k));
+			while (V2Opt(im.plan, k, to).hidden) to = cyc(to, IP::OptionCount(k)); // ("Game" never is)
 			const auto kind = static_cast<IP::UpscalerKind>(to);
 			const bool next = V2Opt(im.plan, k, to).when == IP::When::NextStart; // (a PSSR route alone: chosen for the next start; or HLX DLSS, which that start builds)
 			if (kind == UpscalerKind::HlxDlss && to != static_cast<int>(im.now.upscaler) && im.caps.library_missing[static_cast<size_t>(to)] && im.caps.built_at_start && !g_setup_told[0]) {
@@ -2851,7 +2857,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	for (auto& l: IP::FallbackLines(im.plan_run.fallbacks, shown)) p.header.push_back(std::move(l));
 	// Kyty's memory for an option; -1: none, or not measured.
 	const auto cost_mib = [&im](RowKey k, int sel) {
-		if (k == RowKey::Upscaler) return IP::UpscalerMiB(static_cast<IP::UpscalerKind>(sel), im.want.render_h, im.plan.output_h, UpscalerFitsItsImages());
+		if (k == RowKey::Upscaler) return IP::UpscalerAddsMiB(im.caps, static_cast<IP::UpscalerKind>(sel), im.want.render_h, im.plan.output_h, UpscalerFitsItsImages());
 		return k == RowKey::FrameGen ? im.caps.framegen_mib[static_cast<size_t>(sel)] : -1;
 	};
 	// A catalog row showing option `sel`: its label, greyed with its reason, the description pane (the reason, the
@@ -2862,7 +2868,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		r.value         = k == RowKey::FpsCap ? IP::CapLabel(im.now.fps_cap, im.disp) : IP::OptionLabel(k, sel);
 		r.step          = [k](int d) { V2StepImage(k, d); };
 		const auto& row = im.plan.Row(k);
-		V2Sides(r, sel, IP::OptionCount(k));
+		V2Sides(r, sel, static_cast<int>(std::count_if(row.options.begin(), row.options.end(), [](const auto& o) { return !o.hidden; }))); // (those stand at the end)
 		if (!row.reason.empty()) {
 			r.enabled = false;
 			r.desc    = IP::ReasonText(row.reason) + ". " + IP::RowDescription(k);
@@ -2873,8 +2879,9 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		if (!o.ok) {
 			r.greyed = true;
 			r.desc   = IP::ReasonText(o.reason) + ". ";
-		} else {
-			for (const auto& code: o.memory) r.desc += IP::ReasonText(code) + ". "; // (what will happen: before all the rest)
+		}
+		for (const auto& code: o.memory) r.desc += IP::ReasonText(code) + ". "; // (what will happen, or which sizes would do: before all the rest)
+		if (o.ok) {
 			if (!o.note.empty() && o.note != "setup_at_start") r.desc += IP::ReasonText(o.note) + ". "; // (usable, marked: untested; that one stands under the row, V2SetupRow)
 		}
 		std::string       text = k == RowKey::FpsCap ? IP::CapDescription(im.now, im.disp) : IP::OptionDescription(k, sel);

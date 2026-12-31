@@ -779,7 +779,9 @@ UPSCALER_LABEL = {
     'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
     'hlx_fsr4_full': 'HLX FSR 4.1.2 Full',
     'hlx_dlss_e': 'HLX DLSS (Model E)',
+    'qssr': 'QSSR',
 }
+SWITCHES = {'KYTY_QSSR': False}  # what each is where nobody has set it
 KYTY_OUTPUTS = ('1800', '1440', '1080')  # the outputs below 4K that Kyty's upscalers can fill
 FALLBACK_REASONS = {
     'files_missing': ("files missing", "Its files are missing on this PC"),

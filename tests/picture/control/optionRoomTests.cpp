@@ -233,6 +233,7 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 		}
 		for (int u = 1; u < static_cast<int>(Picture::Upscale::kInTheRow); u++) {
 			const auto  up   = static_cast<UpscalerKind>(u);
+			if (Picture::Upscale::Of(up).server == Picture::Upscale::Server::InFrame) continue; // (off without room: imageOptionsTests.cpp)
 			const auto& said = Up(p, up).memory;
 			const auto  need = [&](Sizes at) { return UpscalerNeedMiB(up, at.render_h, at.output_h, b.fit); };
 			Sizes       at   = b.staged;

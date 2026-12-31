@@ -67,6 +67,7 @@ void         ApplySettings(const Control::Change& asked) {
 }
 bool                          UpscalerLibraryMissing(UpscalerKind u) { return g_run.no_dlss && u == UpscalerKind::HlxDlss; }
 UpscalerKind                  UpscalerStoodInFor() { return UpscalerKind::Game; }
+InFrameOffer                  UpscalerInFrame() { return {}; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {3840, 2160}; }
 int                           PassLines() { return 0; }
 int                           MadeLines() { return 0; }

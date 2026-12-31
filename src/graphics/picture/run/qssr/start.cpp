@@ -3,6 +3,7 @@
 #include "graphics/picture/run/start.h"
 
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -28,14 +29,33 @@ Qssr::KnownBuilds Known() {
 	return Qssr::ReadKnownBuilds(Common::ShippedFile("qssr", "KYTY_QSSR_BUILDS_DIR", "known-builds.json"));
 }
 
-void TakeAndLog(const fs::path& game, const std::string& folder) {
+using Tell = std::function<void(const Qssr::CopyFacts&)>;
+
+void TellAndLog(const Tell& tell, const Qssr::CopyFacts& facts) {
+	tell(facts);
+	LogJson("{\"event\":\"qssr_copy\",\"copy\":\"%s\",\"in_game\":%d,\"bad_end\":\"%s\"}", Qssr::Name(facts.copy), facts.in_game ? 1 : 0, facts.bad_end.c_str());
+}
+
+void TakeAndLog(const fs::path& game, const std::string& folder, const Tell& tell) {
+	using Step = Qssr::Taken::Step;
 	auto known = Known();
 	if (!known.error.empty()) {
 		LogJson("{\"event\":\"qssr_store\",\"step\":\"failed\",\"reason\":\"%s\"}", known.error.c_str());
+		TellAndLog(tell, {.copy = Qssr::Copy::Unusable, .detail = known.error});
 		return;
 	}
 	const Qssr::Store store(folder, std::move(known.builds));
+	const auto        last  = store.LastMark(); // (first: this run may leave its own soon)
 	const auto        taken = store.TakeFrom(game, Qssr::How::GameStart);
+	const auto        found = [&] {
+        auto facts    = store.Facts(KYTY_GIT_HASH);
+        facts.bad_end = last ? last->since : "";
+        facts.in_game = taken.step != Step::NotThere && (taken.step != Step::Failed || taken.found.verdict == Qssr::Verdict::Known);
+        return facts;
+	};
+	auto facts = found();
+	if (facts.copy == Qssr::Copy::Unchecked) facts.copy = Qssr::Copy::BeingChecked; // (which is what follows)
+	TellAndLog(tell, facts);
 	if (taken.step != Qssr::Taken::Step::NotThere) { // (as nearly every game)
 		LogJson("{\"event\":\"qssr_store\",\"step\":\"%s\",\"build\":\"%s\",\"reason\":\"%s\"}", Qssr::Name(taken.step), taken.found.build.build_text.c_str(),
 		        taken.reason.c_str());
@@ -46,15 +66,16 @@ void TakeAndLog(const fs::path& game, const std::string& folder) {
 		const auto      self = fs::read_symlink("/proc/self/exe", ec);
 		return ec ? std::string("Kyty does not find its own program") : Qssr::LookInAnotherProcess(self.string());
 	});
+	if (facts.copy == Qssr::Copy::BeingChecked) TellAndLog(tell, found());
 }
 } // namespace
 
-void TakeQssr(const fs::path& game) {
+void TakeCopy(const fs::path& game, Tell tell) {
 	const auto qssr = Control::QssrOfThisProcess();
 	if (!qssr.on || !qssr.store) return;
 	// It reads two files of a megabyte and waits for the disk: not at the cost of the game's start. A process that ends meanwhile leaves at most an unfinished
 	// file, which the next one deletes.
-	std::thread([game, folder = qssr.folder] { TakeAndLog(game, folder); }).detach();
+	std::thread([game, folder = qssr.folder, tell = std::move(tell)] { TakeAndLog(game, folder, tell); }).detach();
 }
 Upscale::InFrame* MakeQssr(std::string title) {
 	auto known = Known();

@@ -61,6 +61,7 @@ const char* WhenKey(When w); // as in the plan file
 //   memory_size:+<MiB>        so does the upscaler, at this size
 //   memory_fits:<row>=<height>[,<row>=<height>]   with these there would be room now
 //   memory_instead:<row>=<value>   what runs now is off too until then
+//   because:<code>[:<x>]      one of the catalog's fallback_reasons, for what would stop it once it is chosen: the player reads the same before and after
 // Or what holds the cap Unlocked:
 //   unlocked_limit:<fps>      a frame limit, that lets so many through
 // The hint for a code ("Needs Upscaler: Game"); an unknown code is returned as it is.

@@ -17,6 +17,7 @@ public:
 	UpscalerAnswer AsAsked() const { return a_; }
 	UpscalerAnswer Instead(Cause why, Lasts lasts = Lasts::Until) const { return With(instead_, std::move(why), lasts); }
 	UpscalerAnswer Instead(Because why, Lasts lasts = Lasts::Until) const { return Instead(Cause {why}, lasts); }
+	UpscalerAnswer NoPlace() const { return Instead(f_.no_place, f_.no_place.code == Because::QssrChecking ? Lasts::Waits : Lasts::Until); }
 	UpscalerAnswer Nothing(Because why) const { return With({kSwitchedOff, "Off"}, {why}, Lasts::Until); }
 	UpscalerAnswer NotYet(Because why) const { return With({kNothingYet, "no upscaler yet"}, {why}, Lasts::Starts); }
 	// Both routes: the upscaler's program is gone, or was never there. Nothing: it is there, or on its way.
@@ -77,7 +78,7 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 	if (f.upscaler == UpscalerKind::Game) {
 		return lasts ? answer.Instead(Because::PssrWithoutUpscaler) : answer.AsAsked();
 	}
-	if (f.no_place.code != Because::None) return answer.Instead(f.no_place);
+	if (f.no_place.code != Because::None) return answer.NoPlace();
 	if (const auto gone = answer.Gone()) return *gone;
 	if (p.unwritten_ms < 0) return answer.NotYet(Because::FirstScene);
 	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing(Because::PssrUnusable);
@@ -91,7 +92,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	const Answer answer(f);
 	if (f.upscaler == UpscalerKind::Game && f.title_supported && f.own_waits) return answer.Instead(Because::Memory, Lasts::Waits);
 	if (f.upscaler == UpscalerKind::Game || !f.title_supported) return answer.AsAsked();
-	if (f.no_place.code != Because::None) return answer.Instead(f.no_place);
+	if (f.no_place.code != Because::None) return answer.NoPlace();
 	if (!f.input_proven) {
 		if (f.packets_refused) return answer.Nothing(f.old_profile ? Because::OldProfile : Because::PssrUnknown); // (PSSR is all the game has there)
 		return f.input_unreadable ? answer.Instead(Because::GameUnreadable)
@@ -110,6 +111,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	if (f.idle_seconds >= kLastsSeconds) return f.idle_refused ? answer.Instead(Because::SceneUnusable, Lasts::Waits) : answer.Instead(Because::NoScene, Lasts::Between);
 	return f.runs ? answer.AsStandIn() : answer.Instead(Because::None, Lasts::Starts);
 }
+
 } // namespace
 
 UpscalerAnswer UpscalerState(const UpscalerFacts& facts) {

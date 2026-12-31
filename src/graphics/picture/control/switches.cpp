@@ -62,7 +62,7 @@ Mode ReadMode(const Variables& v, std::optional<std::string>* unknown) {
 
 QssrSwitches ReadQssr(const Variables& v) {
 	QssrSwitches s;
-	s.on    = v.On("KYTY_QSSR");
+	s.on    = Catalog::kQssrOn ? v.NotOff("KYTY_QSSR") : v.On("KYTY_QSSR");
 	s.store = v.NotOff("KYTY_QSSR_STORE");
 	s.pssr  = v.NotOff("KYTY_QSSR_PSSR");
 	s.taa   = v.NotOff("KYTY_QSSR_TAA");
@@ -80,7 +80,7 @@ QssrSwitches ReadQssr(const Variables& v) {
 Cause NotAllowed(const Variables& v, UpscalerKind upscaler) {
 	if (upscaler != UpscalerKind::Qssr) return {};
 	const auto qssr = ReadQssr(v);
-	if (!qssr.on) return {Because::StillATest, "KYTY_QSSR=1"};
+	if (!qssr.on) return Catalog::kQssrOn ? Cause {Because::OffBy, "KYTY_QSSR=0"} : Cause {Because::StillATest, "KYTY_QSSR=1"};
 	if (!qssr.store) return {Because::OffBy, "KYTY_QSSR_STORE=0"};
 	if (!qssr.pssr && !qssr.taa) return {Because::OffBy, "KYTY_QSSR_PSSR=0"}; // (which of the two a game has shows later: Choices::NoPlaceInFrame)
 	return {};

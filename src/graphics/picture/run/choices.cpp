@@ -21,6 +21,7 @@
 namespace Picture::Run {
 
 namespace {
+using Control::Because;
 using Control::FrameGenMode;
 using Control::FrameGenName;
 using Control::UpscalerKind;
@@ -42,7 +43,8 @@ Control::Mode Choices::Mode() const {
 	const auto fixed = title_.Switches().mode;
 	if (fixed != Control::Mode::Off && fixed != Control::Mode::Hlx) return fixed;
 	const auto upscaler = Now().upscaler;
-	const bool nowhere  = Upscale::Of(upscaler).server == Upscale::Server::InFrame && NoPlaceInFrame().code != Control::Because::None; // (the game's own runs, and Notices says so)
+	const bool nowhere  = Upscale::Of(upscaler).server == Upscale::Server::InFrame &&
+	                     (copy_off_.load(std::memory_order_relaxed) || NoPlaceInFrame().code != Control::Because::None); // (the game's own runs, and Notices says so)
 	return upscaler == UpscalerKind::Game || nowhere ? Control::Mode::Off : Control::Mode::Hlx;
 }
 
@@ -135,12 +137,36 @@ bool Choices::UpscalesAtLastPass() const {
 Control::Cause Choices::NoPlaceInFrame() const {
 	using Control::Because;
 	const auto& qssr = title_.Switches().qssr;
+	if (emulator_.pro_mode()) return {Because::NotInPro};
 	if (title_.PssrSession()) return qssr.pssr ? Control::Cause {} : Control::Cause {Because::OffBy, "KYTY_QSSR_PSSR=0"};
-	if (!title_.SizedAtStart() || !title_.Profile().last_pass || title_.ExactInputs() == nullptr) return {Because::OnlyPssr};
+	if (!title_.Profile().last_pass || title_.ExactInputs() == nullptr) return {Because::NotHere};
 	if (!qssr.taa) return {Because::OffBy, "KYTY_QSSR_TAA=0"};
 	const auto now = Now();
 	if (now.level == 0) return {Because::SizeRefused, "2160p"}; // (the game's last pass has nothing to gain there)
 	return AtLastPassWith(now) ? Control::Cause {} : Control::Cause {Because::NeedsFixed, Control::UpscalerName(now.upscaler)};
+}
+Control::Cause Choices::AgainstInFrame() const {
+	const auto            again = Although();
+	const std::lock_guard lock(copy_mutex_);
+	return Control::AgainstCopy(copy_, again);
+}
+std::string Choices::Although() const {
+	const std::lock_guard lock(copy_mutex_);
+	return tried_again_ ? copy_.bad_end : title_.Switches().qssr.again;
+}
+void Choices::CopyIs(const Upscale::Qssr::CopyFacts& facts) {
+	{
+		const std::lock_guard lock(copy_mutex_);
+		copy_ = facts;
+	}
+	copy_off_ = AgainstInFrame().code != Because::None;
+}
+void Choices::TryAgain() {
+	{
+		const std::lock_guard lock(copy_mutex_);
+		tried_again_ = true;
+	}
+	copy_off_ = AgainstInFrame().code != Because::None;
 }
 bool Choices::RefusesSdr() const {
 	return Upscale::Of(Now().upscaler).server == Upscale::Server::InFrame && UpscalesAtLastPass() && title_.LastPassSeen() && !title_.LastPassIsHdr();

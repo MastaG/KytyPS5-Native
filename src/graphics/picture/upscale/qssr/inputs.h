@@ -8,15 +8,12 @@
 
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/upscale/inFrame.h"
+#include "graphics/picture/upscale/qssr/limits.h"
 #include "libs/mfsr2Parameters.h"
 
 namespace Picture::Upscale::Qssr {
 
 using Inputs = InFramePicture;
-
-inline constexpr Size     kLargestOutput      = {3840, 2160};
-inline constexpr uint32_t kOutputSideMultiple = 8;
-inline constexpr uint32_t kMostScale          = 5; // of each side
 
 // Whether there can be a context for this output; empty: yes.
 std::string OutputTrouble(Size output);

@@ -39,6 +39,14 @@ bool     UpscalerLibraryMissing(UpscalerKind u); // Upscale::LibraryMissing
 // The upscaler that was asked for at the start and whose library is missing (Upscale::Description::stand_in runs, G47 A3). Game: none.
 UpscalerKind UpscalerStoodInFor();
 
+// One that works in the game's own frame, for its line in the row (Upscale::Server::InFrame).
+struct InFrameOffer {
+	bool           on = false;  // its switch
+	Control::Cause place, copy; // why this start of the game has no place for it (Choices::NoPlaceInFrame), and what is the matter with its library
+	bool           last_pass = false; // its place is the game's last pass: with images of Kyty's, and only in HDR
+};
+InFrameOffer UpscalerInFrame();
+
 // ---- Sizes ----
 int                           PresetLevel(Preset p); // -1 dynamic; relative to the current upscaler's output
 std::pair<uint32_t, uint32_t> LevelSize(int level);  // internal resolution of a level

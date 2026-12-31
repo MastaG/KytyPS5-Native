@@ -77,9 +77,7 @@ std::string NumberTrouble(const Inputs& in) {
 } // namespace
 
 std::string OutputTrouble(Size output) {
-	const bool fits = output.w != 0 && output.h != 0 && output.w <= kLargestOutput.w && output.h <= kLargestOutput.h && output.w % kOutputSideMultiple == 0 &&
-	                  output.h % kOutputSideMultiple == 0;
-	return fits ? "" : "it cannot make a picture of this size";
+	return MakesOutput(output) ? "" : "it cannot make a picture of this size";
 }
 
 std::string NetworkTrouble(Size network, Size output) {

@@ -31,6 +31,7 @@ constexpr const char* kCopyEnding       = ".prx";
 constexpr const char* kUnfinishedEnding = ".tmp";
 constexpr const char* kStateName        = "state.json";
 constexpr const char* kMark             = "in_use"; // in state.json
+constexpr const char* kRefused          = "refused"; // likewise: what the last game with a file that is of no use has brought
 constexpr const char* kTagName          = "CACHEDIR.TAG";
 constexpr const char* kTag              = "Signature: 8a477f597d28d172789f06886806bc55\n" // (the convention's own line, bford.info/cachedir)
                                           "# Kyty took these files out of a game of yours. It can do that again only while you have such a game.\n";
@@ -447,9 +448,26 @@ Recognised Recognise(std::span<const uint8_t> file, const std::vector<KnownBuild
 	return out;
 }
 
+namespace {
+constexpr std::pair<Verdict, const char*> kWhys[] = {{Verdict::UnknownBuild, "unknown"}, {Verdict::Damaged, "damaged"}, {Verdict::Encrypted, "encrypted"}};
+
+// The player reads why there is no copy in other games too, so it is kept. Not worth a word when it cannot be: he reads then that he needs such a game.
+void KeepRefusal(const fs::path& in, const Recognised& found) {
+	const auto why = std::ranges::find(kWhys, found.verdict, &std::pair<Verdict, const char*>::first);
+	Folder     folder;
+	if (why == std::end(kWhys) || !folder.Open(in, true).empty() || !folder.Lock().empty()) return;
+	Json       state = ReadState(folder);
+	const Json now {{"why", why->second}, {"build", found.build.build_text}, {"checksum", found.build.checksum}};
+	if (const Json* const was = JGet(&state, kRefused); was != nullptr && *was == now) return;
+	state[kRefused] = now;
+	(void)WriteState(folder, &state);
+}
+} // namespace
+
 Taken Store::TakeFrom(const fs::path& game, How how) const {
 	std::vector<uint8_t> bytes;
 	Taken                out = Find(game, builds_, &bytes);
+	if (out.step == Taken::Step::Refused) KeepRefusal(folder_, out.found);
 	if (out.step != Taken::Step::Stored) return out;
 	const KnownBuild& build = out.found.build;
 	const auto        ends  = [&out](Taken::Step step, std::string reason) {
@@ -479,9 +497,36 @@ Taken Store::TakeFrom(const fs::path& game, How how) const {
 	made["came"]     = how == How::GameStart ? "game start" : "looked for";
 	made["at"]       = Now();
 	PutEntry(&state, build.checksum, std::move(made), folder.Copies());
+	state.erase(kRefused);
 	if (auto error = WriteState(folder, &state); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
 	return ends(Taken::Step::Stored, {});
 }
+
+namespace {
+// "looked" in a copy's entry: which Kyty has looked, by which rules, how often it has begun, and whether it got to an answer.
+Json LookedBy(const std::string& kyty, uint32_t tries, bool done) {
+	return {{"kyty", kyty}, {"rules", {kDispatchRule, kResizeRule}}, {"tries", tries}, {"done", done}};
+}
+struct LookSoFar {
+	uint64_t tries = 0;
+	bool     over  = false; // there was an answer, or there have been tries enough
+};
+// Of that Kyty, by the rules of today.
+LookSoFar LooksOf(const Json* entry, const std::string& kyty) {
+	const Json* const looked = entry != nullptr ? JGet(entry, "looked") : nullptr;
+	const Json        now    = LookedBy(kyty, 0, false);
+	LookSoFar         so_far;
+	if (looked == nullptr || !looked->is_object() || JStr(JGet(looked, "kyty")) != kyty || JGet(looked, "rules") == nullptr || *JGet(looked, "rules") != now["rules"]) return so_far;
+	const Json* const done = JGet(looked, "done");
+	(void)JU64(JGet(looked, "tries"), &so_far.tries);
+	so_far.over = (done != nullptr && done->is_boolean() && done->get<bool>()) || so_far.tries >= Store::kMostTries;
+	return so_far;
+}
+std::string LookedOver(const Json* entry) {
+	const std::string kyty = JStr(JGet(entry != nullptr ? JGet(entry, "looked") : nullptr, "kyty"));
+	return LooksOf(entry, kyty).over ? kyty : "";
+}
+} // namespace
 
 Loaded Store::Load() const {
 	using Is = Loaded::State;
@@ -505,6 +550,7 @@ Loaded Store::Load() const {
 			};
 			out.dispatch_rule = rule("dispatch_checked");
 			out.resize_rule   = rule("resize_checked");
+			out.looked        = LookedOver(entry);
 			return out;
 		}
 		out.state = Is::Unusable;
@@ -514,11 +560,6 @@ Loaded Store::Load() const {
 }
 
 namespace {
-// "looked" in a copy's entry: which Kyty has looked, by which rules, how often it has begun, and whether it got to an answer.
-Json LookedBy(const std::string& kyty, uint32_t tries, bool done) {
-	return {{"kyty", kyty}, {"rules", {kDispatchRule, kResizeRule}}, {"tries", tries}, {"done", done}};
-}
-
 // `change` gets the entry of the copy of that checksum, which has to be there and whole; false: nothing is written. Empty: done.
 std::string ChangeEntry(const fs::path& in, const std::vector<KnownBuild>& builds, const std::string& checksum, const std::function<bool(Json&)>& change) {
 	const auto build = std::ranges::find(builds, checksum, &KnownBuild::checksum);
@@ -567,20 +608,40 @@ Store::Look Store::BeginLook(const std::string& kyty, std::string* error) const 
 	if (copy.dispatch_rule == kDispatchRule && copy.resize_rule == kResizeRule) return Look::No;
 	bool wanted = false;
 	*error      = ChangeEntry(folder_, builds_, copy.library->build.checksum, [&](Json& with) {
-		const Json* looked = JGet(&with, "looked");
-		const Json  now    = LookedBy(kyty, 0, false);
-		uint64_t    tries  = 0;
-		if (looked != nullptr && looked->is_object() && JStr(JGet(looked, "kyty")) == kyty && JGet(looked, "rules") != nullptr && *JGet(looked, "rules") == now["rules"]) {
-			const Json* const done = JGet(looked, "done");
-			if (done != nullptr && done->is_boolean() && done->get<bool>()) return false;
-			(void)JU64(JGet(looked, "tries"), &tries);
-			if (tries >= kMostTries) return false;
-		}
+		const LookSoFar so_far = LooksOf(&with, kyty);
+		if (so_far.over) return false;
 		wanted         = true;
-		with["looked"] = LookedBy(kyty, static_cast<uint32_t>(tries) + 1, false);
+		with["looked"] = LookedBy(kyty, static_cast<uint32_t>(so_far.tries) + 1, false);
 		return true;
 	});
 	return !error->empty() ? Look::Unknown : wanted ? Look::Yes : Look::No;
+}
+
+CopyFacts Store::Facts(const std::string& kyty) const {
+	CopyFacts facts;
+	if (const auto mark = LastMark()) facts.bad_end = mark->since;
+	const Loaded copy = Load();
+	if (copy.state == Loaded::State::Unusable) {
+		facts.copy   = Copy::Unusable;
+		facts.detail = copy.reason;
+		return facts;
+	}
+	if (copy.state == Loaded::State::Ready) {
+		facts.copy = copy.dispatch_rule == kDispatchRule ? Copy::Ready : copy.looked == kyty ? Copy::Refused : Copy::Unchecked;
+		return facts;
+	}
+	facts.copy = Copy::None;
+	Folder folder;
+	if (!folder.Open(folder_, false).empty() || folder.Missing()) return facts;
+	const Json        state    = ReadState(folder);
+	const Json* const refused  = JGet(&state, kRefused);
+	const auto        checksum = JStr(JGet(refused, "checksum"));
+	if (refused == nullptr || (!checksum.empty() && std::ranges::find(builds_, checksum, &KnownBuild::checksum) != builds_.end())) return facts; // (this Kyty knows it)
+	const auto why = std::ranges::find_if(kWhys, [text = JStr(JGet(refused, "why"))](const auto& w) { return text == w.second; });
+	if (why == std::end(kWhys)) return facts;
+	facts.copy = why->first == Verdict::UnknownBuild ? Copy::UnknownBuild : why->first == Verdict::Damaged ? Copy::Damaged : Copy::Encrypted;
+	if (facts.copy == Copy::UnknownBuild) facts.detail = JStr(JGet(refused, "build")).empty() ? "without a name" : JStr(JGet(refused, "build"));
+	return facts;
 }
 
 std::optional<RunMark> Store::LastMark() const {

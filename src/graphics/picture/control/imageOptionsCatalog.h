@@ -60,6 +60,7 @@ struct Title {
 	const char* region_of;  // another region's ID of the same game (its features and costs are keyed by that one), or ""
 };
 
+inline constexpr bool kQssrOn = false; // that switch, where nobody has set it
 inline constexpr Group kGroups[] = {
     {"graphics", "Graphics"},
     {"display", "Display"},
@@ -76,10 +77,11 @@ inline constexpr Option kOptions_upscaler[] = {
     {"fsr4_lite", "hlx_fsr4", "HLX FSR 4.1.2 Lite", "AMD FSR 4, faster than Full.", ""},
     {"fsr4_full", "hlx_fsr4_full", "HLX FSR 4.1.2 Full", "AMD FSR 4: sharper, slower than Lite.", "missing:hlx_full"},
     {"dlss", "hlx_dlss_e", "HLX DLSS (Model E)", "NVIDIA DLSS, Model E.", "missing:hlx_dlss"},
+    {"qssr", "qssr", "QSSR", "Sony's upscaler for the PS5, from one of your games.", "missing:qssr"},
 };
 inline constexpr Option kOptions_source[] = {
     {"taa", "standard", "PS5", "The game's usual picture.", ""},
-    {"pssr", "pssr", "PS5 Pro", "The game's PSSR picture. Needs one of Kyty's upscalers.", ""},
+    {"pssr", "pssr", "PS5 Pro", "The game's PSSR picture, made by one of Kyty's upscalers.", ""},
 };
 inline constexpr Option kOptions_sharpen[] = {
     {"game", "game", "Game", "As the game does it.", ""},
@@ -156,7 +158,7 @@ inline constexpr Row kRows[] = {
     {"render", "Render resolution", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The size the game draws at. Scale: a share of the PS5's.", kOptions_render, 3},
     {"render_value", "Scale", "Height", "graphics", "KYTY_RENDER_RESOLUTION", "Smaller: faster, softer.", nullptr, 0},
     {"lowest", "Lowest", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The smallest size in heavy scenes.", nullptr, 0},
-    {"upscaler", "Upscaler", nullptr, "graphics", "KYTY_UPSCALER", "Makes the full picture from a smaller one.", kOptions_upscaler, 5},
+    {"upscaler", "Upscaler", nullptr, "graphics", "KYTY_UPSCALER", "Makes the full picture from a smaller one.", kOptions_upscaler, 6},
     {"source", "Upscaling mode", nullptr, "graphics", "KYTY_IMAGE_SOURCE", "Graphics settings stay as on PS5.", kOptions_source, 2},
     {"sharpen", "Sharpening", nullptr, "graphics", "KYTY_SHARPEN", "Makes edges crisper.", kOptions_sharpen, 12},
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
@@ -196,6 +198,7 @@ inline constexpr Text kReasons[] = {
     {"missing:mako_dynamic", "Not in this version of Kyty"},
     {"missing:hlx_full", "Not in the upscaler files on this PC"},
     {"missing:hlx_dlss", "Not set up: start the game from Steam or Kyty's launcher"},
+    {"missing:qssr", "Needs a game with QSSR in your library"},
     {"missing:dlss_setup", "Not set up, and this Kyty has no set-up for it"},
     {"missing:dlss_space", "Not set up: too little free space on this PC"},
     {"setup_at_start", "Set up at the next start"},
@@ -207,6 +210,7 @@ inline constexpr Text kReasons[] = {
     {"dynamic_only", "Only dynamic in this game"},
     {"start_once", "Start the game once first"},
     {"pro_unchecked", "PS5 Pro mode does not work yet"},
+    {"kyty_pick", "Kyty's pick, as long as you choose none"},
 };
 inline constexpr Text kWhen[] = {
     {"live", "Changes now"},
@@ -240,6 +244,12 @@ inline constexpr Footprint kUpscalerMiB[] = {
     {"hlx_dlss_e", 1440, 1440, 545},
     {"hlx_dlss_e", 1440, 2160, 813},
     {"hlx_dlss_e", 2160, 2160, 907},
+    {"qssr", 1080, 1080, 78},
+    {"qssr", 1080, 1440, 109},
+    {"qssr", 1080, 2160, 196},
+    {"qssr", 1440, 1440, 109},
+    {"qssr", 1440, 2160, 196},
+    {"qssr", 2160, 2160, 196},
 };
 inline constexpr CountsAs kUpscalerMiBAs[] = {
     {"hlx_fsr4_full", "hlx_fsr4"},

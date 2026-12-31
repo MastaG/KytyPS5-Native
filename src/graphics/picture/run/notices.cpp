@@ -59,7 +59,8 @@ Control::UpscalerFacts Notices::Facts() {
 	f.build_seconds = upscaler_.Session().BuildsForSec();
 	f.pssr         = title_.PssrRoute();
 	if (Upscale::Of(up).server == Upscale::Server::InFrame) {
-		f.no_place = choices_.NoPlaceInFrame();
+		f.no_place = choices_.AgainstInFrame();
+		if (f.no_place.code == Because::None) f.no_place = choices_.NoPlaceInFrame();
 		f.why_not  = upscaler_.Session().RunsOn().why;
 	}
 	if (f.pssr) {

@@ -1,4 +1,5 @@
 // Rules of the option resolver that ImagePipelineTests.cpp (one block a title) does not reach: each fails when its rule is taken out.
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/titles/renderSize.h"
@@ -225,4 +226,106 @@ PICTURE_TEST(OptionsAnOutputByWhoMakesIt) {
 	CHECK(why({1080}, {}, UpscalerKind::Hlx, 1440) == "below_render");
 	CHECK(Why(WithProfile(), {.render_h = 1440, .render_follows = true, .upscaler = UpscalerKind::Hlx}, RowKey::Output, "1080") == "ok"); // (it renders less then)
 	CHECK(why({1080}, {1080}, UpscalerKind::Game, 1440) == "ok"); // (the game's own business)
+}
+
+// ---- QSSR ----
+namespace {
+using Picture::Upscale::Qssr::Copy;
+using Picture::Upscale::Qssr::CopyFacts;
+using RenderResolution::Kind;
+
+TitleCaps WithQssr() { // at the last pass of a game with a TAA, from 1440 lines, with 1000 MiB to spare
+	auto c               = WithProfile();
+	c.in_frame_on        = true;
+	c.in_frame_last_pass = true;
+	return c;
+}
+struct Qssr {
+	TitleCaps     caps = WithQssr();
+	ImageSettings want {.render = {Kind::Fixed, 1440}, .render_h = 1440};
+	DisplayState  disp {.hdr = true};
+	MemBudget     mem {.budget_mib = 1000, .now = {1440, 2160}, .staged = {1440, 2160}};
+	[[nodiscard]] OptionState Is() const { return Resolve(caps, want, disp, mem).Row(RowKey::Upscaler).options.at(static_cast<size_t>(UpscalerKind::Qssr)); }
+	[[nodiscard]] std::string Says() const {
+		const auto o = Is();
+		return o.ok ? "ok" : ReasonText(o.reason);
+	}
+};
+} // namespace
+
+PICTURE_TEST(OptionsQssrGreyedWithItsReason) {
+	const Qssr whole;
+	CHECK(whole.Says() == "ok" && !whole.Is().hidden && whole.Is().when == When::Apply);
+	auto off = whole;
+	off.caps.in_frame_on = false;
+	CHECK(off.Is().hidden && !off.Is().ok);
+	const auto with_copy = [&](const CopyFacts& facts) {
+		auto q               = whole;
+		q.caps.in_frame_copy = AgainstCopy(facts, "2026-01-01T00:00:00Z");
+		return q.Says();
+	};
+	CHECK(with_copy({.copy = Copy::Ready}) == "ok" && with_copy({.copy = Copy::None}) == "Needs a game with QSSR in your library");
+	CHECK(with_copy({.copy = Copy::UnknownBuild, .detail = "15.x build 9: a"}) == "This QSSR version (15.x build 9: a) is not known to this version of Kyty yet");
+	CHECK(with_copy({.copy = Copy::Damaged}) == "This QSSR file is not the original one: it was changed or is damaged");
+	CHECK(with_copy({.copy = Copy::Encrypted}) == "This QSSR file is still encrypted. It has to come from a decrypted dump");
+	CHECK(with_copy({.copy = Copy::Ready, .in_game = true}) == "This game has QSSR in its own menu");
+	CHECK(with_copy({.copy = Copy::Ready, .bad_end = "2025-12-31T00:00:00Z"}) == "The last run with it did not end cleanly");
+	CHECK(with_copy({.copy = Copy::Ready, .bad_end = "2026-01-01T00:00:00Z"}) == "ok"); // (KYTY_QSSR_AGAIN)
+	for (const auto copy: {Copy::NotKnownYet, Copy::Unusable, Copy::BeingChecked, Copy::Unchecked, Copy::Refused}) CHECK(with_copy({.copy = copy}) != "ok" && !with_copy({.copy = copy}).empty());
+
+	const auto with_place = [&](Because why, auto change) {
+		auto q                = whole;
+		q.caps.in_frame_place = {why};
+		change(q);
+		return q.Says();
+	};
+	const auto nothing = [](Qssr&) {};
+	CHECK(with_place(Because::NotInPro, nothing) == "Doesn't work in PS5 Pro mode" && with_place(Because::NotHere, nothing) == "Not available for this game");
+	CHECK(with_place(Because::NotHere, [](Qssr& q) { q.caps.pssr_path = true; }) == "Needs Upscaling mode: PS5 Pro");
+	CHECK(with_place(Because::NotHere, [](Qssr& q) { q.caps.pssr_path = true, q.want.source = Source::Pssr; }) == "ok"); // (from the next start on)
+	CHECK(with_place(Because::NeedsFixed, [](Qssr& q) { q.want.render = {}, q.want.render_h = 0; }) == "Needs Render resolution: Fixed");
+	CHECK(with_place(Because::NeedsFixed, nothing) == "ok"); // (the row has one, for the next start)
+	CHECK(with_place(Because::SizeRefused, [](Qssr& q) { q.want.render_h = 2160; }) == "Lower Render resolution first");
+	auto sdr = whole;
+	sdr.disp.hdr = false;
+	CHECK(sdr.Says() == "Needs HDR: Decky, Settings");
+	sdr.caps.in_frame_last_pass = false; // (PSSR takes both)
+	CHECK(sdr.Says() == "ok");
+	auto tiny = whole;
+	tiny.want.render_h = 360;
+	CHECK(tiny.Says() == "The picture is smaller than it can use" && tiny.Is().unusable.empty());
+}
+// No room: off beforehand, with what is missing and with the size that would do. That passes, so a choice of it stays in the file.
+PICTURE_TEST(OptionsQssrNeedsRoom) {
+	Qssr       q;
+	const int  images = LastPassImagesMiB(1440, 2160), need = UpscalerNeedMiB(UpscalerKind::Qssr, 1440, 2160, true) + images;
+	CHECK(images == 61 && need == 196 + 61);
+	q.mem.budget_mib = need;
+	CHECK(q.Says() == "ok");
+	q.mem.budget_mib = need - 40;
+	const auto o     = q.Is();
+	CHECK(!o.ok && o.unusable.empty() && ReasonText(o.reason) == "There is no room for it beside this game: 40 MB short");
+	q.caps.output_apply = true;
+	const auto smaller  = q.Is();
+	CHECK(smaller.memory.size() == 1 && ReasonText(smaller.memory[0]) == "Fits with Upscale to 1440p");
+	q.mem.upscaler = UpscalerKind::Qssr; // (it runs: it has its memory)
+	CHECK(q.Says() == "ok");
+	q.mem.upscaler            = UpscalerKind::Game;
+	q.caps.in_frame_last_pass = false; // (no images of Kyty's beside a game's PSSR)
+	CHECK(q.Says() == "ok");
+}
+PICTURE_TEST(OptionsKytysPick) {
+	auto c           = WithQssr();
+	c.pssr_path      = true;
+	c.pssr_runs      = true;
+	c.picks_upscaler = true;
+	ImageSettings s {.upscaler = UpscalerKind::Fsr3, .picked = true, .source = Source::Pssr};
+	CHECK(ReasonText(Option(c, s, RowKey::Upscaler, "fsr3").note) == "Kyty's pick, as long as you choose none");
+	s.picked = false;
+	CHECK(Option(c, s, RowKey::Upscaler, "fsr3").note.empty());
+	// PS5 Pro can be chosen without an upscaler, for Kyty picks one then.
+	ImageSettings none;
+	CHECK(Option(c, none, RowKey::Source, "pssr").ok);
+	c.picks_upscaler = false;
+	CHECK(!Option(c, none, RowKey::Source, "pssr").ok);
 }

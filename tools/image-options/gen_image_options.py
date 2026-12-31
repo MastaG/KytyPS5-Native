@@ -69,6 +69,8 @@ def faults(cat):
                 out.append("%s=%s: no label" % (key, o["value"]))
             if key in ("upscaler", "framegen") and not o.get("description"):
                 out.append("%s=%s: no description" % (key, o["value"]))
+            if "switch" in o and o["switch"] not in cat["switches"]:
+                out.append("%s=%s: %s is no switch" % (key, o["value"], o["switch"]))
             if o.get("missing", "") and o["missing"] not in reasons:
                 out.append("%s=%s: %s is no reason" % (key, o["value"], o["missing"]))
     upscalers = {o["value"] for o in rows["upscaler"][1:]}  # (the first is the game's own)
@@ -161,6 +163,8 @@ def generate(cat):
     w("\tconst char* region_of;  // another region's ID of the same game (its features and costs are keyed by that one), or \"\"")
     w("};")
     w("")
+    for name, on in cat["switches"].items():
+        w("inline constexpr bool k%s = %s; // that switch, where nobody has set it" % (enumerator(name.removeprefix("KYTY_").lower()) + "On", "true" if on else "false"))
     w("inline constexpr Group kGroups[] = {")
     for g in cat["groups"]:
         w("    {%s, %s}," % (cstr(g["key"]), cstr(g["label"])))
@@ -251,11 +255,16 @@ def reasons_header(cat):
             + "};\n} // namespace Catalog\n\n} // namespace Picture::Control\n")
 
 
+def switch_lines(cat):
+    return "SWITCHES = %r  # what each is where nobody has set it\n" % (cat["switches"],)
+
+
 def run_script_lines(cat):
     """The part of the run script: Python, in single quotes (the script is a heredoc of the shell's, with quotes of its own)."""
     options = {r["key"]: r["options"] for r in cat["rows"]}
     outputs = tuple(sorted((o["value"] for o in options["output"] if o["value"]), key=int, reverse=True))
     return ("UPSCALER_LABEL = {\n%s}\n" % "".join("    %r: %r,\n" % (o["value"], o["label"]) for o in options["upscaler"])
+            + switch_lines(cat)
             + "KYTY_OUTPUTS = %r  # the outputs below 4K that Kyty's upscalers can fill\n" % (outputs,)
             + "FALLBACK_REASONS = {\n%s}\n" % "".join("    %r: (%s, %s),\n" % (x["code"], json.dumps(x["short"]), json.dumps(x["text"])) for x in cat["fallback_reasons"] if x.get("start")))
 
@@ -267,7 +276,7 @@ def plugin_lines(cat):
         values.setdefault(r["menu_key"], [])
         values[r["menu_key"]] += [o["value"] for o in r["options"]]
     lines = ["    %s: (%s),\n" % (json.dumps(k), ", ".join(json.dumps(v) for v in vs) + ("," if len(vs) == 1 else "")) for k, vs in values.items()]
-    return "IMAGE_ROWS = {\n%s}\n" % "".join(lines)
+    return switch_lines(cat) + "IMAGE_ROWS = {\n%s}\n" % "".join(lines)
 
 
 def with_lines(text, lines):

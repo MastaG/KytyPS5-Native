@@ -6,6 +6,7 @@
 #include "graphics/picture/control/fallbackReasons.h"
 #include "graphics/picture/control/optionRows.h"
 #include "graphics/picture/control/optionValues.h"
+#include "graphics/picture/upscale/qssr/copyFacts.h"
 
 #include <cstddef>
 #include <functional>
@@ -29,6 +30,10 @@ struct Cause {
 };
 std::string WhyText(const Cause& cause);   // as sentences, without the last full stop: a row's details, the log; "" for None
 std::string BriefText(const Cause& cause); // in two or three words, for after a colon: "no memory"
+// What stands in the way of QSSR by what is known of Kyty's copy and its last run. `again`: when a run began that did not end in order, and that it may start after
+// (QssrSwitches::again). None: nothing.
+Cause       AgainstCopy(const Upscale::Qssr::CopyFacts& facts, const std::string& again);
+std::string ReasonOf(const Cause& cause);  // the same as an option's reason (optionRows.h, "because:"); "" for None
 Because     BecauseOf(const std::string& code); // None: not one of the catalog's
 
 // What runs in place of the choice: the menu-file value of an option of the row ("game", "hlx_fsr4", "off", "fixed:1080"; output: "2160" for 4K), or one of these;

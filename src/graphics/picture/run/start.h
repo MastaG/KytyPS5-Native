@@ -3,9 +3,11 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 
 #include "graphics/picture/gpu/call.h"
+#include "graphics/picture/upscale/qssr/copyFacts.h"
 
 namespace Loader {
 class SymbolDatabase;
@@ -31,6 +33,8 @@ void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet);
 // With KYTY_QSSR=1, once: a game that brings a build of the QSSR library that Kyty knows leaves a copy with Kyty (upscale/qssr/library.h). `game`: its folder or the
 // root of its archive. Then Kyty's look at the best copy, where that is still to be made (upscale/qssr/lookByItself.h). Returns at once.
 void TakeQssr(const std::filesystem::path& game);
+// The work of it. `tell`, on a thread of its own: what is known of the copy and of the last run with QSSR, and once more when Kyty has looked at the copy.
+void TakeCopy(const std::filesystem::path& game, std::function<void(const Upscale::Qssr::CopyFacts&)> tell);
 // For Emulator::qssr: QSSR beside the running title, from the copy that Kyty has (upscale/qssr/host.h). It loads nothing yet. `title`: its id, for the mark of the run.
 Upscale::InFrame* MakeQssr(std::string title);
 // The game ends in order, and Kyty with it, or goes on as another program: an upscaler that works in the game's frame is stopped first, for its next start asks

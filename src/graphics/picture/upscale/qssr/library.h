@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/upscale/qssr/copyFacts.h"
 
 namespace Picture::Upscale::Qssr {
 
@@ -79,6 +80,7 @@ struct Loaded {
 	std::string                   reason;  // Unusable: why. Ready: not empty when a better copy was passed over
 	uint32_t                      dispatch_rule = 0; // Ready: what ContextSizes::dispatch_rule was the last time
 	uint32_t                      resize_rule   = 0; // the same of ContextSizes::resize_rule
+	std::string                   looked;            // Ready: which Kyty has looked by the rules of today and will not do so again (BeginLook); "": none
 };
 
 // The rule by which LookAtDispatch (dispatchLook.h) says yes; the store keeps the number with the yes, and the host takes no other. Raise it when the rule changes.
@@ -119,6 +121,9 @@ public:
 
 	// The best copy there is, read and checked again.
 	[[nodiscard]] Loaded Load() const;
+
+	// What the menu and the start of an upscaler go by, without anything of the library being loaded. `kyty`: as BeginLook's. Not whether the running game brings one.
+	[[nodiscard]] CopyFacts Facts(const std::string& kyty) const;
 
 	// Writes them to the copy of that checksum, which has to be there and whole. Empty: done; else what went wrong.
 	[[nodiscard]] std::string KeepContextSizes(const std::string& checksum, const ContextSizes& asked) const;

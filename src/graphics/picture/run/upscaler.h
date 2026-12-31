@@ -113,6 +113,7 @@ public:
 	// ---- Memory ----
 	// What an upscaler takes at these heights: by image-options.json, "memory", or by what it took when it last ran here. -1: not known.
 	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
+	[[nodiscard]] int  TableMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const; // the former alone
 	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back) const;
 	[[nodiscard]] long         HoldsMiB() const { return Upscale::IsUp(session_.Now()) ? holds_mib_.load() : 0; } // the one that runs, as its start asked for it
@@ -154,6 +155,7 @@ private:
 	};
 	[[nodiscard]] Lines                LinesFor(const Adapters::CapturedFrame& s) const;
 	bool                               MakeRoom(const Adapters::CapturedFrame& s);
+	void                               TakeAsked(const Adapters::CapturedFrame& s, uint64_t bytes);
 	void                               WatchFrom(const Adapters::CapturedFrame& s);
 	void                               Watch();
 	bool                               Look();
@@ -185,7 +187,11 @@ private:
 	std::atomic<uint32_t>                      packet_output_w_ {0}, packet_output_h_ {0};
 	std::atomic<uint32_t>                      flags_ {0};
 	std::atomic<uint32_t>                      color_space_ {0}; // of the context of one that works in the game's frame
-	std::atomic<long>                          in_frame_mib_ {-1}; // what it has asked for at its last start; -1: it has not said yet
+	struct InFrameAsked { // what it has asked for at its last start, and for which picture. All 0: it has not said yet
+		uint16_t render, output;
+		int32_t  mib;
+	};
+	std::atomic<InFrameAsked>                  in_frame_asked_ {};
 	std::atomic<bool>                          game_ends_ {false};
 	std::atomic<double>                        asked_to_end_ {0}; // when GameWillEnd was called first
 	Late<Upscale::InFrame* const>              in_frame_;

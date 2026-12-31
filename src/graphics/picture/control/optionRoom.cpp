@@ -27,7 +27,9 @@ bool TakesOutput(const TitleCaps& caps, int output, int render_h) {
 
 int OptionRoom::NeedMiB(UpscalerKind upscaler, const Sizes& at) const {
 	if (upscaler == UpscalerKind::Game || !(caps_.profile || caps_.PssrOnly())) return 0;
-	return static_cast<int>(Memory::CountedAgain(UpscalerNeedMiB(upscaler, at.render_h, at.output_h, mem_.fit), mem_.took[static_cast<size_t>(upscaler)]));
+	const int counted = UpscalerNeedMiB(upscaler, at.render_h, at.output_h, mem_.fit);
+	const int images  = counted >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && caps_.in_frame_last_pass ? LastPassImagesMiB(at.render_h, at.output_h) : 0;
+	return static_cast<int>(Memory::CountedAgain(counted + images, mem_.took[static_cast<size_t>(upscaler)]));
 }
 int OptionRoom::ShortBy(UpscalerKind upscaler, int need) const {
 	if (mem_.budget_mib < 0 || need < 0) return 0;

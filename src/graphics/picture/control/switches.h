@@ -5,6 +5,7 @@
 #pragma once
 #include "graphics/picture/adapters/pssr/packetCheck.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/titles/drsWatch.h"
 #include "graphics/picture/upscale/helperProcess.h"
@@ -91,7 +92,7 @@ struct FrameGenSwitches {
 
 enum class QssrResize : uint8_t { Kyty, Own };
 struct QssrSwitches {
-	bool        on    = false; // KYTY_QSSR=1
+	bool        on    = Catalog::kQssrOn; // KYTY_QSSR; without it what beta/image-options.json says ("switches")
 	bool        store = true;  // KYTY_QSSR_STORE=0: Kyty takes no copy of the library out of a game and uses none
 	bool        pssr  = true;  // KYTY_QSSR_PSSR=0: not for the packets of a game's PSSR
 	bool        taa   = true;  // KYTY_QSSR_TAA=0: not at the last pass of a game with a TAA

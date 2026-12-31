@@ -1,0 +1,34 @@
+// What stands in the way of QSSR for a game before anything of it is loaded: Kyty's copy, its checks, and how the last run with it ended. A value; the store
+// makes it (library.h), once at the start of a game and once more when Kyty's own look at the copy is over.
+#pragma once
+#include <cstdint>
+#include <string>
+
+namespace Picture::Upscale::Qssr {
+
+enum class Copy : uint8_t {
+	NotKnownYet, // the store has not been asked, or is still busy with the file of this game
+	None,
+	UnknownBuild, // there is none, and a game has brought a build that this Kyty does not know: `detail` is what it calls itself
+	Damaged,
+	Encrypted,
+	Unusable,     // there is one, or there should be, and it cannot be read: `detail`
+	BeingChecked, // Kyty looks at it now
+	Unchecked,    // nobody has: there was too little memory for it, say
+	Refused,      // the look has said no
+	Ready
+};
+struct CopyFacts {
+	Copy        copy = Copy::NotKnownYet;
+	std::string detail {};
+	bool        in_game = false; // the game that runs brings the library itself
+	std::string bad_end {};      // when the last run with it began, if that one did not end in order (library.h, RunMark). "": it did
+	bool        operator==(const CopyFacts&) const = default;
+};
+
+constexpr const char* Name(Copy copy) { // for the log
+	constexpr const char* kNames[] = {"not known yet", "none", "unknown build", "damaged", "encrypted", "unusable", "being checked", "unchecked", "refused", "ready"};
+	return kNames[static_cast<uint8_t>(copy)];
+}
+
+} // namespace Picture::Upscale::Qssr

@@ -242,7 +242,7 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 		return false;
 	}
 	holds_mib_.store(std::max(0L, NeedMiB(up, render_h, output_h)));
-	counted_ = {up, Control::UpscalerNeedMiB(up, render_h, output_h, fit_.On())};
+	counted_ = {up, TableMiB(up, render_h, output_h)};
 	game_memory_.Give();
 	return true;
 }
@@ -319,7 +319,7 @@ bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 	packet_output_h_.store(s.n.output.h);
 	color_space_.store(s.pssr_color_space);
 	const auto room = [&](uint64_t bytes) -> std::string {
-		in_frame_mib_.store(static_cast<long>((bytes + kMiB - 1) / kMiB));
+		TakeAsked(s, bytes);
 		const bool there = MakeRoom(s);
 		return game_ends_ ? "the game ends" : there ? "" : "there is too little memory for it";
 	};
@@ -327,7 +327,7 @@ bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 	const auto& qssr = title_.Switches().qssr;
 	if (!session_.StartInFrame({.output         = s.n.output,
 	                            .color_space    = s.pssr_color_space,
-	                            .although       = qssr.again,
+	                            .although       = choices_.Although(),
 	                            .makes          = lines < full ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {},
 	                            .format         = Gpu::FormatOf(s.res[kOutput].t),
 	                            .resizes_itself = qssr.resize == Control::QssrResize::Own},
@@ -379,11 +379,11 @@ bool Upscaler::SetUpAtLastPass(const CapturedFrame& s) {
 	const auto room = [&](uint64_t bytes) -> std::string {
 		const uint64_t images = LastPassBytes();
 		if (images == 0) return "one of the game's images has a format that Kyty cannot make";
-		in_frame_mib_.store(static_cast<long>((bytes + images + kMiB - 1) / kMiB));
+		TakeAsked(s, bytes + images);
 		const bool there = MakeRoom(s);
 		return game_ends_ ? "the game ends" : !there ? "there is too little memory for it" : MakeLastPassImages() ? "" : "its images could not be made";
 	};
-	if (!session_.StartInFrame({.output = {picture.w, picture.h}, .although = title_.Switches().qssr.again, .format = picture.format}, room)) {
+	if (!session_.StartInFrame({.output = {picture.w, picture.h}, .although = choices_.Although(), .format = picture.format}, room)) {
 		(void)images_.Drop();
 		layout_ = {};
 		return false;
@@ -433,8 +433,18 @@ void Upscaler::ImagesGone() {
 
 // ---- Memory ----
 long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const {
-	if (Upscale::Of(upscaler).server == Upscale::Server::InFrame) return in_frame_mib_.load();
-	return Memory::CountedAgain(Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On()), LastTook(upscaler));
+	if (const auto asked = in_frame_asked_.load(); Upscale::Of(upscaler).server == Upscale::Server::InFrame && asked.mib != 0 && asked.render == render_h && asked.output == output_h) {
+		return asked.mib; // (its own word is better than the table's)
+	}
+	return Memory::CountedAgain(TableMiB(upscaler, render_h, output_h), LastTook(upscaler));
+}
+int Upscaler::TableMiB(UpscalerKind upscaler, int render_h, int output_h) const {
+	const int mib = Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
+	return mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && !title_.PssrSession() ? mib + Control::LastPassImagesMiB(render_h, output_h) : mib;
+}
+void Upscaler::TakeAsked(const CapturedFrame& s, uint64_t bytes) {
+	const auto lines = LinesFor(s);
+	in_frame_asked_.store({static_cast<uint16_t>(lines.render), static_cast<uint16_t>(lines.output), static_cast<int32_t>((bytes + kMiB - 1) / kMiB)});
 }
 void Upscaler::BroughtBack(long mib, bool short_of_memory) {
 	const auto took = Memory::Measured(counted_.mib, mib);

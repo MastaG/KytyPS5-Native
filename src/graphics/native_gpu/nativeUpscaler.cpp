@@ -310,6 +310,9 @@ void ApplySettings(const Control::Change& asked) { g_run.changes.Apply(asked); }
 bool UpscalerAvailable(UpscalerKind u) { return g_run.changes.Available(u); }
 bool UpscalerLibraryMissing(UpscalerKind u) { return g_run.choices.LibraryMissing(u); }
 UpscalerKind UpscalerStoodInFor() { return g_run.choices.StoodInFor(); }
+InFrameOffer UpscalerInFrame() {
+	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .last_pass = !g_run.title.PssrSession()};
+}
 int PresetLevel(Preset p) { return g_run.choices.LevelOf(p); }
 namespace {
 std::pair<uint32_t, uint32_t> Pair(Size size) { return {size.w, size.h}; }
@@ -355,6 +358,9 @@ void ClearRefusal() { g_run.changes.ForgetRefusal(); }
 
 // ---- run/start.h: the start of a game and its own threads ----
 void ReadTitleFiles() { g_run.title.ReadFiles(); }
+void TakeQssr(const std::filesystem::path& game) {
+	TakeCopy(game, [](const Upscale::Qssr::CopyFacts& facts) { g_run.choices.CopyIs(facts); });
+}
 void PreparePssr() { g_run.frames.Prepare(); }
 void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_run.frames.CaptureHost(pc, frame, packet); }

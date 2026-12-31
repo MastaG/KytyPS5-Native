@@ -28,7 +28,7 @@ int UpscalerMiB(UpscalerKind u, int render_h, int output_h, bool fit) {
 	const char* key = UpscalerKey(u);
 	int         out = Bucket(output_h > 0 ? output_h : 2160);
 	int         in  = std::min(Bucket(render_h > 0 ? render_h : out), out);
-	if (!fit) in = out = 2160; // the 4K layout
+	if (!fit && Upscale::Of(u).server != Upscale::Server::InFrame) in = out = 2160; // the 4K layout
 	for (const auto& f: C::kUpscalerMiB) {
 		if (std::strcmp(f.option, key) == 0 && f.render == in && f.output == out) return f.mib;
 	}
@@ -40,6 +40,12 @@ int UpscalerNeedMiB(UpscalerKind u, int render_h, int output_h, bool fit) {
 		if (std::strcmp(a.option, UpscalerKey(u)) == 0) return UpscalerMiB(UpscalerOfKey(a.as), render_h, output_h, fit);
 	}
 	return UpscalerMiB(u, render_h, output_h, fit);
+}
+
+int LastPassImagesMiB(int render_h, int output_h) {
+	constexpr int64_t kPixel = 4, kMiB = 1048576;
+	const auto        pixels = [](int h) { return static_cast<int64_t>(h) * 16 / 9 * h; };
+	return static_cast<int>((kPixel * (2 * pixels(render_h) + pixels(output_h)) + kMiB - 1) / kMiB) + 1; // (and what their tiles round up to)
 }
 
 std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib, bool hlx_vulkan) {

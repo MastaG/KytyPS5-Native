@@ -33,6 +33,7 @@ enum class Library : uint8_t {
 	WithTheHelper,  // they come together: HelperSetUp answers for both
 	InSomeReleases, // of HelixSR: without it this upscaler cannot be had
 	BuiltHere,      // on this PC, before a start of the game: it is still to come
+	FromAGame,      // that the player has: Kyty keeps a copy (qssr/library.h), and says itself what is the matter with it (qssr/copyFacts.h)
 };
 
 struct Description {
@@ -81,7 +82,7 @@ inline constexpr Description kUpscalers[] = {
      .on_vulkan  = true,
      .per_size   = true, // (hlx_dlss_ngx.h Ensure)
      .tonemapped = true},
-    {.kind = Kind::Qssr, .key = "qssr", .server = Server::InFrame, .without_row = "QSSR"},
+    {.kind = Kind::Qssr, .key = "qssr", .server = Server::InFrame, .comes = Library::FromAGame},
 };
 
 constexpr const Description& Of(Kind kind) {
