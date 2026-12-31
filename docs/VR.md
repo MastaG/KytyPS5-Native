@@ -22,6 +22,7 @@ none of which crashed, with a made-up headset only. If it crashes, start it agai
 - A title with Sense controllers learns where fingers rest: on the controllers of a headset that feel them by their own sensors, on others by what is pressed or pulled.
 - Options held asks the title to reset the view. That a PS5 does so after a second, and for player 1's pad as well as for the right Sense controller, is taken
   to be so from one title's code. When the title reads no controller for more than 250 ms meanwhile, the second starts again. Without View, Menu that was held for longer than that before the stick is pressed resets the view first and then opens Kyty's menu.
+- A player who recentres in the headset's own software, SteamVR's for one, does the same: the headset's center moves, and the title is asked to reset the view.
 
 ### What of it was seen, and where
 
@@ -103,6 +104,7 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 | `KYTY_VR_STICK_EDGE=0` | such a title gets a stick exactly as the headset tells it. Without it: a circular rim is drawn towards a square, and a stick is at its end from 95 percent of the way. PPSA01556 then turns only when it is pushed straight to the side |
 | `KYTY_VR_TRIGGER_STATE=0` | a title that asks the Sense controllers how far a trigger is in its effect hears "no effect". PPSA01556 may not fire then |
 | `KYTY_VR_RESET_HOLD=0` | Options held for a second does not ask the title to reset the view |
+| `KYTY_VR_RECENTRE=0` | a player who recentres in the headset's own software moves the headset's center only: the title is not asked to reset the view |
 | `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
 | `KYTY_VR_START_FIX=0` | PPSA01556 01.210.000: without its patch "VR start fix", whatever the Patches page says |
 | `KYTY_VR_VIRTUAL=1` | test: `--vr` without any headset counts as one that is worn; player 1's pad is its controllers |
