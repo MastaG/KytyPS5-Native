@@ -1761,7 +1761,7 @@ PICTURE_TEST(RunInFrameMakesASmallerPicture) {
 		CHECK(asked.output == Size(3840, 2160) && asked.makes == Size(2560, 1440) && asked.format == 36 && asked.resizes_itself == itself);
 		const auto out = g.Take();
 		CHECK(out.call != nullptr && out.after.empty() && !out.call->instead.empty() && out.call->behind.empty() == itself);
-		CHECK(g.run.upscaler.MadeLines() == 1440);
+		CHECK(g.run.upscaler.MadeLines() == (itself ? 2160 : 1440)); // (the overlay's: what is written, not what its network makes)
 		CHECK(std::ranges::equal(g.upscaler.last.output, Gpu::LinearTexture(0x5000000000ull, 3840, 2160, 36).fields)); // (the game's, in both)
 		if (!itself) {
 			// The same program as plain scaling, with a table of its own in the frame's slot.

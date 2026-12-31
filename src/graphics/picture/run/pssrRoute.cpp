@@ -146,7 +146,8 @@ Pssr::Reason Frames::CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu:
 	}
 	if (asked.step) packets_.HandedOver(*asked.step);
 	choices_.OutputIs(upscaler_.PacketOutput());
-	upscaler_.CalledInFrame(upscaler_.InFrame()->Leaves().size);
+	const auto& leaves = upscaler_.InFrame()->Leaves();
+	upscaler_.CalledInFrame(leaves.in_image ? leaves.size : upscaler_.PacketOutput()); // (else it writes the whole output itself, whatever its network makes)
 	return reason;
 }
 // Of a packet that is scaled plainly, or upscaled without a gate: its depth, motion, jitter and camera say the same of the scene whoever makes the picture. (Plain
