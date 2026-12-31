@@ -42,6 +42,12 @@ public:
 	bool                      Offered();
 	Control::AutomaticStart&  Automatic() { return automatic_; }
 	[[nodiscard]] Control::UpscalerKind StoodInFor() const { return stood_in_for_.load(); } // Control::Start::stood_in_for
+	// Whether Kyty picks the upscaler where the player's cannot run or he has chosen none: on the game's PSSR path, which has none of the game's (Changes::Settle).
+	[[nodiscard]] bool        Picks() const;
+	// The player's choice, whatever runs. Game: none, or the game's own.
+	[[nodiscard]] Control::UpscalerKind Chosen() const;
+	void                      PlayerChose(Control::UpscalerKind upscaler) { player_ = static_cast<int>(upscaler); } // (while Kyty picks)
+	[[nodiscard]] bool        PlayerKnown() const { return player_ >= 0; }
 	void                      ForgetStandIn() { stood_in_for_ = Control::UpscalerKind::Game; }
 	// Upscale::LibraryMissing. Looked for once a run: the run script unpacks before the game.
 	[[nodiscard]] bool        LibraryMissing(Control::UpscalerKind upscaler) const;
@@ -66,6 +72,7 @@ public:
 	// The same for its library: Kyty's copy, its checks, and how the last run with it ended. Not on RECORD, which goes by copy_off_ (Mode).
 	[[nodiscard]] Control::Cause       AgainstInFrame() const;
 	void                               CopyIs(const Upscale::Qssr::CopyFacts& facts); // told at the start of the game (run/start.h, TakeQssr)
+	[[nodiscard]] Control::Cause       Against(Control::UpscalerKind upscaler) const; // why it cannot start in this run: all that is known before it is tried. Not on RECORD
 	// The run that did not end in order after which it may start all the same: "" for none, the player's word (TryAgain) or KYTY_QSSR_AGAIN.
 	[[nodiscard]] std::string          Although() const;
 	void                               TryAgain();
@@ -105,6 +112,7 @@ private:
 	Control::AutomaticStart  automatic_;
 	std::atomic<Control::UpscalerKind> stood_in_for_ {Control::UpscalerKind::Game};
 	std::atomic<uint32_t>    output_ {0}; // (w << 16) | h
+	std::atomic<int>         player_ {-1}; // his choice while Kyty picks; < 0: not taken from the start yet
 	mutable std::mutex       copy_mutex_; // for what follows
 	Upscale::Qssr::CopyFacts copy_;
 	bool                     tried_again_ = false;

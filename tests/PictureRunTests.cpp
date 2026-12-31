@@ -1656,6 +1656,7 @@ struct InFrameGame {
 		g_pssr     = true;
 		Env env    = WithPackets("qssr");
 		env.emplace_back("KYTY_QSSR", "1");
+		env.emplace_back("KYTY_QSSR_PICK", "0"); // (Game stops it then; what Kyty picks: RunPicks...)
 		env.insert(env.end(), more.begin(), more.end());
 		return NewRun(env, "PPSA38500", false);
 	}
@@ -1877,6 +1878,131 @@ PICTURE_TEST(RunInFrameSaysWhyItDoesNotStart) {
 	CHECK(g.upscaler.starts == 1 && RowOfUpscaler(g.run) == std::string(Control::kPlainScaling) + ": It could not start: the last run with QSSR did not end cleanly");
 	InFrameGame again({{"KYTY_QSSR_AGAIN", "2026-01-02T03:04:05Z"}});
 	CHECK(again.Runs() && again.upscaler.asked.although == "2026-01-02T03:04:05Z");
+}
+
+// ---- Which upscaler runs where Kyty picks (control/upscalerPick.h): the real sessions, FSR 3.1.6 with the made-up server ----
+namespace {
+struct PickGame: InFrameGame {
+	explicit PickGame(const char* chosen, Upscale::Qssr::Copy copy = Upscale::Qssr::Copy::Ready, Env more = {}): InFrameGame(With(chosen, std::move(more))) {
+		FakeBoard::g_server.there = true;
+		run.choices.CopyIs({.copy = copy});
+	}
+	~PickGame() { // (nothing stops it else: Kyty would pick another)
+		{
+			std::lock_guard lock(upscaler.mutex);
+			upscaler.owed.clear();
+		}
+		run.upscaler.GameEnds();
+		run.upscaler.AskStop(); // (FSR 3.1.6, which is no part of the game's frame)
+	}
+	static Env With(const char* chosen, Env more) {
+		Env env = {{"KYTY_QSSR_PICK", "1"}, {"KYTY_UPSCALER", chosen}}; // (HLX is not set up: no KYTY_HLX_HOME)
+		env.insert(env.end(), more.begin(), more.end());
+		return env;
+	}
+	bool Runs(UpscalerKind which, int ms = 12000) { // the game plays on, and the menu ticks
+		return game.Until([&] {
+			run.notices.Tick();
+			return run.choices.Now().upscaler == which && Session().Running() && Session().Now().kind == which;
+		}, ms);
+	}
+	[[nodiscard]] UpscalerKind Chosen() const { return run.choices.Chosen(); }
+	std::string                Row() { // (what the player reads once pictures have gone through it; the notices come twice a second at most)
+		(void)game.Until([&] { return run.notices.Tick(), false; }, 1100);
+		return RowOfUpscaler(run);
+	}
+};
+const std::string kFsr3Runs = std::string(Control::UpscalerName(UpscalerKind::Fsr3)) + ": ";
+} // namespace
+
+PICTURE_TEST(RunPicksWithNothingChosen) {
+	{
+		PickGame g("");
+		CHECK(g.Runs(UpscalerKind::Qssr) && g.Chosen() == UpscalerKind::Game && g.Row().empty());
+	}
+	PickGame g("", Upscale::Qssr::Copy::BeingChecked);
+	CHECK(g.Runs(UpscalerKind::Fsr3) && g.Chosen() == UpscalerKind::Game && g.Row().empty() && g.upscaler.starts == 0);
+	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready}); // (Kyty has looked at it meanwhile)
+	CHECK(g.Runs(UpscalerKind::Qssr) && g.Chosen() == UpscalerKind::Game && g.Row().empty());
+}
+PICTURE_TEST(RunPicksWithoutACopy) {
+	PickGame g("", Upscale::Qssr::Copy::None);
+	CHECK(g.Runs(UpscalerKind::Fsr3) && g.Chosen() == UpscalerKind::Game && g.Row().empty() && g.upscaler.starts == 0);
+}
+// HLX is not set up: another one runs, the row says why, and the choice is still his.
+PICTURE_TEST(RunPicksForAChoiceThatIsNotSetUp) {
+	for (const bool copy: {true, false}) {
+		PickGame   g("hlx_fsr4", copy ? Upscale::Qssr::Copy::Ready : Upscale::Qssr::Copy::None);
+		const auto runs = copy ? UpscalerKind::Qssr : UpscalerKind::Fsr3;
+		CHECK(g.Runs(runs) && g.Chosen() == UpscalerKind::Hlx);
+		CHECK(g.Row() == std::string(Control::UpscalerName(runs)) + ": " + Control::WhyText({Control::Because::FilesMissing}));
+	}
+}
+// QSSR stops during play: FSR 3.1.6 goes on, and the player reads QSSR's reason. It tries again at his word.
+PICTURE_TEST(RunPicksWhenQssrStops) {
+	for (const char* chosen: {"", "qssr"}) {
+		PickGame g(chosen);
+		CHECK(g.Runs(UpscalerKind::Qssr));
+		const auto his  = g.Chosen();
+		g.upscaler.says = Upscale::Recorded::Answer::Broken;
+		CHECK(g.Runs(UpscalerKind::Fsr3) && g.Chosen() == his);
+		const auto row = g.Row();
+		CHECK(row.starts_with(kFsr3Runs) && row.ends_with("a made-up reason"));
+		const int starts = g.upscaler.starts;
+		for (int i = 0; i < 40; i++) g.game.Send(), g.run.notices.Tick();
+		CHECK(g.upscaler.starts == starts && g.run.choices.Now().upscaler == UpscalerKind::Fsr3);
+		g.upscaler.says = Upscale::Recorded::Answer::Ready;
+		g.run.changes.TryAgain();
+		CHECK(g.Runs(UpscalerKind::Qssr) && g.Chosen() == his && g.Row().empty());
+	}
+}
+// The last run with it did not end in order: it does not start by itself. At the player's word it does, and its library is told of which run he knows.
+PICTURE_TEST(RunPicksAfterABadEnd) {
+	PickGame g("");
+	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready, .bad_end = "2026-01-02T03:04:05Z"});
+	CHECK(g.Runs(UpscalerKind::Fsr3) && g.upscaler.starts == 0);
+	CHECK(g.Row() == kFsr3Runs + Control::WhyText({Control::Because::BadEnd}));
+	g.run.changes.TryAgain();
+	CHECK(g.Runs(UpscalerKind::Qssr) && g.upscaler.asked.although == "2026-01-02T03:04:05Z" && g.Row().empty() && g.Chosen() == UpscalerKind::Game);
+}
+// The player goes through them without a restart, and to other sizes: each starts anew, and his last word is his choice.
+PICTURE_TEST(RunPicksAndThePlayerChanges) {
+	PickGame g("");
+	CHECK(g.Runs(UpscalerKind::Qssr));
+	g.run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
+	CHECK(g.Runs(UpscalerKind::Fsr3) && g.Chosen() == UpscalerKind::Fsr3 && g.upscaler.stops == 1 && g.Row().empty());
+	g.run.changes.Apply({.upscaler = UpscalerKind::Qssr});
+	CHECK(g.Runs(UpscalerKind::Qssr) && g.Chosen() == UpscalerKind::Qssr);
+	int starts = g.upscaler.starts;
+	g.run.changes.Apply({.output_h = 1440});
+	CHECK(g.game.Until([&] { return g.upscaler.starts > starts && g.Session().Running(); }) && g.upscaler.asked.makes == Size(2560, 1440) && g.Chosen() == UpscalerKind::Qssr);
+	g.run.changes.Apply({.upscaler = UpscalerKind::Hlx}); // (not set up)
+	CHECK(g.Runs(UpscalerKind::Qssr) && g.Chosen() == UpscalerKind::Hlx && g.Row().starts_with(std::string(Control::UpscalerName(UpscalerKind::Qssr)) + ": "));
+	g.run.changes.Apply({.upscaler = UpscalerKind::Game}); // (none any more)
+	CHECK(g.Runs(UpscalerKind::Qssr) && g.Chosen() == UpscalerKind::Game && g.Row().empty());
+}
+// There is no room for QSSR, which needs more than FSR 3.1.6 here: that one runs, and QSSR comes when there has been room for a while.
+PICTURE_TEST(RunPicksWithoutRoom) {
+	PickGame   g("qssr", Upscale::Qssr::Copy::Ready, {{"KYTY_UPSCALE_OUTPUT", "1080"}});
+	const long less = g.run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1080, 1080), more = g.run.upscaler.NeedMiB(UpscalerKind::Qssr, 1080, 1080);
+	CHECK(less > 0 && more > 0);
+	MemoryIs({.available = std::min(less, 170L) + Memory::kKeepMiB});
+	if (less < more) {
+		CHECK(g.Runs(UpscalerKind::Fsr3) && g.Row() == kFsr3Runs + kWaits);
+	} else {
+		CHECK(g.game.Until([&] { return g.run.notices.Tick(), g.Session().Now().phase == Upscale::Phase::Waiting; }) && g.run.choices.Now().upscaler == UpscalerKind::Qssr);
+	}
+	CHECK(g.Chosen() == UpscalerKind::Qssr);
+	MemoryIs(kPlenty);
+	CHECK(g.Runs(UpscalerKind::Qssr, 20000));
+}
+// With the part switched off "Game" is what it was: nothing of Kyty's runs.
+PICTURE_TEST(RunPicksNothing) {
+	for (const char* off: {"KYTY_QSSR", "KYTY_QSSR_PICK"}) {
+		PickGame g("", Upscale::Qssr::Copy::Ready, {{off, "0"}});
+		for (int i = 0; i < 300; i++) g.game.Send(), g.run.notices.Tick(), std::this_thread::sleep_for(std::chrono::milliseconds(3));
+		CHECK(g.run.choices.Now().upscaler == UpscalerKind::Game && g.upscaler.starts == 0 && g.Session().Off());
+	}
 }
 
 // The game ends in order: it is stopped first. A GPU that does not finish leaves it as it is.

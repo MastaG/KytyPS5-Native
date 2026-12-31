@@ -34,6 +34,9 @@ static struct Run {
 	Picture::Control::FrameGenMode framegen = Picture::Control::FrameGenMode::Off;
 	bool                           profile  = true;
 	bool                           on_pssr  = false;
+	bool                           picks    = false; // Kyty picks the upscaler that he has not chosen: `pick`
+	Picture::Control::UpscalerKind chosen   = Picture::Control::UpscalerKind::Game, pick = Picture::Control::UpscalerKind::Fsr3;
+	int                            tried    = 0; // TryUpscalerAgain
 	bool                           hudless  = true;
 	std::string                    own_upscaler; // "TAA (game)"; empty: not known
 	std::string                    title = "PPSA38500", version = "01.002.001";
@@ -62,12 +65,19 @@ bool         UpscalerCanChange() { return true; }
 Settings     CurrentSettings() { return g_run.settings; }
 void         ClearRefusal() {}
 void         ApplySettings(const Control::Change& asked) {
-    g_run.settings.upscaler = asked.upscaler.value_or(g_run.settings.upscaler);
+    if (g_run.picks && asked.upscaler) {
+        g_run.chosen            = *asked.upscaler;
+        g_run.settings.upscaler = g_run.chosen != UpscalerKind::Game ? g_run.chosen : g_run.pick;
+    } else {
+        g_run.settings.upscaler = asked.upscaler.value_or(g_run.settings.upscaler);
+    }
     g_run.settings.output_h = asked.output_h.value_or(g_run.settings.output_h);
 }
 bool                          UpscalerLibraryMissing(UpscalerKind u) { return g_run.no_dlss && u == UpscalerKind::HlxDlss; }
-UpscalerKind                  UpscalerStoodInFor() { return UpscalerKind::Game; }
-InFrameOffer                  UpscalerInFrame() { return {}; }
+UpscalerKind                  ChosenUpscaler() { return g_run.picks ? g_run.chosen : g_run.settings.upscaler; }
+bool                          PicksUpscaler() { return g_run.picks; }
+void                          TryUpscalerAgain() { g_run.tried++; }
+InFrameOffer                  UpscalerInFrame() { return {.on = g_run.picks}; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {3840, 2160}; }
 int                           PassLines() { return 0; }
 int                           MadeLines() { return 0; }
@@ -197,6 +207,7 @@ static void Start(std::initializer_list<std::pair<const char*, const char*>> env
 	g_staged         = {};
 	g_keep           = {};
 	g_user_set = g_fb_over = 0;
+	g_source_chosen        = false;
 	g_setup_asked = g_setup_told[0] = g_setup_told[1] = false;
 	g_setup_counts = g_restart_seen = 0;
 	StartFallbacks() = IP::ParseFallbacks(value("KYTY_FALLBACKS").c_str());
@@ -549,6 +560,117 @@ static void WithoutAProfile() {
 	g_run.on_pssr = false;
 	g_run.profile = true;
 	g_run.program.clear();
+}
+
+// Where Kyty picks the upscaler, its pick is never written as the player's choice, whatever is changed and saved. His own is, whatever runs in its place.
+static void KytysPick() {
+	const auto start = [](const char* text, UpscalerKind chosen, UpscalerKind runs) {
+		Write(text);
+		Start({{"KYTY_IMAGE_SOURCE", "pssr"}});
+		g_run.chosen = chosen, g_run.pick = UpscalerKind::Fsr3, g_run.settings.upscaler = runs;
+		g_run.tried = 0;
+		V2MenuOpened();
+		Open();
+	};
+	setenv("KYTY_QSSR", "1", 1);
+	g_run.picks = g_run.on_pssr = true;
+	// He has chosen none, and changes something else.
+	start("KYTY_IMAGE_SOURCE=pssr\n", UpscalerKind::Game, UpscalerKind::Fsr3);
+	auto r = Row(RowKey::Upscaler);
+	CHECK(r.value == IP::UpscalerName(UpscalerKind::Fsr3) && !r.greyed && !r.staged && r.desc.find("Kyty's pick") != std::string::npos && r.state.empty());
+	Choose(RowKey::Output, "1440");
+	Apply();
+	Close();
+	CHECK(!HasKey("KYTY_UPSCALER") && Has("KYTY_UPSCALE_OUTPUT=1440") && g_message.empty());
+	// He tries another and lets it go again: still none.
+	Open();
+	Choose(RowKey::Upscaler, "hlx_fsr4");
+	ApplyStaged({Page::Settings});
+	CHECK(g_run.chosen == UpscalerKind::Hlx);
+	KeepResolve(false);
+	Close();
+	CHECK(g_run.chosen == UpscalerKind::Game && g_run.settings.upscaler == UpscalerKind::Fsr3 && !HasKey("KYTY_UPSCALER"));
+	// He keeps it. Then the row's default, by Triangle: none again, and the line goes.
+	Open();
+	Choose(RowKey::Upscaler, "hlx_fsr4");
+	Apply();
+	Close();
+	CHECK(Has("KYTY_UPSCALER=hlx_fsr4") && Row(RowKey::Upscaler).desc.find("Kyty's pick") == std::string::npos);
+	Open();
+	Row(RowKey::Upscaler).reset();
+	Close();
+	CHECK(g_run.chosen == UpscalerKind::Game && !HasKey("KYTY_UPSCALER"));
+	// His choice does not run: it stays in the row and in the file.
+	start("KYTY_UPSCALER=hlx_fsr4\nKYTY_IMAGE_SOURCE=pssr\n", UpscalerKind::Hlx, UpscalerKind::Fsr3);
+	CHECK(Row(RowKey::Upscaler).value == IP::UpscalerName(UpscalerKind::Hlx));
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_UPSCALER=hlx_fsr4") && Has("KYTY_IMAGE_SOURCE=pssr"));
+
+	// It has failed: one dialog, with OK first. The row has the same press.
+	const auto fails = [](UpscalerKind asked, IP::Because why) {
+		IP::ReportFallback("upscaler", {.asked = IP::UpscalerName(asked), .runs = IP::RunsAs(UpscalerKind::Fsr3), .why = {why}, .keeps = true});
+		for (int i = 0; i < 60 && GetState().page != Page::FallbackAsk; i++) g_ticks += 50000000, FallbackNoticeTick();
+	};
+	Open();
+	fails(UpscalerKind::Hlx, IP::Because::Stopped);
+	auto p = V2Build(GetState());
+	CHECK(GetState().page == Page::FallbackAsk && p.rows.size() == 3 && p.rows[0].label == "OK" && p.rows[1].label == "Try again" && p.rows[2].label == "Use FSR 3.1");
+	CHECK(p.title == "Upscaler: FSR 3.1.6 (Kyty)" && std::find(p.header.begin(), p.header.end(), "Stays set to HLX FSR 4.1.2 Lite.") != p.header.end());
+	p.rows[1].activate(); // (still meant for the game)
+	CHECK(g_run.tried == 0 && GetState().page == Page::FallbackAsk);
+	g_ticks += 500000000;
+	p.rows[1].activate();
+	CHECK(g_run.tried == 1 && GetState().page == Page::Settings && g_run.chosen == UpscalerKind::Hlx);
+	fails(UpscalerKind::Hlx, IP::Because::Stopped); // (news again, for he has asked for it)
+	CHECK(GetState().page == Page::FallbackAsk);
+	g_ticks += 500000000;
+	V2Build(GetState()).rows[0].activate();
+	r = Row(RowKey::Upscaler);
+	CHECK(r.desc.find("Cross: try again. ") != std::string::npos);
+	r.activate();
+	CHECK(g_run.tried == 2 && g_run.chosen == UpscalerKind::Hlx);
+	fails(UpscalerKind::Hlx, IP::Because::Stopped);
+	g_ticks += 500000000;
+	V2Build(GetState()).rows[2].activate();
+	Close();
+	CHECK(g_run.chosen == UpscalerKind::Fsr3 && Has("KYTY_UPSCALER=fsr3"));
+	IP::ClearFallback("upscaler");
+
+	// Kyty's own pick after a run that did not end in order: nothing is said to be set to it.
+	start("KYTY_IMAGE_SOURCE=pssr\n", UpscalerKind::Game, UpscalerKind::Fsr3);
+	fails(UpscalerKind::Qssr, IP::Because::BadEnd);
+	p = V2Build(GetState());
+	CHECK(GetState().page == Page::FallbackAsk && p.rows.size() == 3 && p.header.size() == 1 && p.title == "Upscaler: FSR 3.1.6 (Kyty)");
+	SetState({});
+	IP::ClearFallback("upscaler");
+	CHECK(!HasKey("KYTY_UPSCALER"));
+	g_run.picks = g_run.on_pssr = false;
+
+	// PS5 Pro chosen in this run beside "Game": Kyty picks at the next start. An older file with both keeps what it meant.
+	Write("KYTY_UPSCALER=game\n");
+	Start({{"KYTY_UPSCALER", "game"}});
+	Open();
+	CHECK(!V2Opt(V2ImageNow().plan, RowKey::Source, 1).reason.starts_with("not_with"));
+	V2StepImage(RowKey::Source, 1);
+	Close();
+	CHECK(Has("KYTY_IMAGE_SOURCE=pssr") && !HasKey("KYTY_UPSCALER"));
+	Write("KYTY_UPSCALER=game\nKYTY_IMAGE_SOURCE=pssr\n");
+	Start({{"KYTY_UPSCALER", "game"}, {"KYTY_IMAGE_SOURCE", "pssr"}});
+	Open();
+	r = Row(RowKey::Source);
+	if (!r.greyed) std::fprintf(stderr, "Upscaling mode: %s, %s\n", r.value.c_str(), r.desc.c_str());
+	CHECK(r.greyed && r.desc.find("Not with Upscaler: Game. ") != std::string::npos);
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_IMAGE_SOURCE=pssr") && Has("KYTY_UPSCALER=game"));
+	Open();
+	V2StepImage(RowKey::Source, 1); // (away and back: he wants it)
+	V2StepImage(RowKey::Source, 1);
+	CHECK(!Row(RowKey::Source).greyed);
+	Close();
+	CHECK(Has("KYTY_IMAGE_SOURCE=pssr") && !HasKey("KYTY_UPSCALER"));
+	unsetenv("KYTY_QSSR");
 }
 
 // ---- HLX DLSS's one-time set-up, asked for from the running game (dlssSetup.h) ----
@@ -972,6 +1094,7 @@ int main(int argc, char** argv) {
 		Libs::Graphics::OneLineAKey();
 		Libs::Graphics::WhatStopped();
 		Libs::Graphics::WhatPauses();
+		Libs::Graphics::KytysPick();
 		Libs::Graphics::NotSetUp();
 		Libs::Graphics::SetUpAlready();
 		for (const char* which: {"without-a-profile", "without-an-upscaler"}) {

@@ -175,10 +175,10 @@ inline bool Install(Program* p) {
 	if (t == nullptr) return refuse("no file in title-profiles for this title and version: ", (id + " " + ver).c_str());
 	// The route's own conditions (what TryPssrHlx needs at the first packet; checked here so a refusal leaves the title
 	// on its base path, where the PSSR output is never left unwritten).
-	// (Every upscaler of Kyty's is served through the native boundary. With the game's own nothing would take the PSSR inputs.)
+	// (Every upscaler of Kyty's is served through the native boundary. Without one nothing would take the PSSR inputs, unless Kyty picks it.)
 	namespace Choice = Picture::Control;
 	const char* up = std::getenv("KYTY_UPSCALER");
-	if (Choice::StartUpscalerOfThisProcess() == Choice::UpscalerKind::Game) {
+	if (Choice::StartUpscalerOfThisProcess() == Choice::UpscalerKind::Game && !Choice::PicksUpscalerOfThisProcess()) {
 		return refuse("the upscaler is not one the native boundary serves: ", up != nullptr ? up : "(unset)", Because::NeedsUpscaler);
 	}
 	if (std::getenv("KYTY_NATIVE_GPU_NULL") != nullptr) {

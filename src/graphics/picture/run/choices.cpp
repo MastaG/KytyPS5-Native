@@ -135,7 +135,6 @@ bool Choices::UpscalesAtLastPass() const {
 	return AtLastPassWith(Now()) && Upscales();
 }
 Control::Cause Choices::NoPlaceInFrame() const {
-	using Control::Because;
 	const auto& qssr = title_.Switches().qssr;
 	if (emulator_.pro_mode()) return {Because::NotInPro};
 	if (title_.PssrSession()) return qssr.pssr ? Control::Cause {} : Control::Cause {Because::OffBy, "KYTY_QSSR_PSSR=0"};
@@ -167,6 +166,25 @@ void Choices::TryAgain() {
 		tried_again_ = true;
 	}
 	copy_off_ = AgainstInFrame().code != Because::None;
+}
+Control::Cause Choices::Against(UpscalerKind upscaler) const {
+	const auto& d = Upscale::Of(upscaler);
+	if (d.server == Upscale::Server::InFrame) {
+		auto copy = AgainstInFrame();
+		return copy.code != Because::None ? copy : NoPlaceInFrame();
+	}
+	if (LibraryMissing(upscaler)) return {d.comes == Upscale::Library::BuiltHere ? Because::NotSetUp : Because::NotInFiles};
+	if (d.server == Upscale::Server::Helper && !Upscale::HelperSetUp(title_.Switches().helper.paths)) return {Because::FilesMissing};
+	return {};
+}
+bool Choices::Picks() const {
+	const auto& s = title_.Switches();
+	return s.qssr.on && s.qssr.pick && (s.mode == Control::Mode::Off || s.mode == Control::Mode::Hlx) && title_.PssrSession();
+}
+UpscalerKind Choices::Chosen() const {
+	if (Picks() && PlayerKnown()) return static_cast<UpscalerKind>(player_.load());
+	const auto now = Now().upscaler, asked = StoodInFor();
+	return asked != UpscalerKind::Game && now == Upscale::Of(asked).stand_in ? asked : now;
 }
 bool Choices::RefusesSdr() const {
 	return Upscale::Of(Now().upscaler).server == Upscale::Server::InFrame && UpscalesAtLastPass() && title_.LastPassSeen() && !title_.LastPassIsHdr();

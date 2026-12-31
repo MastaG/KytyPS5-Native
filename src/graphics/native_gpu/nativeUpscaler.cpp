@@ -309,7 +309,9 @@ Settings CurrentSettings() { return g_run.choices.Now(); }
 void ApplySettings(const Control::Change& asked) { g_run.changes.Apply(asked); }
 bool UpscalerAvailable(UpscalerKind u) { return g_run.changes.Available(u); }
 bool UpscalerLibraryMissing(UpscalerKind u) { return g_run.choices.LibraryMissing(u); }
-UpscalerKind UpscalerStoodInFor() { return g_run.choices.StoodInFor(); }
+UpscalerKind ChosenUpscaler() { return g_run.choices.Chosen(); }
+bool PicksUpscaler() { return g_run.choices.Picks(); }
+void TryUpscalerAgain() { g_run.changes.TryAgain(); }
 InFrameOffer UpscalerInFrame() {
 	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .last_pass = !g_run.title.PssrSession()};
 }

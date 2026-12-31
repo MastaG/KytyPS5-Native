@@ -64,6 +64,7 @@ const Switch kSwitches[] = {
     {"KYTY_QSSR", "1", "0", [](const Switches& s) { return s.qssr.on; }, Catalog::kQssrOn},
     {"KYTY_QSSR_STORE", "0", "1", [](const Switches& s) { return s.qssr.store; }, true},
     {"KYTY_QSSR_PSSR", "0", "1", [](const Switches& s) { return s.qssr.pssr; }, true},
+    {"KYTY_QSSR_PICK", "0", "1", [](const Switches& s) { return s.qssr.pick; }, true},
     {"KYTY_QSSR_TAA", "0", "1", [](const Switches& s) { return s.qssr.taa; }, true},
     // Any value is on.
     {"KYTY_UPSCALER_PROCMEM", "0", nullptr, [](const Switches& s) { return s.title.slow_reads; }, false},

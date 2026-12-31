@@ -36,7 +36,7 @@ using Control::UpscalerKind;
 using Control::UpscalerName;
 } // namespace
 
-Notices::Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
+Notices::Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, Changes& changes,
                  const Emulator& emulator)
     : title_(title), choices_(choices), guides_(guides), hud_(hud), upscaler_(upscaler), frames_(frames), changes_(changes), emulator_(emulator) {}
 
@@ -47,6 +47,8 @@ Control::UpscalerFacts Notices::Facts() {
 	Control::UpscalerFacts f;
 	f.upscaler     = up;
 	f.stood_in_for = choices_.StoodInFor();
+	f.picks        = choices_.Picks();
+	if (f.picks) f.asked = changes_.Told().asked, f.asked_why = changes_.Told().why;
 	f.not_built    = Upscale::Of(up).comes == Upscale::Library::BuiltHere && choices_.LibraryMissing(up);
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
@@ -189,7 +191,7 @@ void Notices::Tick() {
 	last_ = time;
 	if (ToldWithoutWay()) return;
 	if (title_.PssrRoute()) choices_.Load(); // (the upscaler the settings choose, before the first packet)
-	const auto up = choices_.Now().upscaler;
+	auto up = choices_.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (const auto& taa = title_.Profile().taa; taa && !taa->upscaling_shaders.empty()) emulator_.want_upsampling(up != UpscalerKind::Game);
 	TellGuides();
@@ -199,12 +201,15 @@ void Notices::Tick() {
 		// (nor is what runs instead, until the game's own upscaler has its memory back or there was none for it)
 		if (Upscale::StopAhead(run) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return;
 	}
-	const auto facts = Facts();
+	auto facts = Facts();
+	if (changes_.Settle(facts)) facts = Facts();
+	else if (facts.picks) facts.asked = changes_.Told().asked, facts.asked_why = changes_.Told().why; // (it may have learned why)
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
 	LogIdle(!facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
 	const bool title_stands_in = state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between;
 	SharpenWith(title_stands_in); // (between: the next scene's picture is Kyty's at once)
+	up                  = choices_.Now().upscaler;
 	const bool by_title = up == UpscalerKind::Game || title_stands_in;
 	FollowJitterRound(by_title);
 	emulator_.picture_by_kyty(!by_title);

@@ -1,8 +1,8 @@
 // A change of the player's choices during play, by the menu or by the automatic start: whether it can be had, and what has to stop, to start or to be
 // forgotten for it. The order of these steps is all there is here; the choices themselves are in Choices.
 //
-// The menu's thread, and for the automatic start one of its own. The lock is held for a whole change, so that one of them finds what the other has chosen; it is
-// taken before every other lock, and a change can take the time of reading /proc. RECORD and the game's threads never want it: their changes of the render size are
+// The menu's thread, that of the menu's tick (Notices, which holds its own lock then), and for the automatic start one of its own. The lock is held for a whole
+// change, so that one of them finds what the other has chosen; it is taken before every lock of the parts, and a change can take the time of reading /proc. RECORD and the game's threads never want it: their changes of the render size are
 // one step on the atomic choices.
 #pragma once
 
@@ -11,6 +11,7 @@
 #include <optional>
 
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/control/upscalerPick.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/emulator.h"
@@ -29,6 +30,8 @@ public:
 
 	// ---- The menu ----
 	void Apply(const Control::Change& asked);
+	// Once more with the upscaler that the player has chosen, or that Kyty would pick: also after a run with QSSR that did not end in order. His press, never Kyty's.
+	void TryAgain();
 	void SetFrameGen(Control::FrameGenMode mode);
 	void SetRenderSize(const RenderResolution::Choice& row, bool now); // the Render resolution row, on a mapped table; `now` false: only logged
 	[[nodiscard]] bool CanChange(); // the title takes upscalers of Kyty's: by its profile, or on its PSSR path without one
@@ -42,12 +45,23 @@ public:
 	[[nodiscard]] std::optional<Control::Shortfall> Refused() const { return refusal_.Get(); }
 	void                                            ForgetRefusal(); // the player has been told
 
+	// ---- Kyty's pick (Control::UpscalerPick), while Choices::Picks ----
+	// The tick's: what has become of the upscaler of `seen`, and another one in its place where that is due. True: another runs or starts now.
+	bool                                       Settle(const Control::UpscalerFacts& seen);
+	[[nodiscard]] Control::UpscalerPick::Told Told() const; // what the player reads as asked for beside what runs
+
 	// ---- The automatic start (Control::AutomaticStart) ----
 	void InputProven();      // told by Title, on a thread of its own: this waits
 	void FirstPacketTaken(); // told by Frames, on RECORD
 
 private:
 	void ApplyNow(const Control::Change& asked);
+	void ApplyPicking(Control::Change asked);
+	void PlayerChooses(Control::UpscalerKind upscaler);
+	[[nodiscard]] Control::UpscalerPick::Facts PickFacts(const Control::Settings& with) const;
+	[[nodiscard]] Control::UpscalerKind        Pick(const Control::Settings& with);
+	void TellPick();
+	[[nodiscard]] long NeedOf(Control::UpscalerKind upscaler, const Control::Settings& with) const;
 	void SetFrameGenNow(Control::FrameGenMode mode);
 	bool StartFrameGen(Control::FrameGenMode mode, unsigned choices);
 	void SetFrameGenWhenSlow(Control::FrameGenMode mode, unsigned choices, const std::atomic<int>& frames);
@@ -59,7 +73,10 @@ private:
 	Frames&          frames_;
 	const Emulator&  emulator_;
 	Control::Refusal refusal_;
+	Control::UpscalerPick pick_;
 	std::mutex       mutex_;
+	mutable std::mutex          told_mutex_;
+	Control::UpscalerPick::Told told_;
 };
 
 } // namespace Picture::Run

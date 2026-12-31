@@ -37,7 +37,9 @@ void     ApplySettings(const Control::Change& asked); // what is not set in it s
 bool     UpscalerAvailable(UpscalerKind u);
 bool     UpscalerLibraryMissing(UpscalerKind u); // Upscale::LibraryMissing
 // The upscaler that was asked for at the start and whose library is missing (Upscale::Description::stand_in runs, G47 A3). Game: none.
-UpscalerKind UpscalerStoodInFor();
+UpscalerKind ChosenUpscaler(); // the player's choice (Choices::Chosen). CurrentSettings has what runs in its place, or what Kyty has picked where this is Game
+bool         PicksUpscaler();  // Choices::Picks
+void         TryUpscalerAgain(); // Changes::TryAgain
 
 // One that works in the game's own frame, for its line in the row (Upscale::Server::InFrame).
 struct InFrameOffer {

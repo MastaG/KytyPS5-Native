@@ -16,6 +16,7 @@
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/stage.h"
+#include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/titles/resolutionTable.h"
@@ -29,6 +30,7 @@ namespace {
 using Control::FrameGenMode;
 using Control::FrameGenName;
 using Control::IsMako;
+using Control::UpscalerKey;
 using Control::UpscalerKind;
 using Control::UpscalerName;
 } // namespace
@@ -44,7 +46,20 @@ bool Changes::Available(UpscalerKind upscaler) const {
 
 void Changes::Apply(const Control::Change& asked) {
 	std::lock_guard lock(mutex_);
+	if (asked.upscaler == UpscalerKind::Qssr) choices_.TryAgain(); // (chosen by hand: his word on a last run that did not end in order)
+	if (choices_.Picks() && (!asked.upscaler || Available(*asked.upscaler))) return ApplyPicking(asked);
 	ApplyNow(asked);
+}
+void Changes::TryAgain() {
+	std::lock_guard lock(mutex_);
+	choices_.TryAgain();
+	if (choices_.Picks()) {
+		ApplyPicking({.upscaler = choices_.Chosen()});
+	} else if (upscaler_.Session().Now().failed != Upscale::FailedAt::None) {
+		frames_.EndRefusals();
+		upscaler_.Session().NewAttempt();
+		upscaler_.BeginHistory();
+	}
 }
 // The game's own changes (Choices::RenderAt, Frames::BestSizeFound) do not wait for this: what is asked for is decided on the choices as they are when it is
 // stored, and what nobody asked for stays as it is then.
@@ -93,6 +108,82 @@ void Changes::ApplyNow(const Control::Change& asked) {
 	choices_.PassSharpenOn();
 	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d}",
 	        UpscalerName(in.upscaler), PresetName(in.preset), to.next.level, to.next.output_h, choices_.Now().sharpness);
+}
+
+// ---- Kyty's pick ----
+long Changes::NeedOf(UpscalerKind upscaler, const Control::Settings& with) const {
+	const auto [render_h, output_h] = choices_.SizesWith(with);
+	return upscaler_.NeedMiB(upscaler, render_h, output_h);
+}
+Control::UpscalerPick::Facts Changes::PickFacts(const Control::Settings& with) const {
+	Control::UpscalerPick::Facts facts;
+	for (const auto& d: Upscale::kUpscalers) {
+		const auto i = static_cast<size_t>(d.kind);
+		if (d.kind == UpscalerKind::Game) continue;
+		facts.against[i] = choices_.Against(d.kind);
+		facts.need[i]    = NeedOf(d.kind, with);
+	}
+	return facts;
+}
+UpscalerKind Changes::Pick(const Control::Settings& with) {
+	const auto now  = pick_.WaitsForMemory() ? Memory::ReadSystemMemory(true) : Memory::SystemMemory {};
+	const long back = upscaler_.HoldsMiB() + guides_.Stage().HeldMiB();
+	return pick_.Next(PickFacts(with), choices_.Now().upscaler, now, back);
+}
+void Changes::PlayerChooses(UpscalerKind upscaler) {
+	choices_.PlayerChose(upscaler);
+	pick_.Choose(upscaler);
+}
+void Changes::TellPick() {
+	const auto now  = choices_.Now();
+	const auto told = pick_.ToTell(PickFacts(now), now.upscaler);
+	{
+		std::lock_guard lock(told_mutex_);
+		if (told == told_) return;
+		told_ = told;
+	}
+	LogJson("{\"event\":\"upscaler_pick\",\"chosen\":\"%s\",\"asked\":\"%s\",\"runs\":\"%s\",\"why\":\"%s\"}", UpscalerKey(pick_.Chosen()), UpscalerKey(told.asked), UpscalerKey(now.upscaler),
+	        Control::Catalog::kFallbackReasons[static_cast<size_t>(told.why.code)].code);
+}
+Control::UpscalerPick::Told Changes::Told() const {
+	std::lock_guard lock(told_mutex_);
+	return told_;
+}
+// The sizes as they were asked for, and with them the upscaler that is to run: one change, so that what runs is stopped once.
+void Changes::ApplyPicking(Control::Change asked) {
+	if (asked.upscaler) PlayerChooses(*asked.upscaler);
+	if (asked.render || asked.output_h) pick_.OtherSize();
+	const bool again = asked.upscaler.has_value();
+	asked.upscaler   = Pick(asked.Of(choices_.Now()));
+	const bool other = asked.upscaler != choices_.Now().upscaler;
+	ApplyNow(asked);
+	if (again && !other && upscaler_.Session().Now().failed != Upscale::FailedAt::None) { // (he has chosen the one that has failed)
+		frames_.EndRefusals();
+		upscaler_.Session().NewAttempt();
+		upscaler_.BeginHistory();
+	}
+	TellPick();
+}
+bool Changes::Settle(const Control::UpscalerFacts& seen) {
+	std::lock_guard lock(mutex_);
+	const auto run = upscaler_.Session().Now();
+	const auto now = choices_.Now();
+	if (!choices_.Picks() || seen.upscaler != now.upscaler || Upscale::StopAhead(run)) return false;
+	if (!choices_.PlayerKnown()) { // (what the start has asked for)
+		PlayerChooses(choices_.Chosen());
+		choices_.ForgetStandIn();
+	}
+	if (run.kind == now.upscaler && run.phase == Upscale::Phase::Running) pick_.Runs(now.upscaler);
+	if (const auto gone = Control::WhyGone(seen); gone && run.kind == now.upscaler && run.failed != Upscale::FailedAt::None && !seen.gpu_stuck) {
+		pick_.Failed(now.upscaler, gone->why, gone->passes, NeedOf(now.upscaler, now)); // (stuck: no other could start either)
+	}
+	const auto next = Pick(now);
+	if (next != now.upscaler) {
+		LogJson("{\"event\":\"upscaler_picked\",\"chosen\":\"%s\",\"before\":\"%s\",\"runs\":\"%s\"}", UpscalerKey(pick_.Chosen()), UpscalerKey(now.upscaler), UpscalerKey(next));
+		ApplyNow({.upscaler = next});
+	}
+	TellPick();
+	return next != now.upscaler;
 }
 
 void Changes::ForgetRefusal() {

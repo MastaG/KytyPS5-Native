@@ -109,8 +109,10 @@ Settings CurrentSettings() { return {}; }
 void ApplySettings(const Control::Change&) {}
 bool UpscalerAvailable(UpscalerKind u) { return u == UpscalerKind::Game; } // (the menu's cycle over them ends there)
 bool UpscalerLibraryMissing(UpscalerKind u) { return Upscale::Of(u).comes != Upscale::Library::WithTheHelper; }
+UpscalerKind ChosenUpscaler() { return UpscalerKind::Game; }
+bool PicksUpscaler() { return false; }
+void TryUpscalerAgain() {}
 InFrameOffer UpscalerInFrame() { return {}; }
-UpscalerKind UpscalerStoodInFor() { return UpscalerKind::Game; }
 int PresetLevel(Preset) { return -1; }
 std::pair<uint32_t, uint32_t> LevelSize(int) { return {0, 0}; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {0, 0}; }

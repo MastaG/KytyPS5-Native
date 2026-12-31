@@ -456,6 +456,7 @@ MenuState  g_leave_back {}, g_leave_to {}; // the leave prompt's Cancel and Appl
 // menu file had them already), so a value from the env file or the title defaults is not pinned in the menu file.
 enum : unsigned { kUserUpscaler = 1u, kUserFrameGen = 2u };
 std::atomic<unsigned> g_user_set {0};
+std::atomic<bool>     g_source_chosen {false}; // the Upscaling mode row has been stepped since the start, and "Game" has not been chosen after it (GameStaysChosen)
 std::atomic<unsigned> g_fb_over {0}; // bit (1 << RowKey): a row applied since the start, whose start fallback is over (FallbacksNow)
 
 Staged StagedNow() {
@@ -917,6 +918,15 @@ std::vector<IP::Fallback> FallbacksNow() {
 	return IP::MergeFallbacks(start, IP::RunningFallbacks().All());
 }
 
+// PS5 Pro beside "Game", both saved: "Game" is a choice too, and it leaves the game's PSSR path closed, as it has since before Kyty picked an upscaler there. Not
+// where the player has chosen PS5 Pro after it, in this run: that says that he wants the path, and the next start picks one.
+bool GameStaysChosen(const NextStart& next) {
+	const char* start = std::getenv("KYTY_UPSCALER");
+	return next.source == "pssr" && !g_source_chosen.load() && !NativeUpscaler::PssrRoute() &&
+	       ((g_user_set.load() & kUserUpscaler) != 0 || (start != nullptr && std::strcmp(start, "game") == 0));
+}
+bool KytyPicksNext(const NextStart& next) { return Picture::Control::PicksUpscalerOfThisProcess() && !GameStaysChosen(next); }
+
 // `staged` false: without the staged choices, which may never be applied (the plan file).
 V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with what runs instead only while the game shows no scene
 	using namespace NativeUpscaler;
@@ -974,6 +984,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	c.sdr_composite_only  = CompositeSdrOnly();
 	c.hlx_backend_row     = HlxBackendOffered();
 	const auto in_frame   = UpscalerInFrame();
+	c.picks_upscaler      = KytyPicksNext(next);
 	c.in_frame_on         = in_frame.on;
 	c.in_frame_place      = in_frame.place;
 	c.in_frame_copy       = in_frame.copy;
@@ -1005,9 +1016,10 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		n.render    = h > 0 ? RR::Choice {RR::Kind::Fixed, h} : RR::Choice {RR::Kind::Game, 0};
 		n.render_h  = h;
 	}
-	n.upscaler            = CurrentSettings().upscaler;
-	// The row shows what was asked (greyed with its reason); the status line says what runs (G47 G2)
-	if (const auto asked = UpscalerStoodInFor(); asked != UpscalerKind::Game && n.upscaler == Picture::Upscale::Of(asked).stand_in) n.upscaler = asked;
+	// The row shows what was asked (greyed with its reason); the status line says what runs (G47 G2). Where the player has chosen none and Kyty picks: its pick.
+	const auto chosen     = ChosenUpscaler();
+	n.upscaler            = chosen != UpscalerKind::Game ? chosen : CurrentSettings().upscaler;
+	n.picked              = chosen == UpscalerKind::Game && n.upscaler != UpscalerKind::Game;
 	const char* src_env   = env_row(IP::RowKey::Source, "KYTY_IMAGE_SOURCE");
 	// (no choice made here: what the start was given, by the game's settings file or its defaults)
 	const char* src_start = std::getenv("KYTY_IMAGE_SOURCE");
@@ -1553,7 +1565,10 @@ void SaveMenuChoiceNow() {
 		}
 	}
 	std::vector<std::string> kept;
-	const bool in_row = static_cast<size_t>(CurrentSettings().upscaler) < Picture::Upscale::kInTheRow;
+	// The player's choice, never what Kyty has put in its place. None, where Kyty picks: no line, for "game" is a choice too (it leaves a game's PSSR path closed).
+	const auto chosen     = PicksUpscaler() ? ChosenUpscaler() : CurrentSettings().upscaler;
+	const bool in_row     = static_cast<size_t>(chosen) < Picture::Upscale::kInTheRow;
+	const bool none_chosen = chosen == UpscalerKind::Game && (PicksUpscaler() || (next.source == "pssr" && g_source_chosen.load() && KytyPicksNext(next)));
 	bool had_upscaler = false, had_framegen = false; // (menu V2: such a line is kept up to date, not dropped)
 	std::array<bool, static_cast<size_t>(PostFx::Value::Count)> had_neutral {}; // a post-processing line with the neutral value
 	if (FILE* old = std::fopen(path, "r")) {
@@ -1575,6 +1590,7 @@ void SaveMenuChoiceNow() {
 			if (!supported && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
 			if (key == "KYTY_DLSS_SETUP_ASKED" || key == "KYTY_UPSCALER_BEFORE") continue; // (below)
+			if (key == "KYTY_QSSR_AGAIN") continue; // (the plugin's, for the run that this start knew of)
 			if (key == "KYTY_UPSCALER_FIT") continue; // (from when it was a row; nobody reads it here)
 			const auto one_of = [&key](const auto& keys) { return std::find(keys.begin(), keys.end(), key) != keys.end(); };
 			if (key == "KYTY_IMAGE_SOURCE" || one_of(kFrameGenKeys) || (!key.empty() && one_of(kFrameGenFormerKeys)) || key == "KYTY_MAKO_FG_RUNTIME" ||
@@ -1604,8 +1620,8 @@ void SaveMenuChoiceNow() {
 			const unsigned user = g_user_set.load();
 			if (!next.upscaler.empty()) { // (the next start's: a title whose Upscaler row does not change during play)
 				std::fprintf(f, "KYTY_UPSCALER=%s\n", next.upscaler.c_str());
-			} else if (in_row && (had_upscaler || (user & kUserUpscaler) != 0)) {
-				std::fprintf(f, "KYTY_UPSCALER=%s\n", IP::UpscalerKey(CurrentSettings().upscaler));
+			} else if (in_row && !none_chosen && (had_upscaler || (user & kUserUpscaler) != 0)) {
+				std::fprintf(f, "KYTY_UPSCALER=%s\n", IP::UpscalerKey(chosen));
 			}
 			if (!next.framegen.empty()) { // (the next start's: MAKO FG or FSR 3 across the start-only switch)
 				std::fprintf(f, "KYTY_FRAMEGEN=%s\n", next.framegen.c_str());
@@ -1637,7 +1653,7 @@ void SaveMenuChoiceNow() {
 			std::fprintf(f, "KYTY_HLX_BACKEND=%s\n", next.hlx_backend.c_str());
 		}
 		// HLX DLSS that the next start has to build (kytyps5-run.sh): what runs in its place for as long as that does not come about, and that it was asked for just now.
-		if (const auto now = CurrentSettings().upscaler; next.upscaler == IP::UpscalerKey(UpscalerKind::HlxDlss) && now != UpscalerKind::HlxDlss && DlssFacts().library_missing) {
+		if (const auto now = chosen; next.upscaler == IP::UpscalerKey(UpscalerKind::HlxDlss) && now != UpscalerKind::HlxDlss && DlssFacts().library_missing) {
 			std::fprintf(f, "KYTY_UPSCALER_BEFORE=%s\n", IP::UpscalerKey(now));
 		}
 		if (g_setup_asked.load() && DlssSetup::Ordered(DlssOffer(), DlssFacts()) != DlssSetup::Due::Nothing) std::fputs("KYTY_DLSS_SETUP_ASKED=1\n", f);
@@ -1784,7 +1800,7 @@ void V2StepImage(IP::RowKey k, int step) {
 				g_next.upscaler = next && to != static_cast<int>(im.now.upscaler) ? IP::OptionValue(k, to) : "";
 			}
 			std::scoped_lock lock(g_stage_mutex);
-			g_staged.up       = !next && kind != CurrentSettings().upscaler;
+			g_staged.up       = !next && kind != (PicksUpscaler() ? im.now.upscaler : CurrentSettings().upscaler);
 			g_staged.upscaler = kind;
 			break;
 		}
@@ -1817,6 +1833,7 @@ void V2StepImage(IP::RowKey k, int step) {
 			switch (k) {
 				case IP::RowKey::Source: // (the plan's: PSSR also where a Kyty upscaler implies it, Picture::Control::Resolve)
 					toggle(g_next.source, "pssr", "standard", im.plan.Row(IP::RowKey::Source).selected == 1);
+					g_source_chosen = true;
 					break;
 				case IP::RowKey::Output: {
 					if (output_staged) break;
@@ -2091,12 +2108,14 @@ void ApplyStaged(MenuState after) {
 		    RrApply(v, to);
 	    },
 	    .upscaler = [&k, &again](UpscalerKind to) {
-		    k.before.upscaler = CurrentSettings().upscaler;
+		    const auto chosen = [] { return PicksUpscaler() ? ChosenUpscaler() : CurrentSettings().upscaler; }; // (what Kyty has picked is not his choice)
+		    k.before.upscaler = chosen();
 		    ApplySettings({.upscaler = to});
 		    // Refused (its library is missing: ApplySettings reported it, G47): nothing to keep or revert for the upscaler
-		    k.before.up = CurrentSettings().upscaler == to;
+		    k.before.up = chosen() == to;
 		    if (k.before.up) {
 			    g_user_set.fetch_or(kUserUpscaler);
+			    if (to == UpscalerKind::Game) g_source_chosen = false;
 			    g_fb_over.fetch_or(FallbackBit(IP::RowKey::Upscaler));
 		    }
 		    again.push_back(std::string("upscaler|") + UpscalerName(to) + "|");
@@ -2762,6 +2781,36 @@ void V2SetupRow(V2Row& r, int what) {
 	r.activate = [what] { V2SetupAsk(what, 0); };
 }
 
+// The player's word that the upscaler may try once more, on its row and in the dialog that tells of its failure.
+void V2TryUpscalerAgain(const std::string& asked) {
+	{
+		std::scoped_lock lock(g_stage_mutex);
+		g_fallback_again.push_back("upscaler|" + asked + "|"); // (a new failure is news again)
+	}
+	NativeUpscaler::TryUpscalerAgain();
+	std::fprintf(stderr, "game menu: %s may try again\n", asked.c_str());
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+void V2ChooseUpscaler(NativeUpscaler::UpscalerKind upscaler) { // (at once, without the staging: pressed in answer to a question, or the row's default)
+	NativeUpscaler::ApplySettings({.upscaler = upscaler});
+	{
+		std::scoped_lock lock(g_stage_mutex);
+		g_staged.up = false;
+	}
+	g_user_set.fetch_or(kUserUpscaler);
+	SaveMenuChoice();
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+// Cross on the Upscaler row after a failure: once more. Triangle held where Kyty picks: no choice of the player's any more.
+void V2UpscalerPresses(V2Row& r, const V2Image& im) {
+	const bool picks = NativeUpscaler::PicksUpscaler();
+	if (picks) r.reset = [] { V2ChooseUpscaler(NativeUpscaler::UpscalerKind::Game); };
+	if (const auto* f = IP::FallbackOf(im.plan_run.fallbacks, IP::RowKey::Upscaler); f != nullptr && !r.staged && !r.activate && IP::OfferOf(*f, NativeUpscaler::PssrRoute()).again) {
+		r.desc     = "Cross: try again. " + r.desc;
+		r.activate = [asked = f->asked] { V2TryUpscalerAgain(asked); };
+	}
+}
+
 // MAKO FG's model: its licence dialog (Cross: accept and download, Circle: cancel). Nothing is downloaded before that.
 void V2MakoAsk() {
 	MenuState s;
@@ -3044,6 +3093,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			if (im.now.upscaler != im.want.upscaler) r.desc = now_text(IP::RunningName(IP::RunningFallbacks().All(), RowKey::Upscaler, UpscalerName(im.now.upscaler))) + r.desc;
 			V2SetupRow(r, 0);
 		}
+		V2UpscalerPresses(r, im);
 		push(std::move(r));
 	}
 	// A next-start row whose choice is not the one that runs says what runs.
@@ -4469,13 +4519,32 @@ V2Page V2Build(const MenuState& state) {
 			p.title   = std::move(news.title);
 			p.header.push_back(std::move(news.why));
 			for (const auto& l: g_fb_shown.lines) p.header.push_back(l);
-			p.prompts   = {{V2Icon::Cross, "OK"}};
-			p.on_accept = [] {
-				if (SDL_GetTicksNS() - g_unasked_since < kUnaskedGuardNs) {
-					return; // (a press meant for the game)
-				}
-				SetState(g_fb_back);
+			const auto done = [](const std::function<void()>& what) {
+				return [what] {
+					if (SDL_GetTicksNS() - g_unasked_since < kUnaskedGuardNs) {
+						return; // (a press meant for the game)
+					}
+					if (what) what();
+					SetState(g_fb_back);
+				};
 			};
+			const auto offer = IP::OfferOf(f, NativeUpscaler::PssrRoute());
+			if (!offer.again) {
+				p.prompts   = {{V2Icon::Cross, "OK"}};
+				p.on_accept = done({});
+				break;
+			}
+			p.card            = true; // (OK first: it has the focus)
+			p.back            = "OK";
+			const auto button = [&p](const char* label, std::function<void()> does) {
+				V2Row r;
+				r.label    = label;
+				r.activate = std::move(does);
+				p.rows.push_back(std::move(r));
+			};
+			button("OK", done({}));
+			button("Try again", done([asked = f.asked] { V2TryUpscalerAgain(asked); }));
+			if (offer.fsr3) button("Use FSR 3.1", done([] { V2ChooseUpscaler(NativeUpscaler::UpscalerKind::Fsr3); }));
 			break;
 		}
 		case Page::PadJoin: {
@@ -5731,7 +5800,8 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 		return out;
 	}
 	if (f.keeps) {
-		out.push_back("Stays set to " + f.asked + ".");
+		// (nobody has chosen what Kyty had picked)
+		if (k != IP::RowKey::Upscaler || !PicksUpscaler() || ChosenUpscaler() != UpscalerKind::Game) out.push_back("Stays set to " + f.asked + ".");
 		return out;
 	}
 	const bool retry = f.code == IP::Because::Stopped || f.code == IP::Because::NoStart; // (it is tried again when it is chosen anew)

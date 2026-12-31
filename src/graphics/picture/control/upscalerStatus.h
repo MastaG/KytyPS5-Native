@@ -24,6 +24,9 @@ Because WhyNoGuides(NoGuides why);
 struct UpscalerFacts {
 	UpscalerKind upscaler     = UpscalerKind::Game;
 	UpscalerKind stood_in_for = UpscalerKind::Game; // Start::stood_in_for
+	bool         picks        = false;              // Kyty puts another one in the place of one that cannot run (upscalerPick.h): `upscaler` is what runs, or starts
+	UpscalerKind asked        = UpscalerKind::Game; // and this is what the player reads as asked for, with why it does not run (UpscalerPick::Told)
+	Cause        asked_why {};
 	// The run
 	bool not_built      = false; // its library is made on this PC, before a start of the game: that has not happened
 	bool frame_failed   = false;
@@ -71,6 +74,12 @@ struct UpscalerAnswer: Shortfall {
 	[[nodiscard]] bool AsAsked() const { return runs.name.empty(); }
 };
 UpscalerAnswer UpscalerState(const UpscalerFacts& facts);
+// Why its program is gone, or was never there. `passes`: it starts again by itself. Nothing: it is there, or on its way.
+struct Gone {
+	Cause why;
+	bool  passes = false;
+};
+std::optional<Gone> WhyGone(const UpscalerFacts& facts);
 
 // The row's report for `between`. It says what goes on now, and nothing about the run as a whole: the plan file, which is read after the game, leaves it out.
 inline bool BetweenScenes(const Fallback& f) { return f.state == FallbackState::Paused && f.row == "upscaler" && f.code == Because::NoScene; }

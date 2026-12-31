@@ -27,6 +27,7 @@ const char*   StateKey(FallbackState s); // "off", "paused", "not_needed", "star
 struct Cause {
 	Because     code = Because::None;
 	std::string detail {};
+	bool        operator==(const Cause&) const = default;
 };
 std::string WhyText(const Cause& cause);   // as sentences, without the last full stop: a row's details, the log; "" for None
 std::string BriefText(const Cause& cause); // in two or three words, for after a colon: "no memory"
@@ -92,6 +93,12 @@ struct FallbackNews {
 	std::string title, why;
 };
 FallbackNews NewsOf(const Fallback& f);
+// What the menu offers for an upscaler that has failed, or would have to follow a run that did not end in order: the player's presses, never Kyty's (Changes::TryAgain).
+// `on_pssr`: the game's PSSR path, which has no upscaler of the game's to go back to; there FSR 3.1 (Kyty) can be chosen instead, which needs no files.
+struct UpscalerOffer {
+	bool again = false, fsr3 = false;
+};
+UpscalerOffer OfferOf(const Fallback& f, bool on_pssr);
 // Whether it lasts: the Home menu then shows it in a dialog and sets its row back to what runs. Not one that waits, nor a paused frame generation.
 bool FallbackLasting(const Fallback& f);
 // What the fallback leaves running on the Upscaler row, by name.

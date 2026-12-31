@@ -694,6 +694,8 @@ set(kyty_image_options_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/planFile.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/stagedRows.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/statusLine.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/upscalerPick.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/memory/returnRule.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/titles/renderSize.cpp"
 )
 add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp" ${kyty_image_options_src})

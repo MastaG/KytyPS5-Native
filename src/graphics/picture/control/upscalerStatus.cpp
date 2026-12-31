@@ -21,7 +21,10 @@ public:
 	UpscalerAnswer Nothing(Because why) const { return With({kSwitchedOff, "Off"}, {why}, Lasts::Until); }
 	UpscalerAnswer NotYet(Because why) const { return With({kNothingYet, "no upscaler yet"}, {why}, Lasts::Starts); }
 	// Both routes: the upscaler's program is gone, or was never there. Nothing: it is there, or on its way.
-	std::optional<UpscalerAnswer> Gone() const;
+	std::optional<UpscalerAnswer> IsGone() const {
+		const auto gone = WhyGone(f_);
+		return gone ? std::optional(Instead(gone->why, gone->passes ? Lasts::Waits : Lasts::Until)) : std::nullopt;
+	}
 	// Both routes: it runs, and not at the size the game renders at now.
 	std::optional<UpscalerAnswer> OtherSize() const {
 		if (f_.size_moves) return Instead(Because::SizeMoves, Lasts::Waits);
@@ -49,17 +52,6 @@ private:
 	UpscalerAnswer       a_;
 };
 
-std::optional<UpscalerAnswer> Answer::Gone() const {
-	if (f_.not_built) return Instead(Because::NotSetUp, Lasts::Waits);
-	const bool waits = f_.waits_for_room && !(f_.start_failed && f_.files_missing); // (without them there is nothing to wait for)
-	if (f_.start_failed && f_.gpu_stuck) return Instead(Because::UpscalerStuck);
-	if ((f_.frame_failed || f_.start_failed) && waits) return Instead(f_.no_memory ? Because::Memory : Because::NoAnswer, Lasts::Waits);
-	if ((f_.frame_failed || f_.start_failed) && !f_.no_memory && !f_.why_not.empty()) return Instead(Cause {f_.frame_failed ? Because::StoppedFor : Because::NoStartFor, f_.why_not});
-	if (f_.frame_failed) return Instead(f_.no_memory ? Because::NoMemory : Because::Stopped);
-	if (f_.start_failed) return Instead(f_.files_missing ? Because::FilesMissing : f_.no_memory ? Because::NoMemory : Because::NoStart);
-	return std::nullopt;
-}
-
 // Why plain scaling has written the packets for a while (the codes: nativeUpscaler.cpp, PssrPacket).
 UpscalerAnswer PlainScaling(const Answer& answer, const char* reason) {
 	const auto is = [reason](const char* code) { return std::strcmp(reason, code) == 0; };
@@ -79,7 +71,7 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 		return lasts ? answer.Instead(Because::PssrWithoutUpscaler) : answer.AsAsked();
 	}
 	if (f.no_place.code != Because::None) return answer.NoPlace();
-	if (const auto gone = answer.Gone()) return *gone;
+	if (const auto gone = answer.IsGone()) return *gone;
 	if (p.unwritten_ms < 0) return answer.NotYet(Because::FirstScene);
 	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing(Because::PssrUnusable);
 	if (!plain && p.taken == 0) return answer.NotYet(Because::None);
@@ -98,7 +90,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 		return f.input_unreadable ? answer.Instead(Because::GameUnreadable)
 		                          : answer.Instead(Because::FirstScene, Lasts::Starts);
 	}
-	if (const auto gone = answer.Gone()) return *gone;
+	if (const auto gone = answer.IsGone()) return *gone;
 	// Before the state of the run: with these the upscaler is not even asked to start.
 	if (f.hdr_refused) return answer.Instead(Because::OnlySdr);
 	if (f.sdr_refused) return answer.Instead(Because::OnlyHdr);
@@ -112,10 +104,34 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	return f.runs ? answer.AsStandIn() : answer.Instead(Because::None, Lasts::Starts);
 }
 
+// One runs in the place of another. The reason is the one of the choice, for that is what the player can do something about. While the stand-in is on its way the
+// answer is not a lasting one yet.
+UpscalerAnswer InPlaceOf(const UpscalerFacts& f, UpscalerAnswer now) {
+	const bool there = now.AsAsked() || now.starting;
+	now.asked        = UpscalerName(f.asked);
+	now.why          = f.asked_why;
+	if (there) now.runs = RunsAs(f.upscaler);
+	now.state = there || now.state == FallbackState::Off ? FallbackState::Off : FallbackState::Paused;
+	return now;
+}
 } // namespace
 
+std::optional<Gone> WhyGone(const UpscalerFacts& f) {
+	if (f.not_built) return Gone {{Because::NotSetUp}, true};
+	const bool waits = f.waits_for_room && !(f.start_failed && f.files_missing); // (without them there is nothing to wait for)
+	if (f.start_failed && f.gpu_stuck) return Gone {{Because::UpscalerStuck}};
+	if ((f.frame_failed || f.start_failed) && waits) return Gone {{f.no_memory ? Because::Memory : Because::NoAnswer}, true};
+	if ((f.frame_failed || f.start_failed) && !f.no_memory && !f.why_not.empty()) return Gone {{f.frame_failed ? Because::StoppedFor : Because::NoStartFor, f.why_not}};
+	if (f.frame_failed) return Gone {{f.no_memory ? Because::NoMemory : Because::Stopped}};
+	if (f.start_failed) return Gone {{f.files_missing ? Because::FilesMissing : f.no_memory ? Because::NoMemory : Because::NoStart}};
+	return std::nullopt;
+}
+
 UpscalerAnswer UpscalerState(const UpscalerFacts& facts) {
-	return facts.pssr ? WithPssr(facts) : WithoutPssr(facts);
+	auto now = facts.pssr ? WithPssr(facts) : WithoutPssr(facts);
+	if (facts.asked != UpscalerKind::Game && facts.asked != facts.upscaler) now = InPlaceOf(facts, std::move(now));
+	now.keeps = facts.picks || facts.upscaler == UpscalerKind::Qssr; // (what runs instead is Kyty's matter: the choice stays in the menu file)
+	return now;
 }
 
 void Refusal::Set(UpscalerKind upscaler, Cause why) {
@@ -134,6 +150,7 @@ std::optional<Shortfall> Refusal::Get() const {
 std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::optional<Shortfall>& refused, const UpscalerFacts& facts) {
 	if (refused) {
 		Shortfall row = *refused;
+		row.keeps     = row.why.code == Because::StillATest || row.why.code == Because::OffBy; // (a switch is in its way, which can be turned)
 		row.runs      = facts.upscaler == UpscalerKind::Game && facts.pssr ? Runs {kPlain, kPlainScaling} : RunsAs(facts.upscaler);
 		return row;
 	}
