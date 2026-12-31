@@ -536,7 +536,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
 	)
 	target_include_directories(picture_run_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
-	target_compile_definitions(picture_run_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1
+	target_compile_definitions(picture_run_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1 KYTY_UPSCALER_STARTS="${KYTY_TESTS_DIR}/upscaler-start.txt"
 		KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 	target_link_libraries(picture_run_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads)
 

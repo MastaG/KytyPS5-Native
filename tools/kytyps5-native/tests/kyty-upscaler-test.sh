@@ -550,6 +550,19 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 		check "${t% *}: without PS5 Pro nothing is picked" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
 		rm -rf "$T"
 	done
+	echo "== the settings of tests/upscaler-start.txt: what is handed over (what Kyty makes of it: picture_run_tests, UpscalerAtTheStart)"
+	lines() { [ "$1" = - ] || printf '%s\n' "${1//,/$'\n'}"; }
+	while read -r title env menu _ base upscaler sized _; do
+		case $title in \#* | '') continue ;; esac
+		version=01.002.001
+		[ "$title" = PPSA07631 ] && version=01.005.002
+		menu_text=$(lines "$menu")
+		route "$title" "$version" "${menu_text//$'\n'/\\n}\n" "$(lines "$env")" < /dev/null
+		[ "$sized" = '?' ] || { [ -n "$(envv KYTY_UPSCALE_PRESET)" ] && sized_now=yes || sized_now=no; [ "$sized" = "$sized_now" ] || sized="$sized, and it is $sized_now"; }
+		given=$(envv KYTY_PSSR_BASE) chosen=$(envv KYTY_UPSCALER)
+		check "$title $env $menu: ${given:--} ${chosen:--} $sized" '[ "${given:--} ${chosen:--}" = "$base $upscaler" ] && [ "${sized#*,}" = "$sized" ]'
+		rm -rf "$T"
+	done < "$REPO/tests/upscaler-start.txt"
 	# QSSR is chosen and a switch holds it back: a start for the game's own upscaler, which is what Kyty runs then; the choice is passed on, for Kyty says why.
 	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002"; do
 		for off in KYTY_QSSR=0 KYTY_QSSR_STORE=0 "KYTY_QSSR_PSSR=0 KYTY_QSSR_TAA=0"; do

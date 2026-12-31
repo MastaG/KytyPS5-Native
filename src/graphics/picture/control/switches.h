@@ -153,7 +153,9 @@ QssrSwitches QssrOfThisProcess();
 Cause QssrNotAllowed(const QssrSwitches& qssr);
 // StartChoices::upscaler, Switches::taa and TitleSwitches::profile alone, of this process: before the game's code runs.
 UpscalerKind StartUpscalerOfThisProcess();
-// Whether Kyty picks one on a game's PSSR path where the start names none (upscalerPick.h).
+// Whether Kyty may pick one on a game's PSSR path (upscalerPick.h) ...
+bool MayPickUpscaler();
+// ... and whether it does there with what this start has asked for: not where that is the game's own, a choice too, for which the path stays closed.
 bool PicksUpscalerOfThisProcess();
 TaaSwitches  TaaOfThisProcess();
 std::string  ProfileOfThisProcess();

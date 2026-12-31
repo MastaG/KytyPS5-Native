@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -42,6 +43,7 @@
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/stagedRows.h"
+#include "graphics/picture/control/switches.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/generators.h"
 #include "graphics/picture/framegen/stageState.h"
@@ -2024,6 +2026,57 @@ PICTURE_TEST(RunPicksWithoutRoom) {
 	MemoryIs(kPlenty);
 	CHECK(g.Runs(UpscalerKind::Qssr, 20000));
 }
+// The run script and Kyty make the same of a start: the table says how, and the script's own test has run it with the same lines.
+namespace {
+std::string CodeOfUpscaler() { // why not the one asked for, as the row has it
+	for (const auto& f: Control::RunningFallbacks().All()) {
+		if (f.row == "upscaler" && Control::FallbackLasting(f)) return f.code == Control::Because::OffBy || f.code == Control::Because::StillATest ? "switch" : Control::Catalog::kFallbackReasons[static_cast<size_t>(f.code)].code;
+	}
+	return "-";
+}
+template <int part>
+void UpscalerAtTheStart() {
+	std::ifstream in(KYTY_UPSCALER_STARTS);
+	int           n = 0;
+	for (std::string line; std::getline(in, line);) {
+		if (line.empty() || line[0] == '#' || n++ % 3 != part) continue;
+		std::istringstream words(line);
+		std::string        title, settings, menu, bar, base, upscaler, sized, runs, why;
+		words >> title >> settings >> menu >> bar >> base >> upscaler >> sized >> bar >> runs >> why;
+		CHECK(!words.fail());
+		std::vector<std::pair<std::string, std::string>> handed;
+		while (!settings.empty() && settings != "-") { // (what the script hands over; the menu file is in `upscaler`)
+			const auto to = settings.find(','), at = settings.find('=');
+			handed.emplace_back(settings.substr(0, at), settings.substr(at + 1, to == std::string::npos ? to : to - at - 1));
+			settings = to == std::string::npos ? "" : settings.substr(to + 1);
+		}
+		Env env = {{"KYTY_QSSR_PICK", "1"}};
+		for (const auto& [name, value]: handed) env.emplace_back(name.c_str(), value);
+		const auto given = [](const std::string& word) { return word == "-" ? std::string() : word; };
+		env.emplace_back("KYTY_PSSR_BASE", given(base)), env.emplace_back("KYTY_UPSCALER", given(upscaler));
+		for (const auto& [name, value]: env) setenv(name, value.c_str(), 1);
+		// (as pssrUnlockInstall.h decides it, before the game's code runs)
+		const bool path = base == "1" && (Control::StartUpscalerOfThisProcess() != UpscalerKind::Game || Control::PicksUpscalerOfThisProcess());
+		const auto kind = Control::UpscalerOfKey(runs);
+		bool       well = false;
+		if (path) {
+			PickGame g("", Upscale::Qssr::Copy::Ready, env);
+			well = g.Runs(kind) && (g.Row(), CodeOfUpscaler() == why);
+		} else {
+			auto& run = NewRun(env);
+			(void)RowOfUpscaler(run);
+			well = (run.choices.Upscales() ? run.choices.Now().upscaler : UpscalerKind::Game) == kind && CodeOfUpscaler() == why;
+		}
+		if (!well) std::fprintf(stderr, "upscaler-start.txt: %s\n(the path is %s; the row's reason: %s)\n", line.c_str(), path ? "open" : "closed", CodeOfUpscaler().c_str());
+		CHECK(well && (sized == "?" || (sized == "yes") == (kind != UpscalerKind::Game)));
+	}
+	CHECK(n > 20);
+}
+} // namespace
+PICTURE_TEST(UpscalerAtTheStart1) { UpscalerAtTheStart<0>(); }
+PICTURE_TEST(UpscalerAtTheStart2) { UpscalerAtTheStart<1>(); }
+PICTURE_TEST(UpscalerAtTheStart3) { UpscalerAtTheStart<2>(); }
+
 // With the part switched off "Game" is what it was: nothing of Kyty's runs.
 PICTURE_TEST(RunPicksNothing) {
 	for (const char* off: {"KYTY_QSSR", "KYTY_QSSR_PICK"}) {

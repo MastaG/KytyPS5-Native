@@ -944,10 +944,14 @@ else: dlss_chosen = '1' if dlss_due and 'KYTY_UPSCALER' in menu_set or dlss_vk_d
 out.append('DLSS_CHOSEN=' + dlss_chosen)
 # On the PSSR route Kyty picks the upscaler that the player has not chosen, and one in the place of his that cannot run (upscalerPick.h; KYTY_QSSR and
 # KYTY_QSSR_PICK). Nobody has chosen one where neither the menu file nor the env file has a KYTY_UPSCALER line; the pick gets none, here or in Kyty. A line
-# "game" is a choice, also one from before: the game's own upscaler, for which the route stays closed.
+# "game" is a choice, also one from before: the game's own upscaler, for which the route stays closed. The route is asked for by Upscaling mode PS5 Pro, by one of
+# Kyty's upscalers where nothing else takes it (_route is True), or by the env file's KYTY_PSSR_BASE, which wins; Kyty sees only that, and picks on each of them.
 qssr_on = switch_on('KYTY_QSSR', SWITCHES['KYTY_QSSR'])
 qssr_may = qssr_on and switch_on('KYTY_QSSR_STORE', True) and (switch_on('KYTY_QSSR_PSSR', True) or switch_on('KYTY_QSSR_TAA', True)) # (as switches.cpp, QssrNotAllowed)
-picks = _route is not None and E.get('KYTY_IMAGE_SOURCE') == 'pssr' and qssr_on and switch_on('KYTY_QSSR_PICK', True)
+asked_for = start_of('KYTY_UPSCALER', 'upscaler')
+wants_route = _route is not None and (E['KYTY_PSSR_BASE'] == '1' if E.get('KYTY_PSSR_BASE') else
+                                      E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and kyty_upscaler(asked_for)))
+picks = wants_route and qssr_on and switch_on('KYTY_QSSR_PICK', True) and (not E.get('KYTY_UPSCALER') or E['KYTY_UPSCALER'] in UPSCALER_LABEL and E['KYTY_UPSCALER'] != 'game')
 dlss_why, _, dlss_more = E.get('KYTYPS5_DLSS_SETUP', '').partition('|')
 if dlss_why and dlss_due and picks:
     fallback('upscaler', UPSCALER_LABEL['hlx_dlss_e'], KYTYS_PICK, dlss_why, waits=True, more=dlss_more)
@@ -968,9 +972,7 @@ if dlss_why and dlss_vk_due:
 # - An output below 4K that only the game's own upscaler takes: at KYTY_VIDEO_OUT_RESOLUTION below.
 # Lines of the menu file only: one from the env file is not kept anywhere the player sees it, so what runs instead is told as before.
 none_chosen = picks and not E.get('KYTY_UPSCALER')
-on_kytys = none_chosen or kyty_upscaler(start_of('KYTY_UPSCALER', 'upscaler')) or (picks and E.get('KYTY_UPSCALER') == 'qssr') # (Kyty picks another for that one)
-on_route = _route is not None and on_kytys and (_route or E.get('KYTY_IMAGE_SOURCE') == 'pssr')
-picks = picks and on_route
+on_route = wants_route and (picks or kyty_upscaler(asked_for))
 if not on_route and not switch_on('KYTY_QSSR_TAA', True): qssr_may = False  # (the other of its two ways is the PSSR path's)
 def unused(name, runs, why):
     print('kytyps5-run: %s=%s is kept and not used: %s' % (name, E.get(name), why), file=sys.stderr)

@@ -276,9 +276,13 @@ QssrSwitches QssrOfThisProcess() { return ReadQssr(Variables(OfThisProcess)); }
 TaaSwitches TaaOfThisProcess() { return ReadTaa(Variables(OfThisProcess)); }
 std::string ProfileOfThisProcess() { return ReadTitle(Variables(OfThisProcess)).profile; }
 UpscalerKind StartUpscalerOfThisProcess() { return ReadStart(Variables(OfThisProcess), Mode::Off).upscaler.value_or(UpscalerKind::Game); }
-bool PicksUpscalerOfThisProcess() {
+bool MayPickUpscaler() {
 	const auto qssr = QssrOfThisProcess();
 	return qssr.on && qssr.pick;
+}
+bool PicksUpscalerOfThisProcess() {
+	const auto asked = Variables(OfThisProcess).TextOr("KYTY_UPSCALER", "");
+	return MayPickUpscaler() && (asked.empty() || UpscalerOfKey(asked) != UpscalerKind::Game);
 }
 
 Switches ReadSwitches() {

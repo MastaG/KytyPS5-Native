@@ -925,7 +925,7 @@ bool GameStaysChosen(const NextStart& next) {
 	return next.source == "pssr" && !g_source_chosen.load() && !NativeUpscaler::PssrRoute() &&
 	       ((g_user_set.load() & kUserUpscaler) != 0 || (start != nullptr && std::strcmp(start, "game") == 0));
 }
-bool KytyPicksNext(const NextStart& next) { return Picture::Control::PicksUpscalerOfThisProcess() && !GameStaysChosen(next); }
+bool KytyPicksNext(const NextStart& next) { return Picture::Control::MayPickUpscaler() && !GameStaysChosen(next); }
 
 // `staged` false: without the staged choices, which may never be applied (the plan file).
 V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with what runs instead only while the game shows no scene
