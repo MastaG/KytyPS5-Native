@@ -114,7 +114,7 @@ public:
 } // namespace
 
 PICTURE_TEST(NoiseOrdersHaveEveryNumberAndKeepTheTurns) {
-	for (const uint32_t order: {kLong, kJump}) {
+	for (const uint32_t order: {kLong, kJump, kFives32}) {
 		std::set<uint32_t> all;
 		for (uint32_t f = 0; f < kFrames; f++) {
 			all.insert(Number(order, f));
@@ -122,9 +122,12 @@ PICTURE_TEST(NoiseOrdersHaveEveryNumberAndKeepTheTurns) {
 		}
 		CHECK(all.size() == kFrames && *all.rbegin() == kFrames - 1);
 	}
-	std::set<uint32_t> eight;
-	for (uint32_t f = 0; f < kFrames; f++) eight.insert(Number(kEight, f));
-	CHECK(eight.size() == 8 && *eight.rbegin() == 7);
+	for (const uint32_t order: {kEight, kFives8}) {
+		std::set<uint32_t> eight;
+		for (uint32_t f = 0; f < kFrames; f++) eight.insert(Number(order, f));
+		CHECK(eight.size() == 8 && *eight.rbegin() == 7);
+	}
+	for (uint32_t f = 0; f < kFrames; f++) CHECK(Number(kFives8, f) % 4 == f % 4);
 }
 
 PICTURE_TEST(NoiseOrderOnTheShippedCode) {
@@ -138,7 +141,7 @@ PICTURE_TEST(NoiseOrderOnTheShippedCode) {
 			CHECK(result.outcome == Outcome::Written);
 			CHECK(std::memcmp(title.text + step.at.rva + step.at.len, "\xc3", 1) == 0);
 			uint32_t frame = 0;
-			for (const uint32_t order: {kOwn, kEight, kLong, kJump, kOwn}) {
+			for (const uint32_t order: {kOwn, kEight, kLong, kJump, kFives8, kFives32, kOwn}) {
 				CHECK(result.follower.Follow(true, order).empty() == (order == kOwn && frame == 0));
 				CHECK(result.follower.Follow(true, order).empty());
 				for (int i = 0; i < 100; i++, frame++) {
