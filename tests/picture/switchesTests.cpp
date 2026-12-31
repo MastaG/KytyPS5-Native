@@ -65,6 +65,7 @@ const Switch kSwitches[] = {
     {"KYTY_UPSCALER_KEEP_TAA_LOG", "1", "0", [](const Switches& s) { return s.diagnostics.log_keep_taa; }, false},
     {"KYTY_QSSR", Catalog::kQssrOn ? "0" : "1", Catalog::kQssrOn ? "1" : "0", [](const Switches& s) { return s.qssr.on; }, Catalog::kQssrOn},
     {"KYTY_QSSR_STORE", "0", "1", [](const Switches& s) { return s.qssr.store; }, true},
+    {"KYTY_QSSR_UNTESTED", "0", "1", [](const Switches& s) { return s.qssr.untested; }, true},
     {"KYTY_QSSR_PSSR", "0", "1", [](const Switches& s) { return s.qssr.pssr; }, true},
     {"KYTY_QSSR_PICK", "0", "1", [](const Switches& s) { return s.qssr.pick; }, true},
     {"KYTY_QSSR_TAA", "0", "1", [](const Switches& s) { return s.qssr.taa; }, true},

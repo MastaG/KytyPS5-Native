@@ -33,6 +33,7 @@ public:
 	struct Loaded {
 		std::unique_ptr<PrivateModule> module; // null: `error` says why
 		std::string                    error;
+		bool                           passing = false; // it was this process's memory, not the file: another time it may load
 	};
 	// Reads and checks all of it before any memory is taken. None of its code has run afterwards. `name`: of the memory, for a list of the mappings.
 	static Loaded Load(std::span<const uint8_t> file, const char* name, const Answer& answer);

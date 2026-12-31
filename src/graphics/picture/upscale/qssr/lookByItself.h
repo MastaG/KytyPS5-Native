@@ -22,6 +22,8 @@ struct LookEnd {
 // One line of the log when a look was made, or could not be. `run` makes it and waits. `kyty`: this build. `available_mib`: of memory, now.
 // Why a look that was begun, or could not begin, has left no answer. "": it has, or there was none to make now.
 std::string LookByItself(const Store& store, const std::string& kyty, long available_mib, const std::function<LookEnd()>& run);
+// The same, and when an untested copy got a no, the next in order at once, for that is now the best. Why the last look has left no answer.
+std::string LookAtEach(const Store& store, const std::string& kyty, const std::function<long()>& available_mib, const std::function<LookEnd()>& run);
 struct LookTime { // for that process
 	int most_ms = 120'000;
 	// Of the processor, by the end of that: then it is the look that does not end. With less the game beside it, which goes first, may have kept it from its end.

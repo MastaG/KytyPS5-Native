@@ -1,7 +1,10 @@
 #include "graphics/picture/upscale/qssr/library.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <compare>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
@@ -128,8 +131,9 @@ FileRead ReadFile(const fs::path& path, size_t most) {
 	return out;
 }
 
-// What the game brings. In its root or in sce_module/, as the loader would find it; never in fakelib/, which is not the game's own.
-Taken Find(const fs::path& game, const std::vector<KnownBuild>& builds, std::vector<uint8_t>* bytes) {
+// What the game brings: a tested build, else what it has first that is of use, else what is wrong with its first. In its root or in sce_module/, as the loader would
+// find it; never in fakelib/, which is not the game's own.
+Taken Find(const fs::path& game, const std::vector<KnownBuild>& builds, Untested untested, std::vector<uint8_t>* bytes) {
 	Taken best {.step = Taken::Step::NotThere, .found = {}, .reason = {}};
 	const bool     packed  = !Common::IsArchivePath(game) && Common::IsSupportedArchive(game) && !Common::File::IsDirectoryExisting(game);
 	const fs::path root    = packed ? Common::MakeArchivePath(game) : game;
@@ -151,12 +155,15 @@ Taken Find(const fs::path& game, const std::vector<KnownBuild>& builds, std::vec
 		}
 		here.step   = file.error.empty() || file.large ? Taken::Step::Refused : Taken::Step::Failed;
 		here.reason = here.step == Taken::Step::Failed ? file.error : here.found.reason;
-		if (here.step == Taken::Step::Refused && here.found.verdict == Verdict::Known) {
-			here.step = Taken::Step::Stored; // (what it is to become)
-			*bytes    = std::move(file.bytes);
-			return here;
+		const bool known = here.found.verdict == Verdict::Known, usable = known || (here.found.verdict == Verdict::UnknownBuild && untested == Untested::Take);
+		if (here.step == Taken::Step::Refused && usable) here.step = Taken::Step::Stored; // (what it is to become)
+		if (here.step != Taken::Step::Stored) {
+			if (best.step == Taken::Step::NotThere) best = std::move(here);
+		} else if (known || best.step != Taken::Step::Stored) {
+			best   = std::move(here);
+			*bytes = std::move(file.bytes);
+			if (known) return best;
 		}
-		if (best.step == Taken::Step::NotThere) best = std::move(here);
 	}
 	return best;
 }
@@ -334,60 +341,139 @@ const Json* EntryOf(const Json& state, const std::string& checksum) { // null: n
 	const auto it = std::ranges::find_if(*copies, [&](const Json& e) { return JStr(JGet(&e, "checksum")) == checksum; });
 	return it == copies->end() ? nullptr : &*it;
 }
-// `entry` for the copy of that checksum, and no entry for a copy that is gone.
+uint32_t RuleIn(const Json& entry, const char* key) { // 0: none; so is a yes from before the rule had a number, which is `true`
+	const Json* const passed = JGet(&entry, key);
+	return passed != nullptr && passed->is_number_unsigned() ? passed->get<uint32_t>() : 0;
+}
+// "looked" in a copy's entry: which Kyty has looked, by which rules, how often that came to a bad end and to which, and whether it got to an answer.
+Json LookedBy(const std::string& kyty, uint64_t tries, bool done, const std::string& why = "") {
+	return {{"kyty", kyty}, {"rules", {kDispatchRule, kResizeRule}}, {"tries", tries}, {"done", done}, {"why", why}};
+}
+struct LookSoFar {
+	uint64_t           tries = 0;
+	bool               done  = false; // there was an answer
+	std::string        why;
+	[[nodiscard]] bool Over() const { return done || tries >= Store::kMostTries; }
+};
+// Of that Kyty, by the rules of today.
+LookSoFar LooksOf(const Json* entry, const std::string& kyty) {
+	const Json* const looked = JGet(entry, "looked");
+	const Json        now    = LookedBy(kyty, 0, false);
+	LookSoFar         so_far;
+	if (looked == nullptr || !looked->is_object() || JStr(JGet(looked, "kyty")) != kyty || JGet(looked, "rules") == nullptr || *JGet(looked, "rules") != now["rules"]) return so_far;
+	const Json* const done = JGet(looked, "done");
+	(void)JU64(JGet(looked, "tries"), &so_far.tries);
+	so_far.done = done != nullptr && done->is_boolean() && done->get<bool>();
+	so_far.why  = JStr(JGet(looked, "why"));
+	return so_far;
+}
+// `entry` for the copy of that checksum. A copy that is gone has none, but for a no: else a game that brings it again would have it stored and looked at at each start.
 void PutEntry(Json* state, const std::string& checksum, Json entry, const std::vector<std::string>& copies) {
-	Json all = Json::array();
-	if (const Json* old = JGet(state, "copies"); old != nullptr && old->is_array()) {
-		for (const Json& e: *old) {
-			const std::string other = JStr(JGet(&e, "checksum"));
-			if (other != checksum && std::ranges::find(copies, other.substr(0, kNameDigits) + kCopyEnding) != copies.end()) all.push_back(e);
-		}
+	constexpr size_t  kMostGone = 8;
+	Json              all       = Json::array();
+	const Json* const old       = JGet(state, "copies");
+	size_t            gone      = 0;
+	for (size_t i = old != nullptr && old->is_array() ? old->size() : 0; i-- > 0;) { // (the newest first)
+		const Json&       e     = (*old)[i];
+		const std::string other = JStr(JGet(&e, "checksum"));
+		const bool        there = std::ranges::find(copies, other.substr(0, kNameDigits) + kCopyEnding) != copies.end();
+		const bool        no    = RuleIn(e, "dispatch_checked") != kDispatchRule && LooksOf(&e, JStr(JGet(JGet(&e, "looked"), "kyty"))).Over();
+		if (other != checksum && (there || (no && gone++ < kMostGone))) all.insert(all.begin(), e);
 	}
 	all.push_back(std::move(entry));
 	(*state)["copies"] = std::move(all);
 }
+void TakeLooks(const Json* entry, Loaded* out) {
+	const std::string kyty   = JStr(JGet(JGet(entry, "looked"), "kyty"));
+	const LookSoFar   so_far = LooksOf(entry, kyty);
+	if (!so_far.Over()) return;
+	out->looked = kyty;
+	(so_far.done ? out->refused_why : out->look_failed) = so_far.why;
+}
 
 // ---- The store ----
+
+const KnownBuild* TestedOf(const std::string& name, const std::vector<KnownBuild>& builds) { // null: that copy is of none in the table
+	const auto it = std::ranges::find_if(builds, [&](const KnownBuild& b) { return NameOf(b) == name; });
+	return it == builds.end() ? nullptr : &*it;
+}
 
 // A copy, read and held against the build it should be. Its reason is empty when it is that.
 struct CopyRead {
 	std::vector<uint8_t> bytes;
+	KnownBuild           build;
 	bool                 missing = false;
 	std::string          reason;
 };
-CopyRead ReadCopy(const Folder& folder, const KnownBuild& build) {
-	FileRead   file = folder.Read(NameOf(build), kMostBytes);
-	const auto what = "the stored copy of " + build.build_text + ": ";
-	if (!file.error.empty()) return {.bytes = {}, .missing = file.missing, .reason = what + file.error};
-	const Recognised found = Recognise(file.bytes, {build});
-	if (found.verdict != Verdict::Known) return {.bytes = {}, .missing = false, .reason = what + found.reason};
-	return {.bytes = std::move(file.bytes), .missing = false, .reason = {}};
+// An untested one is whole when its checksum is the one that its name is made of.
+CopyRead ReadCopy(const Folder& folder, const std::string& name, const std::vector<KnownBuild>& builds) {
+	const KnownBuild* const tested = TestedOf(name, builds);
+	FileRead                file   = folder.Read(name, kMostBytes);
+	const auto              what   = "the stored copy of " + (tested != nullptr ? tested->build_text : std::string("an untested version")) + ": ";
+	if (!file.error.empty()) return {.bytes = {}, .build = {}, .missing = file.missing, .reason = what + file.error};
+	Recognised found = Recognise(file.bytes, tested != nullptr ? std::vector {*tested} : builds);
+	if (found.verdict != (tested != nullptr ? Verdict::Known : Verdict::UnknownBuild)) return {.bytes = {}, .build = {}, .missing = false, .reason = what + (found.reason.empty() ? "it is another build" : found.reason)};
+	if (NameOf(found.build) != name) return {.bytes = {}, .build = {}, .missing = false, .reason = what + "it has another checksum (" + found.build.checksum.substr(0, kNameDigits) + ")"};
+	return {.bytes = std::move(file.bytes), .build = std::move(found.build), .missing = false, .reason = {}};
 }
 
-// Of a copy by its name. One that is not in the table (a later Kyty stored it) is of no use to this Kyty: it goes first.
-int RankOf(const std::string& name, const std::vector<KnownBuild>& builds) {
-	const auto it = std::ranges::find_if(builds, [&](const KnownBuild& b) { return NameOf(b) == name; });
-	return it == builds.end() ? -1 : it->rank;
+// Whether the yes to an untested copy counts for that Kyty ("": any): it says that the copy calls none of the functions that this one lacks, and another may lack more.
+bool LookedAtBy(const Json* entry, const std::string& kyty) {
+	return kyty.empty() || JStr(JGet(JGet(entry, "looked"), "kyty")) == kyty;
 }
 
-// No more copies than there may be, the lowest rank first, and none that was never finished. Whoever calls it has the folder's lock. Empty: done.
-std::string Tidy(const Folder& folder, const std::vector<KnownBuild>& builds) {
+// ---- Which copy goes first ----
+// By its name, the table and state.json: nothing of the copy is read for it.
+struct Standing {
+	int                     rank = -1; // -1: untested, and behind every one of the table
+	int                     look = 0;  // of an untested one. 2: it has passed Kyty's look, 1: nobody has an answer yet, 0: the last answer was a no, or there will be none
+	std::array<uint32_t, 5> version {};
+	auto                    operator<=>(const Standing&) const = default;
+};
+Standing StandingOf(const std::string& name, const Order& order, const Json& state) {
+	Standing out;
+	if (const auto* tested = TestedOf(name, order.builds); tested != nullptr) {
+		out.rank = tested->rank;
+		return out;
+	}
+	const Json* const copies = JGet(&state, "copies");
+	const Json*       entry  = nullptr;
+	if (copies != nullptr && copies->is_array()) {
+		const auto it = std::ranges::find_if(*copies, [&](const Json& e) { return JStr(JGet(&e, "checksum")).substr(0, kNameDigits) + kCopyEnding == name; });
+		if (it != copies->end()) entry = &*it;
+	}
+	const std::string kyty   = !order.kyty.empty() ? order.kyty : JStr(JGet(JGet(entry, "looked"), "kyty"));
+	const bool        passed = entry != nullptr && RuleIn(*entry, "dispatch_checked") == kDispatchRule && LookedAtBy(entry, order.kyty);
+	out.look                 = passed ? 2 : LooksOf(entry, kyty).Over() ? 0 : 1;
+	auto& v                  = out.version;
+	if (std::sscanf(JStr(JGet(entry, "build")).c_str(), "%u.%u.%u.%u build %u", &v[0], &v[1], &v[2], &v[3], &v[4]) != 5) v = {};
+	return out;
+}
+// The names of the copies, the best first.
+std::vector<std::string> InOrder(const Folder& folder, const Order& order, const Json& state) {
+	auto names = folder.Copies();
+	std::ranges::sort(names); // (the folder has no order of its own)
+	std::ranges::stable_sort(names, std::greater {}, [&](const std::string& n) { return StandingOf(n, order, state); });
+	return names;
+}
+
+// No more copies than there may be, the last in order first, and none that was never finished. Whoever calls it has the folder's lock. Empty: done.
+std::string Tidy(const Folder& folder, const Order& order, const Json& state) {
 	if (auto error = folder.DeleteUnfinished(); !error.empty()) return error;
-	auto copies = folder.Copies();
-	std::ranges::sort(copies, {}, [&](const std::string& n) { return RankOf(n, builds); });
-	for (size_t i = 0; i + kMostCopies < copies.size(); i++) {
+	const auto copies = InOrder(folder, order, state);
+	for (size_t i = kMostCopies; i < copies.size(); i++) {
 		if (auto error = folder.Delete(copies[i]); !error.empty()) return error;
 	}
 	return {};
 }
 
-// Puts the copy, which is one of the best kMostCopies, into the folder, whose lock the caller has. Empty: done.
-std::string StoreCopy(const Folder& folder, const KnownBuild& build, std::span<const uint8_t> bytes, const std::vector<KnownBuild>& builds) {
+// Puts the copy, which is one of the best kMostCopies by `state`, into the folder, whose lock the caller has. Empty: done.
+std::string StoreCopy(const Folder& folder, const KnownBuild& build, std::span<const uint8_t> bytes, const Order& order, const Json& state) {
 	if (folder.Read(kTagName, kMostText).missing) {
 		if (auto error = folder.Write(kTagName, std::string(kTag)); !error.empty()) return error;
 	}
 	if (auto error = folder.Write(NameOf(build), bytes); !error.empty()) return error;
-	return Tidy(folder, builds);
+	return Tidy(folder, order, state);
 }
 
 bool ReadBuild(const Json& from, KnownBuild* out) {
@@ -442,6 +528,7 @@ Recognised Recognise(std::span<const uint8_t> file, const std::vector<KnownBuild
 		return {Verdict::Damaged, {}, "it calls itself " + text + ", but has another checksum (" + begin + ")"};
 	}
 	Recognised out {.verdict = Verdict::UnknownBuild, .build = {}, .reason = {}};
+	out.build.tested     = false;
 	out.build.checksum   = checksum;
 	out.build.build_text = text;
 	out.reason           = (text.empty() ? "a build without a name" : text) + " is not known (checksum " + begin + ")";
@@ -466,7 +553,7 @@ void KeepRefusal(const fs::path& in, const Recognised& found) {
 
 Taken Store::TakeFrom(const fs::path& game, How how) const {
 	std::vector<uint8_t> bytes;
-	Taken                out = Find(game, builds_, &bytes);
+	Taken                out = Find(game, order_.builds, untested_, &bytes);
 	if (out.step == Taken::Step::Refused) KeepRefusal(folder_, out.found);
 	if (out.step != Taken::Step::Stored) return out;
 	const KnownBuild& build = out.found.build;
@@ -479,83 +566,53 @@ Taken Store::TakeFrom(const fs::path& game, How how) const {
 	if (auto error = folder.Open(folder_, true); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
 	if (auto error = folder.Lock(); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
 	Json state = ReadState(folder);
-	if (auto error = Tidy(folder, builds_); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
+	if (auto error = Tidy(folder, order_, state); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
 
-	const bool  whole = ReadCopy(folder, build).reason.empty();
+	const auto  is_whole = [&](const KnownBuild& b) { return ReadCopy(folder, NameOf(b), order_.builds).reason.empty(); };
+	if (!build.tested && std::ranges::any_of(order_.builds, is_whole)) return ends(Taken::Step::Outranked, "a tested version is stored");
+	const bool  whole = is_whole(build);
 	const Json* entry = EntryOf(state, build.checksum);
 	if (whole && entry != nullptr) return ends(Taken::Step::AlreadyThere, {});
-	if (!whole) {
-		const auto better = [&](const std::string& name) { return name != NameOf(build) && RankOf(name, builds_) >= build.rank; };
-		if (static_cast<size_t>(std::ranges::count_if(folder.Copies(), better)) >= kMostCopies) {
-			return ends(Taken::Step::Outranked, "better versions are stored");
-		}
-		if (auto error = StoreCopy(folder, build, bytes, builds_); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
-	}
 	Json made = entry != nullptr ? *entry : Json::object(); // (the context sizes are the build's: they stay)
 	made["checksum"] = build.checksum;
 	made["build"]    = build.build_text;
 	made["came"]     = how == How::GameStart ? "game start" : "looked for";
 	made["at"]       = Now();
+	if (!whole) {
+		Json with = state; // (as it will be: an untested one has its place by its version)
+		PutEntry(&with, build.checksum, made, folder.Copies());
+		const auto mine   = StandingOf(NameOf(build), order_, with);
+		const auto better = [&](const std::string& name) { return name != NameOf(build) && StandingOf(name, order_, with) >= mine; };
+		if (static_cast<size_t>(std::ranges::count_if(folder.Copies(), better)) >= kMostCopies) {
+			return ends(Taken::Step::Outranked, "better versions are stored");
+		}
+		if (auto error = StoreCopy(folder, build, bytes, order_, with); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
+	}
 	PutEntry(&state, build.checksum, std::move(made), folder.Copies());
 	state.erase(kRefused);
 	if (auto error = WriteState(folder, &state); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
 	return ends(Taken::Step::Stored, {});
 }
 
-namespace {
-// "looked" in a copy's entry: which Kyty has looked, by which rules, how often that came to a bad end and to which, and whether it got to an answer.
-Json LookedBy(const std::string& kyty, uint64_t tries, bool done, const std::string& why = "") {
-	return {{"kyty", kyty}, {"rules", {kDispatchRule, kResizeRule}}, {"tries", tries}, {"done", done}, {"why", why}};
-}
-struct LookSoFar {
-	uint64_t           tries = 0;
-	bool               done  = false; // there was an answer
-	std::string        why;
-	[[nodiscard]] bool Over() const { return done || tries >= Store::kMostTries; }
-};
-// Of that Kyty, by the rules of today.
-LookSoFar LooksOf(const Json* entry, const std::string& kyty) {
-	const Json* const looked = entry != nullptr ? JGet(entry, "looked") : nullptr;
-	const Json        now    = LookedBy(kyty, 0, false);
-	LookSoFar         so_far;
-	if (looked == nullptr || !looked->is_object() || JStr(JGet(looked, "kyty")) != kyty || JGet(looked, "rules") == nullptr || *JGet(looked, "rules") != now["rules"]) return so_far;
-	const Json* const done = JGet(looked, "done");
-	(void)JU64(JGet(looked, "tries"), &so_far.tries);
-	so_far.done = done != nullptr && done->is_boolean() && done->get<bool>();
-	so_far.why  = JStr(JGet(looked, "why"));
-	return so_far;
-}
-void TakeLooks(const Json* entry, Loaded* out) {
-	const std::string kyty   = JStr(JGet(entry != nullptr ? JGet(entry, "looked") : nullptr, "kyty"));
-	const LookSoFar   so_far = LooksOf(entry, kyty);
-	if (!so_far.Over()) return;
-	out->looked = kyty;
-	if (!so_far.done) out->look_failed = so_far.why;
-}
-} // namespace
-
-Loaded Store::Load() const {
+Loaded Store::Load(const std::string& checksum) const {
 	using Is = Loaded::State;
 	Folder folder;
 	if (auto error = folder.Open(folder_, false); !error.empty()) return {.state = Is::Unusable, .library = {}, .reason = std::move(error)};
 	if (folder.Missing()) return {};
-	auto by_rank = builds_;
-	std::ranges::stable_sort(by_rank, std::greater {}, &KnownBuild::rank);
-	Loaded out;
-	for (const auto& build: by_rank) {
-		CopyRead copy = ReadCopy(folder, build);
+	const Json state = ReadState(folder);
+	Loaded     out;
+	for (const auto& name: InOrder(folder, order_, state)) {
+		if (untested_ == Untested::Refuse && TestedOf(name, order_.builds) == nullptr) continue;
+		if (!checksum.empty() && checksum.substr(0, kNameDigits) + kCopyEnding != name) continue;
+		CopyRead copy = ReadCopy(folder, name, order_.builds);
 		if (copy.missing) continue;
-		if (copy.reason.empty()) {
+		if (copy.reason.empty() && (checksum.empty() || copy.build.checksum == checksum)) {
 			out.state   = Is::Ready;
-			out.library = CheckedLibrary {std::move(copy.bytes), build};
-			const Json  state = ReadState(folder);
-			const Json* entry = EntryOf(state, build.checksum);
-			const auto  rule  = [&](const char* key) {
-				const Json* passed = entry != nullptr ? JGet(entry, key) : nullptr;
-				return passed != nullptr && passed->is_number_unsigned() ? passed->get<uint32_t>() : 0; // (a yes from before the rule had a number is `true`)
-			};
-			out.dispatch_rule = rule("dispatch_checked");
-			out.resize_rule   = rule("resize_checked");
+			const Json* const entry = EntryOf(state, copy.build.checksum);
+			const bool        counts = entry != nullptr && (copy.build.tested || LookedAtBy(entry, order_.kyty));
+			out.library              = CheckedLibrary {std::move(copy.bytes), std::move(copy.build)};
+			out.dispatch_rule        = counts ? RuleIn(*entry, "dispatch_checked") : 0;
+			out.resize_rule          = counts ? RuleIn(*entry, "resize_checked") : 0;
 			TakeLooks(entry, &out);
 			return out;
 		}
@@ -567,18 +624,22 @@ Loaded Store::Load() const {
 
 namespace {
 // `change` gets the entry of the copy of that checksum, which has to be there and whole; false: nothing is written. Empty: done.
-std::string ChangeEntry(const fs::path& in, const std::vector<KnownBuild>& builds, const std::string& checksum, const std::function<bool(Json&)>& change) {
-	const auto build = std::ranges::find(builds, checksum, &KnownBuild::checksum);
-	if (build == builds.end()) return "no build that Kyty knows has that checksum";
+std::string ChangeEntry(const fs::path& in, const std::vector<KnownBuild>& builds, Untested untested, const std::string& checksum, const std::function<bool(Json&)>& change) {
+	const std::string name = checksum.substr(0, kNameDigits) + kCopyEnding;
+	if (!IsCopyName(name) || (untested == Untested::Refuse && std::ranges::find(builds, checksum, &KnownBuild::checksum) == builds.end())) {
+		return "no build that Kyty knows has that checksum";
+	}
 	Folder folder;
 	if (auto error = folder.Open(in, false); !error.empty()) return error;
 	if (folder.Missing()) return "there is no stored copy";
 	if (auto error = folder.Lock(); !error.empty()) return error;
-	if (CopyRead copy = ReadCopy(folder, *build); !copy.reason.empty()) return copy.reason;
+	const CopyRead copy = ReadCopy(folder, name, builds);
+	if (!copy.reason.empty()) return copy.reason;
+	if (copy.build.checksum != checksum) return "the stored copy has another checksum";
 	// Without an entry (the power went before it was written) the copy gets one here: the game that would make it may have gone.
 	Json        state = ReadState(folder);
 	const Json* entry = EntryOf(state, checksum);
-	Json        with  = entry != nullptr ? *entry : Json {{"checksum", build->checksum}, {"build", build->build_text}};
+	Json        with  = entry != nullptr ? *entry : Json {{"checksum", checksum}, {"build", copy.build.build_text}};
 	if (!change(with)) return {};
 	PutEntry(&state, checksum, std::move(with), folder.Copies());
 	return WriteState(folder, &state);
@@ -586,7 +647,7 @@ std::string ChangeEntry(const fs::path& in, const std::vector<KnownBuild>& build
 } // namespace
 
 std::string Store::KeepContextSizes(const std::string& checksum, const ContextSizes& asked) const {
-	return ChangeEntry(folder_, builds_, checksum, [&](Json& with) {
+	return ChangeEntry(folder_, order_.builds, untested_, checksum, [&](Json& with) {
 		Json list = Json::array();
 		for (const auto& s: asked.sizes) list.push_back({{"width", s.output.w}, {"height", s.output.h}, {"bytes", s.bytes}});
 		with["dispatch_checked"] = asked.dispatch_rule;
@@ -598,7 +659,7 @@ std::string Store::KeepContextSizes(const std::string& checksum, const ContextSi
 }
 
 std::string Store::KeepResizeRule(const std::string& checksum, const std::string& kyty, uint32_t rule) const {
-	return ChangeEntry(folder_, builds_, checksum, [&](Json& with) {
+	return ChangeEntry(folder_, order_.builds, untested_, checksum, [&](Json& with) {
 		with["resize_checked"] = rule;
 		with["looked"]         = LookedBy(kyty, 0, true);
 		return true;
@@ -613,7 +674,7 @@ Store::Look Store::BeginLook(const std::string& kyty, std::string* error) const 
 	}
 	if (copy.dispatch_rule == kDispatchRule && copy.resize_rule == kResizeRule) return Look::No;
 	bool wanted = false;
-	*error      = ChangeEntry(folder_, builds_, copy.library->build.checksum, [&](Json& with) {
+	*error      = ChangeEntry(folder_, order_.builds, untested_, copy.library->build.checksum, [&](Json& with) {
 		const LookSoFar so_far = LooksOf(&with, kyty);
 		if (so_far.Over()) return false;
 		wanted         = true;
@@ -622,16 +683,28 @@ Store::Look Store::BeginLook(const std::string& kyty, std::string* error) const 
 	});
 	return !error->empty() ? Look::Unknown : wanted ? Look::Yes : Look::No;
 }
-std::string Store::LookFailed(const std::string& kyty, const std::string& why) const {
-	const Loaded copy = Load();
-	if (!copy.library) return copy.reason;
-	return ChangeEntry(folder_, builds_, copy.library->build.checksum, [&](Json& with) {
+std::string Store::LookFailed(const std::string& checksum, const std::string& kyty, const std::string& why) const {
+	return ChangeEntry(folder_, order_.builds, untested_, checksum, [&](Json& with) {
 		const LookSoFar so_far = LooksOf(&with, kyty);
 		if (so_far.Over()) return false; // (there was an answer after all)
 		with["looked"] = LookedBy(kyty, so_far.tries + 1, false, why);
 		return true;
 	});
 }
+
+std::string Store::KeepWhy(const std::string& checksum, const std::string& kyty, const std::string& why) const {
+	return ChangeEntry(folder_, order_.builds, untested_, checksum, [&](Json& with) {
+		if (!LooksOf(&with, kyty).done || RuleIn(with, "dispatch_checked") == kDispatchRule) return false; // (there is no such no)
+		with["looked"] = LookedBy(kyty, 0, true, why);
+		return true;
+	});
+}
+
+namespace {
+std::string TextOf(const std::string& build) { // for the player
+	return build.empty() ? "without a name" : build;
+}
+} // namespace
 
 CopyFacts Store::Facts(const std::string& kyty) const {
 	CopyFacts facts;
@@ -645,6 +718,8 @@ CopyFacts Store::Facts(const std::string& kyty) const {
 	if (copy.state == Loaded::State::Ready) {
 		facts.copy = copy.dispatch_rule == kDispatchRule ? Copy::Ready : copy.looked != kyty ? Copy::Unchecked : copy.look_failed.empty() ? Copy::Refused : Copy::LookFailed;
 		if (facts.copy == Copy::LookFailed) facts.detail = copy.look_failed;
+		if (facts.copy == Copy::Refused) facts.detail = copy.refused_why;
+		if (!copy.library->build.tested) facts.untested = TextOf(copy.library->build.build_text);
 		return facts;
 	}
 	facts.copy = Copy::None;
@@ -653,11 +728,11 @@ CopyFacts Store::Facts(const std::string& kyty) const {
 	const Json        state    = ReadState(folder);
 	const Json* const refused  = JGet(&state, kRefused);
 	const auto        checksum = JStr(JGet(refused, "checksum"));
-	if (refused == nullptr || (!checksum.empty() && std::ranges::find(builds_, checksum, &KnownBuild::checksum) != builds_.end())) return facts; // (this Kyty knows it)
+	if (refused == nullptr || (!checksum.empty() && std::ranges::find(order_.builds, checksum, &KnownBuild::checksum) != order_.builds.end())) return facts; // (this Kyty knows it)
 	const auto why = std::ranges::find_if(kWhys, [text = JStr(JGet(refused, "why"))](const auto& w) { return text == w.second; });
-	if (why == std::end(kWhys)) return facts;
+	if (why == std::end(kWhys) || (why->first == Verdict::UnknownBuild && untested_ == Untested::Take)) return facts; // (an earlier start would not have it: it needs the game once more)
 	facts.copy = why->first == Verdict::UnknownBuild ? Copy::UnknownBuild : why->first == Verdict::Damaged ? Copy::Damaged : Copy::Encrypted;
-	if (facts.copy == Copy::UnknownBuild) facts.detail = JStr(JGet(refused, "build")).empty() ? "without a name" : JStr(JGet(refused, "build"));
+	if (facts.copy == Copy::UnknownBuild) facts.detail = TextOf(JStr(JGet(refused, "build")));
 	return facts;
 }
 

@@ -52,7 +52,8 @@ inline bool Plain2D(const Texture& t) {
 
 inline constexpr uint32_t kSelectXyzw = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u); // DST_SEL: every channel as it is stored
 // The DST_SEL of an image of `format`, as the games' own have it: 0 and 1 for the channels that the format does not hold. An image_store goes by it as well: with
-// kSelectXyzw a store into a 16_16 image leaves the second channel 0 (measured on the BC-250).
+// kSelectXyzw a store into a 16_16 image leaves the second channel 0 (measured on the BC-250). The formats with three or four channels keep all four: Kyty's programs
+// always write four values, and what a W does in 11_11_10, which holds none, is not measured. Every format of BytesPerElement has its line here on purpose.
 inline constexpr uint32_t SelectOf(uint32_t format) {
 	constexpr uint32_t kOne = 1u << 9u;
 	switch (format) {
@@ -60,6 +61,9 @@ inline constexpr uint32_t SelectOf(uint32_t format) {
 		case 13:
 		case kR32f: return 4u | kOne;
 		case kRg16f: return 4u | (5u << 3u) | kOne;
+		case 36:
+		case 50:
+		case kRgba16f:
 		default: return kSelectXyzw;
 	}
 }

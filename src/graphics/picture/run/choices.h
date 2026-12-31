@@ -75,6 +75,7 @@ public:
 	[[nodiscard]] Control::Cause       NoPlaceInFrame() const;
 	// The same for its library: Kyty's copy, its checks, and how the last run with it ended. Not on RECORD, which goes by copy_off_ (Mode).
 	[[nodiscard]] Control::Cause       AgainstInFrame() const;
+	[[nodiscard]] std::string          UntestedInFrame() const; // the version of its library, where nobody has tested that with Kyty
 	void                               CopyIs(const Upscale::Qssr::CopyFacts& facts); // told at the start of the game (run/start.h, TakeQssr)
 	[[nodiscard]] Control::Cause       Against(Control::UpscalerKind upscaler) const; // why it cannot start in this run: all that is known before it is tried. Not on RECORD
 	// The run that did not end in order after which it may start all the same: "" for none, the player's word (TryAgain) or KYTY_QSSR_AGAIN.

@@ -4,7 +4,8 @@
 //
 // A row whose options make no sense in a state is hidden. An option that another row blocks stays, greyed, and its reason names that row.
 // One that is off for nothing but other choices (OptionState::unusable is empty) is kept in the menu file and does nothing until they allow it.
-// An option that can be chosen may carry a note, a code from the same list ("untested": the upscaler profile was not checked on this title ID).
+// An option that can be chosen may carry a note, a code from the same list ("untested": the upscaler profile was not checked on this title ID),
+// or a cause with its detail (Because::QssrUntested).
 //
 // It decides what the Home menu and Decky's game page offer, not what runs: the engine applies rules of its own (nativeUpscaler.cpp,
 // pssrUnlockInstall.h, the run script), which the rules here must agree with.
@@ -59,6 +60,7 @@ struct TitleCaps {
 	int         render_now_h = 0;          // the height in use, of a size that is set in play (0: not known)
 	Cause       in_frame_place;            // why this start of the game has no place for it (Run::Choices::NoPlaceInFrame); None: it has
 	Cause       in_frame_copy;             // what is the matter with its library (AgainstInFrame)
+	std::string in_frame_untested;         // the version of its library, where nobody has tested that with Kyty
 	uint32_t    in_frame_last_pass = 0; // its place is the game's last pass, which takes a scene of this format: with images of Kyty's (LastPassImagesMiB), and only in HDR
 	bool        picks_upscaler    = false; // on the game's PSSR path Kyty picks one where the player has chosen none (control/upscalerPick.h)
 

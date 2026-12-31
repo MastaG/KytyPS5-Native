@@ -250,7 +250,7 @@ PrivateModule::Loaded PrivateModule::Load(std::span<const uint8_t> file, const c
 	std::unique_ptr<PrivateModule> module(new PrivateModule);
 	// (Zero, as all new memory. Only what is code gets the right to run, at the end: at no time is there memory that can be written and run.)
 	module->m_base = Memory::AllocateProgramMemory(kSearchFrom, read.size, Mode::ReadWrite, name);
-	if (module->m_base == 0) return {nullptr, "there is no address space for it"};
+	if (module->m_base == 0) return {nullptr, "there is no address space for it", true};
 	module->m_size  = read.size;
 	module->m_start = module->m_base + read.start;
 	for (auto& [code, at]: read.functions) module->m_functions.emplace(code, module->m_base + at);
@@ -262,7 +262,7 @@ PrivateModule::Loaded PrivateModule::Load(std::span<const uint8_t> file, const c
 		// The rest of the data is written too, though it is zero: the first write to a page that nobody has written yet, once the GPU has it, waits for every job of the process.
 		if ((s.rights & PF_X) == 0) std::memset(reinterpret_cast<void*>(at + s.bytes.size()), 0, PageUp(s.size) - s.bytes.size());
 		// As for a title's module: data goes into memory that the GPU has too (shaders lie there). The processor may still write all of it.
-		if ((s.rights & PF_X) == 0 && !Memory::SetProgramMemoryProtection(at, PageUp(s.size), ModeOf(s.rights))) return {nullptr, kNotProtected};
+		if ((s.rights & PF_X) == 0 && !Memory::SetProgramMemoryProtection(at, PageUp(s.size), ModeOf(s.rights))) return {nullptr, kNotProtected, true};
 		if ((s.rights & PF_X) == 0) module->m_data.push_back({at, at + PageUp(s.size)});
 		if ((s.rights & PF_W) != 0) module->m_writable.push_back({at, at + PageUp(s.size)});
 	}
@@ -274,7 +274,7 @@ PrivateModule::Loaded PrivateModule::Load(std::span<const uint8_t> file, const c
 	for (const Segment& s: read.segments) {
 		if (s.rights == 0 || (s.rights & PF_W) != 0) continue;
 		if (!Memory::ProtectGuestMemory(module->m_base + s.address, PageUp(s.size), ModeOf(s.rights))) {
-			return {nullptr, kNotProtected};
+			return {nullptr, kNotProtected, true};
 		}
 	}
 	Common::VirtualMemory::FlushInstructionCache(module->m_base, module->m_size);

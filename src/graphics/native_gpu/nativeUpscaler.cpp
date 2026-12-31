@@ -360,7 +360,7 @@ bool PicksUpscaler() { return g_run.choices.Picks(); }
 void TryUpscalerAgain() { g_run.changes.TryAgain(); }
 std::string QssrAgain() { return g_run.choices.AlthoughKept(); }
 InFrameOffer UpscalerInFrame() {
-	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .last_pass = g_run.title.PssrSession() ? 0 : g_run.title.LastPassScene().scene_format};
+	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .untested = g_run.choices.UntestedInFrame(), .last_pass = g_run.title.PssrSession() ? 0 : g_run.title.LastPassScene().scene_format};
 }
 int PresetLevel(Preset p) { return g_run.choices.LevelOf(p); }
 namespace {

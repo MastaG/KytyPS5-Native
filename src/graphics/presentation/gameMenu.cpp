@@ -1036,6 +1036,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true, const Staged* as = n
 	c.render_now_h        = v.live ? v.now_h : 0;
 	c.in_frame_place      = in_frame.place;
 	c.in_frame_copy       = in_frame.copy;
+	c.in_frame_untested   = in_frame.untested;
 	c.in_frame_last_pass  = in_frame.last_pass;
 	c.preset_rows         = v.backend == RrBackend::None && RenderChoices().size() > 1; // (the preset patches: G15)
 	c.ps5_h               = v.ps5_h;
