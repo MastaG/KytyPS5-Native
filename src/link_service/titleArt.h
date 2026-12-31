@@ -1,12 +1,14 @@
 #ifndef EMULATOR_SRC_LINK_SERVICE_TITLEART_H_
 #define EMULATOR_SRC_LINK_SERVICE_TITLEART_H_
 
+#include "link_service/smallPicture.h"
 #include "link_service/titleList.h"
 #include "session/linkService.h"
 
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <unordered_map>
 
@@ -24,6 +26,12 @@ public:
 	[[nodiscard]] std::array<uint64_t, KytyLink::ART_KINDS> Stamps(const ListedTitle& title);
 	// TitlesHere::Art
 	KytyLink::ArtLack Get(const ListedTitle& title, KytyLink::ArtKind kind, KytyLink::ArtSize size, bool jpeg, bool title_runs, KytyLink::TitlesHere::ArtCopy& copy, std::string& why);
+
+	enum class Made : uint8_t { Yes, None, Later }; // None: it is known that there is nothing to show. Later: perhaps then
+	using Making = std::function<Made(PictureSize within, SmallPicture& made, std::string& why)>;
+	// The copy of one that `make` makes when there is none yet. `stamp`: another number when it would be another picture; 0: there is none.
+	KytyLink::ArtLack Copy(const KytyLink::TitleId& id, KytyLink::ArtKind kind, KytyLink::ArtSize size, bool jpeg, bool title_runs, uint64_t stamp, const Making& make, KytyLink::TitlesHere::ArtCopy& copy,
+	                       std::string& why);
 
 private:
 	struct Known {

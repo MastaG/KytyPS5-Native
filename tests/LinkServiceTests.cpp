@@ -8,6 +8,7 @@
 #include "link_service/program.h"
 #include "link_service/service.h"
 #include "link_service/smallPicture.h"
+#include "link_service/steamArt.h"
 #include "link_service/steamHere.h"
 #include "link_service/titleArt.h"
 #include "link_service/titleList.h"
@@ -1282,6 +1283,83 @@ void TheEntrySteam() {
 	close(door);
 }
 
+// The entry's pictures are put together from those of the Steam on this machine, one of each kind of file.
+void SteamsPictures() {
+	Machine              m("steams-pictures");
+	const auto           steam = m.at / "steam-is-here", ground = steam / "steamui/images/defaultAppHero.jpg", sign = steam / "resource/icon_steam_vr.png", name = steam / "resource/steam_splash_fallback.tga";
+	std::vector<uint8_t> pixels;
+	const auto           paint = [&pixels](int width, int height, const std::function<std::array<uint8_t, 4>(int, int)>& colour) {
+        pixels.clear();
+        for (int i = 0; i < width * height; i++) {
+            const auto c = colour(i % width, i / width);
+            pixels.insert(pixels.end(), c.begin(), c.end());
+        }
+	};
+	const auto put_ground = [&](uint8_t blue) { // blue, and red from where the piece of 16:9 ends
+		std::string jpg;
+		paint(1200, 360, [=](int x, int) { return x < 660 ? std::array<uint8_t, 4> {0, 0, blue, 255} : std::array<uint8_t, 4> {255, 0, 0, 255}; });
+		CHECK(stbi_write_jpg_to_func(Append, &jpg, 1200, 360, 4, pixels.data(), 95) != 0);
+		Put(ground, jpg);
+	};
+	fs::create_symlink(steam, m.at / "home/.steam/root");
+	put_ground(200);
+	Put(sign, Png(72, 72, 4, [](int x, int y) { return (x - 36) * (x - 36) + (y - 36) * (y - 36) < 900 ? std::array<uint8_t, 4> {255, 255, 255, 255} : std::array<uint8_t, 4> {0, 0, 0, 0}; }));
+	std::string tga;
+	paint(200, 80, [](int, int y) { return y < 40 ? std::array<uint8_t, 4> {255, 255, 0, 255} : std::array<uint8_t, 4> {0, 0, 0, 0}; });
+	CHECK(stbi_write_tga_to_func(Append, &tga, 200, 80, 4, pixels.data()) != 0);
+	Put(name, tga);
+
+	const auto    choice = m.config / "kytylink-steam";
+	MachineTitles machine({.list = m.at / "none.json", .art = m.at / "art", .places = m.Where(), .may_start = [](const auto&) { return true; }, .steam = {.choice = choice, .program = m.bin / "none", .busy = m.runtime / "busy"}});
+	const auto    id = Id(Libs::LinkSteam::ENTRY_ID);
+	KytyLink::TitlesHere::ArtCopy copy;
+	const auto                    get = [&](ArtKind kind, ArtSize size, bool jpeg = true, bool runs = false) { return machine.Art(id, kind, size, jpeg, runs, copy); };
+	const auto                    now = [&] {
+        std::vector<KytyLink::TitleFacts> titles;
+        CHECK(machine.Titles(titles) && titles.size() == 1 && titles[0].screen);
+        return titles[0].art;
+	};
+	const auto look = [&] {
+		const auto text = TextIn(copy.file);
+		const auto seen = Look({reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+		CHECK(seen.width == static_cast<int>(copy.width) && seen.height == static_cast<int>(copy.height));
+		return seen;
+	};
+	CHECK(get(ArtKind::Icon, ArtSize::Small) == ArtLack::NoArt); // it is switched off
+	Put(choice, "on\n");
+	const auto first = now();
+	CHECK(first[0] != 0 && first[1] != 0 && first[2] != 0 && first[3] == 0 && first == now());
+	CHECK(get(ArtKind::Icon, ArtSize::Small, true, true) == ArtLack::ArtLater); // a title runs
+
+	CHECK(get(ArtKind::Icon, ArtSize::Large) == ArtLack::Comes && copy.stamp == first[0] && copy.width == 100 && copy.height == 100 && copy.coding == KytyLink::ArtCoding::Jpeg);
+	auto seen = look(); // the sign in the middle of the ground
+	CHECK(Near(seen.At(50, 50), {255, 255, 255, 255}, 6) && Near(seen.At(4, 4), {0, 0, 200, 255}, 8) && Near(seen.At(95, 95), {0, 0, 200, 255}, 8) && Near(seen.At(17, 17), {0, 0, 200, 255}, 8));
+	CHECK(get(ArtKind::Icon, ArtSize::Large, true, true) == ArtLack::Comes); // kept
+
+	CHECK(get(ArtKind::Background, ArtSize::Large) == ArtLack::Comes && copy.stamp == first[1] && copy.width == 640 && copy.height == 360);
+	seen = look();
+	CHECK(Near(seen.At(5, 5), {0, 0, 200, 255}, 8) && Near(seen.At(630, 350), {0, 0, 200, 255}, 8));
+
+	CHECK(get(ArtKind::Logo, ArtSize::Large) == ArtLack::Comes && copy.stamp == first[2] && copy.width == 1920 && copy.height == 1080 && copy.coding == KytyLink::ArtCoding::Png);
+	seen = look(); // clear but for the name, which is as large as it was
+	CHECK(seen.At(5, 5)[3] == 0 && Near(seen.At(960, 520), {255, 255, 0, 255}, 2) && seen.At(960, 560)[3] == 0 && seen.At(857, 520)[3] == 0 && seen.At(863, 520)[3] == 255 && seen.At(1057, 520)[3] == 255 && seen.At(1063, 520)[3] == 0);
+	CHECK(get(ArtKind::Logo, ArtSize::Small) == ArtLack::Comes && copy.width == 1280 && copy.height == 720);
+	CHECK(get(ArtKind::Start, ArtSize::Small) == ArtLack::NoArt && get(ArtKind {9}, ArtSize::Small) == ArtLack::NoArt);
+
+	// Steam brings itself up to date: another picture there is another one here.
+	const auto before = machine.Revision();
+	put_ground(90);
+	CHECK(machine.Revision() != before && now()[0] != first[0] && now()[1] != first[1] && now()[2] == first[2]);
+	CHECK(get(ArtKind::Background, ArtSize::Large) == ArtLack::Comes && Near(look().At(5, 5), {0, 0, 90, 255}, 8));
+	// One that is not there or is nothing: without it.
+	Put(name, "no picture");
+	CHECK(now()[2] != 0 && get(ArtKind::Logo, ArtSize::Large) == ArtLack::NoArt);
+	fs::remove(sign);
+	CHECK(now()[0] == 0 && now()[1] != 0 && get(ArtKind::Icon, ArtSize::Large) == ArtLack::NoArt);
+	fs::remove_all(steam);
+	CHECK(now() == decltype(now()) {} && get(ArtKind::Background, ArtSize::Large) == ArtLack::NoArt);
+}
+
 // It never comes to the emulator, or the script never begins.
 void NeverThere() {
 	Machine           m("never");
@@ -1630,7 +1708,7 @@ void LeftAndCrashed() {
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
 	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(LeftAndCrashed), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces),
-	CASE(WithSteam), CASE(TheEntrySteam), CASE(OnlyAtTheMachine), CASE(AShellThatStays), CASE(ThoseThatGo), CASE(Pictures), CASE(NeverThere),
+	CASE(WithSteam), CASE(TheEntrySteam), CASE(SteamsPictures), CASE(OnlyAtTheMachine), CASE(AShellThatStays), CASE(ThoseThatGo), CASE(Pictures), CASE(NeverThere),
 	CASE(DdsPictures), CASE(DdsArt), CASE(OneForThePlugin), CASE(Art), CASE(Blocks), CASE(TheList)};
 #undef CASE
 

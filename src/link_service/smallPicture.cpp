@@ -60,6 +60,8 @@ void* TakeAnew(void* at, size_t size) {
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
 #define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG // (for Unpack: a title's own is given to it only when it begins as a PNG does)
+#define STBI_ONLY_TGA
 #define STBI_NO_STDIO
 #define STBI_NO_FAILURE_STRINGS
 #define STBI_MALLOC(size) Take(size)
@@ -82,16 +84,17 @@ constexpr int     JPEG_QUALITY = 90;
 constexpr uint8_t OPAQUE       = 254; // from this alpha on nothing is clear: BC7 has no 255 in some blocks
 constexpr uint8_t SEEN         = 17;  // and from this on there is something to see
 
-// The title's own, by its rows of four bytes for each pixel: a PNG is unpacked whole, of BC7 four rows at a time, so the packed ones are all that is kept of it.
+// One by its rows of four bytes for each pixel: a PNG is unpacked whole, of BC7 four rows at a time, so the packed ones are all that is kept of it.
 class Rows {
 public:
 	PictureSize                               size;
 	std::unique_ptr<stbi_uc, void (*)(void*)> pixels {nullptr, stbi_image_free};
-	std::vector<uint8_t>                      blocks; // when there are no `pixels`
+	const uint8_t*                            whole = nullptr; // or somebody else's
+	std::vector<uint8_t>                      blocks;          // when there are neither
 
 	const uint8_t* At(uint32_t y) { // until the next call
-		if (pixels != nullptr) {
-			return pixels.get() + size_t {y} * size.width * 4;
+		if (const uint8_t* const all = pixels != nullptr ? pixels.get() : whole; all != nullptr) {
+			return all + size_t {y} * size.width * 4;
 		}
 		const size_t across = (size_t {size.width} + 3) / 4, row_bytes = across * 16;
 		if (m_four.empty() || y / 4 != m_at) {
@@ -303,24 +306,7 @@ void Append(void* context, void* data, int size) {
 	out.insert(out.end(), bytes, bytes + size);
 }
 
-} // namespace
-
-PictureSize Inside(PictureSize own, PictureSize within) {
-	if (own.width <= within.width && own.height <= within.height) {
-		return own;
-	}
-	const bool by_width = uint64_t {own.width} * within.height >= uint64_t {own.height} * within.width;
-	const auto other    = [](uint32_t side, uint32_t to, uint32_t from) { return std::max<uint32_t>(1, static_cast<uint32_t>((uint64_t {side} * to + from / 2) / from)); };
-	return by_width ? PictureSize {within.width, std::min(other(own.height, within.width, own.width), within.height)}
-	                : PictureSize {std::min(other(own.width, within.height, own.height), within.width), within.height};
-}
-
-bool MakeSmall(const PictureBytes& own, PictureSize within, Is what, bool jpeg, size_t most_bytes, SmallPicture& out, std::string& why) {
-	Rows rows;
-	why.clear();
-	if (!Read(own, rows, why)) {
-		return false;
-	}
+bool MakeSmallOf(Rows& rows, PictureSize within, Is what, bool jpeg, size_t most_bytes, SmallPicture& out, std::string& why) {
 	while (true) {
 		std::vector<uint8_t> pixels;
 		out.size         = Inside(rows.size, within);
@@ -353,6 +339,76 @@ bool MakeSmall(const PictureBytes& own, PictureSize within, Is what, bool jpeg, 
 		}
 		within = {out.size.width * 3 / 4, out.size.height * 3 / 4};
 	}
+}
+
+} // namespace
+
+PictureSize Inside(PictureSize own, PictureSize within) {
+	if (own.width <= within.width && own.height <= within.height) {
+		return own;
+	}
+	const bool by_width = uint64_t {own.width} * within.height >= uint64_t {own.height} * within.width;
+	const auto other    = [](uint32_t side, uint32_t to, uint32_t from) { return std::max<uint32_t>(1, static_cast<uint32_t>((uint64_t {side} * to + from / 2) / from)); };
+	return by_width ? PictureSize {within.width, std::min(other(own.height, within.width, own.width), within.height)}
+	                : PictureSize {std::min(other(own.width, within.height, own.height), within.width), within.height};
+}
+
+bool MakeSmall(const PictureBytes& own, PictureSize within, Is what, bool jpeg, size_t most_bytes, SmallPicture& out, std::string& why) {
+	Rows rows;
+	why.clear();
+	if (!Read(own, rows, why)) {
+		return false;
+	}
+	return MakeSmallOf(rows, within, what, jpeg, most_bytes, out, why);
+}
+
+bool MakeSmall(const WholePicture& own, PictureSize within, Is what, bool jpeg, size_t most_bytes, SmallPicture& out, std::string& why) {
+	why.clear();
+	Rows rows;
+	rows.size  = own.size;
+	rows.whole = own.rgba.data();
+	return MakeSmallOf(rows, within, what, jpeg, most_bytes, out, why);
+}
+
+WholePicture Resized(const WholePicture& own, PictureSize to) {
+	WholePicture out {.size = to};
+	Rows         rows;
+	rows.size  = own.size;
+	rows.whole = own.rgba.data();
+	(void)Shrink(rows, to, out.rgba);
+	return out;
+}
+
+bool Unpack(const PictureBytes& own, WholePicture& out, std::string& why) {
+	why.clear();
+	std::vector<uint8_t> packed;
+	for (size_t got = 1; got != 0;) {
+		const size_t there = packed.size();
+		if (there > MOST_PICTURE_BYTES) {
+			why = "too many bytes";
+			return false;
+		}
+		packed.resize(there + (size_t {1} << 20u));
+		got = own(packed.data() + there, packed.size() - there);
+		packed.resize(there + got);
+	}
+	int width = 0, height = 0, channels = 0;
+	if (stbi_info_from_memory(packed.data(), static_cast<int>(packed.size()), &width, &height, &channels) == 0) {
+		why = "neither PNG nor JPEG nor TGA";
+		return false;
+	}
+	out.size = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+	if (!IsWithin(out.size, why)) {
+		return false;
+	}
+	t_room = 0;
+	const std::unique_ptr<stbi_uc, void (*)(void*)> pixels(stbi_load_from_memory(packed.data(), static_cast<int>(packed.size()), &width, &height, &channels, 4), stbi_image_free);
+	if (pixels == nullptr || out.size != PictureSize {static_cast<uint32_t>(width), static_cast<uint32_t>(height)}) {
+		why = "a damaged picture";
+		return false;
+	}
+	out.rgba.assign(pixels.get(), pixels.get() + size_t {out.size.width} * out.size.height * 4);
+	return true;
 }
 
 } // namespace Libs::LinkService

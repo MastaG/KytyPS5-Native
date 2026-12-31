@@ -47,7 +47,7 @@ bool MachineTitles::Look() {
 }
 
 uint64_t MachineTitles::Revision() {
-	uint64_t mark = Mixed(MarkOfFile(m_settings.list), m_steam.Mark());
+	uint64_t mark = Mixed(Mixed(MarkOfFile(m_settings.list), m_steam.Mark()), m_steam_art.Mark());
 	for (const auto& folder: m_folders) {
 		mark = Mixed(mark, MarkOfFile(folder));
 	}
@@ -62,6 +62,7 @@ bool MachineTitles::Titles(std::vector<KytyLink::TitleFacts>& titles) {
 	titles.clear();
 	if (steam) {
 		titles.push_back(*steam);
+		titles.back().art = m_steam_art.Stamps();
 	}
 	for (const auto& title: m_list) {
 		KytyLink::TitleFacts facts {.id = title.id, .last_played_s = title.last_played_s, .vr = title.vr};
@@ -84,6 +85,16 @@ const ListedTitle* MachineTitles::Find(const KytyLink::TitleId& title) const {
 }
 
 ArtLack MachineTitles::Art(const KytyLink::TitleId& title, KytyLink::ArtKind kind, KytyLink::ArtSize size, bool jpeg, bool title_runs, ArtCopy& copy) {
+	if (const auto index = static_cast<size_t>(kind) - 1; SteamHere::Is(title)) {
+		if (!m_steam.Facts() || index >= KytyLink::ART_KINDS) {
+			return ArtLack::NoArt;
+		}
+		std::string why;
+		const auto  make = [&](PictureSize within, SmallPicture& made, std::string& lacks) { return m_steam_art.Make(kind, within, jpeg, made, lacks); };
+		const auto  lack = m_art.Copy(title, kind, size, jpeg, title_runs, m_steam_art.Stamps()[index], make, copy, why);
+		SayOnce(why);
+		return lack;
+	}
 	const auto* one = Find(title);
 	if (one == nullptr) {
 		return ArtLack::NoArt;

@@ -2,6 +2,7 @@
 #define EMULATOR_SRC_LINK_SERVICE_MACHINETITLES_H_
 
 #include "link_service/steamHere.h"
+#include "link_service/steamArt.h"
 #include "link_service/titleArt.h"
 #include "link_service/titleList.h"
 #include "link_service/titleRun.h"
@@ -51,6 +52,7 @@ private:
 	TitleArt                           m_art;
 	TitleRun                           m_run;
 	SteamHere                          m_steam {m_settings.steam, m_run};
+	const SteamArt                     m_steam_art {m_settings.places.home / ".steam/root"}; // (that is Steam's own link to where it is)
 	std::vector<ListedTitle>           m_list;
 	std::vector<std::filesystem::path> m_folders; // that the titles lie in: when one comes or goes, its drive has
 	uint64_t                           m_mark = 0; // of the file that was read
