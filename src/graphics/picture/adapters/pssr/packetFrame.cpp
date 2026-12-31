@@ -2,6 +2,7 @@
 
 #if defined(__linux__)
 #include <limits>
+#include <utility>
 
 namespace Picture::Adapters::Pssr {
 
@@ -34,11 +35,15 @@ CapturedFrame FrameOf(const Request& r, const Extension& e, const FrameExtras& e
 	n.metres_per_unit = 1.0f;
 	n.output_scale    = 1.0f;
 	// The packet's depth range is not known to be in metres, so the upscaler gets the profile's planes, exchanged as reversed depth wants
-	// them. Without a far plane there is nothing to exchange: FidelityFX then takes the largest float for near, and the near plane for far.
-	n.near_plane = infinite && reversed ? std::numeric_limits<float>::max() : extras.far_plane;
-	n.far_plane  = infinite && reversed ? e.depth_range[0] : extras.near_plane;
+	// them. Without a far plane there is nothing to exchange: FidelityFX then takes the largest float for it, and the packet's near plane.
+	n.near_plane = infinite ? e.depth_range[0] : extras.near_plane;
+	n.far_plane  = infinite ? std::numeric_limits<float>::max() : extras.far_plane;
+	if (reversed) std::swap(n.near_plane, n.far_plane);
+	// Vectors that hold the camera's jitter lose it here, as the packet asks: the same in the units of its motion image, for the copies of it (motionInput.h).
+	if (e.motion_offset[0] != 0) n.motion_bias[0] = e.motion_offset[0] / r.motion_scale[0];
+	if (e.motion_offset[1] != 0) n.motion_bias[1] = e.motion_offset[1] / r.motion_scale[1];
 	// Frame generation only orders surfaces by distance: the packet's own planes serve it.
-	if ((e.present & Packet::kHasDepthRange) != 0 && reversed && Packet::Finite2(e.depth_range)) {
+	if ((e.present & Packet::kHasDepthRange) != 0 && Packet::Finite2(e.depth_range)) {
 		s.pssr_range[0] = e.depth_range[0];
 		s.pssr_range[1] = e.depth_range[1];
 	}

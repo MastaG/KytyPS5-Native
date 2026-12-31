@@ -218,6 +218,9 @@ PICTURE_TEST(GuideCopyTakesOnlyWhatItKnows) {
 	auto wide_motion                 = Frame();
 	wide_motion.res[kMotion].t       = Motion(kRgba16f);
 	CHECK(!Taken(wide_motion, title) && Taken(wide_motion, raster) && Taken(wide_motion, calibrated));
+	auto packet  = wide_motion; // a PSSR packet's, whose check has looked at it
+	packet.stage = kPssrStage;
+	CHECK(Taken(packet, title));
 	auto other_depth                 = Frame();
 	other_depth.res[kDepth].t        = Tiled(2560, 1440, 13, 0x720000000);
 	CHECK(!Taken(other_depth, title) && !Taken(other_depth, raster) && Taken(other_depth, calibrated));

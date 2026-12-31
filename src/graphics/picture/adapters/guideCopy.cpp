@@ -34,7 +34,8 @@ bool Readable(const CapturedFrame& frame, const TitleProfile& title) {
 	const Resource &depth = frame.res[kDepth], &motion = frame.res[kMotion];
 	if (!depth.present || !motion.present || !Gpu::Plain2D(depth.t) || !Gpu::Plain2D(motion.t)) return false;
 	if (title.calibration) return true;
-	return FormatOf(depth) == kR32f && (FormatOf(motion) == kRg16f || (title.TaaIsDraw() && FormatOf(motion) == kRgba16f));
+	const bool four = title.TaaIsDraw() || frame.stage == kPssrStage; // (a packet of four channels has passed AssessTemporal, whose rule that is)
+	return FormatOf(depth) == kR32f && (FormatOf(motion) == kRg16f || (four && FormatOf(motion) == kRgba16f));
 }
 
 // Whether depth and motion are mirrored for frame generation, which works on what the display shows: the title's last pass mirrors the picture,

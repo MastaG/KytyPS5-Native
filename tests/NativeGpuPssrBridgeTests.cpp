@@ -73,7 +73,7 @@ BaseSession Session() {
 	const auto* u = Loader::PssrUnlock::Active();
 	if (u == nullptr) return {};
 	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .output = {u->title->output_w, u->title->output_h},
-	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk};
+	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk, .form = u->title->form};
 }
 Verdict Assess(bool parsed, const Request& r, const Extension* e, bool compute, bool cond, bool barrier, bool base = false) {
 	BaseSession session = Session();

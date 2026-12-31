@@ -38,6 +38,8 @@ struct Arrival { // one packet as it came
 	bool             parsed = false, extended = false; // it holds a Request, an Extension
 	bool             compute_ring = false;
 	Verdict          verdict;
+	const char*      trouble = "nobody has looked at it"; // UpscalerTrouble
+	Packet::PacketForm form; // what the title's route file says of its packets
 	uint64_t         number = 0; // counted from 1
 	const Extension* Ext() const { return extended ? &e : nullptr; }
 };

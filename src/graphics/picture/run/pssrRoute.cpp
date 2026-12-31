@@ -113,7 +113,7 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 	if (!choices_.Upscales()) return Reason::Own;
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
 	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
-	if (const std::string wrong = Pssr::QssrInputs(p.r, p.e, &asked->picture); !wrong.empty()) {
+	if (const std::string wrong = Pssr::QssrInputs(p.r, p.e, &asked->picture, p.form); !wrong.empty()) {
 		calls_in_frame_.Refused(wrong);
 		return Reason::Contract;
 	}
@@ -206,7 +206,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 			} else {
 				sequence_ = id;
 				if (written) written->frames.push_back({.id = id, .before = nullptr});
-				const bool sound    = Pssr::UpscalerContract(p.r, p.e, p.verdict);
+				const bool sound    = p.trouble == nullptr;
 				const bool in_frame = Upscale::Of(choices_.Now().upscaler).server == Upscale::Server::InFrame; // (it has a contract of its own)
 				const auto s        = sound || in_frame ? FrameOfPacket(p, packet, id) : nullptr;
 				reason              = s == nullptr ? Reason::Contract : in_frame ? AskInFrame(p, *s, &asked) : UpscalePacket(p, s, out);

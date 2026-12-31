@@ -88,7 +88,7 @@ Adapters::Pssr::BaseSession PssrSessionNow() {
 	const auto* s = Loader::PssrUnlock::Active();
 	if (s == nullptr) return {};
 	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .auto_exposure = Loader::PssrUnlock::AutoExposure(), .output = {s->title->output_w, s->title->output_h},
-	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk};
+	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk, .form = s->title->form};
 }
 std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 	const auto table = Loader::RenderModeTable::State();

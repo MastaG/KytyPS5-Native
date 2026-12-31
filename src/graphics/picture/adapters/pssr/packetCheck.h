@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "graphics/guest_gpu/pssr.h"
+#include "graphics/picture/adapters/pssr/packetForm.h"
 #include "graphics/picture/adapters/temporalChecks.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/gpu/image.h"
@@ -52,6 +53,8 @@ struct BaseSession {
 	bool auto_exposure   = false; // an upscaler that is told only the packet's pre-exposure is to meter by itself (its exposure image is for PSSR)
 	Size output;                  // of the game's PSSR context
 	bool (*render_size_ok)(uint32_t w, uint32_t h) = nullptr;
+	Packet::PacketForm form;      // of its packets, as its file says
+	[[nodiscard]] bool Older() const { return on && form.source != Packet::Source::Mfsr2; }
 };
 
 // Why plain scaling cannot serve a packet.
@@ -79,7 +82,7 @@ enum TemporalRefusal : uint32_t {
 	kNoMotion       = 1u << 2,
 	kDepthUnusable  = 1u << 3, // not 2D, or smaller than the frame
 	kMotionUnusable = 1u << 4,
-	kMotionFormat   = 1u << 5, // not two floats
+	kMotionFormat   = 1u << 5, // not two floats (AssessTemporal)
 	kDepthFormat    = 1u << 6, // neither 32-bit float nor 16-bit unorm
 	kNoExtension    = 1u << 7, // what else the game gave is not known
 	kOptionalUnused = 1u << 8, // it gave a previous depth or a particle mask, which nothing here can pass on
@@ -211,10 +214,13 @@ inline uint32_t AssessTemporal(const Request& r, const Extension* ext, const Bas
 		refuse(true, kNoMotion);
 	} else {
 		refuse(!holds(motion) || flagged(Packet::kMotionInvalid), kMotionUnusable);
-		refuse(motion.Format() != Prospero::BufferFormat::k16_16Float && motion.Format() != Prospero::BufferFormat::k32_32Float, kMotionFormat);
+		// (In four channels the first two are the vector. PPSA21564, of the older library, has it so for its TAA as well.)
+		const bool four = session.Older() && motion.Format() == Prospero::BufferFormat::k16_16_16_16Float;
+		refuse(!four && motion.Format() != Prospero::BufferFormat::k16_16Float && motion.Format() != Prospero::BufferFormat::k32_32Float, kMotionFormat);
 	}
 	refuse(ext == nullptr, kNoExtension);
-	refuse(ext != nullptr && (ext->present & (Packet::kHasPreviousDepth | Packet::kHasParticleMask)) != 0, kOptionalUnused);
+	const uint32_t left_out = session.Older() ? (session.form.mask_left_out ? Packet::kHasParticleMask : 0u) | (session.form.previous_depth_left_out ? Packet::kHasPreviousDepth : 0u) : 0u;
+	refuse(ext != nullptr && (ext->present & (Packet::kHasPreviousDepth | Packet::kHasParticleMask) & ~left_out) != 0, kOptionalUnused);
 	refuse(!GoodOutput(out, ext, session), kOutputSize);
 	return refused;
 }
@@ -231,42 +237,47 @@ inline bool InfiniteFar(const Extension& e) {
 	       e.depth_range[1] > 0.0f;
 }
 
-// Whether the packet can go to an upscaler. An upscaler believes what it is told, so everything the packet says must be known to mean what
-// the upscaler takes it for: linear HDR colour, reversed depth, jitter and motion in render pixels. A field whose meaning is not known must
-// be at rest.
-inline bool UpscalerContract(const Request& r, const Extension& e, const Verdict& v) {
+// Why the packet cannot go to an upscaler with images of its own; null: it can. An upscaler believes what it is told, so everything the packet says must be known to
+// mean what the upscaler takes it for: linear HDR colour, jitter and motion in render pixels, and depth that runs as the flags say, reversed but where the title's
+// file says otherwise. A field whose meaning is not known must be at rest.
+inline const char* UpscalerTrouble(const Request& r, const Extension& e, const Verdict& v, const BaseSession& session = {}) {
 	const uint32_t harmless = InfiniteFar(e) ? static_cast<uint32_t>(Packet::kNonFiniteDepthRange) : 0u;
 	const Size     output   = WrittenBy(e); // (the verdict has looked whether that is a size to have, GoodOutput)
-	if (!v.TemporalReady() || r.context == 0 || e.source != static_cast<uint32_t>(Packet::Source::Mfsr2) || r.width < 32 || r.height < 18 ||
-	    (e.issues & ~harmless) != 0) {
-		return false;
+	const bool     older    = session.Older();
+	if (!v.TemporalReady()) return "its images or its place in the frame are none for an upscaler (linear_refusals, temporal_refusals)";
+	if (const char* why = FormTrouble(r, e, older ? session.form : Packet::PacketForm {}); why != nullptr) return why;
+	if (r.context == 0 || r.width < 32 || r.height < 18) return "it has no context, or hardly a picture";
+	if ((e.issues & ~harmless) != 0) return "one of its images or numbers is not sound (issues)";
+
+	constexpr uint32_t kAsked = Packet::kReverseDepth | Packet::kAutoExposure;
+	const uint32_t     may_have = Packet::kHasColorSpace | Packet::kHasDepthRange |
+	                          (older ? Packet::kHasPreviousJitter | Packet::kHasMotionOffset | Packet::kHasParticleMask | Packet::kHasPreviousDepth : 0u);
+	if (!older && (r.flags & Packet::kReverseDepth) == 0) return "its depth is not reversed";
+	if ((r.flags & ~(kAsked | Packet::kReset)) != 0 || GamesFlags(e) != (r.flags & kAsked) || (e.present & ~may_have) != 0) return "the game asks for something that is not known here";
+	if (e.encoding != 0 || e.particle_bits != 0 || e.sharpness != 0) return "the game asks for something that is not known here";
+	// (of the older library's packets FormTrouble has looked at these)
+	if (!older && (e.motion_offset[0] != 0 || e.motion_offset[1] != 0 || e.motion_gamma != 0 || !Tex(e.particle_mask).IsNull() || !Tex(e.previous_depth).IsNull())) {
+		return "the game gives something that no upscaler here takes";
 	}
-	if ((r.flags & Packet::kReverseDepth) == 0 || (r.flags & ~(Packet::kReverseDepth | Packet::kAutoExposure | Packet::kReset)) != 0 ||
-	    e.title_flags != (r.flags & (Packet::kReverseDepth | Packet::kAutoExposure)) ||
-	    (e.present & ~(Packet::kHasColorSpace | Packet::kHasDepthRange)) != 0) {
-		return false;
-	}
-	if (e.encoding != 0 || e.motion_offset[0] != 0 || e.motion_offset[1] != 0 || e.particle_bits != 0 || e.motion_gamma != 0 || e.sharpness != 0 ||
-	    !Tex(e.particle_mask).IsNull() || !Tex(e.previous_depth).IsNull()) {
-		return false;
-	}
-	if (!(Packet::Finite2(e.depth_range) || InfiniteFar(e)) ||
-	    !ValidOffsets(r.jitter[0], r.jitter[1], r.motion_scale[0], r.motion_scale[1]) || !std::isfinite(r.pre_exposure) ||
-	    r.pre_exposure <= 0) {
-		return false;
+	if (!(Packet::Finite2(e.depth_range) || InfiniteFar(e)) || !ValidOffsets(r.jitter[0], r.jitter[1], r.motion_scale[0], r.motion_scale[1]) ||
+	    !std::isfinite(r.pre_exposure) || r.pre_exposure <= 0) {
+		return "a number of it cannot be right";
 	}
 	const Texture color = Tex(r.input), depth = Tex(r.depth), motion = Tex(r.motion), out = Tex(r.output);
 	if (!SingleViewOf(out, output) || !RgbInOrder(color) || depth.DstSelX() != 4 || motion.DstSelX() != 4 || motion.DstSelY() != 5) {
-		return false;
+		return "one of its images is stored in another way than is known here";
 	}
 	const Texture* views[] = {&color, &depth, &motion, &out};
 	for (unsigned i = 0; i < 4; ++i) {
-		if (!SingleView(*views[i], r.width, r.height)) return false;
+		if (!SingleView(*views[i], r.width, r.height)) return "one of its images has more than one level or layer, or is too small";
 		for (unsigned j = 0; j < i; ++j) {
-			if (views[i]->Base40() == views[j]->Base40()) return false;
+			if (views[i]->Base40() == views[j]->Base40()) return "two of its images are one";
 		}
 	}
-	return true;
+	return nullptr;
+}
+inline bool UpscalerContract(const Request& r, const Extension& e, const Verdict& v, const BaseSession& session = {}) {
+	return UpscalerTrouble(r, e, v, session) == nullptr;
 }
 
 // Whether `projection` (16 floats, column by column) is the camera of the scene in this packet: the same planes and the same jitter.
@@ -290,8 +301,9 @@ inline uint32_t    PackMode(bool shadow_repair, bool compress) {
 
 // The flags the upscaler is made with. Compressed colours are display colours: no HDR, and the exposure is in them already.
 inline uint32_t UpscalerFlags(const Request& r, bool compressed, bool auto_exposure = false) {
-	if (compressed) return Upscale::kDynamic | Upscale::kInverted;
-	return Upscale::kDynamic | Upscale::kHdr | Upscale::kInverted | (auto_exposure || (r.flags & Packet::kAutoExposure) != 0 ? Upscale::kAutoExposure : 0u);
+	const uint32_t depth = (r.flags & Packet::kReverseDepth) != 0 ? static_cast<uint32_t>(Upscale::kInverted) : 0u;
+	if (compressed) return Upscale::kDynamic | depth;
+	return Upscale::kDynamic | Upscale::kHdr | depth | (auto_exposure || (r.flags & Packet::kAutoExposure) != 0 ? Upscale::kAutoExposure : 0u);
 }
 
 // An exposure that the compression uses; the programs take 1 for any other.

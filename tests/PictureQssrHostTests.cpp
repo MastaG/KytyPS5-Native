@@ -759,6 +759,60 @@ TEST(QssrInputs, APacketIsAPicture) {
 	EXPECT_NE(refused(&Packet::Extension::source, static_cast<uint32_t>(Packet::Source::Psml)), "");
 }
 
+// A packet of the older library: what of it is QSSR's, as the title's file says it, and what is refused.
+TEST(QssrInputs, APacketOfTheOlderLibrary) {
+	namespace Packet = Libs::Graphics::Pssr;
+	Packet::Request   r {};
+	Packet::Extension e {};
+	const auto        put = [](uint32_t (&to)[8], const Inputs::Image& from) { std::copy(from.begin(), from.end(), std::begin(to)); };
+	put(r.output, Image(1, {3840, 2160}, 36));
+	put(r.input, Image(2, {2432, 1368}, 71));
+	put(r.motion, Image(3, {2432, 1368}, 71));
+	put(r.depth, Image(4, {2432, 1368}, 22));
+	put(r.exposure, Image(5, {1, 1}, 77));
+	put(e.particle_mask, Image(6, {2432, 1368}, 1));
+	put(e.previous_depth, Image(7, {2432, 1368}, 22));
+	r.width = 2432, r.height = 1368;
+	r.jitter[0] = 0.25f, r.jitter[1] = -0.375f;
+	r.motion_scale[0] = -2432, r.motion_scale[1] = -1368;
+	r.pre_exposure       = 1;
+	e.source             = static_cast<uint32_t>(Packet::Source::PsmlLegacy);
+	e.motion_gamma       = 1;
+	e.motion_offset[0]   = 0.375f, e.motion_offset[1] = -0.5f;
+	e.previous_jitter[0] = -0.125f, e.previous_jitter[1] = 0.125f;
+	e.depth_range[0]     = 0.1f, e.depth_range[1] = 10000;
+	e.present            = Packet::kHasParticleMask | Packet::kHasPreviousDepth | Packet::kHasMotionOffset | Packet::kHasPreviousJitter | Packet::kHasDepthRange;
+	const Packet::PacketForm form {.source = Packet::Source::PsmlLegacy, .standard_depth = true, .jitter_in_motion = true, .motion_gamma = 1, .mask_left_out = true, .previous_depth_left_out = true};
+
+	const auto from = [&](Inputs* in, const Packet::PacketForm& as) { return Picture::Adapters::Pssr::QssrInputs(r, e, in, as); };
+	Inputs     in;
+	ASSERT_EQ(from(&in, form), "");
+	EXPECT_EQ(Trouble(in, {3840, 2160}), "");
+	EXPECT_EQ(in.motion_offset[0], 0.375f);
+	EXPECT_EQ(in.motion_offset[1], -0.5f);
+	EXPECT_EQ(in.motion_scale[0], -2432);
+	EXPECT_EQ(in.particle_mask, Inputs::Image {}) << "a mask whose values nobody knows is no particle mask";
+	EXPECT_EQ(in.particle_bits, 0);
+	EXPECT_TRUE(!in.reversed_depth && !in.auto_exposure && in.near_plane == 0.1f && in.far_plane == 10000);
+
+	const auto without = [&](auto change) {
+		auto other = form;
+		change(other);
+		return from(&in, other);
+	};
+	EXPECT_NE(without([](auto& f) { f.mask_left_out = false; }), "");
+	EXPECT_NE(without([](auto& f) { f.previous_depth_left_out = false; }), "");
+	EXPECT_NE(without([](auto& f) { f.jitter_in_motion = false; }), "");
+	EXPECT_NE(without([](auto& f) { f.standard_depth = false; }), "");
+	EXPECT_NE(without([](auto& f) { f.motion_gamma = 0; }), "");
+	EXPECT_NE(from(&in, {}), "") << "a title without such a file";
+	r.flags = Packet::kReverseDepth, e.title_flags = Packet::kReverseDepth << 15u; // the flag's place in the older library
+	ASSERT_EQ(without([](auto& f) { f.standard_depth = false; }), "");
+	EXPECT_TRUE(in.reversed_depth);
+	e.motion_offset[0] = 0.5f;
+	EXPECT_EQ(without([](auto& f) { f.standard_depth = false; }), "the game's motion offset is not the change of its jitter");
+}
+
 TEST(QssrCheck, CountsWhatDiffers) {
 	Bytes a(100, 0), b(100, 0);
 	EXPECT_EQ(Compare(a, b), Difference {});

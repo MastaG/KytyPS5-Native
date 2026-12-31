@@ -63,6 +63,23 @@ PICTURE_TEST(PssrFrame) {
 	CHECK(s.pssr_flags == (Upscale::kDynamic | Upscale::kInverted | Upscale::kInfinite) && s.pssr_pack == 3 && s.pssr_exposure.Base40() == 0x5000000);
 }
 
+// Of the older library: depth that is not reversed, and vectors that hold the camera's jitter.
+PICTURE_TEST(PssrFrameWithStandardDepthAndAnOffset) {
+	Arrival p     = Sent();
+	p.r.flags     = 0;
+	const auto at = FrameOf(p.r, p.e, kExtras);
+	CHECK(at.pssr_flags == (Upscale::kDynamic | Upscale::kHdr) && at.n.near_plane == 0.5f && at.n.far_plane == 500);
+	CHECK(at.pssr_range[0] == 0.125f && at.pssr_range[1] == 1024 && at.n.motion_bias[0] == 0 && at.n.motion_bias[1] == 0);
+	p.r.motion_scale[0] = -1920, p.r.motion_scale[1] = -1080;
+	p.e.motion_offset[0] = 0.375f, p.e.motion_offset[1] = -0.54f;
+	const auto s = FrameOf(p.r, p.e, kExtras);
+	// (vector * scale + offset, in render pixels, is (vector + bias) * scale)
+	CHECK(s.n.motion_bias[0] == 0.375f / -1920 && s.n.motion_bias[1] == -0.54f / -1080 && s.n.motion_scale[0] == -1920);
+	p.e.depth_range[1] = std::numeric_limits<float>::infinity();
+	const auto far     = FrameOf(p.r, p.e, kExtras);
+	CHECK(far.n.near_plane == 0.125f && far.n.far_plane == std::numeric_limits<float>::max() && far.pssr_flags == (Upscale::kDynamic | Upscale::kHdr | Upscale::kInfinite));
+}
+
 // What an upscaler without the game's exposure image is told, by the title's file. Compressed colours have the exposure in them already.
 PICTURE_TEST(PssrFrameMetersItself) {
 	const Arrival p      = Sent();

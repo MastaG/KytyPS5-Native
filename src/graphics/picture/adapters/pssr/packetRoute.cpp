@@ -55,6 +55,8 @@ Arrival Read(const uint32_t* body, uint32_t dwords, const Place& place, const Ba
 	Limits limits;
 	if (session.own_render_size) limits.render = limits.output; // (a dynamic resolution goes up to the output)
 	p.verdict = Assess(p.parsed ? &p.r : nullptr, p.Ext(), place, limits, session);
+	p.trouble = p.extended ? UpscalerTrouble(p.r, p.e, p.verdict, session) : "it does not say all that the game gave";
+	p.form    = session.on ? session.form : Packet::PacketForm {};
 	return p;
 }
 
@@ -164,14 +166,15 @@ void PacketRoute::Log(const Arrival& packet, Outcome outcome, Reason reason, Mod
 	        "\"motion_scale\":[%.5g,%.5g],\"pre_exposure\":%.6g,\"depth_range\":[%.6g,%.6g],\"motion_offset\":[%.5g,%.5g],"
 	        "\"motion_gamma\":%.5g,\"sharpness\":%.5g,\"particle_bits\":%u,\"encoding\":%u,\"color_space\":%u,\"context\":[%u,%u],"
 	        "\"context_generation\":%u,\"output\":%s,\"color\":%s,\"depth\":%s,\"motion\":%s,\"exposure\":%s,\"previous_depth\":%s,"
-	        "\"particle_mask\":%s,\"linear_refusals\":%u,\"temporal_refusals\":%u,\"hlx_contract\":%d,\"action\":\"%s\",\"reason\":\"%s\","
+	        "\"particle_mask\":%s,\"mask_left_out\":%d,\"linear_refusals\":%u,\"temporal_refusals\":%u,\"hlx_contract\":%d,\"trouble\":\"%s\",\"action\":\"%s\",\"reason\":\"%s\","
 	        "\"counts\":{\"hlx\":%llu,\"linear\":%llu,\"refused\":%llu}}",
 	        ModeName(mode), Ull(packet.number), packet.extended ? 2 : 1, e.source, packet.compute_ring ? "compute" : "gfx", r.width, r.height, r.x, r.y, r.flags,
 	        e.title_flags, e.present, e.issues, r.jitter[0], r.jitter[1], r.motion_scale[0], r.motion_scale[1], r.pre_exposure, e.depth_range[0],
 	        e.depth_range[1], e.motion_offset[0], e.motion_offset[1], e.motion_gamma, e.sharpness, e.particle_bits, e.encoding, e.color_space, e.context_width,
 	        e.context_height, e.context_generation, Describe(r.output).c_str(), Describe(r.input).c_str(), Describe(r.depth).c_str(), Describe(r.motion).c_str(),
-	        Describe(r.exposure).c_str(), Describe(e.previous_depth).c_str(), Describe(e.particle_mask).c_str(), packet.verdict.linear, packet.verdict.temporal,
-	        packet.extended && UpscalerContract(r, e, packet.verdict) ? 1 : 0,
+	        Describe(r.exposure).c_str(), Describe(e.previous_depth).c_str(), Describe(e.particle_mask).c_str(),
+	        (e.present & Packet::kHasParticleMask) != 0 && packet.form.mask_left_out ? 1 : 0, packet.verdict.linear, packet.verdict.temporal,
+	        packet.trouble == nullptr ? 1 : 0, packet.trouble != nullptr ? packet.trouble : "",
 	        outcome == Outcome::Upscaled ? "hlx" : outcome == Outcome::Plain ? "linear" : "none", Name(outcome == Outcome::Upscaled ? Reason::None : reason),
 	        Ull(static_cast<uint64_t>(upscaled_.load())), Ull(plain_.load()), Ull(unwritten_.load()));
 }
