@@ -454,11 +454,12 @@ static int64_t newest_save_time(const std::filesystem::path& directory) {
 	return mtime;
 }
 
-static int load_save_param(const std::filesystem::path& directory, SaveDataParam* param) {
+// `mtime`: when it is known already; else the folder is walked for it.
+static int load_save_param(const std::filesystem::path& directory, SaveDataParam* param, const int64_t* mtime = nullptr) {
 	*param = {};
 	const int status = read_save_param(save_param_path(directory), param);
 	if (status == OK) {
-		param->mtime = newest_save_time(directory);
+		param->mtime = mtime != nullptr ? *mtime : newest_save_time(directory);
 	}
 	return status;
 }
@@ -888,7 +889,8 @@ int KYTY_SYSV_ABI SaveDataDirNameSearch(const SaveDataDirNameSearchCond* cond,
 		std::snprintf(result->dir_names[i].data, sizeof(result->dir_names[i].data), "%s",
 		              dir_list[i].name.c_str());
 		if (result->params != nullptr) {
-			const int status = load_save_param(root / dir_list[i].name, &result->params[i]);
+			const auto known  = static_cast<int64_t>(dir_list[i].key); // (the sort has looked)
+			const int  status = load_save_param(root / dir_list[i].name, &result->params[i], cond->key == SaveDataSortKey::Mtime ? &known : nullptr);
 			if (status != OK) {
 				return status;
 			}
