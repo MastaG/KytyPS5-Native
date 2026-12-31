@@ -636,6 +636,38 @@ void Sizes() {
 	Expect(width(864) == width(1296) && width(864) > width(0) && width(864, 2160) == width(1440, 2160) && width(864, 2160) == width(2160, 2160), "the panel's width goes with the size that the game renders at");
 }
 
+// The times in the list: a second of the day once told stays, however the looks fall between the seconds.
+void Times() {
+	DayClock     clock;
+	const double zero = 86400 - 100.3; // (the day ends in between)
+	std::set<double> told;
+	for (double ms = 0; ms < 400000; ms += 517) {
+		told.insert(clock.Began(std::fmod(zero + ms / 1000 + (static_cast<int>(ms) % 3) * 0.004, 86400), ms)); // (a clock is steered a little)
+	}
+	g_cases++;
+	Expect(told.size() == 1 && std::abs(*told.begin() - zero) < 0.01, "the clock of the list moves");
+	g_cases++;
+	Expect(std::abs(clock.Began(zero + 400 - 86400 + 3600, 400000) - (zero + 3600 - 86400)) < 0.01, "a clock that was set is not followed");
+
+	Judge judge;
+	for (double now = 0, ms = 0; now < 60000; now += ms) {
+		ms = now > 30000 && now < 30050 ? 200 : 16.7;
+		judge.Shown(now + ms, ms, PictureKind::Real);
+		judge.Tick(now + ms, {});
+	}
+	Figures f;
+	const auto at = [&](std::optional<double> began) {
+		f.began = began;
+		for (const auto& r: Arrange(judge, f, Level::Full, [](std::string_view text, float size) { return static_cast<float>(text.size()) * size / 2; }).rows) {
+			if (r.kind == Row::Kind::Trouble) return r.at;
+		}
+		return std::string("no row");
+	};
+	const double hitch = judge.List().empty() ? 0 : judge.List()[0].at / 1000;
+	g_cases++;
+	Expect(at(3600 - hitch + 0.9) == "01:00:00" && at(3600 - hitch - 0.1) == "00:59:59" && at(-hitch - 0.1) == "23:59:59" && at({}).empty(), ("the time of a hitch: " + at(3600 - hitch + 0.9)).c_str());
+}
+
 void Print(const std::string& file) {
 	for (const auto& s: Read(file)) {
 		std::printf("== %s\n", s.name.c_str());
@@ -665,6 +697,7 @@ int main(int argc, char** argv) {
 	Changes();
 	Bounded();
 	Sizes();
+	Times();
 	std::printf("OverlayRulesTests: %d cases, %zu moments, %d failed\n", g_cases, g_moments, g_failed);
 	return g_failed != 0 ? 1 : 0;
 }

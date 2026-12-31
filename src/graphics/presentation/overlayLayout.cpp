@@ -327,9 +327,9 @@ void DeveloperRows(Rows& rows, const Judge& judge, const Figures& f) {
 	rows.Fact("Limit", Tint::Dim, f.frame_limit > 0 && (f.refresh_hz <= 0 || f.frame_limit < f.refresh_hz) ? Text("%.0f fps", f.frame_limit) : "", 1.8f);
 }
 
-std::string ClockOf(int second_of_day, double ago_ms) {
+std::string ClockOf(double second_of_day) {
 	constexpr int DAY = 86400;
-	const int     s   = ((second_of_day - Rounded(ago_ms / 1000)) % DAY + DAY) % DAY;
+	const int     s   = (static_cast<int>(std::floor(std::fmod(second_of_day, DAY))) + DAY) % DAY;
 	return Text("%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
 }
 
@@ -338,7 +338,7 @@ void TroubleRows(Rows& rows, const Judge& judge, const Figures& f, bool apart) {
 	rows.Next();
 	for (size_t i = 0; i < list.size(); i++) {
 		auto& row = rows.Add(Row::Kind::Trouble, TroubleText(list[i].trouble));
-		row.at    = f.second_of_day >= 0 ? ClockOf(f.second_of_day, judge.Seen() - list[i].at) : "";
+		row.at    = f.began ? ClockOf(*f.began + list[i].at / 1000) : "";
 		row.fresh = list[i].fresh;
 		row.goes  = i == 0 ? 2.5f : 8.0f + static_cast<float>(i); // (the oldest goes first)
 	}

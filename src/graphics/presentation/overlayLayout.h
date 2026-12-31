@@ -4,6 +4,7 @@
 #include "graphics/presentation/linkFigures.h"
 #include "graphics/presentation/overlayRules.h"
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -17,6 +18,23 @@ namespace Libs::Graphics::OverlayRules {
 
 // Labels have a hue that says which figure it is, never whether it is good. Values are Text, or Near and Hot while the machine itself is at a limit (Warn).
 enum class Tint : uint8_t { Text, Dim, Fps, Upscaler, Gpu, Cpu, Free, Link, Real, Generated, Near, Hot };
+
+// Which second of the day the judge's zero was, for the times in its list. It stays as it was first seen: made anew at each look, a time would hop by a second with
+// the rounding. Only a clock that was set, or a machine that slept, moves it. The day itself does not count: at midnight nothing changes.
+class DayClock {
+public:
+	[[nodiscard]] double Began(double second_of_day, double judge_ms) {
+		const double began = second_of_day - judge_ms / 1000;
+		if (!m_began || std::abs(std::remainder(began - *m_began, 86400.0)) > SET_FROM) {
+			m_began = began;
+		}
+		return *m_began;
+	}
+
+private:
+	static constexpr double SET_FROM = 2; // seconds
+	std::optional<double>   m_began;
+};
 
 // What is measured, once a second or so.
 struct Figures {
@@ -58,7 +76,7 @@ struct Figures {
 	bool   vrr = false, hdr = false;
 
 	std::string clock;              // "21:14"
-	int         second_of_day = -1; // now; -1: not known
+	std::optional<double> began;    // the second of the day at the judge's zero (DayClock)
 	std::string title, build;       // "PPSA01234 v01.000"
 };
 

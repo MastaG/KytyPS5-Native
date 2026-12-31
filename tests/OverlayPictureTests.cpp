@@ -67,7 +67,7 @@ Figures Usual(const Series& s) {
 	f.frame_limit    = 60;
 	f.vrr            = true;
 	f.clock          = "21:14";
-	f.second_of_day  = 21 * 3600 + 14 * 60 + 30;
+	f.began          = 21 * 3600 + 14 * 60 + 30 - Length(s) / 1000;
 	f.title          = "PPSA00000 v01.000";
 	f.build          = "1a2b3c4d5";
 	return f;

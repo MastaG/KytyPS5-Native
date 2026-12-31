@@ -122,7 +122,7 @@ int main() {
 		if (PerformanceOverlayEnabled()) {
 			auto&            fed = OverlayLive::TheFed();
 			std::scoped_lock lock(fed.mutex);
-			OverlayLive::OfNow(fed.figures, fed.hdr); // (as Draw does: the machine may have been measured since)
+			OverlayLive::OfNow(fed, fed.Ms(Picture::MonoSec())); // (as Draw does: the machine may have been measured since)
 			g_line = OverlayRules::TextOf(OverlayRules::Head(fed.judge, fed.figures, static_cast<OverlayRules::Level>(PerformanceOverlayMode()), {}));
 		}
 		return edges;
