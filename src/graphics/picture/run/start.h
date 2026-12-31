@@ -34,7 +34,9 @@ void TakeQssr(const std::filesystem::path& game);
 // For Emulator::qssr: QSSR beside the running title, from the copy that Kyty has (upscale/qssr/host.h). It loads nothing yet. `title`: its id, for the mark of the run.
 Upscale::InFrame* MakeQssr(std::string title);
 // The game ends in order, and Kyty with it, or goes on as another program: an upscaler that works in the game's frame is stopped first, for its next start asks
-// whether the last run with it ended so. Two seconds at most, and none without such a one.
+// whether the last run with it ended so. GameWillEnd asks it to and does not wait, so whatever else has to end can do so meanwhile. GameEnds waits until it has:
+// two seconds at most from the first of the two on, and none without such a one.
+void GameWillEnd();
 void GameEnds();
 // A signal ends the process, and the GPU has finished all that it was given: for such an upscaler that is an end in order, too. It may wait for the disk.
 void EndsWithTheGpuIdle();

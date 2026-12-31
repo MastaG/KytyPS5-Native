@@ -1897,8 +1897,13 @@ PICTURE_TEST(RunInFrameEndsWithTheGame) {
 	InFrameGame hangs;
 	CHECK(hangs.Runs());
 	(void)hangs.Take();
+	hangs.run.upscaler.GameWillEnd();
+	CHECK(Upscale::StopAhead(hangs.Session().Now()));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1200)); // (what else has to end)
+	const auto began = std::chrono::steady_clock::now();
 	hangs.run.upscaler.GameEnds();
-	CHECK(hangs.upscaler.stops == 0);
+	const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+	CHECK(hangs.upscaler.stops == 0 && waited > 0.5 && waited < 1.2); // (two seconds from the word on, not from here)
 	NewRun({}).upscaler.GameEnds(); // (nothing of the kind)
 	hangs.run.upscaler.EndsWithTheGpuIdle(); // a signal, and the GPU got through it after all
 	CHECK(hangs.upscaler.idle_ends == 1 && hangs.upscaler.stops == 0);

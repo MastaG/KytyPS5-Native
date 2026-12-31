@@ -83,6 +83,7 @@ static void KytyClose() {
 static void TitleExits(int status, void* /*context*/) {
 	const auto [how, because] = Libs::Link::HowItEnded({status, Libs::Graphics::UserLeft(), Libs::Vr::SinceFirstPictureMs(), Libs::Controller::SincePressMs()});
 	Log::WriteToConsoleAndLog(fmt::format("The title has ended itself (status {}): {}, for {}\n", status, how == Libs::Link::Ends::Quit ? "its player's wish" : "not known as its player's wish", because));
+	NativeUpscaler::GameWillEnd(); // (its two seconds and those of the next line run at the same time: a player waits for both)
 	const bool stopped = Libs::Link::StopWithin(Libs::Link::LEAVE_MS, how);
 	NativeUpscaler::GameEnds();
 	if (stopped) {
@@ -260,6 +261,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 	const int status = Libs::Graphics::GameExitStatus();
 	// (the window's loop ends by the menu, by a signal that SDL takes, or because the window was closed)
 	using Libs::Link::Ends;
+	NativeUpscaler::GameWillEnd(); // (as in TitleExits)
 	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0 ? Ends::GoesOn : Libs::Graphics::UserLeft() ? Ends::Quit : Ends::Outside);
 	NativeUpscaler::GameEnds();
 	if (status != 0) {

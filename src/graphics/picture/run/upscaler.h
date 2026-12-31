@@ -100,7 +100,8 @@ public:
 	[[nodiscard]] bool ReadsSceneInPlace() const { return Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame; } // it has no colour image of Kyty's
 	[[nodiscard]] bool MadeInFrame(const Adapters::CapturedFrame& s) const { return PacketOutput() == s.n.output && color_space_.load() == s.pssr_color_space; }
 	void               CalledInFrame(Size picture) { made_lines_ = static_cast<int>(picture.h); } // one that it made is in the game's commands
-	void               GameEnds(); // run/start.h, as the next
+	void               GameWillEnd(); // run/start.h, as the next two
+	void               GameEnds();
 	void               EndsWithTheGpuIdle();
 
 	// The shared images, and with them every server's context, take the job's size; with KYTY_UPSCALER_FIT=0 the largest a title of its kind
@@ -186,6 +187,7 @@ private:
 	std::atomic<uint32_t>                      color_space_ {0}; // of the context of one that works in the game's frame
 	std::atomic<long>                          in_frame_mib_ {-1}; // what it has asked for at its last start; -1: it has not said yet
 	std::atomic<bool>                          game_ends_ {false};
+	std::atomic<double>                        asked_to_end_ {0}; // when GameWillEnd was called first
 	Late<Upscale::InFrame* const>              in_frame_;
 	Gpu::OwnedBuffer                           staging_;
 	Layout                                     layout_;

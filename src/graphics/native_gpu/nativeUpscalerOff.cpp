@@ -145,6 +145,7 @@ void PreparePssr() {}
 void ShaderCreated(uint64_t) {}
 void CaptureHost(uint64_t, uint64_t, uint64_t) {}
 void TakeQssr(const std::filesystem::path&) {}
+void GameWillEnd() {}
 void GameEnds() {}
 void EndsWithTheGpuIdle() {}
 int CheckQssr(const Loader::SymbolDatabase&, Gpu::CallWalk, bool) { return std::puts("Not available in this build."), 1; }

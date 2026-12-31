@@ -358,6 +358,7 @@ void ReadTitleFiles() { g_run.title.ReadFiles(); }
 void PreparePssr() { g_run.frames.Prepare(); }
 void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_run.frames.CaptureHost(pc, frame, packet); }
+void GameWillEnd() { g_run.upscaler.GameWillEnd(); }
 void GameEnds() { g_run.upscaler.GameEnds(); }
 void EndsWithTheGpuIdle() { g_run.upscaler.EndsWithTheGpuIdle(); }
 

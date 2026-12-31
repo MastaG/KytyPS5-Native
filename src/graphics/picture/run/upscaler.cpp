@@ -393,13 +393,19 @@ bool Upscaler::SetUpAtLastPass(const CapturedFrame& s) {
 	BeginHistory();
 	return true;
 }
+void Upscaler::GameWillEnd() {
+	double first = 0;
+	(void)asked_to_end_.compare_exchange_strong(first, MonoSec());
+	game_ends_ = true; // (a start that has not looked yet starts nothing; one that has is seen in GameEnds)
+	if (Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame) session_.AskStop();
+}
 void Upscaler::GameEnds() {
-	game_ends_ = true; // (a start that has not looked yet starts nothing; one that has is seen here)
+	constexpr double kMostSec = 2;
+	GameWillEnd();
 	const auto run = [this] { return session_.Now(); };
 	if (Upscale::Of(run().kind).server != Upscale::Server::InFrame) return;
-	session_.AskStop();
 	const auto over = [&] { return Upscale::MayStart(run()) || run().phase == Upscale::Phase::Failed || run().phase == Upscale::Phase::Waiting; };
-	for (int i = 0; i < 100 && !over(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	while (!over() && MonoSec() - asked_to_end_.load() < kMostSec) std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	if (over()) return;
 	LogJson("{\"event\":\"in_frame_not_stopped\",\"why\":\"%s\"}", run().phase == Upscale::Phase::Starting ? "it is still starting" : "the GPU has not finished its pictures");
 }

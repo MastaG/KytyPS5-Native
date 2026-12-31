@@ -96,6 +96,7 @@ int LoadExec(const char* path, const char* const argv[]) {
 		environment.push_back(app_screen_entry.data());
 	}
 	environment.push_back(nullptr);
+	NativeUpscaler::GameWillEnd(); // (as in emulator.cpp, TitleExits)
 	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, Libs::Link::Ends::GoesOn); // (while the GPU still works: what it was given for an app is done first)
 	NativeUpscaler::GameEnds();
 	// The title's native GPU work ends here, as at exit; the new program starts with idle rings.
