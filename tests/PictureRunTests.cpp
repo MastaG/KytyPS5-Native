@@ -2041,18 +2041,17 @@ PICTURE_TEST(RunPicksAfterTheMenuWasFirst) {
 		CHECK(g.Runs(his == UpscalerKind::Fsr3 ? UpscalerKind::Fsr3 : UpscalerKind::Qssr) && g.Chosen() == his && g.run.choices.Now().output_h == 1440);
 	}
 }
-// There is no room for QSSR, which needs more than FSR 3.1.6 here: that one runs, and QSSR comes when there has been room for a while.
+// There is no room for QSSR, and none for FSR 3.1.6, which needs more at every size: Kyty does not go on to that one, and QSSR comes when there has been room for a while.
 PICTURE_TEST(RunPicksWithoutRoom) {
 	PickGame   g("qssr", Upscale::Qssr::Copy::Ready, {{"KYTY_UPSCALE_OUTPUT", "1080"}});
-	const long less = g.run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1080, 1080), more = g.run.upscaler.NeedMiB(UpscalerKind::Qssr, 1080, 1080);
-	CHECK(less > 0 && more > 0);
-	MemoryIs({.available = std::min(less, 170L) + Memory::kKeepMiB});
-	if (less < more) {
-		CHECK(g.Runs(UpscalerKind::Fsr3) && g.Row() == kFsr3Runs + kWaits);
-	} else {
-		CHECK(g.game.Until([&] { return g.run.notices.Tick(), g.Session().Now().phase == Upscale::Phase::Waiting; }) && g.run.choices.Now().upscaler == UpscalerKind::Qssr);
+	for (const int render: {1080, 1440, 2160}) {
+		for (const int output: {1080, 1440, 2160}) {
+			CHECK(render > output || g.run.upscaler.NeedMiB(UpscalerKind::Qssr, render, output) < g.run.upscaler.NeedMiB(UpscalerKind::Fsr3, render, output)); // (else this expects the wrong thing)
+		}
 	}
-	CHECK(g.Chosen() == UpscalerKind::Qssr);
+	MemoryIs({.available = 170 + Memory::kKeepMiB}); // (the library asks for 171: MadeUpInFrame)
+	CHECK(g.game.Until([&] { return g.run.notices.Tick(), g.Session().Now().phase == Upscale::Phase::Waiting; }));
+	CHECK(g.run.choices.Now().upscaler == UpscalerKind::Qssr && g.Chosen() == UpscalerKind::Qssr);
 	MemoryIs(kPlenty);
 	CHECK(g.Runs(UpscalerKind::Qssr, 20000));
 }
