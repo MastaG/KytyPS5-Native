@@ -7,6 +7,7 @@
 #include "common/shippedFile.h"
 #include "loader/pssrUnlock.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -189,7 +190,7 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 		std::copy(sum.begin(), sum.end(), c.sha256.begin());
 		uint32_t next = 0; // (one after the other, and none past the code that was compared)
 		for (const Json& write: f.List(scale, "writes", 1, 8)) {
-			Title::ScaleCode::Piece piece {f.Number(write, next, c.bytes, "at"), f.Code(write, "to", 64)};
+			Title::ScaleCode::Piece piece {f.Number(write, next, c.bytes - std::min(c.bytes, 1u), "at"), f.Code(write, "to", 64)};
 			if (piece.at + piece.to.size() > c.bytes) f.Bad("to");
 			next = piece.at + static_cast<uint32_t>(piece.to.size());
 			c.writes.push_back(std::move(piece));

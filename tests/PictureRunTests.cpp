@@ -1543,6 +1543,7 @@ PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 	g_refused_seconds = 6; // (Kyty's library has refused it, and that is why)
 	CHECK(RowOfUpscaler(run) == "Game: Kyty refused the game its PSSR: its pictures do not fit");
 	g_refused_seconds = 0;
+	plays(12, true); // (it goes on: the row was waited for in real time)
 	CHECK(RowOfUpscaler(run) == own);
 	game.Send();
 	CHECK(RowOfUpscaler(run).empty());
