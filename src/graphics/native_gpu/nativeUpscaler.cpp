@@ -335,6 +335,10 @@ void NoteTitleHdr(bool hdr) { g_run.title.ToldHdr(hdr); }
 bool TitleSupported() { return g_run.choices.Offered(); }
 bool CompositeSdrOnly() { return g_run.title.OnlySdrIsKnown(); }
 bool GameStretches() { return g_run.title.Profile().last_pass.has_value(); }
+Picture::Control::OwnMade GameMade() {
+	const auto own = g_run.frames.Own();
+	return {static_cast<int>(own.render), static_cast<int>(own.output)};
+}
 bool FgDynamicOnly() { return g_run.title.Profile().framegen.dynamic_only; }
 bool PssrRoute() { return g_run.title.PssrRoute(); }
 Settings CurrentSettings() { return g_run.choices.Now(); }

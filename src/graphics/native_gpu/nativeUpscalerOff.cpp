@@ -103,6 +103,7 @@ void NoteTitleHdr(bool) {}
 bool TitleSupported() { return false; }
 bool CompositeSdrOnly() { return false; }
 bool GameStretches() { return false; }
+Picture::Control::OwnMade GameMade() { return {}; }
 bool FgDynamicOnly() { return false; }
 bool PssrRoute() { return false; }
 Settings CurrentSettings() { return {}; }

@@ -997,7 +997,6 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	}
 	c.vulkan_built        = DlssFacts().vulkan_built;
 	if (const char* m = std::getenv("KYTY_HLX_MISSING")) c.hlx_missing = m; // (run script: HLX not set up; G47)
-	c.own_stretches       = GameStretches();
 	c.own_upscaler        = GameUpscalerLabel();
 	c.sdr_composite_only  = CompositeSdrOnly();
 	c.hlx_backend_row     = HlxBackendOffered();
@@ -1016,6 +1015,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		}
 	}
 	c.output_h            = v.output_h > 0 ? v.output_h : 2160;
+	c.own_stretches       = IP::OwnStretches(GameMade(), GameStretches(), ScreenOf1080() ? 1080 : c.output_h);
 	c.pass_output_h       = PassLines();
 	im.disp               = DisplayNow();
 	auto& n               = im.now;
@@ -1125,7 +1125,8 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	                                                           .stands_in     = stands_in,
 	                                                           .made          = MadeLines(),
 	                                                           .engine_writes = drs.target,
-	                                                           .unused        = OutputUnused()});
+	                                                           .unused        = OutputUnused(),
+	                                                           .own           = GameMade()});
 	// The render rows' steps as this backend offers them now, for the plan file: Decky's rows use them instead of its own
 	// lists (gaps.md G27). Value row: "scale:<N>" then "fixed:<H>", with the menu's text; Lowest: the floor heights.
 	if (v.backend != RrBackend::None && !v.unavailable) {

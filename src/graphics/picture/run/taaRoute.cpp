@@ -184,6 +184,7 @@ void Frames::TaaDispatch(const Taa::Pass& pass, WrittenNow written) {
 	if (CapturedBefore(run->packet, written)) return;
 	auto captured = Taa().Capture(*run, TaaRoute());
 	NoteRun(captured.render, captured.frame.has_value(), written);
+	if (captured.frame) own_made_.store({captured.frame->n.render.h, captured.frame->n.output.h}, std::memory_order_relaxed);
 	if (!captured.refused.empty()) title_.Refused(std::move(captured.refused));
 	if (captured.frame) TakeRun(*run, std::move(*captured.frame), written);
 }

@@ -19,6 +19,12 @@ std::string HeaderLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 constexpr int kHeaderChars = 78; // what fits beside the menu's margins in its small type
 // An upscaler's name with the title's own said by what it is, "TAA (game)", where that is known; every other one as it is.
 std::string UpscalerNamed(std::string name, const TitleCaps& caps);
+// What the game's own upscaler had and wrote last, in lines; 0: not known.
+struct OwnMade {
+	int render = 0, output = 0;
+};
+// Whether it leaves the size as it is, and a later pass of the game stretches the picture to the `screen`'s lines. `by_profile`: the word for it until it has run.
+bool OwnStretches(const OwnMade& own, bool by_profile, int screen);
 // The height that is written now, for the running plan's output_h: what an upscaler of Kyty's has made last, else what there is to go by before that.
 struct OutputFacts {
 	bool screen_1080   = false; // the game was told of a 1080p screen at its start
@@ -26,6 +32,7 @@ struct OutputFacts {
 	int  made          = 0;     // the last picture of Kyty's upscaler; 0: none yet
 	bool engine_writes = false; // the engine takes the height of "Upscale to" itself
 	bool unused        = false; // "Upscale to" changes nothing in this start
+	OwnMade own {};
 };
 int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts);
 // "Memory ███████░░░ Kyty 1106 MB · 310 MB left → 120 MB left": now, and with the staged choice (`staged`, may be null). What each part takes

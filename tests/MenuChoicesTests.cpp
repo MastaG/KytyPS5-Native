@@ -63,6 +63,7 @@ namespace Picture::Run {
 bool         TitleSupported() { return g_run.profile; }
 bool         CompositeSdrOnly() { return false; }
 bool         GameStretches() { return false; }
+Picture::Control::OwnMade GameMade() { return {}; }
 std::string  GameUpscalerLabel() { return g_run.own_upscaler; }
 bool         FgDynamicOnly() { return false; }
 bool         FgHasHudless() { return g_run.hudless; }

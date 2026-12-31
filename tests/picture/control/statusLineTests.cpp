@@ -52,6 +52,28 @@ PICTURE_TEST(StatusLineSaysTheHeightThatIsMade) {
 	CHECK(now({}) == 1440 && now({.unused = true}) == 1440 && PictureLine(plan, c, s).ends_with("\xe2\x86\x92 1440p"));
 }
 
+// What the game's own upscaler writes is what it is seen to write, whatever the profile or the screen says.
+PICTURE_TEST(StatusLineSaysWhatTheGamesUpscalerWrites) {
+	TitleCaps c;
+	c.profile      = true;
+	c.ps5_h        = 1440;
+	c.own_upscaler = "TAA (game)";
+	ImageSettings s;
+	s.render_h      = 720;
+	const auto line = [&](const OwnMade& own, bool by_profile, bool screen_1080 = false) {
+		c.own_stretches = OwnStretches(own, by_profile, screen_1080 ? 1080 : 2160);
+		auto plan       = Resolve(c, s, {}, {});
+		plan.output_h   = OutputNow(plan, s, {.screen_1080 = screen_1080, .own = own});
+		return PictureLine(plan, c, s);
+	};
+	const std::string to = " \xe2\x86\x92 ";
+	CHECK(line({}, false).ends_with(to + "TAA (game)" + to + "4K") && line({}, true).ends_with(to + "stretched" + to + "4K")); // before its first run
+	CHECK(line({720, 720}, false).ends_with(to + "stretched" + to + "4K") && line({720, 720}, true).ends_with(to + "stretched" + to + "4K"));
+	CHECK(line({720, 1440}, true).ends_with(to + "TAA (game)" + to + "1440p") && line({720, 2160}, true).ends_with(to + "TAA (game)" + to + "4K"));
+	CHECK(line({720, 720}, false, true).ends_with(to + "stretched" + to + "1080p"));
+	CHECK(line({2160, 2160}, false).ends_with(to + "TAA (game)" + to + "4K")); // (nothing to stretch: as before)
+}
+
 PICTURE_TEST(StatusLineMemoryOfNothing) {
 	const TitleCaps c;
 	CHECK(MemoryLine(Resolve(c, {}, {}, {500}), nullptr).find("Kyty 0 MB \xc2\xb7 500 MB left") != std::string::npos);
