@@ -3548,6 +3548,21 @@ def _render_res_ok(value):
         (kind == "fixed" and (int(n) in RENDER_RES_HEIGHTS or int(n) in RENDER_RES_STEP_HEIGHTS or int(n) in RENDER_RES_TIER_HEIGHTS))
 
 
+def _pssr_route(tid, version, defaults, menu, env):
+    """The file of the game's PSSR route (title-profiles/<title id>-<version>.pssr.json) when the next start takes it: Upscaling mode PS5 Pro
+    with one of Kyty's upscalers, chosen or Kyty's pick; else {}."""
+    starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
+    if (env.get("KYTY_PSSR_BASE") or ("1" if starts("KYTY_IMAGE_SOURCE") == "pssr" else "")) != "1":
+        return {}
+    if not _qssr(tid, menu, env)["picks"] and not _kyty_upscaler(starts("KYTY_UPSCALER") or defaults.get("upscaler") or "game"):
+        return {}
+    for d in _wrapper_dirs("title-profiles"):
+        route = _json_read(os.path.join(d, "%s-%s.pssr.json" % (_canon(tid), version)))
+        if isinstance(route, dict) and route.get("schema") == "kyty-pssr-route":
+            return route
+    return {}
+
+
 def _render_resolution(tid, version, defaults, menu, env):
     """The Render resolution rows: which backend the title has ("live": PPSA38500 01.002.001 with KYTY_LIVE_RENDER_SCALE=menu
     from its title defaults or env file; "table": its profile maps the game's table of sizes; "step": Wolverine 01.001.005; "mode":
@@ -3578,6 +3593,7 @@ def _render_resolution(tid, version, defaults, menu, env):
     preset = env.get("KYTY_UPSCALE_PRESET") or menu.get("KYTY_UPSCALE_PRESET") or (
         defaults.get("upscale_preset") if _kyty_upscaler(up) else "")
     preset = preset if backend == "table" and preset in RENDER_PRESETS else ""
+    route = _pssr_route(tid, version, defaults, menu, env)
     d = {
         "rr_backend": backend,
         "rr_supported": bool(backend) and _binary_has(_emulator(), RENDER_RES_MARK) and _wrapper_has(RENDER_RES_WRAPPER_MARK)
@@ -3600,6 +3616,8 @@ def _render_resolution(tid, version, defaults, menu, env):
                        if backend == "tier" else [h for h in RENDER_RES_HEIGHTS if not p38500 or h <= 1440]),
         "rr_ps5": 1440 if p38500 else own_h if backend == "mode" else bounds_h if backend == "bounds" else 1368 if backend == "tier" else 0,
         "rr_drs": backend in ("table", "step", "bounds"),
+        # The game's PSSR route holds no table of sizes (picture/control/imageOptions.cpp TableLeftToGame): the game chooses, and the rows say so.
+        "rr_by_game": backend == "table" and bool(route),
         "rr_default": preset,
         "rr_second_mode": second_mode,  # Scale leaves its Cinematic mode alone, Fixed changes both
     }

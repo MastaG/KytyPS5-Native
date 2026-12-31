@@ -14,7 +14,7 @@ import { askMakoDownload, MakoWhat, makoStatus } from "./setup";
 // both, and its row is greyed.
 
 type CatRow = (typeof catalog.rows)[number];
-const reasonText = (code: string): string => {
+export const reasonText = (code: string): string => {
   const text = (c: string) => catalog.reasons.find((r) => r.code === c)?.text || c;
   const colon = code.indexOf(":");
   const kind = colon < 0 ? code : code.slice(0, colon);

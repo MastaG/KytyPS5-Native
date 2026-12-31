@@ -332,6 +332,7 @@ int PassLines() { return g_run.choices.PassLines(); }
 int MadeLines() { return g_run.upscaler.MadeLines(); }
 bool OutputUnused() { return g_run.choices.OutputUnused(); }
 bool RenderTableMapped() { return g_run.choices.TableMapped(); }
+bool RenderTableOutOfReach() { return g_run.title.PssrRoute() && g_run.title.Profile().render_sizes && !g_run.choices.TableMapped(); }
 RenderResolutionInfo RenderResolutionState() {
 	const auto now  = g_run.choices.Now();
 	const auto seen = g_run.title.Table().Seen();

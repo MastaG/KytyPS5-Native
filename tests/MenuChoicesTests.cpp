@@ -83,6 +83,7 @@ int                           PassLines() { return 0; }
 int                           MadeLines() { return 0; }
 bool                          OutputUnused() { return false; }
 bool                          RenderTableMapped() { return false; }
+bool                          RenderTableOutOfReach() { return false; }
 RenderResolutionInfo          RenderResolutionState() { return {}; }
 int                           Sharpen() { return -1; }
 int                           Despeckle() { return 1; }

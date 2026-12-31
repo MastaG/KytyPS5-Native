@@ -182,6 +182,7 @@ export interface GameInfo {
   rr_heights: number[];
   rr_ps5: number;
   rr_drs: boolean;
+  rr_by_game: boolean; // the next start takes the game's PSSR route, on which nothing but the game sets its size
   rr_default: string;
   // Saros: the Lowest row (",min:<height>" after the value in the menu file; `rr` is the value without it): offered with
   // a Kyty that takes it, the floor (0: the game's own, rr_game_floor, capped at the upper limit), the heights offered.

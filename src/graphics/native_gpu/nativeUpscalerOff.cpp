@@ -121,6 +121,7 @@ int PassLines() { return 0; }
 int MadeLines() { return 0; }
 bool OutputUnused() { return false; }
 bool RenderTableMapped() { return false; }
+bool RenderTableOutOfReach() { return false; }
 RenderResolutionInfo RenderResolutionState() { return {}; }
 void RenderResolutionSet(int, int, bool) {}
 void RenderResolutionReprobe() {}

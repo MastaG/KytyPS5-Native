@@ -476,7 +476,7 @@ RrBackend RrWhich() {
 	if (Loader::RenderModeTable::State().status != 0) return RrBackend::Mode;
 	if (Loader::RenderDrsBounds::State().status != 0) return RrBackend::Bounds;
 	if (Loader::RenderFixedTier::State().status != 0) return RrBackend::Tier;
-	return NativeUpscaler::RenderTableMapped() ? RrBackend::Table : RrBackend::None;
+	return NativeUpscaler::RenderTableMapped() || NativeUpscaler::RenderTableOutOfReach() ? RrBackend::Table : RrBackend::None;
 }
 
 bool TableAt4k() {
@@ -487,7 +487,7 @@ bool TableAt4k() {
 bool RrLive(RrBackend b) {
 	return (b == RrBackend::Live && Loader::LiveRenderScale::Changes()) || (b == RrBackend::Mode && Loader::RenderModeTable::State().live) || b == RrBackend::Step || b == RrBackend::Bounds ||
 	       (b == RrBackend::Tier && Loader::RenderFixedTier::State().plan_h == 0) ||
-	       (b == RrBackend::Table && TableAt4k());
+	       (b == RrBackend::Table && TableAt4k() && !NativeUpscaler::RenderTableOutOfReach());
 }
 
 // What a backend offers now, and what a choice comes to.
@@ -505,6 +505,7 @@ struct RrView {
 	int              now_h = 0;           // the render height now (0 unknown)
 	int              patched_h = 0;       // Astro Bot: tier 3 resized to this height at this start (0: not)
 	int              plan_h    = 0;       // Tier: the size this start's plan fixes (0: no plan)
+	bool             by_game   = false;   // Table: out of reach in this start, the game chooses its size (NativeUpscaler::RenderTableOutOfReach)
 };
 
 // PPSA38500's output height: the render height over the scale that made it (1440 / 0.6667 = 2160). Not
@@ -539,6 +540,7 @@ RrView RrViewNow() {
 	} else if (v.backend == RrBackend::Table) {
 		const auto s = NativeUpscaler::CurrentSettings();
 		v.drs        = true;
+		v.by_game    = NativeUpscaler::RenderTableOutOfReach();
 		v.hlx        = s.upscaler != NativeUpscaler::UpscalerKind::Game;
 		v.target_h   = v.hlx && RenderResolution::ReducedOutput(s.output_h) != 0 ? s.output_h : 2160;
 		v.top        = (2160 - v.target_h) / 72;
@@ -597,6 +599,7 @@ RrShown RrDefaultChoice(const RrView& v) {
 	RrShown s;
 	s.title_default = true;
 	s.c.kind        = RR::Kind::Game;
+	if (v.by_game) return s;
 	if (v.backend == RrBackend::Live) { // a Kyty upscaler's startup preset (title-defaults', or the player's own file's)
 		const char* patch  = std::getenv("KYTY_RENDER_PRESET_PATCH");
 		const char* preset = std::getenv("KYTY_UPSCALE_PRESET");
@@ -1082,7 +1085,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		if (v.now_h > 0) im.run.render_h = v.now_h; // (the upper limit in place: never above the output chosen)
 	} else if (v.backend == RrBackend::Table) {
 		const auto       i = RenderResolutionState();
-		const RR::Choice in_use {static_cast<RR::Kind>(i.kind), i.value};
+		const RR::Choice in_use = v.by_game ? RR::Choice {} : RR::Choice {static_cast<RR::Kind>(i.kind), i.value};
 		im.run.render   = in_use.kind != RR::Kind::Default ? in_use : RrDefaultChoice(v).c; // (no line at the start: the title default's)
 		im.run.render_h = RrHeight(v, im.run.render);
 	} else if (c.preset_rows) {

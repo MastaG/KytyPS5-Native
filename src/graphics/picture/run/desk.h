@@ -65,6 +65,8 @@ int                           MadeLines();
 bool                          OutputUnused();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
 bool                          RenderTableMapped();
+// The profile knows that table, and this start does not get at it: Kyty holds it through the title's own FSR 3, which does not run on the title's PSSR route.
+bool                          RenderTableOutOfReach();
 // The Render resolution rows on a mapped table (loader/renderResolution.h; KYTY_RENDER_RESOLUTION at start).
 // The level override applies at the 4K output only, once the title's FSR3 hook has run; the game clamps it to the
 // best level its current graphics mode allows. Scale needs that best level: a probe asks for level 0 for a few frames

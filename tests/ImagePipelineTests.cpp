@@ -1130,6 +1130,26 @@ void GreyBeforehandBlock() {
 	t.output_h = 2160;
 	p          = Resolve(t, ImageSettings {}, DisplayState {}, MemBudget {});
 	CHECK(p.Row(RowKey::Render).options[1].ok && p.Row(RowKey::Render).options[2].ok);
+	// On the title's PSSR path nothing holds the table: a size that is chosen all the same is shown with the reason, and counts for nothing.
+	t.pssr_path = t.profile = true;
+	s           = {};
+	s.source    = Source::Pssr;
+	s.upscaler  = UpscalerKind::Hlx;
+	s.render    = {RenderResolution::Kind::Fixed, 1080};
+	s.render_h  = 1080;
+	p           = Resolve(t, s, DisplayState {}, MemBudget {});
+	auto unsaid = s;
+	unsaid.render = {}, unsaid.render_h = 0;
+	const auto& render = p.Row(RowKey::Render);
+	CHECK(render.visible && render.selected == 2 && render.options[0].ok && !render.options[1].ok && !render.options[2].ok && !p.Row(RowKey::RenderValue).visible);
+	CHECK(ReasonText(render.options[2].reason) == "Not with Upscaling mode: PS5 Pro");
+	CHECK(p.upscaler_mib == Resolve(t, unsaid, DisplayState {}, MemBudget {}).upscaler_mib);
+	s.source = Source::Standard;
+	p        = Resolve(t, s, DisplayState {}, MemBudget {});
+	CHECK(p.Row(RowKey::Render).options[2].ok && p.Row(RowKey::RenderValue).visible);
+	t.backend = Backend::Mode; // (one that Kyty's PSSR route sets itself)
+	s.source  = Source::Pssr;
+	CHECK(Resolve(t, s, DisplayState {}, MemBudget {}).Row(RowKey::Render).options[2].ok);
 }
 
 // G37: dynamic 60 is its own option; a dynamic-only profile greys 2x; the PSSR route takes fixed 2x only (until G32).
