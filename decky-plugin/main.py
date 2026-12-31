@@ -541,13 +541,13 @@ POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
 SWITCHES = {'KYTY_QSSR': True}  # what each is where nobody has set it
 IMAGE_ROWS = {
     "KYTY_RENDER_RESOLUTION": ("game", "scale", "fixed"),
+    "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
     "KYTY_UPSCALER": ("game", "qssr", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),
     "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
     "KYTY_SHARPEN": ("game", "off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"),
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
     "KYTY_TONE_CURVE": ("game", "vanilla_plus"),
     "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic"),
-    "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
     "KYTY_FLIP_RATE": ("title", "unlocked", "0", "40", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
     "KYTY_HELIXSR_FG_SIZE": ("half", "full"),

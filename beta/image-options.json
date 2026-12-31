@@ -71,6 +71,39 @@
       "options": []
     },
     {
+      "key": "output",
+      "label": "Upscale to",
+      "group": "graphics",
+      "menu_key": "KYTY_UPSCALE_OUTPUT",
+      "description": "The size the upscaler makes. Smaller: faster, less memory.",
+      "options": [
+        {
+          "key": "1080",
+          "value": "1080",
+          "label": "1080p",
+          "description": "A 1920 x 1080 picture."
+        },
+        {
+          "key": "1440",
+          "value": "1440",
+          "label": "1440p",
+          "description": "A 2560 x 1440 picture."
+        },
+        {
+          "key": "1800",
+          "value": "1800",
+          "label": "1800p",
+          "description": "A 3200 x 1800 picture."
+        },
+        {
+          "key": "game",
+          "value": "",
+          "label": "4K",
+          "description": "The largest and slowest."
+        }
+      ]
+    },
+    {
       "key": "upscaler",
       "label": "Upscaler",
       "group": "graphics",
@@ -322,39 +355,6 @@
           "label": "MAKO FG (dynamic 60)",
           "description": "Fills up to 60 a second. Less even than 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
           "missing": "missing:mako_package"
-        }
-      ]
-    },
-    {
-      "key": "output",
-      "label": "Upscale to",
-      "group": "graphics",
-      "menu_key": "KYTY_UPSCALE_OUTPUT",
-      "description": "The size the upscaler makes. Smaller: faster, less memory.",
-      "options": [
-        {
-          "key": "1080",
-          "value": "1080",
-          "label": "1080p",
-          "description": "A 1920 x 1080 picture."
-        },
-        {
-          "key": "1440",
-          "value": "1440",
-          "label": "1440p",
-          "description": "A 2560 x 1440 picture."
-        },
-        {
-          "key": "1800",
-          "value": "1800",
-          "label": "1800p",
-          "description": "A 3200 x 1800 picture."
-        },
-        {
-          "key": "game",
-          "value": "",
-          "label": "4K",
-          "description": "The largest and slowest."
         }
       ]
     },

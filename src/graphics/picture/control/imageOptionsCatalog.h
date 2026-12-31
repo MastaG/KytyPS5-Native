@@ -71,6 +71,12 @@ inline constexpr Option kOptions_render[] = {
     {"scale", "scale", "Scale", "A share of the game's upper limit.", ""},
     {"fixed", "fixed", "Fixed", "One height in every mode.", ""},
 };
+inline constexpr Option kOptions_output[] = {
+    {"1080", "1080", "1080p", "A 1920 x 1080 picture.", ""},
+    {"1440", "1440", "1440p", "A 2560 x 1440 picture.", ""},
+    {"1800", "1800", "1800p", "A 3200 x 1800 picture.", ""},
+    {"game", "", "4K", "The largest and slowest.", ""},
+};
 inline constexpr Option kOptions_upscaler[] = {
     {"game", "game", "Game", "As on a PS5.", ""},
     {"qssr", "qssr", "QSSR", "Sony's upscaler for the PS5, from one of your games.", "missing:qssr"},
@@ -115,12 +121,6 @@ inline constexpr Option kOptions_framegen[] = {
     {"mako", "mako", "MAKO FG (2x)", "One added frame between two of the game's. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
     {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Fills up to 60 a second. Less even than 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
 };
-inline constexpr Option kOptions_output[] = {
-    {"1080", "1080", "1080p", "A 1920 x 1080 picture.", ""},
-    {"1440", "1440", "1440p", "A 2560 x 1440 picture.", ""},
-    {"1800", "1800", "1800p", "A 3200 x 1800 picture.", ""},
-    {"game", "", "4K", "The largest and slowest.", ""},
-};
 inline constexpr Option kOptions_fps_cap[] = {
     {"game", "title", "Game", "The limit the game sets itself.", ""},
     {"unlocked", "unlocked", "Unlocked", "Up to 120 fps. Some games stay at 60, some run too fast.", "", "Up to 120 fps. The game keeps its normal speed."},
@@ -162,13 +162,13 @@ inline constexpr Row kRows[] = {
     {"render", "Render resolution", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The size the game draws at.", kOptions_render, 3},
     {"render_value", "Height", "Scale", "graphics", "KYTY_RENDER_RESOLUTION", "Smaller: faster, softer.", nullptr, 0},
     {"lowest", "Lowest", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The smallest size in heavy scenes.", nullptr, 0},
+    {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller: faster, less memory.", kOptions_output, 4},
     {"upscaler", "Upscaler", nullptr, "graphics", "KYTY_UPSCALER", "Makes the full picture from a smaller one.", kOptions_upscaler, 6},
     {"source", "Upscaling mode", nullptr, "graphics", "KYTY_IMAGE_SOURCE", "Graphics settings stay as on PS5.", kOptions_source, 2},
     {"sharpen", "Sharpening", nullptr, "graphics", "KYTY_SHARPEN", "Makes edges crisper.", kOptions_sharpen, 12},
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
     {"tone_curve", "Tone curve", nullptr, "graphics", "KYTY_TONE_CURVE", "How bright and dark parts are spread over an HDR screen.", kOptions_tone_curve, 2},
     {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds frames between the game's own: smoother motion.", kOptions_framegen, 7},
-    {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller: faster, less memory.", kOptions_output, 4},
     {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames a second. Above its own limit a game can run too fast.", kOptions_fps_cap, 6},
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "How HLX DLSS runs.", kOptions_hlx_backend, 2},
     {"helix_size", "HelixSR FG picture size", nullptr, "advanced", "KYTY_HELIXSR_FG_SIZE", "The size HelixSR makes its frames at.", kOptions_helix_size, 2},

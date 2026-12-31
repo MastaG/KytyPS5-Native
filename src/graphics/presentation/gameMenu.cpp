@@ -3173,6 +3173,29 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			push(std::move(r));
 		}
 	}
+	// A next-start row whose choice is not the one that runs says what runs.
+	const auto push_next = [&](RowKey k, int sel, int runs) {
+		V2Row r = cat_row(k, sel);
+		state_of(r, k);
+		if (sel != runs && runs >= 0) r.desc = now_text(IP::OptionLabel(k, runs)) + r.desc;
+		push(std::move(r));
+	};
+	// (Upscale to: beside the render size, the two sizes that go together)
+	if (shown(RowKey::Output)) {
+		const int sel = std::max(im.plan.Row(RowKey::Output).selected, 0);
+		// (the height that is written, as the header has it, not the start's setting; not known while the upscaler waits)
+		const int  h     = im.plan_run.output_h;
+		const bool known = !im.caps.output_live && !running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)).empty();
+		const int  runs  = known ? IP::OptionIndex(RowKey::Output, h >= 2160 ? "" : std::to_string(h)) : -1;
+		if (st.out) {
+			V2Row r  = cat_row(RowKey::Output, sel);
+			r.staged = true;
+			r.desc   = staged_text(RowKey::Output, runs >= 0 ? IP::OptionLabel(RowKey::Output, runs) : "", sel) + r.desc;
+			push(std::move(r));
+		} else {
+			push_next(RowKey::Output, sel, runs);
+		}
+	}
 	if (shown(RowKey::Upscaler)) {
 		V2Row r  = cat_row(RowKey::Upscaler, static_cast<int>(im.want.upscaler));
 		r.value  = IP::UpscalerNamed(std::move(r.value), im.caps);
@@ -3187,13 +3210,6 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		V2UpscalerPresses(r, im);
 		push(std::move(r));
 	}
-	// A next-start row whose choice is not the one that runs says what runs.
-	const auto push_next = [&](RowKey k, int sel, int runs) {
-		V2Row r = cat_row(k, sel);
-		state_of(r, k);
-		if (sel != runs && runs >= 0) r.desc = now_text(IP::OptionLabel(k, runs)) + r.desc;
-		push(std::move(r));
-	};
 	if (shown(RowKey::Source)) { // (the plan's: implied PSSR too)
 		push_next(RowKey::Source, im.plan.Row(RowKey::Source).selected, im.run.source == IP::Source::Pssr ? 1 : 0);
 	}
@@ -3234,23 +3250,6 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		           IP::OptionValue(RowKey::FrameGen, static_cast<int>(im.want.framegen)));
 		state_of(r, RowKey::FrameGen);
 		push(std::move(r));
-	}
-
-	// (Upscale to: the size the upscaler produces, beside the upscaler's rows)
-	if (shown(RowKey::Output)) {
-		const int sel = std::max(im.plan.Row(RowKey::Output).selected, 0);
-		// (the height that is written, as the header has it, not the start's setting; not known while the upscaler waits)
-		const int  h     = im.plan_run.output_h;
-		const bool known = !im.caps.output_live && !running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)).empty();
-		const int  runs  = known ? IP::OptionIndex(RowKey::Output, h >= 2160 ? "" : std::to_string(h)) : -1;
-		if (st.out) {
-			V2Row r  = cat_row(RowKey::Output, sel);
-			r.staged = true;
-			r.desc   = staged_text(RowKey::Output, runs >= 0 ? IP::OptionLabel(RowKey::Output, runs) : "", sel) + r.desc;
-			push(std::move(r));
-		} else {
-			push_next(RowKey::Output, sel, runs);
-		}
 	}
 
 	// -- Display --

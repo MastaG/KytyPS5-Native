@@ -199,8 +199,8 @@ void CatalogMatchesJson() {
 	CHECK(j["titles"].size() == std::size(C::kTitles));
 	CHECK(j["preset_heights"].size() == std::size(C::kPresetHeights));
 	// The resolver's rows are the catalog's, in its order; every option value of the upscaler row is one the engine reads.
-	const char* names[] = {"render", "render_value", "lowest", "upscaler", "source", "sharpen", "despeckle", "tone_curve", "framegen",
-	                       "output", "fps_cap", "hlx_backend", "helix_size", "mako_variant", "real_draw_ahead", "mako_hud_mask",
+	const char* names[] = {"render", "render_value", "lowest", "output", "upscaler", "source", "sharpen", "despeckle", "tone_curve", "framegen",
+	                       "fps_cap", "hlx_backend", "helix_size", "mako_variant", "real_draw_ahead", "mako_hud_mask",
 	                       "real_pace_lead", "pro_mode"};
 	CHECK(std::size(names) == static_cast<size_t>(kRowCount));
 	for (int k = 0; k < kRowCount; k++) CHECK(std::strcmp(RowName(static_cast<RowKey>(k)), names[k]) == 0);
@@ -422,7 +422,7 @@ void Ppsa38500Block() {
 	// The plan file is one JSON object with every row.
 	const auto j = nlohmann::json::parse(PlanJson(p, c, s, DisplayState {}, 1), nullptr, false);
 	CHECK(!j.is_discarded() && j["rows"].size() == static_cast<size_t>(kRowCount) && j["title"] == "PPSA38500");
-	CHECK(!j.is_discarded() && j["rows"][3]["selected"] == "hlx_fsr4");
+	CHECK(!j.is_discarded() && j["rows"][static_cast<size_t>(RowKey::Upscaler)]["selected"] == "hlx_fsr4");
 }
 
 void DesBlock() {
