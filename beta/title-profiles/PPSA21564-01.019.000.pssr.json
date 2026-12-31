@@ -5,6 +5,7 @@
  "note": [
   "eboot.bin sha256 869427fe.... The way of opening a PS5 Pro path from a file is dmorazasanchez's (KytyPS5-Native-beta 1c53e545a); these places were read in the program on 2026-12-31.",
   "One piece of code, 0x736bc1d to 0x736bc38, notes for the console it runs on which features the renderer has. The changes set PSSR's in the base console's set and leave its other features, the memory budgets and the reported console as they are.",
+  "0xc80db6: whether a scene uses PSSR is a value of the scene's own data (its settings 'Pssr', 'Enable'); without one it is on. The scenes seen so far have it off: PSSR ran only in the 13 and 33 frames of two loads, before a scene's settings came, and there without jitter, for the settings that switch the title's anti-aliasing and jitter come with them (run of 2026-12-31, 46 calls in three minutes). The change has the title keep the scene's value in the byte beside it, which nothing reads, so PSSR stays on in every scene. The scene's other PSSR values, those of its mask, are taken as before.",
   "interface: the older library with near and far plane in its dispatch, and the depth of the previous frame. inputs: depth, its flags have no reversed depth, and its camera has near at 0. motion_offset, the jitter of this frame less the one of the frame before, both in pixels of their own render size; when the size changes it asks for a reset. motion_curve, the gamma field is the constant 1. reactive_mask, an image whose values nobody has read the meaning of; previous_depth: no upscaler of Kyty's takes one.",
   "blocks: one for each, for it treats a count of 0 as an error. It sizes its pools by constants that leave 2 MiB of the console's direct memory (read in its code; seen in a run of 2026-12-31: 12406 of 12408 MiB taken), and takes size and alignment of a block as it is told them. Two of 2 MiB do not fit, and the title stops itself (0x73ce59d); of 64 KiB they do.",
   "render_lines: the title's own sizes, 2432x1368 in play and 3328x1872 at its title screen; the start's preset can choose others.",
@@ -20,10 +21,12 @@
   {"at": "0x736bc24", "from": "09", "to": "01"},
   {"at": "0x736bc2b", "from": "01", "to": "02"},
   {"at": "0x736bc2f", "from": "418885028b3000b0", "to": "b001418885df8a30"},
-  {"at": "0x736bc37", "from": "01", "to": "00"}
+  {"at": "0x736bc37", "from": "01", "to": "00"},
+  {"at": "0xc80db6", "from": "48c7402000000000", "to": "48c7402001000000"}
  ],
  "unchanged": [
-  {"at": "0x736bc00", "bytes": 64}
+  {"at": "0x736bc00", "bytes": 64},
+  {"at": "0xc80d90", "bytes": 64}
  ],
  "blocks": {"shared": 1, "context": 1, "apart": false, "size_kib": 64, "memory_type": 12},
  "output": [3840, 2160],

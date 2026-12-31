@@ -676,6 +676,8 @@ void TestPssrUnlockOlder() {
 	}
 	Check(a->form.output_exposed && !b->form.output_exposed, "PPSA01341 wants its picture exposed");
 	Check(a->block_bytes == U::kBlock && b->block_bytes == 64 * 1024, "PPSA21564 has no room for two whole blocks");
+	const auto scene = std::ranges::find(b->patches, 0xc80db6u, &U::Title::Patch::rva);
+	Check(scene != b->patches.end() && scene->len == 8 && scene->from[4] == 0 && scene->to[4] == 1, "PPSA21564: a scene does not switch PSSR off");
 	Check(U::RenderSizeOk(*a, 2560, 1440) && U::RenderSizeOk(*a, 3840, 2160) && !U::RenderSizeOk(*a, 1920, 1078), "PPSA01341: 1080 lines and more");
 	Check(U::RenderSizeOk(*b, 2432, 1368) && U::RenderSizeOk(*b, 3328, 1872), "PPSA21564: the sizes it plays at");
 
