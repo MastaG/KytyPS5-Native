@@ -354,7 +354,7 @@ export const setPostfx = callable<[titleId: string, key: string | null, value: n
 // the menu file's values of the rows' keys, the ones the env file pins (env_sets) or starts with (env_starts), and what a
 // start without a line in the menu file uses (defaults).
 // note: a code on a usable option (untested: the profile was not checked on this title ID), note_text its words.
-export type PlanOption = { value: string; ok: boolean; reason: string; hint: string; note?: string; note_text?: string; mib: number | null; when: string };
+export type PlanOption = { value: string; ok: boolean; reason: string; hint: string; note?: string; note_text?: string; mib: number | null; when: string; hidden?: boolean };
 export type PlanRow = { key: string; visible: boolean; when: string; selected: string | null; reason: string; options: PlanOption[] };
 // A choice that did not run as asked (G47): the row, what was asked, what runs, why; "start" from the launch wrapper,
 // "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself. state: "off", "paused", "not_needed" or
@@ -364,7 +364,11 @@ export type PlanFallback = { row: string; asked: string; running: string; why: s
 export type ImagePlan = { schema: string; title: string; keeps_speed?: boolean; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
 // running: the plan is of the game that runs now.
 // title_rates: the refresh rates the game can get (Hz): one, or 60 and 120 where it may have a 120 Hz mode.
-export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; defaults: Record<string, string>; stale?: boolean; running?: boolean; title_rates: number[] };
+export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; defaults: Record<string, string>; qssr?: QssrInfo; stale?: boolean; running?: boolean; title_rates: number[] };
+// QSSR (Kyty's KYTY_QSSR): on; may_pick: Kyty picks an upscaler with Upscaling mode PS5 Pro where none is chosen; picks: it does so with what is chosen now;
+// bad_end: when the last run with it began that did not end in order ("": none); again: the player has let it try again after that one.
+export type QssrInfo = { on: boolean; may_pick: boolean; picks: boolean; bad_end: string; again: boolean };
+export const setQssrAgain = callable<[titleId: string], Result>("set_qssr_again");
 export const getImagePlan = callable<[titleId: string], ImagePlanInfo>("get_image_plan");
 export const setImageOption = callable<[titleId: string, key: string, value: string], Result>("set_image_option");
 export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");

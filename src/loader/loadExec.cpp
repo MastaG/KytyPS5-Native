@@ -4,6 +4,7 @@
 #include "emulator.h"
 #include "graphics/native_gpu/nativeOnly.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/settings.h"
 #include "libs/hdrCalibrationStore.h"
@@ -95,7 +96,9 @@ int LoadExec(const char* path, const char* const argv[]) {
 		environment.push_back(app_screen_entry.data());
 	}
 	environment.push_back(nullptr);
+	NativeUpscaler::GameWillEnd(); // (as in emulator.cpp, TitleExits)
 	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, Libs::Link::Ends::GoesOn); // (while the GPU still works: what it was given for an app is done first)
+	NativeUpscaler::GameEnds();
 	// The title's native GPU work ends here, as at exit; the new program starts with idle rings.
 	Libs::Graphics::NativeGpu::ShadowStopGpu("exec");
 	if (close_range(3, ~0u, CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC) == 0) {

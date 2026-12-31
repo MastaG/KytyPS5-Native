@@ -1,5 +1,6 @@
 #include "graphics/picture/adapters/composite/effectsPass.h"
 #include "graphics/picture/adapters/composite/handover.h"
+#include "graphics/picture/adapters/composite/inFramePicture.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/composite/otherPass.h"
 #include "graphics/picture/adapters/composite/renderSize.h"
@@ -9,6 +10,7 @@
 #include "picture/frames.h"
 #include "picture/shaders.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -272,16 +274,38 @@ PICTURE_TEST(HandoverPossibleCopies) {
 }
 
 PICTURE_TEST(HandoverExactCopies) {
-	const auto with = [](auto change) {
+	const auto with = [](auto change, bool colour_in_place = false) {
 		CapturedFrame s = Frame();
 		Upscaler      u({2560, 1440}, {3840, 2160});
 		change(s, u);
-		return ExactCopies(s, u.plane);
+		return ExactCopies(s, u.plane, colour_in_place);
 	};
 	CHECK(with([](auto&, auto&) {}));
 	CHECK(!with([](auto& s, auto&) { s.res[kMotion].present = false; }) && !with([](auto&, auto& u) { u.plane[kDepth].h--; }));
 	CHECK(!with([](auto&, auto& u) { u.plane[kMotion].w--; }) && !with([](auto&, auto& u) { u.plane[kColor].bytes = 0; }));
 	CHECK(!with([](auto& s, auto&) { s.res[kColor].t = Image(3840, 2160, 36, 0x1000000); }));
+	// An upscaler that reads the colour where the game has it has no image for that.
+	const auto none = [](auto&, auto& u) { u.plane[kColor] = {}; };
+	CHECK(!with(none) && with(none, true) && !with([](auto&, auto& u) { u.plane[kColor] = {}, u.plane[kDepth].h--; }, true));
+}
+
+// A frame at the last pass, as the upscaler in the game's own frame gets it: the images and numbers of its own, and the camera's planes by their size.
+PICTURE_TEST(HandoverPictureInTheFrame) {
+	Way w;
+	w.Taa(1);
+	w.h.Arm(w.taa, kAll, false);
+	w.pass.display_scene  = true;
+	w.pass.upscaler_flags = Upscale::kInverted;
+	const auto s = w.Take(1);
+	CHECK(s.has_value());
+	const auto p    = PictureOf(*s, w.pass.upscaler_flags);
+	const auto same = [](const Upscale::InFramePicture::Image& a, const Gpu::Texture& b) { return std::ranges::equal(a, b.fields); };
+	CHECK(same(p.color, w.pass.scene) && same(p.depth, w.upscaler.image[kDepth]) && same(p.motion, w.upscaler.image[kMotion]) && same(p.output, w.upscaler.image[kOutput]));
+	CHECK(p.exposure == Upscale::InFramePicture::Image {} && p.particle_mask == Upscale::InFramePicture::Image {} && p.x == 0 && p.y == 0 && p.encoding == 0);
+	CHECK(p.render == Size(2560, 1440) && p.jitter[0] == 0.25f && p.motion_scale[0] == s->n.motion_scale[0] && p.motion_scale[1] == s->n.motion_scale[1]);
+	CHECK(p.near_plane == 0.5f && p.far_plane == 100 && p.reversed_depth && !p.auto_exposure && !p.sharpen);
+	const auto other = PictureOf(*s, Upscale::kAutoExposure);
+	CHECK(!other.reversed_depth && other.auto_exposure && other.near_plane == 0.5f);
 }
 
 PICTURE_TEST(HandoverOnlyOfTheSameFrame) {

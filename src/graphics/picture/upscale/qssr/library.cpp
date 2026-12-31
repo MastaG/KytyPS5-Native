@@ -5,6 +5,7 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <functional>
 #include <sha_256.h> // ZArchive's
 #include <string_view>
 #include <sys/file.h>
@@ -29,6 +30,8 @@ constexpr size_t      kNameDigits       = 12;        // of the checksum, in a co
 constexpr const char* kCopyEnding       = ".prx";
 constexpr const char* kUnfinishedEnding = ".tmp";
 constexpr const char* kStateName        = "state.json";
+constexpr const char* kMark             = "in_use"; // in state.json
+constexpr const char* kRefused          = "refused"; // likewise: what the last game with a file that is of no use has brought
 constexpr const char* kTagName          = "CACHEDIR.TAG";
 constexpr const char* kTag              = "Signature: 8a477f597d28d172789f06886806bc55\n" // (the convention's own line, bford.info/cachedir)
                                           "# Kyty took these files out of a game of yours. It can do that again only while you have such a game.\n";
@@ -445,9 +448,26 @@ Recognised Recognise(std::span<const uint8_t> file, const std::vector<KnownBuild
 	return out;
 }
 
+namespace {
+constexpr std::pair<Verdict, const char*> kWhys[] = {{Verdict::UnknownBuild, "unknown"}, {Verdict::Damaged, "damaged"}, {Verdict::Encrypted, "encrypted"}};
+
+// The player reads why there is no copy in other games too, so it is kept. Not worth a word when it cannot be: he reads then that he needs such a game.
+void KeepRefusal(const fs::path& in, const Recognised& found) {
+	const auto why = std::ranges::find(kWhys, found.verdict, &std::pair<Verdict, const char*>::first);
+	Folder     folder;
+	if (why == std::end(kWhys) || !folder.Open(in, true).empty() || !folder.Lock().empty()) return;
+	Json       state = ReadState(folder);
+	const Json now {{"why", why->second}, {"build", found.build.build_text}, {"checksum", found.build.checksum}};
+	if (const Json* const was = JGet(&state, kRefused); was != nullptr && *was == now) return;
+	state[kRefused] = now;
+	(void)WriteState(folder, &state);
+}
+} // namespace
+
 Taken Store::TakeFrom(const fs::path& game, How how) const {
 	std::vector<uint8_t> bytes;
 	Taken                out = Find(game, builds_, &bytes);
+	if (out.step == Taken::Step::Refused) KeepRefusal(folder_, out.found);
 	if (out.step != Taken::Step::Stored) return out;
 	const KnownBuild& build = out.found.build;
 	const auto        ends  = [&out](Taken::Step step, std::string reason) {
@@ -477,9 +497,42 @@ Taken Store::TakeFrom(const fs::path& game, How how) const {
 	made["came"]     = how == How::GameStart ? "game start" : "looked for";
 	made["at"]       = Now();
 	PutEntry(&state, build.checksum, std::move(made), folder.Copies());
+	state.erase(kRefused);
 	if (auto error = WriteState(folder, &state); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
 	return ends(Taken::Step::Stored, {});
 }
+
+namespace {
+// "looked" in a copy's entry: which Kyty has looked, by which rules, how often that came to a bad end and to which, and whether it got to an answer.
+Json LookedBy(const std::string& kyty, uint64_t tries, bool done, const std::string& why = "") {
+	return {{"kyty", kyty}, {"rules", {kDispatchRule, kResizeRule}}, {"tries", tries}, {"done", done}, {"why", why}};
+}
+struct LookSoFar {
+	uint64_t           tries = 0;
+	bool               done  = false; // there was an answer
+	std::string        why;
+	[[nodiscard]] bool Over() const { return done || tries >= Store::kMostTries; }
+};
+// Of that Kyty, by the rules of today.
+LookSoFar LooksOf(const Json* entry, const std::string& kyty) {
+	const Json* const looked = entry != nullptr ? JGet(entry, "looked") : nullptr;
+	const Json        now    = LookedBy(kyty, 0, false);
+	LookSoFar         so_far;
+	if (looked == nullptr || !looked->is_object() || JStr(JGet(looked, "kyty")) != kyty || JGet(looked, "rules") == nullptr || *JGet(looked, "rules") != now["rules"]) return so_far;
+	const Json* const done = JGet(looked, "done");
+	(void)JU64(JGet(looked, "tries"), &so_far.tries);
+	so_far.done = done != nullptr && done->is_boolean() && done->get<bool>();
+	so_far.why  = JStr(JGet(looked, "why"));
+	return so_far;
+}
+void TakeLooks(const Json* entry, Loaded* out) {
+	const std::string kyty   = JStr(JGet(entry != nullptr ? JGet(entry, "looked") : nullptr, "kyty"));
+	const LookSoFar   so_far = LooksOf(entry, kyty);
+	if (!so_far.Over()) return;
+	out->looked = kyty;
+	if (!so_far.done) out->look_failed = so_far.why;
+}
+} // namespace
 
 Loaded Store::Load() const {
 	using Is = Loaded::State;
@@ -495,6 +548,15 @@ Loaded Store::Load() const {
 		if (copy.reason.empty()) {
 			out.state   = Is::Ready;
 			out.library = CheckedLibrary {std::move(copy.bytes), build};
+			const Json  state = ReadState(folder);
+			const Json* entry = EntryOf(state, build.checksum);
+			const auto  rule  = [&](const char* key) {
+				const Json* passed = entry != nullptr ? JGet(entry, key) : nullptr;
+				return passed != nullptr && passed->is_number_unsigned() ? passed->get<uint32_t>() : 0; // (a yes from before the rule had a number is `true`)
+			};
+			out.dispatch_rule = rule("dispatch_checked");
+			out.resize_rule   = rule("resize_checked");
+			TakeLooks(entry, &out);
 			return out;
 		}
 		out.state = Is::Unusable;
@@ -503,11 +565,13 @@ Loaded Store::Load() const {
 	return out;
 }
 
-std::string Store::KeepContextSizes(const std::string& checksum, const ContextSizes& asked) const {
-	const auto build = std::ranges::find(builds_, checksum, &KnownBuild::checksum);
-	if (build == builds_.end()) return "no build that Kyty knows has that checksum";
+namespace {
+// `change` gets the entry of the copy of that checksum, which has to be there and whole; false: nothing is written. Empty: done.
+std::string ChangeEntry(const fs::path& in, const std::vector<KnownBuild>& builds, const std::string& checksum, const std::function<bool(Json&)>& change) {
+	const auto build = std::ranges::find(builds, checksum, &KnownBuild::checksum);
+	if (build == builds.end()) return "no build that Kyty knows has that checksum";
 	Folder folder;
-	if (auto error = folder.Open(folder_, false); !error.empty()) return error;
+	if (auto error = folder.Open(in, false); !error.empty()) return error;
 	if (folder.Missing()) return "there is no stored copy";
 	if (auto error = folder.Lock(); !error.empty()) return error;
 	if (CopyRead copy = ReadCopy(folder, *build); !copy.reason.empty()) return copy.reason;
@@ -515,10 +579,110 @@ std::string Store::KeepContextSizes(const std::string& checksum, const ContextSi
 	Json        state = ReadState(folder);
 	const Json* entry = EntryOf(state, checksum);
 	Json        with  = entry != nullptr ? *entry : Json {{"checksum", build->checksum}, {"build", build->build_text}};
-	Json        list  = Json::array();
-	for (const auto& s: asked.sizes) list.push_back({{"width", s.output.w}, {"height", s.output.h}, {"bytes", s.bytes}});
-	with["context"] = {{"color_space", asked.color_space}, {"profile", asked.profile}, {"kyty", asked.kyty}, {"sizes", std::move(list)}};
+	if (!change(with)) return {};
 	PutEntry(&state, checksum, std::move(with), folder.Copies());
+	return WriteState(folder, &state);
+}
+} // namespace
+
+std::string Store::KeepContextSizes(const std::string& checksum, const ContextSizes& asked) const {
+	return ChangeEntry(folder_, builds_, checksum, [&](Json& with) {
+		Json list = Json::array();
+		for (const auto& s: asked.sizes) list.push_back({{"width", s.output.w}, {"height", s.output.h}, {"bytes", s.bytes}});
+		with["dispatch_checked"] = asked.dispatch_rule;
+		with["resize_checked"]   = asked.resize_rule;
+		with["looked"]           = LookedBy(asked.kyty, 0, true);
+		with["context"] = {{"color_space", asked.color_space}, {"profile", asked.profile}, {"kyty", asked.kyty}, {"sizes", std::move(list)}};
+		return true;
+	});
+}
+
+std::string Store::KeepResizeRule(const std::string& checksum, const std::string& kyty, uint32_t rule) const {
+	return ChangeEntry(folder_, builds_, checksum, [&](Json& with) {
+		with["resize_checked"] = rule;
+		with["looked"]         = LookedBy(kyty, 0, true);
+		return true;
+	});
+}
+
+Store::Look Store::BeginLook(const std::string& kyty, std::string* error) const {
+	const Loaded copy = Load();
+	if (!copy.library) {
+		*error = copy.reason;
+		return copy.state == Loaded::State::NoCopy ? Look::No : Look::Unknown;
+	}
+	if (copy.dispatch_rule == kDispatchRule && copy.resize_rule == kResizeRule) return Look::No;
+	bool wanted = false;
+	*error      = ChangeEntry(folder_, builds_, copy.library->build.checksum, [&](Json& with) {
+		const LookSoFar so_far = LooksOf(&with, kyty);
+		if (so_far.Over()) return false;
+		wanted         = true;
+		with["looked"] = LookedBy(kyty, so_far.tries, false, so_far.why);
+		return true;
+	});
+	return !error->empty() ? Look::Unknown : wanted ? Look::Yes : Look::No;
+}
+std::string Store::LookFailed(const std::string& kyty, const std::string& why) const {
+	const Loaded copy = Load();
+	if (!copy.library) return copy.reason;
+	return ChangeEntry(folder_, builds_, copy.library->build.checksum, [&](Json& with) {
+		const LookSoFar so_far = LooksOf(&with, kyty);
+		if (so_far.Over()) return false; // (there was an answer after all)
+		with["looked"] = LookedBy(kyty, so_far.tries + 1, false, why);
+		return true;
+	});
+}
+
+CopyFacts Store::Facts(const std::string& kyty) const {
+	CopyFacts facts;
+	if (const auto mark = LastMark()) facts.bad_end = mark->since;
+	const Loaded copy = Load();
+	if (copy.state == Loaded::State::Unusable) {
+		facts.copy   = Copy::Unusable;
+		facts.detail = copy.reason;
+		return facts;
+	}
+	if (copy.state == Loaded::State::Ready) {
+		facts.copy = copy.dispatch_rule == kDispatchRule ? Copy::Ready : copy.looked != kyty ? Copy::Unchecked : copy.look_failed.empty() ? Copy::Refused : Copy::LookFailed;
+		if (facts.copy == Copy::LookFailed) facts.detail = copy.look_failed;
+		return facts;
+	}
+	facts.copy = Copy::None;
+	Folder folder;
+	if (!folder.Open(folder_, false).empty() || folder.Missing()) return facts;
+	const Json        state    = ReadState(folder);
+	const Json* const refused  = JGet(&state, kRefused);
+	const auto        checksum = JStr(JGet(refused, "checksum"));
+	if (refused == nullptr || (!checksum.empty() && std::ranges::find(builds_, checksum, &KnownBuild::checksum) != builds_.end())) return facts; // (this Kyty knows it)
+	const auto why = std::ranges::find_if(kWhys, [text = JStr(JGet(refused, "why"))](const auto& w) { return text == w.second; });
+	if (why == std::end(kWhys)) return facts;
+	facts.copy = why->first == Verdict::UnknownBuild ? Copy::UnknownBuild : why->first == Verdict::Damaged ? Copy::Damaged : Copy::Encrypted;
+	if (facts.copy == Copy::UnknownBuild) facts.detail = JStr(JGet(refused, "build")).empty() ? "without a name" : JStr(JGet(refused, "build"));
+	return facts;
+}
+
+std::optional<RunMark> Store::LastMark() const {
+	Folder folder;
+	if (!folder.Open(folder_, false).empty() || folder.Missing()) return std::nullopt;
+	const Json  state = ReadState(folder);
+	const Json* mark  = JGet(&state, kMark);
+	if (mark == nullptr) return std::nullopt;
+	return RunMark {JStr(JGet(mark, "title")), JStr(JGet(mark, "since"))};
+}
+std::string Store::Mark(const std::string& title) const { return WriteMark(RunMark {title, Now()}); }
+std::string Store::ClearMark() const { return WriteMark(std::nullopt); }
+
+std::string Store::WriteMark(const std::optional<RunMark>& mark) const {
+	Folder folder;
+	if (auto error = folder.Open(folder_, false); !error.empty()) return error;
+	if (folder.Missing()) return mark ? "there is no folder for it" : ""; // (without a folder there is no mark)
+	if (auto error = folder.Lock(); !error.empty()) return error;
+	Json state = ReadState(folder);
+	if (mark) {
+		state[kMark] = {{"title", mark->title}, {"since", mark->since}};
+	} else if (state.erase(kMark) == 0) {
+		return {};
+	}
 	return WriteState(folder, &state);
 }
 

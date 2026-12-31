@@ -319,6 +319,113 @@ PICTURE_TEST(ProfileOfExactInputs) {
 	CHECK(!Read(r).taa->exact);
 }
 
+PICTURE_TEST(ProfileOfTheOrderOfJitters) {
+	for (auto r: {Studied(), Found()}) {
+		auto& taa = r["taa"];
+		CHECK(!Read(r).taa->jitter_order);
+		const Json good = Parse(R"({"at": 4099, "from": "49ffc048f7f7", "game": 8})");
+		taa["jitter_order"] = good;
+		const auto order    = Read(r).taa->jitter_order;
+		CHECK(order && order->code.rva == 4099 && order->code.len == 6 && order->code.from[0] == 0x49 && order->code.from[5] == 0xf7 && order->own == 8 && WithoutEffect(r).empty());
+		// One field that cannot be used, and there is no order: not the half of it. The rest of the profile stays.
+		const auto none = [&](const Json& entry) {
+			taa["jitter_order"] = entry;
+			const auto names    = WithoutEffect(r);
+			CHECK(Read(r).usable && !Read(r).taa->jitter_order && std::find(names.begin(), names.end(), "taa.jitter_order") != names.end());
+		};
+		for (const auto& [key, value]: {std::pair {"at", Json("0x1003")}, {"at", Json(-1)}, {"at", Json(nullptr)}, {"from", Json("9")}, {"from", Json("9G")}, {"from", Json("")}, {"from", Json(90)},
+		                                {"from", Json("909090909048f7f7f7")}, {"from", Json("48f7f7")}, {"from", Json("9048f7f7")}, {"from", Json("49ffc048f7f6")}, // too long, too short twice, no div rdi
+		                                {"game", Json(0)}, {"game", Json(73)}, {"game", Json("8")}, {"game", Json(nullptr)}}) {
+			Json bad = good;
+			bad[key] = value;
+			none(bad);
+		}
+		for (const auto& other: {Json::array(), Json::object(), Json::array({good}), Json("c4")}) none(other);
+		Json two      = good; // with Halton's places
+		two["places"] = Parse(R"({"at": 70, "from": "8b8c87b4010000", "own": 3, "halton": 2, "first": 1, "object": 14, "kind_at": 432})");
+		taa["jitter_order"] = two;
+		const auto places   = Read(r).taa->jitter_order->places;
+		CHECK(places && places->code.rva == 70 && places->code.len == 7 && places->code.from[1] == 0x8c && places->own == 3 && places->halton == 2 && places->first == 1 && places->object == 14 &&
+		      places->kind_at == 432 && WithoutEffect(r).empty());
+		for (const auto& [key, value]: {std::pair {"at", Json("70")}, {"from", Json("8b0c87")}, {"from", Json("8b97b0010000")}, {"from", Json("8b0db4010000")}, {"from", Json(nullptr)}, // (too short; another register; by its own place)
+		                                {"own", Json(2)}, {"own", Json(-1)}, {"halton", Json(3)}, {"halton", Json(128)}, {"first", Json(2)}, {"first", Json(nullptr)}, {"object", Json(2)}, {"object", Json(16)},
+		                                {"object", Json(nullptr)}, {"kind_at", Json(-1)}, {"kind_at", Json(nullptr)}}) {
+			Json bad          = two;
+			bad["places"][key] = value;
+			none(bad);
+		}
+		Json former       = good; // of a file from some days of December 2026: a length for Kyty's upscalers, which is calculated since
+		former["upscaler"]  = 19;
+		taa["jitter_order"] = former;
+		CHECK(Read(r).taa->jitter_order && (WithoutEffect(r) == Names {"taa.jitter_order.upscaler"}));
+	}
+}
+
+PICTURE_TEST(ProfileOfTheNoiseStep) {
+	for (auto r: {Studied(), Found()}) {
+		auto& taa = r["taa"];
+		CHECK(!Read(r).taa->noise_step);
+		const Json good   = Parse(R"({"at": 4096, "from": "8b840820010000"})");
+		taa["noise_step"] = good;
+		const auto step   = Read(r).taa->noise_step;
+		CHECK(step && WithoutEffect(r).empty() && step->at.rva == 4096 && step->at.len == 7 && step->at.from[0] == 0x8b);
+		for (const char* bad: {R"({"at": 4096})", R"({"from": "8b840820010000"})", R"({"at": 4096, "from": "8b840820"})", R"({"at": -1, "from": "8b840820010000"})"}) {
+			taa["noise_step"] = Parse(bad);
+			CHECK(Read(r).usable && !Read(r).taa->noise_step && !WithoutEffect(r).empty());
+		}
+	}
+}
+
+PICTURE_TEST(ProfileOfTheFadePattern) {
+	for (auto r: {Studied(), Found()}) {
+		auto& taa = r["taa"];
+		CHECK(!Read(r).taa->fade_pattern);
+		const Json good = Parse(R"({"table": 8192, "table_hash": "1abe397360aa56e9", "reads": [4096, 4200], "after_read": "f7df66333c70", "frame_at": 4300, "frame_code": "c5f81106895648",
+			"records": [9000, 9076], "indexes": [9200, 9204], "thread_flags": -240, "thread_mask": 38})");
+		taa["fade_pattern"] = good;
+		const auto pattern  = Read(r).taa->fade_pattern;
+		CHECK(pattern && WithoutEffect(r).empty() && pattern->table == 8192 && pattern->table_hash == 0x1abe397360aa56e9 && pattern->reads == std::vector<uint32_t>({4096, 4200}));
+		CHECK(pattern->after_read.len == 6 && pattern->after_read.from[0] == 0xf7 && pattern->frame.rva == 4300 && pattern->frame.len == 7 && pattern->frame.from[6] == 0x48);
+		CHECK(pattern->records[0] == 9000 && pattern->records[1] == 9076 && pattern->indexes[0] == 9200 && pattern->indexes[1] == 9204);
+		CHECK(pattern->thread_flags == -240 && pattern->thread_mask == 38);
+		// One field that is missing or cannot be used, and there is no entry. The rest of the profile stays.
+		const auto none = [&](const Json& entry) {
+			taa["fade_pattern"] = entry;
+			const auto names    = WithoutEffect(r);
+			CHECK(Read(r).usable && !Read(r).taa->fade_pattern && std::find(names.begin(), names.end(), "taa.fade_pattern") != names.end());
+		};
+		for (const auto& [key, value]: good.items()) {
+			Json without = good, other = good;
+			without.erase(key);
+			other[key] = "0x";
+			none(without), none(other);
+		}
+		for (const auto& [key, value]: {std::pair {"reads", Json::array()}, {"reads", Json({1, 2, 3, 4, 5})}, {"after_read", Json("f7df66333c70909090")}, {"frame_code", Json("90909090")},
+		                                {"frame_code", Json("909090909090909090")}, {"records", Json({9000})}, {"records", Json({9000, 9076, 9152})}, {"indexes", Json({9200, -1})},
+		                                {"thread_flags", Json(int64_t {1} << 40)}, {"thread_mask", Json(0)}, {"thread_mask", Json(256)}}) {
+			Json bad = good;
+			bad[key] = value;
+			none(bad);
+		}
+		for (const auto& other: {Json::array(), Json::object(), Json::array({good}), Json("c5")}) none(other);
+	}
+}
+
+// A copy from before the entry (schema_version 3) loses that alone: it is used with what it has, and said to be older.
+PICTURE_TEST(ProfileFromBeforeTheOrderOfJitters) {
+	for (const char* name: {"/PPSA38500-01.002.001-4a8b2d1dc72d.json", "/PPSA38500-01.003.001-a8a89fac5b24.json"}) {
+		std::ifstream in(std::string(KYTY_TITLE_PROFILES) + name);
+		Json          file = Json::parse(in);
+		const auto    now  = Titles::ParseProfile(file.dump());
+		CHECK(now.usable && !now.outdated && now.taa->jitter_order && now.taa->exact && now.last_pass);
+		file["schema_version"] = 3;
+		file["runtime"]["taa"].erase("jitter_order");
+		const auto before = Titles::ParseProfile(file.dump());
+		CHECK(before.usable && before.outdated && !before.taa->jitter_order);
+		CHECK(before.taa->shader == now.taa->shader && before.taa->exact && before.last_pass && before.start_sizes == now.start_sizes);
+	}
+}
+
 PICTURE_TEST(ProfileOfPssrAndDepth) {
 	auto       r    = Studied();
 	const auto bare = Read(r);
@@ -459,7 +566,7 @@ PICTURE_TEST(ProfileOfTheRunningTitle) {
 	put("chosen.json", Json {{"schema_version", kProfileVersion - 1}, {"runtime", Fsr3()}}.dump());
 	lines.clear();
 	CHECK(ProfileOf(folder + "/chosen.json", folder, "PPSA00000").outdated && lines.size() == 2);
-	CHECK(lines[0] == "{\"event\":\"profile_outdated\",\"wanted_schema_version\":3}");
+	CHECK(lines[0] == "{\"event\":\"profile_outdated\",\"wanted_schema_version\":4}");
 	std::filesystem::remove_all(folder);
 	LogSetSink(nullptr);
 }

@@ -38,11 +38,14 @@
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
 #include "kernel/memory.h"
+#include "loader/fadePattern.h"
+#include "loader/noiseOrder.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
 #include "loader/renderResolution.h"
 #include "loader/systemContent.h"
+#include "loader/taaJitterOrder.h"
 
 namespace Picture::Run {
 
@@ -124,6 +127,13 @@ constexpr Emulator kEmulator {
     .pssr_undecided     = Loader::PssrUnlock::Deciding,
     .want_upsampling    = Loader::RenderDrsBounds::WantUpsampling,
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },
+    .own_jitter_round   = Loader::TaaJitterOrder::OwnRound,
+    .set_jitter_round   = Loader::TaaJitterOrder::SetRound,
+    .picture_by_kyty =
+        [](bool on) {
+	        Loader::FadePattern::Follow(on);
+	        Loader::NoiseOrder::Follow(on);
+        },
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },
@@ -144,6 +154,7 @@ constexpr Emulator kEmulator {
 	            return {blocks, gem->GuestRangeResident(va, bytes)};
             },
         },
+    .qssr           = MakeQssr,
     .call_began     = LedgerCallBegan,
     .output_written = [](const uint32_t (&output)[8]) { LedgerOutputWritten(output), StampMade(output); },
     .picture_made   = [](const Adapters::CapturedFrame& frame) { StampMade(frame); },
@@ -303,7 +314,14 @@ Settings CurrentSettings() { return g_run.choices.Now(); }
 void ApplySettings(const Control::Change& asked) { g_run.changes.Apply(asked); }
 bool UpscalerAvailable(UpscalerKind u) { return g_run.changes.Available(u); }
 bool UpscalerLibraryMissing(UpscalerKind u) { return g_run.choices.LibraryMissing(u); }
-UpscalerKind UpscalerStoodInFor() { return g_run.choices.StoodInFor(); }
+UpscalerKind ChosenUpscaler() { return g_run.choices.Chosen(); }
+UpscalerKind KeptUpscaler() { return g_run.choices.Kept(); }
+bool PicksUpscaler() { return g_run.choices.Picks(); }
+void TryUpscalerAgain() { g_run.changes.TryAgain(); }
+std::string QssrAgain() { return g_run.choices.AlthoughKept(); }
+InFrameOffer UpscalerInFrame() {
+	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .last_pass = g_run.title.PssrSession() ? 0 : g_run.title.LastPassScene().scene_format};
+}
 int PresetLevel(Preset p) { return g_run.choices.LevelOf(p); }
 namespace {
 std::pair<uint32_t, uint32_t> Pair(Size size) { return {size.w, size.h}; }
@@ -349,8 +367,15 @@ void ClearRefusal() { g_run.changes.ForgetRefusal(); }
 
 // ---- run/start.h: the start of a game and its own threads ----
 void ReadTitleFiles() { g_run.title.ReadFiles(); }
+void TakeQssr(const std::filesystem::path& game) {
+	TakeCopy(game, [](const Upscale::Qssr::CopyFacts& facts) { g_run.choices.CopyIs(facts); });
+}
 void PreparePssr() { g_run.frames.Prepare(); }
 void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_run.frames.CaptureHost(pc, frame, packet); }
+void GameWillEnd() { g_run.upscaler.GameWillEnd(); }
+void GameEnds() { g_run.upscaler.GameEnds(); }
+void EndsWithTheGpuIdle() { g_run.upscaler.EndsWithTheGpuIdle(); }
+void GameEndedWithTheGpuIdle() { g_run.upscaler.GameEndedWithTheGpuIdle(); }
 
 } // namespace Picture::Run

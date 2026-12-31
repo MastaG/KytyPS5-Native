@@ -30,6 +30,7 @@ Control::MemBudget MenuRoom::Now(const Control::ImageSettings* staged) {
 		}
 	}
 	m.staged = choices_.SizesWith(with);
+	if (title_.PssrSession() && m.staged.output_h > with.output_h) m.kept_output = with.output_h; // (0: 4K is chosen)
 	if (!title_.Switches().helper.room_guard) return m; // (no start is refused for memory then)
 	if (const double read = read_.load(); read != 0 && MonoSec() - read < pace_.old) {
 		m.budget_mib = static_cast<int>(budget_.load());

@@ -232,7 +232,7 @@ class SoundSender {
 public:
 	SoundSender() {
 		m_thread = std::thread([this] { Main(); });
-		Audio::Tap::Listen([this](std::span<const float> stereo, int rate) { return Take(stereo, rate); });
+		Audio::Tap::Listen([this](std::span<const float> stereo, int rate, int) { return Take(stereo, rate); });
 	}
 	~SoundSender() {
 		Audio::Tap::Stop();

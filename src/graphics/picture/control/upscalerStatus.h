@@ -24,6 +24,9 @@ Because WhyNoGuides(NoGuides why);
 struct UpscalerFacts {
 	UpscalerKind upscaler     = UpscalerKind::Game;
 	UpscalerKind stood_in_for = UpscalerKind::Game; // Start::stood_in_for
+	bool         picks        = false;              // Kyty puts another one in the place of one that cannot run (upscalerPick.h): `upscaler` is what runs, or starts
+	UpscalerKind asked        = UpscalerKind::Game; // and this is what the player reads as asked for, with why it does not run (UpscalerPick::Told)
+	Cause        asked_why {};
 	// The run
 	bool not_built      = false; // its library is made on this PC, before a start of the game: that has not happened
 	bool frame_failed   = false;
@@ -32,6 +35,8 @@ struct UpscalerFacts {
 	bool waits_for_room = false; // and it starts again by itself, when there is enough memory or, where it was late, after a while (Upscale::Phase::Waiting)
 	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
+	std::string why_not;           // an upscaler that works in the game's frame: why it failed, in its own words
+	Cause no_place;                // such a one: why there is nowhere in this game's frames for it, or nothing to start (its library). None: there is
 	bool runs           = false;
 	bool size_moves     = false; // its network is for one render size, and the game changes that faster than it can be built again (upscale/networkSize.h)
 	double build_seconds = 0;    // how long it has been built again so far
@@ -54,6 +59,7 @@ struct UpscalerFacts {
 	bool input_proven    = false; // adapters/liveCheck.h
 	bool input_unreadable = false;
 	bool hdr_refused     = false; // the upscalers take only the SDR picture of this game, and it shows HDR
+	bool sdr_refused     = false; // the other way round, for this upscaler
 	Size refused_size;            // a render size the route before the last pass has refused for a while
 	bool jitter_refused  = false;
 	bool images_refused  = false; // for a while no frame's images have fitted the upscaler's
@@ -68,6 +74,12 @@ struct UpscalerAnswer: Shortfall {
 	[[nodiscard]] bool AsAsked() const { return runs.name.empty(); }
 };
 UpscalerAnswer UpscalerState(const UpscalerFacts& facts);
+// Why its program is gone, or was never there. `passes`: it starts again by itself. Nothing: it is there, or on its way.
+struct Gone {
+	Cause why;
+	bool  passes = false;
+};
+std::optional<Gone> WhyGone(const UpscalerFacts& facts);
 
 // The row's report for `between`. It says what goes on now, and nothing about the run as a whole: the plan file, which is read after the game, leaves it out.
 inline bool BetweenScenes(const Fallback& f) { return f.state == FallbackState::Paused && f.row == "upscaler" && f.code == Because::NoScene; }
@@ -75,7 +87,7 @@ inline bool BetweenScenes(const Fallback& f) { return f.state == FallbackState::
 // The upscaler a change of the settings did not take. Held until another one is taken or the player has been told.
 class Refusal { // any thread
 public:
-	void                                   Set(UpscalerKind upscaler, Because why);
+	void                                   Set(UpscalerKind upscaler, Cause why);
 	void                                   Forget();
 	[[nodiscard]] std::optional<Shortfall> Get() const; // `runs` is left to the caller
 
@@ -89,6 +101,9 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 
 // Row "hlx_backend": Vulkan was asked for, and the helper says that it serves an upscaler which it could serve so on D3D12.
 std::optional<Shortfall> BackendRow(UpscalerKind upscaler, bool vulkan_asked, bool on_d3d12);
+
+// Row "output": an "Upscale to" of `asked` lines, below what the game renders (Choices::KeepsOutput). The choice stays, and holds again by itself.
+Shortfall KeptOutputRow(int asked);
 
 // A title without a profile (facts/titleProfile.h) has none of the upscaler's rows, so nothing there can say what is missing. These do.
 // Why: Because::NoProfile, ProfileUnusable or ProfileOfOther.

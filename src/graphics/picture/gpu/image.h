@@ -66,5 +66,19 @@ inline Texture LinearTexture(uint64_t va, uint32_t w, uint32_t h, uint32_t forma
 	t.fields[3] = kSelectXyzw | (static_cast<uint32_t>(Libs::Graphics::Prospero::ImageType::kColor2D) << 28u);
 	return t;
 }
+// An image of Kyty's own that programs write and sample, in the tiling of render targets: tiles of 64 KiB, as many as cover it, with no compression data.
+inline constexpr uint64_t kTileBytes = 0x10000;
+// What it takes, at a multiple of kTileBytes. `format`: with 4 or 8 bytes a pixel, else 0.
+inline uint64_t TiledBytes(Size size, uint32_t format) {
+	const uint32_t bytes = BytesPerElement(format);
+	if (bytes != 4 && bytes != 8) return 0;
+	const uint64_t w = 128, h = bytes == 4 ? 128 : 64; // of a tile
+	return (size.w + w - 1) / w * ((size.h + h - 1) / h) * kTileBytes;
+}
+inline Texture TiledTexture(uint64_t va, Size size, uint32_t format) {
+	Texture t = LinearTexture(va, size.w, size.h, format);
+	t.fields[3] |= static_cast<uint32_t>(Libs::Graphics::Prospero::TileMode::kRenderTarget) << 20u;
+	return t;
+}
 
 } // namespace Picture::Gpu

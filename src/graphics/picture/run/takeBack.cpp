@@ -60,6 +60,7 @@ void Frames::TakeBack(Written::Taken& taken) {
 	}
 	packet_outputs_.Withdraw(taken.id);
 	if (taken.id != 0) {
+		calls_in_frame_.TakenBack(taken.id);
 		upscaler_.TakeUseBack(Upscale::ImageWork::Frame, taken.id);
 	} else {
 		upscaler_.TakeUseBack(Upscale::ImageWork::EarlyCopies, taken.before->id);
@@ -100,6 +101,7 @@ void Frames::BufferEnds() {
 	FramesWait();
 	if (!withdrawn_.empty()) history_ends_ = true;
 	withdrawn_.clear();
+	calls_in_frame_.BufferEnds();
 	taken_back_ = false;
 }
 

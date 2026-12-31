@@ -1,5 +1,6 @@
-// What the player is told: the menu's line, and the rows that do not run as asked (control/upscalerStatus.h has the sentences). It reads the other objects
-// and changes nothing but who sharpens and whether the game's engine upsamples, which follow from what runs.
+// What the player is told: the menu's line, and the rows that do not run as asked (control/upscalerStatus.h has the sentences). It reads the other objects,
+// has Changes put another upscaler in the place of one that has failed, and changes nothing else but who sharpens and whether the game's engine upsamples, which
+// follow from what runs.
 //
 // Any thread may ask for the line, and tick: the menu does, from presents, direct flips or a thread of its own. The lock is for the tick alone, which one thread
 // does at a time and the others leave to it.
@@ -8,6 +9,7 @@
 #include <mutex>
 #include <string>
 
+#include "graphics/picture/adapters/taa/jitterRound.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/run/changes.h"
 #include "graphics/picture/run/choices.h"
@@ -22,7 +24,7 @@ namespace Picture::Run {
 
 class Notices {
 public:
-	Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
+	Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, Changes& changes,
 	        const Emulator& emulator);
 	Notices(const Notices&)            = delete;
 	Notices& operator=(const Notices&) = delete;
@@ -42,6 +44,8 @@ private:
 	void                        LogBackend();
 	void                        SharpenWith(bool title_stands_in);
 	void                        LogIdle(bool idle);
+	void                        FollowJitterRound(bool title_stands_in);
+	void                        FollowPicture(bool by_title); // by the title's own TAA, or by an upscaler of Kyty's
 
 	const Title&      title_;
 	Choices&          choices_;
@@ -49,7 +53,7 @@ private:
 	HudPicture&       hud_;
 	Upscaler&         upscaler_;
 	Frames&           frames_;
-	const Changes&    changes_;
+	Changes&          changes_;
 	const Emulator&   emulator_;
 
 	std::mutex  ticks_;               // for what follows
@@ -57,6 +61,7 @@ private:
 	bool        title_sharpens_ = false;
 	std::string backend_told_;        // why the last one fell back
 	bool        idle_told_ = false;
+	Adapters::Taa::JitterRound jitter_round_;
 };
 
 } // namespace Picture::Run

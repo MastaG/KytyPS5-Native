@@ -1,5 +1,5 @@
-// The QSSR library as a module (graphics/picture/upscale/qssr/module.h) and the loader it uses (loader/privateModule.h), with modules made up here: a few
-// lines of machine code in a file of the same form. Nothing of the real library is in this file but the codes of the functions that it imports.
+// The QSSR library as a module (graphics/picture/upscale/qssr/module.h) and the loader it uses (loader/privateModule.h), with modules made up
+// for it (PictureQssrMadeUp.h). Nothing of the real library is in this file but the codes of the functions that it imports.
 //
 // All of it runs a second time with KYTY_AGC_WORDS=1, which is read once in a process: the program starts itself again for that.
 #include <algorithm>
@@ -30,8 +30,11 @@
 #include "common/singleton.h"
 #include "common/subsystems.h"
 #include "common/threads.h"
+#include "graphics/native_gpu/libraryCall.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/upscale/qssr/check.h"
+#include "graphics/picture/upscale/qssr/dispatchLook.h"
+#include "graphics/picture/upscale/qssr/host.h"
 #include "graphics/picture/upscale/qssr/importTable.h"
 #include "graphics/picture/upscale/qssr/library.h"
 #include "graphics/picture/upscale/qssr/module.h"
@@ -43,217 +46,11 @@
 #include "loader/elf.h"
 #include "loader/privateModule.h"
 #include "loader/runtimeLinker.h"
+#include "PictureQssrMadeUp.h"
 
 namespace {
-using namespace Loader;
-using namespace Picture::Upscale::Qssr;
-using Bytes = std::vector<uint8_t>;
+using namespace QssrTest;
 
-constexpr const char* kInit = "qK6Ll0jePDs";
-constexpr const char* kSize = "+f2lu7RLR8w";
-constexpr const char* kProtect = "vSMAm3cxYTY";
-constexpr const char* kAgcInit = "23LRUSvYu1M";
-constexpr const char* kPrintf  = "hcuQgD53UxM";
-constexpr const char* kMap     = "L-Q3LEjIbgA";
-constexpr const char* kUnmap   = "cQke9UuBQOk";
-constexpr const char* kCreate  = "TYJO30eBgDU";
-constexpr const char* kRelease = "SRRwSchoJ8Q";
-
-template <class T>
-void Put(Bytes& to, const T& value) {
-	const auto* const p = reinterpret_cast<const uint8_t*>(&value);
-	to.insert(to.end(), p, p + sizeof(T));
-}
-
-// A module: code at 0, read-only data at 0x4000, data at 0x8000 and, in the data's last page, the link tables.
-class MadeUp {
-public:
-	static constexpr uint32_t kReadOnly = 0x4000, kData = 0x8000, kDataSize = 0x1800, kSlots = 32, kFree = kData + 8 * kSlots, kTables = kData + kDataSize;
-
-	// ---- Code ----
-	MadeUp& Code(std::initializer_list<int> bytes) {
-		for (const int b: bytes) code_.push_back(static_cast<uint8_t>(b));
-		return *this;
-	}
-	MadeUp& Word(uint32_t value) {
-		Put(code_, value);
-		return *this;
-	}
-	MadeUp& To(uint32_t address) { return Word(address - static_cast<uint32_t>(code_.size()) - 4); } // the last part of an instruction: relative to its end
-	MadeUp& Enter() { return Code({0x48, 0x83, 0xec, 0x08}); }                                       // sub rsp, 8
-	MadeUp& Leave(uint32_t answer) { return Code({0xb8}).Word(answer).Code({0x48, 0x83, 0xc4, 0x08, 0xc3}); } // mov eax, answer; add rsp, 8; ret
-	MadeUp& Call(const char* import, uint8_t type = STT_FUNC) { return Code({0xff, 0x15}).To(Slot(import, type)); }
-	MadeUp& Export(const char* code) {
-		exports_.push_back({code, static_cast<uint32_t>(code_.size())});
-		return *this;
-	}
-	MadeUp& Start() {
-		start_ = static_cast<uint32_t>(code_.size());
-		return *this;
-	}
-	// sceKernelMprotect(address, 0x100, rights)
-	MadeUp& Protects(uint32_t address, uint32_t rights) {
-		return Code({0x48, 0x8d, 0x3d}).To(address).Code({0xbe}).Word(0x100).Code({0xba}).Word(rights).Call(kProtect);
-	}
-	MadeUp& InitsAgc(uint32_t version) { return Code({0x31, 0xff, 0xbe}).Word(version).Call(kAgcInit); }
-	// An answer to the size query: width x height bytes, at 64 KiB, one block.
-	MadeUp& AnswersSize(uint32_t blocks = 1) {
-		return Export(kSize)
-		    .Code({0x0f, 0xb7, 0x46, 0x28, 0x0f, 0xb7, 0x4e, 0x2a, 0x48, 0x0f, 0xaf, 0xc1, 0x48, 0x89, 0x07}) // [rdi] = u16 [rsi + 0x28] * u16 [rsi + 0x2a]
-		    .Code({0x48, 0xc7, 0x47, 0x08}).Word(0x10000)
-		    .Code({0x48, 0xc7, 0x47, 0x10}).Word(blocks)
-		    .Code({0x31, 0xc0, 0xc3});
-	}
-
-	// Contexts of 1920x1080: a mapping of the size that it is given, which is the context, and with `copies` the read-only data in it.
-	MadeUp& MakesContexts(bool copies = true, bool gives_back = true) {
-		Export(kCreate)
-		    .Code({0x53, 0x48, 0x83, 0xec, 0x10, 0x48, 0x89, 0xfb})             // push rbx; sub rsp, 16; mov rbx, rdi
-		    .Code({0x48, 0x8b, 0x46, 0x10, 0x48, 0x8b, 0x70, 0x08, 0x4c, 0x8b, 0x00}) // mov rax, [rsi + 0x10]; mov rsi, [rax + 8]; mov r8, [rax]
-		    .Code({0x48, 0xc7, 0x04, 0x24, 0, 0, 0, 0, 0x48, 0x89, 0xe7})       // mov qword [rsp], 0; mov rdi, rsp
-		    .Code({0xba}).Word(0x32).Code({0x31, 0xc9, 0x41, 0xb9}).Word(0x10000).Call(kMap)
-		    .Code({0x85, 0xc0, 0x75, copies ? 23 : 9})                          // test eax, eax; jne the end
-		    .Code({0x48, 0x8b, 0x3c, 0x24, 0x48, 0x89, 0x3b});                  // mov rdi, [rsp]; mov [rbx], rdi
-		if (copies) Code({0x48, 0x8d, 0x35}).To(kReadOnly).Code({0xb9}).Word(0x1000).Code({0xf3, 0xa4}); // lea rsi, [kReadOnly]; mov ecx, 0x1000; rep movsb
-		Code({0x31, 0xc0, 0x48, 0x83, 0xc4, 0x10, 0x5b, 0xc3});                 // xor eax, eax; the end: add rsp, 16; pop rbx; ret
-		Export(kRelease).Enter();
-		if (gives_back) Code({0xbe}).Word(1920 * 1080).Call(kUnmap); // mov esi, the size
-		return Leave(0);
-	}
-
-	// ---- Tables ----
-	uint32_t Slot(const char* import, uint8_t type = STT_FUNC) { // of an import; made if there is none
-		for (size_t i = 0; i < imports_.size(); i++) {
-			if (imports_[i].code == import) return kData + 8 * static_cast<uint32_t>(i);
-		}
-		imports_.push_back({import, type});
-		return kData + 8 * static_cast<uint32_t>(imports_.size() - 1);
-	}
-	uint32_t relocation = R_X86_64_JUMP_SLOT; // of the imports
-	uint64_t thread_data = 0;
-	bool     has_start   = true;
-	uint64_t start_list  = 0; // bytes of DT_INIT_ARRAY
-	uint32_t code_rights = PF_X;
-	Bytes    constants   = Bytes(64, 0xc5); // the read-only data
-
-	[[nodiscard]] Bytes File() const {
-		Bytes names {0}, symbols(sizeof(Elf64_Sym)), tables;
-		const auto name = [&](const std::string& s) {
-			const auto at = static_cast<uint32_t>(names.size());
-			names.insert(names.end(), s.begin(), s.end());
-			names.push_back(0);
-			return at;
-		};
-		const uint64_t library = name("libMadeUp"), other = name("libOther");
-		Bytes          jumps, relocations;
-		for (size_t i = 0; i < imports_.size(); i++) {
-			Put(symbols, Elf64_Sym {name(imports_[i].code + "#B#B"), static_cast<uint8_t>(STB_GLOBAL << 4u | imports_[i].type), 0, 0, 0, 0});
-			Put(jumps, Elf64_Rela {kData + 8 * i, uint64_t {i + 1} << 32u | relocation, 0});
-		}
-		for (const auto& e: exports_) Put(symbols, Elf64_Sym {name(e.code + "#A#A"), STB_GLOBAL << 4u | STT_FUNC, 0, 1, e.at, 0});
-		Put(relocations, Elf64_Rela {kFree, R_X86_64_RELATIVE, kReadOnly}); // a pointer to its read-only data
-
-		std::vector<Elf64_Dyn> dynamic;
-		const auto             tag   = [&](Elf64_Sxword t, uint64_t v) { dynamic.push_back({t, {v}}); };
-		const auto             table = [&](Elf64_Sxword where, Elf64_Sxword length, const Bytes& bytes) {
-			tables.resize((tables.size() + 7) & ~size_t {7});
-			tag(where, kTables + tables.size());
-			tag(length, bytes.size());
-			tables.insert(tables.end(), bytes.begin(), bytes.end());
-		};
-		table(DT_STRTAB, DT_STRSZ, names);
-		table(DT_SYMTAB, DT_OS_SYMTABSZ, symbols);
-		table(DT_RELA, DT_RELASZ, relocations);
-		table(DT_JMPREL, DT_PLTRELSZ, jumps);
-		tag(DT_SYMENT, sizeof(Elf64_Sym));
-		tag(DT_RELAENT, sizeof(Elf64_Rela));
-		tag(DT_PLTREL, DT_RELA);
-		if (has_start) tag(DT_INIT, start_);
-		if (start_list != 0) tag(DT_INIT_ARRAYSZ, start_list);
-		tag(DT_OS_MODULE_INFO_1, library | 0x0101ull << 32u);
-		tag(DT_OS_EXPORT_LIB_1, library | 1ull << 32u);
-		tag(DT_OS_NEEDED_MODULE_1, other | 0x0101ull << 32u | 1ull << 48u);
-		tag(DT_OS_IMPORT_LIB_1, other | 1ull << 32u | 1ull << 48u);
-		tag(DT_NULL, 0);
-		tables.resize((tables.size() + 7) & ~size_t {7});
-		const uint64_t dynamic_at = tables.size(), dynamic_size = dynamic.size() * sizeof(Elf64_Dyn);
-		for (const auto& d: dynamic) Put(tables, d);
-
-		const auto  header = [](uint32_t type, uint32_t rights, uint64_t at, uint64_t in_file, uint64_t in_memory) {
-			return Elf64_Phdr {type, rights, 0x4000 + at, at, at, in_file, in_memory, 0x4000};
-		};
-		const Bytes                             data(8 * kSlots + 16, 0);
-		const std::vector<std::pair<Elf64_Phdr, const Bytes*>> parts = {
-		    {header(PT_LOAD, code_rights, 0, code_.size(), code_.size()), &code_},
-		    {header(PT_LOAD, PF_R, kReadOnly, constants.size(), constants.size()), &constants},
-		    {header(PT_LOAD, PF_R | PF_W, kData, data.size(), kDataSize), &data},
-		    {header(PT_LOAD, 0, kTables, tables.size(), tables.size()), &tables},
-		    {header(PT_DYNAMIC, PF_R | PF_W, kTables + dynamic_at, dynamic_size, dynamic_size), nullptr},
-		    {header(PT_TLS, PF_R, 0, 0, thread_data), nullptr},
-		};
-		return Pack(parts);
-	}
-
-private:
-	static Bytes Pack(const std::vector<std::pair<Elf64_Phdr, const Bytes*>>& parts) {
-		const auto     held = static_cast<uint16_t>(std::count_if(parts.begin(), parts.end(), [](const auto& p) { return p.second != nullptr; }));
-		const uint64_t elf  = sizeof(SelfHeader) + held * sizeof(SelfSegment);
-		uint64_t       at   = elf + sizeof(Elf64_Ehdr) + parts.size() * sizeof(Elf64_Phdr);
-		Bytes          file;
-		Put(file, SelfHeader {{0x54, 0x14, 0xf5, 0xee, 0x10, 0x01, 0x01, 0x12, 0x01, 0x01, 0x00, 0x10}, 0, 0, 0, held, 0x32, 0});
-		for (size_t i = 0; i < parts.size(); i++) {
-			if (parts[i].second == nullptr) continue;
-			const uint64_t size = parts[i].second->size();
-			Put(file, SelfSegment {0x800u | i << 20u, at, size, size});
-			at += size;
-		}
-		Elf64_Ehdr    h {};
-		const uint8_t ident[] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 9, 2};
-		std::memcpy(h.e_ident, ident, sizeof(ident));
-		h.e_type      = ET_DYNAMIC;
-		h.e_machine   = EM_X86_64;
-		h.e_version   = 1;
-		h.e_phoff     = sizeof(Elf64_Ehdr);
-		h.e_ehsize    = sizeof(Elf64_Ehdr);
-		h.e_phentsize = sizeof(Elf64_Phdr);
-		h.e_phnum     = static_cast<uint16_t>(parts.size());
-		Put(file, h);
-		for (const auto& p: parts) Put(file, p.first);
-		for (const auto& p: parts) {
-			if (p.second != nullptr) file.insert(file.end(), p.second->begin(), p.second->end());
-		}
-		return file;
-	}
-
-	struct Name {
-		std::string code;
-		uint32_t    at; // an import: its type
-	};
-	struct Import {
-		std::string code;
-		uint8_t     type;
-	};
-	Bytes               code_;
-	uint32_t            start_ = 0;
-	std::vector<Import> imports_;
-	std::vector<Name>   exports_;
-};
-
-// The library as it should be: its init changes the rights of its data and starts the graphics library, and looks at neither answer.
-MadeUp Usual() {
-	MadeUp m;
-	m.Start().Enter().Leave(0);
-	m.Export(kInit).Enter().Protects(MadeUp::kData, 0x12).InitsAgc(13).Leave(0);
-	m.AnswersSize().MakesContexts();
-	return m;
-}
-CheckedLibrary Checked(const MadeUp& m, std::vector<std::string> may_stay_unanswered = {}) {
-	return {m.File(), {"made up", "0.0 made up", 1, std::move(may_stay_unanswered), MadeUp::kReadOnly, 0x1000}};
-}
-const SymbolDatabase& Nothing() {
-	static const SymbolDatabase none;
-	return none;
-}
 uint64_t Everything(const PrivateModule::Import& /*import*/) {
 	return 0x1234'5678;
 }
@@ -266,26 +63,6 @@ std::string HostRights(uint64_t address) { // "r-xp"
 		if (std::sscanf(line.c_str(), "%llx-%llx %7s", &from, &to, rights) == 3 && address >= from && address < to) return rights;
 	}
 	return {};
-}
-
-std::vector<std::string>& Lines() {
-	static std::vector<std::string> lines;
-	return lines;
-}
-class Logged { // the lines while it lives
-public:
-	Logged() {
-		Lines().clear();
-		Picture::LogSetSink([](const char* line) { Lines().emplace_back(line); });
-	}
-	~Logged() { Picture::LogSetSink(nullptr); }
-};
-
-template <class F>
-F Own(const char* code) {
-	const uint64_t address = OwnAnswer(code);
-	EXPECT_NE(address, 0u) << code;
-	return reinterpret_cast<F>(address);
 }
 
 // ---- The loader ----
@@ -413,7 +190,7 @@ TEST(PrivateModule, IsPrivateBothWays) {
 	m.Export("Function001").Call("Shared00001");
 	const Module::Loaded wants = Module::Load(Checked(m), *rt->Symbols());
 	EXPECT_EQ(wants.module, nullptr);
-	EXPECT_EQ(wants.error, "Kyty lacks 1 of the functions it needs: Shared00001");
+	EXPECT_EQ(wants.error, "Kyty lacks 2 of the functions it needs: FakeDispat1 Shared00001"); // (the first is in Functions() alone)
 
 	const auto programs = rt->GetProgramIds();
 	const auto beside   = PrivateModule::Load(Usual().File(), "made up", Everything);
@@ -480,7 +257,7 @@ TEST(QssrModule, StartsAndAnswersForASize) {
 	Logged     logged;
 	const auto version = Libs::Graphics::Gen5::AgcRegisterDefaultsVersion();
 	const auto words   = Libs::Graphics::AgcWords::Gen5::AgcRegisterDefaultsVersion();
-	const auto loaded  = Module::Load(Checked(Usual()), Nothing());
+	const auto loaded  = Module::Load(Checked(Usual()), Functions());
 	ASSERT_NE(loaded.module, nullptr) << loaded.error;
 	EXPECT_EQ(Libs::Graphics::Gen5::AgcRegisterDefaultsVersion(), version) << "the title's version was changed";
 	EXPECT_EQ(Libs::Graphics::AgcWords::Gen5::AgcRegisterDefaultsVersion(), words) << "the title's version was changed";
@@ -499,7 +276,7 @@ TEST(QssrModule, StartsAndAnswersForASize) {
 	EXPECT_FALSE(loaded.module->AskContextNeed({2560, 1440}, 2, 0).error.empty());
 	EXPECT_FALSE(loaded.module->AskContextNeed({2560, 1440}, 0, 1).error.empty());
 
-	EXPECT_EQ(Module::Load(Checked(Usual()), Nothing()).error, "it is loaded already");
+	EXPECT_EQ(Module::Load(Checked(Usual()), Functions()).error, "it is loaded already");
 	EXPECT_EQ(loaded.module->AskContextNeed({2560, 1440}, 0, 0).error, "") << "the refused second one took the answers of the first";
 }
 
@@ -511,7 +288,7 @@ TEST(QssrModule, EveryFailureHasItsReasonAndLeavesNothing) {
 		m.Leave(answer).AnswersSize().MakesContexts();
 		return m;
 	};
-	const auto error = [](const MadeUp& m) { return Module::Load(Checked(m), Nothing()).error; };
+	const auto error = [](const MadeUp& m) { return Module::Load(Checked(m), Functions()).error; };
 
 	// The library looks at none of these answers, so its init says 0.
 	EXPECT_EQ(error(with_init([](MadeUp& m) { m.Protects(0, 0x12); })), "it wanted other rights for memory that is not its own data (256 bytes, rights 0x12)");
@@ -525,21 +302,21 @@ TEST(QssrModule, EveryFailureHasItsReasonAndLeavesNothing) {
 	MadeUp none;
 	EXPECT_EQ(error(none.Start().Enter().Leave(0).AnswersSize()), "it lacks one of the functions that Kyty calls");
 
-	const auto again = Module::Load(Checked(Usual()), Nothing());
+	const auto again = Module::Load(Checked(Usual()), Functions());
 	EXPECT_NE(again.module, nullptr) << again.error;
 }
 
 TEST(QssrModule, RefusesAnswersThatMakeNoSense) {
 	MadeUp two;
 	two.Start().Enter().Leave(0).Export(kInit).Enter().Leave(0).AnswersSize(2).MakesContexts();
-	const auto blocks = Module::Load(Checked(two), Nothing());
+	const auto blocks = Module::Load(Checked(two), Functions());
 	ASSERT_NE(blocks.module, nullptr) << blocks.error;
 	EXPECT_EQ(blocks.module->AskContextNeed({2560, 1440}, 0, 0).error, "its answer about the memory of a context makes no sense");
 }
 TEST(QssrModule, HandsOnTheReasonOfTheSizeQuery) {
 	MadeUp no;
 	no.Start().Enter().Leave(0).Export(kInit).Enter().Leave(0).Export(kSize).Enter().Leave(0x8a8a0013).MakesContexts();
-	const auto refusing = Module::Load(Checked(no), Nothing());
+	const auto refusing = Module::Load(Checked(no), Functions());
 	ASSERT_NE(refusing.module, nullptr) << refusing.error;
 	EXPECT_EQ(refusing.module->AskContextNeed({2560, 1440}, 0, 0).error, "it cannot make a picture of this size (0x8a8a0013)");
 }
@@ -552,7 +329,7 @@ TEST(QssrModule, RunsWithTheGuestsNumbersAndPutsOursBack) {
 	m.Code({0x48, 0xc7, 0x47, 0x08}).Word(0x10000).Code({0x48, 0xc7, 0x47, 0x10}).Word(1).Leave(0).MakesContexts();
 	const auto before = Common::ReadFpEnv();
 	ASSERT_NE(before.mxcsr & 0xffc0u, Common::GuestFpEnv.mxcsr & 0xffc0u);
-	const auto loaded = Module::Load(Checked(m), Nothing());
+	const auto loaded = Module::Load(Checked(m), Functions());
 	ASSERT_NE(loaded.module, nullptr) << loaded.error;
 	EXPECT_EQ(loaded.module->AskContextNeed({2560, 1440}, 0, 0).bytes, Common::GuestFpEnv.mxcsr);
 	EXPECT_EQ(Common::ReadFpEnv().mxcsr, before.mxcsr);
@@ -560,7 +337,7 @@ TEST(QssrModule, RunsWithTheGuestsNumbersAndPutsOursBack) {
 }
 
 TEST(QssrModule, IsNotCalledOnASmallStack) {
-	const auto loaded = Module::Load(Checked(Usual()), Nothing());
+	const auto loaded = Module::Load(Checked(Usual()), Functions());
 	ASSERT_NE(loaded.module, nullptr) << loaded.error;
 	struct Work {
 		const Module* module;
@@ -587,31 +364,26 @@ TEST(QssrModule, IsNotCalledOnASmallStack) {
 TEST(QssrModule, AnAllowedGapIsNotedWhenItIsCalled) {
 	MadeUp m;
 	m.Start().Enter().Leave(0).Export(kInit).Enter().Leave(0).AnswersSize().MakesContexts().Export("Function001").Call("Lacking0001");
-	EXPECT_EQ(Module::Load(Checked(m), Nothing()).error, "Kyty lacks 1 of the functions it needs: Lacking0001");
+	EXPECT_EQ(Module::Load(Checked(m), Functions()).error, "Kyty lacks 1 of the functions it needs: Lacking0001");
 	{
-		const auto allowed = Module::Load(Checked(m, {"Lacking0001", "NotAnImport"}), Nothing());
+		const auto allowed = Module::Load(Checked(m, {"Lacking0001", "NotAnImport"}), Functions());
 		EXPECT_NE(allowed.module, nullptr) << allowed.error;
 		EXPECT_EQ(allowed.unanswered, std::vector<std::string> {"Lacking0001"});
 	}
 
 	MadeUp calls;
 	calls.Start().Enter().Leave(0).Export(kInit).Enter().Call("Lacking0001").Leave(0).AnswersSize().MakesContexts();
-	EXPECT_EQ(Module::Load(Checked(calls, {"Lacking0001"}), Nothing()).error, "it called a function that Kyty lacks");
+	EXPECT_EQ(Module::Load(Checked(calls, {"Lacking0001"}), Functions()).error, "it called a function that Kyty lacks");
 
 	MadeUp object; // (there is no stand-in for data)
 	object.Start().Enter().Leave(0).Export(kInit).Enter().Leave(0).AnswersSize().MakesContexts();
 	object.Slot("Lacking0001", STT_OBJECT);
-	EXPECT_EQ(Module::Load(Checked(object, {"Lacking0001"}), Nothing()).error, "Kyty lacks 1 of the functions it needs: Lacking0001");
+	EXPECT_EQ(Module::Load(Checked(object, {"Lacking0001"}), Functions()).error, "Kyty lacks 1 of the functions it needs: Lacking0001");
 }
 
 // ---- A context ----
-Bytes Weights() { // 64 different values in each piece
-	Bytes b(0x1000);
-	for (size_t i = 0; i < b.size(); i++) b[i] = static_cast<uint8_t>(i * 3 + i / 256);
-	return b;
-}
 WeightsLook LookIn(MadeUp m) {
-	const auto loaded = Module::Load(Checked(m), Nothing());
+	const auto loaded = Module::Load(Checked(m), Functions());
 	EXPECT_NE(loaded.module, nullptr) << loaded.error;
 	return loaded.module != nullptr ? loaded.module->LookForWeights({1920, 1080}, 0, 0) : WeightsLook {};
 }
@@ -635,6 +407,7 @@ TEST(QssrModule, SaysWhetherAContextHasTheWeights) {
 	EXPECT_EQ(LookIn(Usual()).error, "Kyty's table names no weights in it"); // (one value alone, which would be found anywhere)
 	MadeUp refuses;
 	refuses.Start().Enter().Leave(0).Export(kInit).Enter().Leave(0).AnswersSize().Export(kCreate).Enter().Leave(0x8a8a0008).Export(kRelease).Enter().Leave(0);
+	refuses.Jumps(kDispatch, kFakeDispatch);
 	EXPECT_EQ(LookIn(refuses).error, "it made no context: it has too little room (0x8a8a0008)");
 }
 TEST(QssrImports, ABlockIsLentOnce) {
@@ -658,11 +431,6 @@ TEST(QssrImports, ABlockIsLentOnce) {
 }
 
 // ---- kyty_emulator --qssr-check ----
-struct Place { // a folder of the test's own
-	std::filesystem::path root = std::filesystem::temp_directory_path() / ("kyty_qssr_check_" + std::to_string(getpid()));
-	Place() { std::filesystem::create_directories(root / "game"); }
-	~Place() { std::filesystem::remove_all(root); }
-};
 template <class Run>
 std::pair<int, std::string> Said(const Run& run) { // the answer, and what was written
 	std::FILE* const out    = std::tmpfile();
@@ -672,6 +440,33 @@ std::pair<int, std::string> Said(const Run& run) { // the answer, and what was w
 	text.resize(std::fread(text.data(), 1, text.size(), out));
 	std::fclose(out);
 	return {answer, text};
+}
+// What the look says of the fake dispatch as it should be: the same at each size and in each color space.
+std::string LookedAt(std::initializer_list<const char*> sizes = {"1920x1080", "2560x1440", "3200x1800", "3840x2160"}) {
+	std::string all;
+	for (const char* size: sizes) {
+		for (const char* space: {"0", "1"}) {
+			for (const char* line: {
+			         "picture 1, a new history: taken, 12288 words; bytes of the context that changed: 3 in 1 places, from byte 1088770 to 1088775",
+			         "picture 2, like the first: taken, 12288 words; bytes of the context that changed: 0",
+			         "picture 3, another in everything: taken, 12288 words; bytes of the context that changed: 4 in 1 places, from byte 1088770 to 1088775",
+			         "picture 4, like the second: taken, 12288 words; bytes of the context that changed: 4 in 1 places, from byte 1088770 to 1088775",
+			         "commands of 2 and 3: 12239 bytes differ; of 2 and 4: 0; the context after 2 and after 4: 0",
+			         "places of the context that the commands write: 1",
+			         "the library's object begins at byte 1048576 of the context; the processor writes from byte 1088770 to 1088775; the commands name it from byte 65536 on, but not "
+			         "the object up to there",
+			         "the numbers of a picture are in its commands alone: yes",
+			         "an endless far plane: taken",
+			         "its own sharpening: taken",
+			         "a jitter that is no number: refused, a value is out of its range (0x8a8a000d)",
+			         "an endless near plane: refused, a value is out of its range (0x8a8a000d)",
+			         "a far plane that is no number: refused, a value is out of its range (0x8a8a000d)",
+			     }) {
+				all += std::string(size) + ", color space " + space + ": " + line + "\n";
+			}
+		}
+	}
+	return all;
 }
 TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	const Place place;
@@ -688,9 +483,10 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	build.weights_at          = MadeUp::kReadOnly;
 	build.weights_bytes       = 0x1000;
 	const Store store(place.root / "qssr", {build});
-	const auto  check = [&] { return Said([&](std::FILE* out) { return Check(store, Nothing(), "abc123", out); }); };
+	const auto  check = [&] { return Said([&](std::FILE* out) { return Check(store, Functions(), &Libs::Graphics::NativeGpu::WalkCall, "abc123", out); }); };
 
 	EXPECT_EQ(check(), std::pair(0, std::string("skipped: no copy\n")));
+	EXPECT_EQ(WhyNoAnswer(check().second), "no copy");
 	std::ofstream(place.root / "game" / kLibraryName, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 	ASSERT_EQ(store.TakeFrom(place.root / "game", How::GameStart).step, Taken::Step::Stored);
 
@@ -700,24 +496,182 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	                             "context for 2560x1440: 3686400 bytes (3.5 MiB), alignment 65536, one block\n"
 	                             "context for 3200x1800: 5760000 bytes (5.5 MiB), alignment 65536, one block\n"
 	                             "context for 3840x2160: 8294400 bytes (7.9 MiB), alignment 65536, one block\n"
-	                             "weights: read in place: no, the library copies them (32 of 32 pieces are in a context as well)\n"
-	                             "end: done\ncontext sizes in state.json: kept\n";
+	                             "weights: read in place: no, the library copies them (32 of 32 pieces are in a context as well)\n" +
+	                             LookedAt() +
+	                             "its own resizing: it lacks the functions for that\n"
+	                             "end: done\nanswers in state.json: kept\n";
 	for (int turn = 0; turn < 20; turn++) EXPECT_EQ(check(), std::pair(0, expected)); // (it leaves nothing behind that a next start minds)
+	{ // An answer that cannot be kept is none, and it says so.
+		const auto in_the_way = place.root / "qssr" / "state.json.tmp";
+		std::filesystem::create_directories(in_the_way / "x");
+		const auto lost = check();
+		EXPECT_EQ(lost.first, 1);
+		EXPECT_TRUE(WhyNoAnswer(lost.second).starts_with("answers in state.json: ")) << lost.second;
+		std::filesystem::remove_all(in_the_way);
+	}
 	std::ifstream     state(place.root / "qssr" / "state.json");
 	const std::string kept {std::istreambuf_iterator<char>(state), {}};
 	EXPECT_NE(kept.find("\"bytes\": 3686400"), std::string::npos) << kept;
 	EXPECT_NE(kept.find("\"kyty\": \"abc123\""), std::string::npos) << kept;
 	EXPECT_EQ(kept.find("SECRET"), std::string::npos);
 
+	// A library that keeps the numbers of a picture where the next one writes, one that lets the GPU read its notes, and one that takes nothing: said, and kept as a no.
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
+	TheFake().now    = Fake::KeepsNumbers;
+	const auto keeps = check();
+	EXPECT_EQ(store.Load().dispatch_rule, 0u) << "an earlier yes counts no more";
+	TheFake().now    = Fake::NamesNotes;
+	const auto names = check();
+	TheFake().now    = Fake::Refuses;
+	const auto takes = check();
+	TheFake().now    = Fake::Right;
+	EXPECT_EQ(keeps.first, 1);
+	EXPECT_NE(keeps.second.find("the numbers of a picture are in its commands alone: no\n"), std::string::npos) << keeps.second;
+	EXPECT_NE(names.second.find(" on, and byte 1088768 of the object's\n1920x1080, color space 0: the numbers of a picture are in its commands alone: no\n"), std::string::npos) << names.second;
+	EXPECT_EQ(names.first, 1);
+	EXPECT_EQ(takes.first, 1);
+	EXPECT_NE(takes.second.find("3840x2160, color space 1: picture 1, a new history: failed: an image does not suit it (0x8a8a000b)\nits own resizing: not looked at\nend: done\n"), std::string::npos) << takes.second;
+
+	// One that takes back a label in the context, which only the GPU sets: a picture that is recorded ahead would wait without an end.
+	TheFake().now     = Fake::ResetsLabel;
+	const auto resets = check();
+	EXPECT_EQ(resets.first, 1);
+	EXPECT_NE(resets.second.find("1920x1080, color space 0: picture 2, like the first: taken, 12288 words; bytes of the context that changed: 1 in 1 places, from byte 1179649 to 1179649\n"),
+	          std::string::npos) << resets.second;
+	EXPECT_NE(resets.second.find("1920x1080, color space 0: the numbers of a picture are in its commands alone: no\n"), std::string::npos) << resets.second;
+	EXPECT_EQ(store.Load().dispatch_rule, 0u);
+	// One whose commands the translator would refuse: what they write is not known.
+	TheFake().now    = Fake::Draws;
+	const auto draws = check();
+	EXPECT_EQ(draws.first, 1);
+	EXPECT_NE(draws.second.find("picture 1, a new history: failed: the translator would not take its commands: refused: a kind of command that is not allowed"), std::string::npos)
+	    << draws.second;
+	// The rest is looked at all the same, without what was refused, and it stays a no.
+	EXPECT_NE(draws.second.find("1920x1080, color space 0: picture 1, a new history: without that one the rest is taken\n"), std::string::npos) << draws.second;
+	EXPECT_NE(draws.second.find("1920x1080, color space 0: picture 4, like the second: taken"), std::string::npos) << draws.second;
+	EXPECT_NE(draws.second.find("1920x1080, color space 0: its own sharpening: taken\n"), std::string::npos) << draws.second;
+	EXPECT_EQ(store.Load().dispatch_rule, 0u);
+	// One that is wrong at one size alone: a no for all.
+	TheFake().now     = Fake::ResetsLabel;
+	TheFake().only_in = 3840 * 2160;
+	const auto large  = check();
+	TheFake()         = {};
+	EXPECT_EQ(large.first, 1);
+	EXPECT_EQ(store.Load().dispatch_rule, 0u);
+	for (const char* good: {"1920x1080, color space 0", "1920x1080, color space 1", "3200x1800, color space 1"}) {
+		EXPECT_NE(large.second.find(std::string(good) + ": the numbers of a picture are in its commands alone: yes\n"), std::string::npos) << large.second;
+	}
+	for (const char* wrong: {"3840x2160, color space 0", "3840x2160, color space 1"}) {
+		EXPECT_NE(large.second.find(std::string(wrong) + ": the numbers of a picture are in its commands alone: no\n"), std::string::npos) << large.second;
+	}
+
 	// The game has gone, and state.json with it: the copy alone is enough.
 	std::filesystem::remove_all(place.root / "game");
 	std::filesystem::remove(place.root / "qssr" / "state.json");
+	EXPECT_EQ(store.Load().dispatch_rule, 0u);
 	EXPECT_EQ(check(), std::pair(0, expected));
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
 
 	std::ofstream(place.root / "qssr" / (build.checksum.substr(0, 12) + ".prx"), std::ios::binary | std::ios::trunc) << "cut";
 	const auto damaged = check();
 	EXPECT_EQ(damaged.first, 1);
 	EXPECT_EQ(damaged.second, "library: failed: the stored copy of 1.2.3.4 build 5: the file is too short\n");
+}
+
+// A library that has the longer calls is looked at in them too, and that yes or no is one of its own: a no leaves the resizing to Kyty, and QSSR runs.
+TEST(QssrCheck, LooksAtItsOwnResizing) {
+	const Place place;
+	MadeUp      m    = Usual();
+	m.constants      = Weights();
+	const Bytes file = m.ResizesItself().File();
+	KnownBuild  build = Recognise(file, {}).build;
+	build.build_text = "1.2.3.4 build 5", build.weights_at = MadeUp::kReadOnly, build.weights_bytes = 0x1000;
+	const Store store(place.root / "qssr", {build});
+	std::ofstream(place.root / "game" / kLibraryName, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+	ASSERT_EQ(store.TakeFrom(place.root / "game", How::GameStart).step, Taken::Step::Stored);
+	const auto check = [&] { return Said([&](std::FILE* out) { return Check(store, Functions(), &Libs::Graphics::NativeGpu::WalkCall, "abc123", out); }); };
+	TheFake()        = {};
+
+	const auto good = check();
+	EXPECT_EQ(good.first, 0);
+	const std::string expected = LookedAt() + "context for 3840x2160 from 1920x1080: 2335744 bytes (2.2 MiB)\n"
+	                                          "context for 3840x2160 from 2560x1440: 3948544 bytes (3.8 MiB)\n"
+	                                          "context for 3840x2160 from 3200x1800: 6022144 bytes (5.7 MiB)\n" +
+	                             LookedAt({"3840x2160 from 1920x1080", "3840x2160 from 2560x1440", "3840x2160 from 3200x1800"}) + "its own resizing: yes\nend: done\n";
+	EXPECT_NE(good.second.find(expected), std::string::npos) << good.second;
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
+	EXPECT_EQ(store.Load().resize_rule, kResizeRule);
+
+	const auto no = [&](const char* says) {
+		const auto is = check();
+		EXPECT_EQ(is.first, 1);
+		EXPECT_NE(is.second.find(says), std::string::npos) << is.second;
+		EXPECT_NE(is.second.find("its own resizing: no\n"), std::string::npos) << is.second;
+		EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule) << "the rest is as it was";
+		EXPECT_EQ(store.Load().resize_rule, 0u);
+		TheFake() = {};
+	};
+	TheFake().now = Fake::KeepsNumbers, TheFake().only_in = FakeResizing({2560, 1440}); // with one of the networks alone
+	no("3840x2160 from 2560x1440, color space 0: the numbers of a picture are in its commands alone: no\n");
+	TheFake().refuses_size = true;
+	no("context for 3840x2160 from 1920x1080: failed: a value is out of its range (0x8a8a000d)\n");
+	TheFake().refuses_create = true;
+	no("3840x2160 from 1920x1080, color space 0: dispatch: failed: it made no context: it has too little room (0x8a8a0008)\n");
+
+	// Kyty's own look at a copy with the first yes: at the resizing alone, and that yes stays whatever comes of it.
+	const auto missing = [&] { return Said([&](std::FILE* out) { return Check(store, Functions(), &Libs::Graphics::NativeGpu::WalkCall, "abc123", out, true); }); };
+	auto       rest    = missing();
+	EXPECT_EQ(rest.first, 0);
+	EXPECT_EQ(rest.second.find("\n1920x1080, color space 0: "), std::string::npos) << rest.second;
+	EXPECT_NE(rest.second.find("its own resizing: yes\nend: done\nanswers in state.json: kept\n"), std::string::npos) << rest.second;
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
+	EXPECT_EQ(store.Load().resize_rule, kResizeRule);
+	TheFake().now = Fake::Refuses;
+	EXPECT_EQ(missing().first, 1);
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
+	EXPECT_EQ(store.Load().resize_rule, 0u);
+	TheFake() = {};
+
+	TheFake().now = Fake::Refuses; // nothing works: these are not even called
+	EXPECT_EQ(check().first, 1);
+	EXPECT_EQ(TheFake().sizes + TheFake().creates, 0);
+	EXPECT_EQ(store.Load().dispatch_rule + store.Load().resize_rule, 0u);
+	TheFake() = {};
+	rest = missing(); // without the first yes everything is looked at
+	EXPECT_EQ(rest.first, 0);
+	EXPECT_NE(rest.second.find(expected), std::string::npos) << rest.second;
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
+}
+
+// The longer calls get checked numbers only, and a library without them is not asked.
+TEST(QssrModule, AsksForANetworkOfItsOwnSize) {
+	TheFake()         = {};
+	const auto loaded = Module::Load(Checked(Usual().ResizesItself()), Functions());
+	ASSERT_NE(loaded.module, nullptr) << loaded.error;
+	EXPECT_TRUE(loaded.module->ResizesItself());
+	const auto ask = [&](Picture::Size network, Picture::Size output = {3840, 2160}) { return loaded.module->AskContextNeed(output, 1, 0, network); };
+	for (const Picture::Size bad: {Picture::Size {2564, 1440}, {2560, 1441}, {3848, 2160}, {2560, 0}, {0, 8}}) {
+		EXPECT_EQ(ask(bad).error, "it cannot make a picture of this size") << bad.w << "x" << bad.h;
+	}
+	EXPECT_NE(ask({1920, 1080}, {1920, 1084}).error, "");
+	EXPECT_EQ(TheFake().sizes, 0);
+	EXPECT_EQ(ask({2560, 1440}).bytes, FakeResizing({2560, 1440}));
+	EXPECT_EQ(TheFake().asked.width, 3840);
+	EXPECT_EQ(TheFake().asked.height, 2160);
+	EXPECT_EQ(TheFake().asked.color_space, 1u);
+	EXPECT_EQ(TheFake().more.network_width, 2560);
+	EXPECT_EQ(TheFake().more.network_height, 1440);
+	EXPECT_EQ(TheFake().more.filter, -1);
+	EXPECT_NE(loaded.module->MakeContext({3840, 2160}, 0, 0, 0, 0, {2564, 1440}).error, "");
+	EXPECT_EQ(TheFake().creates, 0);
+}
+TEST(QssrModule, OneWithoutTheLongerCallsDoesWithout) {
+	TheFake()         = {};
+	const auto loaded = Module::Load(Checked(Usual()), Functions());
+	ASSERT_NE(loaded.module, nullptr) << loaded.error;
+	EXPECT_FALSE(loaded.module->ResizesItself());
+	EXPECT_EQ(loaded.module->AskContextNeed({3840, 2160}, 0, 0, {2560, 1440}).error, "it lacks the functions for that");
+	EXPECT_EQ(loaded.module->AskContextNeed({3840, 2160}, 0, 0).error, "");
 }
 
 // Its messages say what is wrong, but they are the library's text: no line of the log has them.
@@ -729,7 +683,7 @@ TEST(QssrModule, KeepsItsMessagesOutOfTheLog) {
 	Logged                    logged;
 	testing::internal::CaptureStderr();
 	testing::internal::CaptureStdout();
-	const std::string error = Module::Load(Checked(m), Nothing()).error;
+	const std::string error = Module::Load(Checked(m), Functions()).error;
 	const std::string said  = testing::internal::GetCapturedStderr() + testing::internal::GetCapturedStdout();
 	EXPECT_EQ(error, "a value is out of its range (0x8a8a000d)");
 	EXPECT_EQ(said.find("SECRET"), std::string::npos);
@@ -860,15 +814,19 @@ TEST(QssrImports, TheKnownBuildHasAllItNeeds) {
 TEST(QssrAgcWords, TakesASecondVersionOrIsRefused) {
 	if (!Libs::Graphics::AgcWords::On()) GTEST_SKIP() << "only with KYTY_AGC_WORDS=1";
 	namespace Words = Libs::Graphics::AgcWords::Gen5;
-	EXPECT_NE(Module::Load(Checked(Usual()), Nothing()).module, nullptr);
+	EXPECT_NE(Module::Load(Checked(Usual()), Functions()).module, nullptr);
+	// Beside a title its own version comes first.
+	if (Words::AgcRegisterDefaultsVersion() == UINT32_MAX) {
+		EXPECT_EQ(Host(Store({}, {}), Functions(), "TEST00001").Start({.output = {1920, 1080}}, [](uint64_t) { return std::string(); }), "the game has not begun to draw yet");
+	}
 	ASSERT_EQ(Words::AgcInit(nullptr, 11), 0); // the title's
 	EXPECT_EQ(Words::AgcRegisterDefaultsVersion(), 11u);
-	EXPECT_NE(Module::Load(Checked(Usual()), Nothing()).module, nullptr);
+	EXPECT_NE(Module::Load(Checked(Usual()), Functions()).module, nullptr);
 	EXPECT_EQ(Words::AgcRegisterDefaultsVersion(), 11u);
 
 	MadeUp third;
 	third.Start().Enter().Leave(0).Export(kInit).Enter().InitsAgc(12).Leave(0).AnswersSize().MakesContexts();
-	const std::string error = Module::Load(Checked(third), Nothing()).error;
+	const std::string error = Module::Load(Checked(third), Functions()).error;
 	EXPECT_NE(error.find("in two versions already"), std::string::npos) << error;
 }
 

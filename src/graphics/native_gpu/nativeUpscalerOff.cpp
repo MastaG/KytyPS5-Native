@@ -109,7 +109,12 @@ Settings CurrentSettings() { return {}; }
 void ApplySettings(const Control::Change&) {}
 bool UpscalerAvailable(UpscalerKind u) { return u == UpscalerKind::Game; } // (the menu's cycle over them ends there)
 bool UpscalerLibraryMissing(UpscalerKind u) { return Upscale::Of(u).comes != Upscale::Library::WithTheHelper; }
-UpscalerKind UpscalerStoodInFor() { return UpscalerKind::Game; }
+UpscalerKind ChosenUpscaler() { return UpscalerKind::Game; }
+UpscalerKind KeptUpscaler() { return UpscalerKind::Game; }
+bool PicksUpscaler() { return false; }
+void TryUpscalerAgain() {}
+std::string QssrAgain() { return {}; }
+InFrameOffer UpscalerInFrame() { return {}; }
 int PresetLevel(Preset) { return -1; }
 std::pair<uint32_t, uint32_t> LevelSize(int) { return {0, 0}; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {0, 0}; }
@@ -145,6 +150,10 @@ void PreparePssr() {}
 void ShaderCreated(uint64_t) {}
 void CaptureHost(uint64_t, uint64_t, uint64_t) {}
 void TakeQssr(const std::filesystem::path&) {}
-int CheckQssr(const Loader::SymbolDatabase&) { return std::puts("Not available in this build."), 1; }
+void GameWillEnd() {}
+void GameEnds() {}
+void EndsWithTheGpuIdle() {}
+void GameEndedWithTheGpuIdle() {}
+int CheckQssr(const Loader::SymbolDatabase&, Gpu::CallWalk, bool) { return std::puts("Not available in this build."), 1; }
 
 } // namespace Picture::Run

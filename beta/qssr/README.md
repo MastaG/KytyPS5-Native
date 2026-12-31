@@ -12,5 +12,8 @@ and runs its code, so a build that is not listed here is refused. No part of the
 | `weights` | where the module has the numbers of its network: `at`, the address, and `bytes`, how many. Only `kyty_emulator --qssr-check` uses it, to say whether a context has a copy of them |
 | `may_stay_unanswered` | import codes that may have no function behind them, because the build was seen to do without. Any other import without one refuses the load |
 
+Kyty's copy is in `~/.local/share/KytyPS5-Native/qssr`, with a `state.json` beside it: what is known of each copy, why the last file found was not taken
+(`refused`), and the run that uses it now or did not end in order (`in_use`: title id and when it began). The menus read their reasons from there.
+
 A build is added after it has run on the BC-250. For one that is not listed Kyty's log has its build text and the first 12 digits of its checksum; the
-whole checksum is calculated from one's own file, as above. `kyty_emulator --qssr-check` shows whether Kyty can run it.
+whole checksum is calculated from one's own file, as above. `kyty_emulator --qssr-check` shows whether Kyty can run it; Kyty makes the same check by itself when a game starts and the copy has no yes yet.

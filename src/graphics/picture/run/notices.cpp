@@ -36,7 +36,7 @@ using Control::UpscalerKind;
 using Control::UpscalerName;
 } // namespace
 
-Notices::Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
+Notices::Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, Changes& changes,
                  const Emulator& emulator)
     : title_(title), choices_(choices), guides_(guides), hud_(hud), upscaler_(upscaler), frames_(frames), changes_(changes), emulator_(emulator) {}
 
@@ -47,6 +47,8 @@ Control::UpscalerFacts Notices::Facts() {
 	Control::UpscalerFacts f;
 	f.upscaler     = up;
 	f.stood_in_for = choices_.StoodInFor();
+	f.picks        = choices_.Picks();
+	if (f.picks) f.asked = changes_.Told().asked, f.asked_why = changes_.Told().why;
 	f.not_built    = Upscale::Of(up).comes == Upscale::Library::BuiltHere && choices_.LibraryMissing(up);
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
@@ -58,6 +60,11 @@ Control::UpscalerFacts Notices::Facts() {
 	f.size_moves   = upscaler_.SizeMoves();
 	f.build_seconds = upscaler_.Session().BuildsForSec();
 	f.pssr         = title_.PssrRoute();
+	if (Upscale::Of(up).server == Upscale::Server::InFrame) {
+		f.no_place = choices_.AgainstInFrame();
+		if (f.no_place.code == Because::None) f.no_place = choices_.NoPlaceInFrame();
+		f.why_not  = upscaler_.Session().RunsOn().why;
+	}
 	if (f.pssr) {
 		const auto now         = frames_.Packets().Now();
 		f.packets.upscaled     = title_.PssrSession();
@@ -75,6 +82,7 @@ Control::UpscalerFacts Notices::Facts() {
 	f.input_proven     = title_.Verified();
 	f.input_unreadable = title_.Check().GaveUp();
 	f.hdr_refused      = title_.OnlySdrIsKnown() && title_.WasToldHdr() && choices_.Upscales();
+	f.sdr_refused      = choices_.RefusesSdr();
 	if (choices_.UpscalesAtLastPass()) f.refused_size = frames_.RefusedSize();
 	f.jitter_refused = frames_.JitterRefused();
 	f.calibration_waits = guides_.Stage().MeasureWaits();
@@ -160,29 +168,60 @@ void Notices::LogIdle(bool idle) {
 	LogJson("{\"event\":\"upscaler_idle\",\"on\":%d,\"seconds\":%.1f,\"flips\":%u,\"asked\":%u}", idle ? 1 : 0, now.seconds, now.flips, now.asked);
 }
 
+// The round of the jitters goes by who makes the picture, and of what size. What is known of the old round ends before the game gets the new one.
+void Notices::FollowJitterRound(bool title_stands_in) {
+	const uint32_t own = emulator_.own_jitter_round();
+	if (own == 0) return;
+	const uint32_t forced = title_.Switches().taa.jitter_round;
+	const auto     now    = title_stands_in ? Adapters::Taa::UpscaledSizes {} : frames_.Upscaled();
+	const auto     steps  = title_stands_in ? jitter_round_.GamesOwn(own) : jitter_round_.Upscaling(now, own, forced);
+	if (!steps) return;
+	frames_.JitterRoundBegins(*steps);
+	if (title_stands_in) return emulator_.set_jitter_round(*steps, "for the game's own TAA");
+	const auto text = [](Size size) { return std::to_string(size.w) + "x" + std::to_string(size.h); };
+	emulator_.set_jitter_round(*steps, "for Kyty's upscaler, " + text(now.render) + " to " + text(now.output) +
+	                                        (forced != 0 ? " (KYTY_TAA_JITTER_ROUND)" : ""));
+}
+
+// What Kyty changes in the title's code for its upscalers follows who makes the picture. Each way out of a tick comes here: else the title's own TAA would go on with steps,
+// places and a pattern that are meant for an upscaler.
+void Notices::FollowPicture(bool by_title) {
+	FollowJitterRound(by_title);
+	emulator_.picture_by_kyty(!by_title);
+}
+
 void Notices::Tick() {
 	const std::unique_lock lock(ticks_, std::try_to_lock);
 	if (!lock) return;
 	const double time = MonoSec();
 	if (last_ >= 0 && time - last_ < 0.5) return;
 	last_ = time;
-	if (ToldWithoutWay()) return;
+	if (ToldWithoutWay()) return FollowPicture(true);
 	if (title_.PssrRoute()) choices_.Load(); // (the upscaler the settings choose, before the first packet)
-	const auto up = choices_.Now().upscaler;
+	auto up = choices_.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (const auto& taa = title_.Profile().taa; taa && !taa->upscaling_shaders.empty()) emulator_.want_upsampling(up != UpscalerKind::Game);
 	TellGuides();
 	TellBackend();
-	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
-	if (const auto run = upscaler_.Session().Now(); run.failed != Upscale::FailedAt::None) {
+	Report("output", Upscale::IsUp(upscaler_.Session().Now()) && choices_.KeepsOutput(choices_.Now()) ? std::optional(Control::KeptOutputRow(choices_.Now().output_h)) : std::nullopt);
+	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that. One that works in the game's frame has said why before
+	// it stops, and that can take for ever: while the GPU owes it a frame. Nothing else can start until then.)
+	const auto run   = upscaler_.Session().Now();
+	const bool stops = run.failed != Upscale::FailedAt::None && Upscale::StopAhead(run);
+	if (run.failed != Upscale::FailedAt::None) {
 		// (nor is what runs instead, until the game's own upscaler has its memory back or there was none for it)
-		if (Upscale::StopAhead(run) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return;
+		if ((stops && Upscale::Of(run.kind).server != Upscale::Server::InFrame) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return FollowPicture(true);
 	}
-	const auto facts = Facts();
+	auto facts = Facts();
+	if (!stops && changes_.Settle(facts)) facts = Facts();
+	else if (facts.picks) facts.asked = changes_.Told().asked, facts.asked_why = changes_.Told().why; // (it may have learned why)
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
 	LogIdle(!facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
-	SharpenWith(state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between); // (between: the next scene's picture is Kyty's at once)
+	const bool title_stands_in = state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between;
+	SharpenWith(title_stands_in); // (between: the next scene's picture is Kyty's at once)
+	up = choices_.Now().upscaler;
+	FollowPicture(up == UpscalerKind::Game || title_stands_in);
 }
 
 } // namespace Picture::Run

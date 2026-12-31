@@ -28,6 +28,7 @@ enum class Reason : uint8_t {
 	Layout,      // it was made for other frames, and starts again
 	Busy,        // the GPU still reads what the frame would write over
 	Pack,        // the images do not fit
+	Refused,     // an upscaler that works in the game's frame has not made this picture
 };
 const char* Name(Reason reason);
 
@@ -44,8 +45,7 @@ Arrival Read(const uint32_t* body, uint32_t dwords, const Place& place, const Ba
 
 enum class Outcome : uint8_t { None, Plain, Upscaled }; // who writes the output
 
-// One for the process. Any thread; no call waits for another part of Kyty. From Follow to HandedOver the caller holds a lock of its own, so
-// that no other packet comes in between.
+// One for the process. Any thread; no call waits for another part of Kyty. From Follow to HandedOver no other packet comes in between: they come from one thread.
 class PacketRoute {
 public:
 	// `written`: told of the output image (its T#) of each packet that something writes. Null: nobody asks.

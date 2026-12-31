@@ -5,6 +5,7 @@
 #pragma once
 #include "graphics/picture/adapters/pssr/packetCheck.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/titles/drsWatch.h"
 #include "graphics/picture/upscale/helperProcess.h"
@@ -66,6 +67,10 @@ struct TaaSwitches {
 	bool     follow_size   = true;  // KYTY_UPSCALER_LIVE_FOLLOW=0: another render size than the preset's is not followed
 	bool     exact_inputs  = true;  // KYTY_UPSCALER_EXACT_INPUTS=0 (or its former name, below): no mask, no live camera and looser checks on the route before the last pass
 	bool     steady_effects = true; // KYTY_UPSCALER_EFFECTS_FROM_TAA=0: the game's TAA is dropped, and its glow is made from the raw scene (adapters/composite/effectsPass.h)
+	bool     jitter_order  = true;  // KYTY_TAA_JITTER_ORDER=0: the game's own order of its jitters stays (loader/taaJitterOrder.h)
+	uint32_t jitter_round  = 0;     // KYTY_TAA_JITTER_ROUND=1..72, for a trial: so many steps in that order, whatever the sizes; 0: by them (adapters/taa/jitterRound.h)
+	bool     fade_pattern  = true;  // KYTY_FADE_PATTERN_ORDER=0: the pattern of see-through objects that fade stays in its place (loader/fadePattern.h)
+	bool     noise_order   = true;  // KYTY_NOISE_ORDER=0: the title's noise changes in its own order (loader/noiseOrder.h)
 	uint32_t glint_rank    = 0;     // KYTY_HLX_GLINT_RANK=1..4: the colour is capped at a pixel's n-th brightest neighbour; 0: not at all
 	Size     jitter_measured_at {1920, 1080}; // KYTY_HLX_JITTER_CAL_SIZE=<w>x<h>: the render size the image-measured jitter scale is for
 };
@@ -86,9 +91,15 @@ struct FrameGenSwitches {
 	uint32_t mako_lines      = 0;     // KYTY_MAKO_FG_GUIDE_LINES=360..2160: the most lines of MAKO FG's guides; 0: as FSR 3's
 };
 
+enum class QssrResize : uint8_t { Kyty, Own };
 struct QssrSwitches {
-	bool        on    = false; // KYTY_QSSR=1
+	bool        on    = Catalog::kQssrOn; // KYTY_QSSR; without it what beta/image-options.json says ("switches")
 	bool        store = true;  // KYTY_QSSR_STORE=0: Kyty takes no copy of the library out of a game and uses none
+	bool        pssr  = true;  // KYTY_QSSR_PSSR=0: not for the packets of a game's PSSR
+	bool        taa   = true;  // KYTY_QSSR_TAA=0: not at the last pass of a game with a TAA
+	QssrResize  resize = QssrResize::Own; // KYTY_QSSR_RESIZE=kyty: with "Upscale to" below the output Kyty stretches its picture, not a filter of its own
+	bool        pick  = true;  // KYTY_QSSR_PICK=0: on a game's PSSR path nothing runs while the player has chosen no upscaler, and nothing takes the place of one that cannot run
+	std::string again;         // KYTY_QSSR_AGAIN=<time>: it starts although the run that began then did not end in order (the log has the time, event qssr_mark)
 	std::string folder;        // of the copy: KytyPS5-Native/qssr in XDG_DATA_HOME, else in ~/.local/share. Empty: there is no such place
 };
 
@@ -97,6 +108,7 @@ struct Diagnostics {
 	bool                                         stall      = false; // KYTY_NATIVE_UPSCALER_STALL=1: measure how long a frame waits at its gate
 	std::string                                  dump_folder;        // KYTY_NATIVE_UPSCALER_DUMP_DIR: the copied images as files, too
 	unsigned                                     dump_count = 0;     // KYTY_NATIVE_UPSCALER_DUMP_COUNT: of this many frames, at most 8
+	std::string                                  dump_when;          // KYTY_NATIVE_UPSCALER_DUMP_WHEN: a file; none before it is there, it is removed, and each time that many
 	unsigned                                     dump_every = 60;    // KYTY_NATIVE_UPSCALER_DUMP_EVERY: one frame in this many
 	bool                                         fill_staging = false;   // KYTY_NATIVE_UPSCALER_STAGING_FILL: shows what no copy has written
 	bool                                         fsr3_resources = false; // KYTY_NATIVE_UPSCALER_FSR3_RESOURCES: what the game's FSR 3 binds
@@ -138,5 +150,15 @@ Switches ReadSwitches();
 bool HlxVulkanAsked();
 // Switches::qssr alone, of this process: for the start of a game, and for a command without one.
 QssrSwitches QssrOfThisProcess();
+// Why its switches do not let QSSR run, on neither of its two ways; None: they do.
+Cause QssrNotAllowed(const QssrSwitches& qssr);
+// StartChoices::upscaler, Switches::taa and TitleSwitches::profile alone, of this process: before the game's code runs.
+UpscalerKind StartUpscalerOfThisProcess();
+// Whether Kyty may pick one on a game's PSSR path (upscalerPick.h) ...
+bool MayPickUpscaler();
+// ... and whether it does there with what this start has asked for: not where that is the game's own, a choice too, for which the path stays closed.
+bool PicksUpscalerOfThisProcess();
+TaaSwitches  TaaOfThisProcess();
+std::string  ProfileOfThisProcess();
 
 } // namespace Picture::Control

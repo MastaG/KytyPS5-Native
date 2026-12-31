@@ -9,6 +9,7 @@
 
 #include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/gpu/motionReconstruct.h"
+#include "loader/bytePatch.h"
 
 namespace Picture::Facts {
 using Gpu::Path;
@@ -79,6 +80,62 @@ struct DrawHistory { // of a TAA that is a draw: it writes its result and a copy
 	uint32_t first_register = 8; // where the descriptor of what it reads begins
 	uint32_t format         = 71;
 };
+// The steps of a title's jitters: how many there are, and whether they come in Kyty's order, at Kyty's places where it has some (loader/taaJitterOrder.h), or as the title has
+// them.
+struct JitterSteps {
+	uint32_t frames = 0;
+	bool     spread = false;
+	bool     operator==(const JitterSteps&) const = default;
+
+	// The step that frame `n` gets.
+	[[nodiscard]] constexpr uint32_t Of(uint64_t n) const {
+		const auto step = static_cast<uint32_t>(n % frames);
+		return spread ? (step % 2 == 0 ? step : step + frames) / 2 : step;
+	}
+};
+// Where a title's code takes a frame's step, for another number of them and another order while an upscaler works (loader/taaJitterOrder.h).
+struct JitterOrder {
+	// Steps: what three times the size asks for (adapters/taa/jitterRound.h). A longer round would bring little: at five times the size the farthest sample of 200 places
+	// is 0.05 render pixels away, and that of 72 is 0.07.
+	static constexpr uint32_t kLongest = 72;
+	// div rdi, which the bytes end with: rax the frames counted, rdi the title's number of steps, which nothing needs behind it, and rdx 0 and then the step.
+	static constexpr uint8_t kDivision[3] = {0x48, 0xf7, 0xf7};
+
+	// A title's code can have more than one sequence of places and Halton's (2, 3) among them: then an upscaler gets those in the place of the title's own. The code takes
+	// the number of the sequence into edx, from its TAA's object, and then a frame's step into ecx; behind that it asks for the flags only after setting them.
+	struct Places {
+		Loader::BytePatch code;        // `from`: mov ecx, [the frame's step]. It runs at any place
+		uint8_t           own    = 0;  // the sequence that Halton's can stand in for: with another one, or with none, the title keeps its steps and its places
+		uint8_t           halton = 0;
+		uint8_t           first  = 0;  // the first step to use: 1, where the title's code gives a corner of the pixel for 0
+		uint8_t           object = 0;  // the register, by its number, that has the TAA's object at the division
+		uint32_t          kind_at = 0; // in the object: the number of the sequence, 32 bits
+	};
+
+	Loader::BytePatch     code; // (`to` is not used)
+	uint32_t              own = 0; // the steps that the title sets its TAA up with on this route. It divides by what it has, not by this
+	std::optional<Places> places;
+};
+// The table of which pixels of a 2x2 block a fading see-through object has, and what moves it with the frame (loader/fadePattern.h). Places are offsets from the
+// executable's start.
+struct FadePattern {
+	static constexpr uint32_t kLevels    = 32; // words of 16 bits, four a pixel
+	static constexpr size_t   kMostReads = 4;
+
+	uint32_t              table      = 0;
+	uint64_t              table_hash = 0; // FNV-1a 64 of its bytes
+	std::vector<uint32_t> reads;          // where the code takes its address: lea rax, [rip + table]
+	Loader::BytePatch     after_read;     // `from`: what follows each time; it sets the flags before it asks for them
+	Loader::BytePatch     frame;          // `from`: where the code writes a frame's record, whose address is in rsi, with its number in edx. It runs at any place
+	uint32_t              records[2] {};  // the two records, by their number
+	uint32_t              indexes[2] {};  // int32, the number of a thread's record: for most threads the first one,
+	int32_t               thread_flags = 0; // for those with one of the bits `thread_mask` in the byte here, from the thread's block, the second
+	uint8_t               thread_mask  = 0;
+};
+// Where the code has the number of a frame in edx, before it writes it into the frame's record (loader/noiseOrder.h).
+struct NoiseStep {
+	Loader::BytePatch at; // `from`: one or more whole instructions that run at any place and leave edx alone. Behind them edx goes nowhere but into the record
+};
 struct Taa {
 	uint64_t              shader = 0;
 	std::vector<uint64_t> upscaling_shaders; // the same pass where the engine's own TAA upscaling is on: the output alone is larger
@@ -92,6 +149,9 @@ struct Taa {
 	Path                         keep_flag;          // a word that is not 0 where the game needs its own TAA
 	bool                         view_depth = false; // its depth is a distance; Kyty makes reversed Z of it, with the camera's near plane
 	uint32_t                     creation_flags = 0; // FidelityFX's, for an upscaler fed by this pass; 0: not known
+	std::optional<JitterOrder>   jitter_order;
+	std::optional<FadePattern>   fade_pattern;
+	std::optional<NoiseStep>     noise_step;
 
 	[[nodiscard]] bool IsDraw() const { return !readers.empty(); }
 	[[nodiscard]] bool IsUpscaling(uint64_t hash) const {

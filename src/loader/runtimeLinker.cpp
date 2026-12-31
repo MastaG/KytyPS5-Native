@@ -37,7 +37,10 @@
 #include "loader/renderModeTable.h"
 #include "loader/renderStepTable.h"
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
+#include "loader/fadePattern.h"
+#include "loader/noiseOrder.h"
 #include "loader/pssrUnlockInstall.h" // KYTY_PSSR_BASE: PSSR on the base console (PPSA38500 01.002.001)
+#include "loader/taaJitterOrder.h"
 #endif
 #include "loader/selfStop.h"
 #include "loader/symbolDatabase.h"
@@ -2105,6 +2108,19 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		}
 	}
 	GamePatch::ListUnused(game_patch);
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
+	// KYTY_TAA_JITTER_ORDER. Behind the render preset and the player's patches: whichever of them has changed the same code keeps it, and none meets bytes
+	// that it does not expect. No render size is asked for: the change is the same for all.
+	if (!TaaJitterOrder::Setup(m_programs.empty() ? nullptr : m_programs.front(), PssrUnlock::Enabled())) {
+		EXIT("Order of the TAA's jitters: instruction cache flush failed after the code was changed\n");
+	}
+	if (!FadePattern::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_FADE_PATTERN_ORDER=0 leaves it, behind the same
+		EXIT("Pattern of fading objects: instruction cache flush failed after the code was changed\n");
+	}
+	if (!NoiseOrder::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_NOISE_ORDER, behind the same
+		EXIT("Order of the noise: instruction cache flush failed after the code was changed\n");
+	}
+#endif
 	// PPSA38500 graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
 	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front());
 	// KYTY_PAD_GLYPHS (off by default; PPSA38500 01.002.001 and 01.003.001, checks its bytes): the controller-glyph switch's prompt

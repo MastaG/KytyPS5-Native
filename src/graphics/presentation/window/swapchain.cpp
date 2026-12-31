@@ -2387,11 +2387,12 @@ void Presenter::Impl::Present() {
 			RecoverSwapchain(status);
 			continue;
 		}
+		const double handed_at = Picture::MonoSec();
 		NotePresented(layers[0].frame);
 		if (layers[0].frame != nullptr) {
 			if (layers[0].frame->mark.Is()) Picture::Control::ThePaceLog().Words('V', "%" PRIu64, layers[0].frame->serial);
 			if (!drawn) StreamBehind(layers[0].frame);
-			Link::Shown(layers[0].frame->serial);
+			Link::Shown(layers[0].frame->serial, handed_at);
 		}
 
 		const double presented_at = Picture::MonoSec();

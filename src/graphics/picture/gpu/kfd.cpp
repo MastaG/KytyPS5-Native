@@ -54,6 +54,14 @@ OwnedBuffer::OwnedBuffer(OwnedBuffer&& from) noexcept
 	from.Forget();
 }
 
+OwnedBuffer& OwnedBuffer::operator=(OwnedBuffer&& from) noexcept {
+	if (this == &from) return *this;
+	if (!keep_) Free();
+	handle_ = from.handle_, fd_ = from.fd_, va_ = from.va_, kfd_ = from.kfd_, size_ = from.size_, cpu_ = from.cpu_, keep_ = from.keep_;
+	from.Forget();
+	return *this;
+}
+
 bool OwnedBuffer::Create(uint64_t bytes, bool uncached) {
 	if (!keep_) Free();
 	Forget();

@@ -1,8 +1,10 @@
-// The game's PSSR packets as the way to the upscaler, and their plain scaling where it does not take them.
+// The game's PSSR packets as the way to the upscaler, one with images of its own or one that works in the game's frame, and their plain scaling where it does not
+// take them.
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/frameCommands.h"
@@ -10,11 +12,13 @@
 #include "graphics/picture/adapters/pssr/packetCheck.h"
 #include "graphics/picture/adapters/pssr/packetFrame.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
+#include "graphics/picture/adapters/pssr/qssrInputs.h"
 #include "graphics/picture/adapters/pssr/scenePass.h"
 #include "graphics/picture/adapters/writerChoice.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
+#include "graphics/picture/gpu/call.h"
 #include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/image.h"
@@ -22,6 +26,7 @@
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/frameWorker.h"
+#include "graphics/picture/upscale/inFrame.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/upscalers.h"
@@ -70,6 +75,7 @@ Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, const FramePtr& s, Bo
 	using Pssr::Reason;
 	if (!choices_.Upscales()) return Reason::Own;
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
+	if (upscaler_.OutputFreed(*s)) return Reason::Layout;
 	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
 
 	const bool compressed = (s->pssr_pack & Pssr::kPackTonemap) != 0, wants = Upscale::Of(choices_.Now().upscaler).tonemapped;
@@ -95,8 +101,49 @@ Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, const FramePtr& s, Bo
 	}
 	return upscaler_.Session().Running() ? Reason::Pack : Reason::Unavailable;
 }
-// Of a packet that is scaled plainly: its depth, motion, jitter and camera say the same of the scene whoever makes the picture. (Plain scaling takes the jitter out of
-// the picture, as an upscaler does, and writes the same output; the exposure is nothing that frame generation is told.)
+// To an upscaler that works in the game's own frame, the frames' lock held. None: `asked` is what it is to be asked for (CallInFrame).
+Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInFrame* asked) {
+	using Pssr::Reason;
+	calls_in_frame_.LastAnswered();
+	if (!choices_.Upscales()) return Reason::Own;
+	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
+	if (upscaler_.OutputFreed(s)) return Reason::Layout;
+	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
+	if (const std::string wrong = Pssr::QssrInputs(p.r, p.e, &asked->picture); !wrong.empty()) {
+		calls_in_frame_.Refused(wrong);
+		return Reason::Contract;
+	}
+	if (upscaler_.Ask(s, Unchecked()) != Admission::Takes) return Reason::Starting;
+	if (!upscaler_.ReadsSceneInPlace() || !upscaler_.MadeInFrame(s)) { // (another one runs, for a choice that has just changed; or it was made for other pictures)
+		upscaler_.AskStop();
+		return Reason::Layout;
+	}
+	if (choices_.Now().sharpness >= 0) asked->picture.sharpen = false; // (the player's row: the filter after the picture has its steps, Choices::PassSharpenOn)
+	asked->step  = packets_.Follow(p, MonoSec());
+	asked->reset = upscaler_.TakeHistoryBegins() || asked->step->reset;
+	asked->frame = s.id;
+	return Reason::None;
+}
+// Its commands for that picture. It is asked without the frames' lock: should a stop come between, it says so.
+Pssr::Reason Frames::CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu::Call>* call) {
+	auto* const server = upscaler_.InFrame();
+	if (server == nullptr) return Pssr::Reason::Unavailable; // (none of the kind has been started: what runs is another)
+	const double    began    = MonoSec();
+	const auto      recorded = server->Record(asked.picture, asked.frame, asked.reset);
+	const double    ms       = (MonoSec() - began) * 1e3;
+	const QuietLock lock(mutex_);
+	const auto      reason = calls_in_frame_.Take(recorded, asked.frame, asked.picture.render, ms, call);
+	if (reason != Pssr::Reason::None) {
+		if (!asked.step) upscaler_.BeginHistory(); // (a packet's own route sees the hole)
+		return reason;
+	}
+	if (asked.step) packets_.HandedOver(*asked.step);
+	choices_.OutputIs(upscaler_.PacketOutput());
+	upscaler_.CalledInFrame(server->Leaves().size);
+	return reason;
+}
+// Of a packet that is scaled plainly, or upscaled without a gate: its depth, motion, jitter and camera say the same of the scene whoever makes the picture. (Plain
+// scaling takes the jitter out of the picture, as an upscaler does, and writes the same output; the exposure is nothing that frame generation is told.)
 void Frames::InsertPacketGuides(const Pssr::Arrival& p, const FramePtr& s, FrameTables& at, Boundary* out) {
 	using To          = Pssr::PacketRoute::To;
 	const auto images = guides_.ForPackets() ? guides_.ImagesFor(s->n.output) : Gpu::LateBuffer::Use {}; // (until the copies are written)
@@ -137,8 +184,10 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 		}
 		return false;
 	}
+	AskedInFrame                 asked;
 	Reason                       reason = p.verdict.LinearReady() ? Reason::Probe : Reason::Unsafe;
 	std::optional<Gpu::TableRef> plain; // plain scaling writes the output, with this table
+	std::optional<Gpu::TableRef> behind; // the same of what an upscaler in the game's frame leaves in an image of Kyty's
 	if (p.verdict.LinearReady() && mode != Pssr::Mode::Probe) {
 		if (!packets_ready_) {
 			reason = Reason::NoControl;
@@ -155,24 +204,34 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 			} else {
 				sequence_ = id;
 				if (written) written->frames.push_back({.id = id, .before = nullptr});
-				const auto s = Pssr::UpscalerContract(p.r, p.e, p.verdict) ? FrameOfPacket(p, packet, id) : nullptr;
-				reason       = s != nullptr ? UpscalePacket(p, s, out) : Reason::Contract;
-				if (reason != Reason::None) {
+				const bool sound    = Pssr::UpscalerContract(p.r, p.e, p.verdict);
+				const bool in_frame = Upscale::Of(choices_.Now().upscaler).server == Upscale::Server::InFrame; // (it has a contract of its own)
+				const auto s        = sound || in_frame ? FrameOfPacket(p, packet, id) : nullptr;
+				reason              = s == nullptr ? Reason::Contract : in_frame ? AskInFrame(p, *s, &asked) : UpscalePacket(p, s, out);
+				if (reason != Reason::None || in_frame) { // (plain scaling stands by for a call that is refused)
 					*out           = Boundary {};
 					out->retire_id = id; // (the table is read until then)
 					packet_outputs_.Scaled(id);
 					FrameTables at {page_.Page(), static_cast<uint32_t>(id % kSlots), place.compute_ring};
 					plain = at.Take(2);
-					if (s != nullptr) InsertPacketGuides(p, s, at, out);
+					if (asked.frame != 0) behind = at.Take(2);
+					if (sound) InsertPacketGuides(p, s, at, out);
 				}
 			}
 		}
 	}
+	if (asked.frame != 0) reason = CallInFrame(asked, &out->call);
 	if (plain) {
 		const auto        colour = Pssr::Tex(p.r.input), output = Pssr::Tex(p.r.output);
 		const FrameTables at {page_.Page(), 0, place.compute_ring};
 		const Size        size = Gpu::SizeOf(output);
-		EmitPlainScale(out->before, at, *plain, colour, {.jitter = {p.r.jitter[0], p.r.jitter[1]}, .render = {p.r.width, p.r.height}, .output = size}, output, size);
+		EmitPlainScale(out->call != nullptr ? out->call->instead : out->before, at, *plain, colour,
+		               {.jitter = {p.r.jitter[0], p.r.jitter[1]}, .render = {p.r.width, p.r.height}, .output = size}, output, size);
+		if (out->call != nullptr && behind) {
+			const auto& leaves = upscaler_.InFrame()->Leaves(); // (its picture is owed: they stay)
+			const Size  to     = upscaler_.PacketOutput();      // (what the upscaler would write itself)
+			if (leaves.in_image) EmitPlainScale(out->call->behind, at, *behind, leaves.image, {.render = leaves.size, .output = to}, output, to);
+		}
 	}
 	const Outcome outcome = reason == Reason::None ? Outcome::Upscaled : plain ? Outcome::Plain : Outcome::None;
 	packets_.Done(p, outcome, reason, mode, MonoSec());
@@ -183,6 +242,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 void Frames::OutputPassed(uint64_t id, bool reached) {
 	const QuietLock lock(mutex_);
 	if (packet_outputs_.Passed(id, reached, page_.Page())) upscaler_.BeginHistory();
+	calls_in_frame_.Passed(id, reached);
 	flight_.Worker().ReaderPassed(id, reached);
 }
 

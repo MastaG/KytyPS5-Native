@@ -505,6 +505,92 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 	kept_case "no profile: the program, one of Kyty's upscalers" PPSA07631 01.005.002 "KYTY_UPSCALER=fsr3\nKYTY_FRAMEGEN=off\n$P\n" 'KYTY_FRAMEGEN=mako\n'
 	check "no frame generation" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_FRAMEGEN)" = off ]'
 	rm -rf "$T"
+	echo "== the PSSR route picks an upscaler where the player has chosen none, or one that cannot run (KYTY_QSSR)"
+	route() { # <title id> <version> <menu file> [env lines...]
+		ID=$1
+		setup game 0 "${@:4}"
+		rm -f "$T/bin/title-profiles/"*.json "$T/bin/title-defaults/$ID.json"
+		cp "$REPO/beta/title-profiles/$ID-"* "$T/bin/title-profiles/" 2> /dev/null
+		cp "$REPO/beta/title-defaults/$ID.json" "$T/bin/title-defaults/" 2> /dev/null
+		printf '{"titleId": "%s", "contentVersion": "%s"}\n' "$ID" "$2" > "$T/game/sce_sys/param.json"
+		printf '%b' "$3" > "$C/menu/$ID"
+		run
+	}
+	quiet() { ! envv KYTY_FALLBACKS | grep -qE "(^|;)(upscaler|source)[|]"; }
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002"; do
+		route $t 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
+		check "${t% *}: none chosen: the route is open, and nobody has written one" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ -z "$(envv KYTY_UPSCALER)" ] && quiet'
+		check "${t% *}: nor in the menu file" '[ "$(cat "$C/menu/$ID")" = KYTY_IMAGE_SOURCE=pssr ]'
+		printf 'KYTY_QSSR_PICK=0\n' >> "$C/env/$ID"
+		run
+		check "${t% *}: switched off by itself: as before" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
+		rm -rf "$T"
+		route $t 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=0
+		check "${t% *}: without QSSR: as before" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
+		printf 'KYTY_QSSR=1 # for every game\n' > "$C/env-default"
+		: > "$C/env/$ID"
+		run
+		check "${t% *}: switched on for every game" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_QSSR)" = 1 ]'
+		for v in 10:1 1x:1 0x: 00:; do # (as Kyty reads it: the first character, of the first line that has one)
+			printf 'KYTY_QSSR=\nKYTY_QSSR=%s\nKYTY_QSSR=0\n' "${v%:*}" > "$C/env-default"
+			run
+			check "${t% *}: KYTY_QSSR=${v%:*}" '[ "$(envv KYTY_PSSR_BASE)" = "${v#*:}" ] && [ "$(envv KYTY_QSSR)" = "${v%:*}" ]'
+		done
+		rm -rf "$T"
+		route $t 'KYTY_UPSCALER=game\nKYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
+		check "${t% *}: \"Game\" in the file is a choice: closed" '[ -z "$(envv KYTY_PSSR_BASE)" ] && [ "$(envv KYTY_UPSCALER)" = game ]'
+		printf 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+		run
+		check "${t% *}: his own choice" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_UPSCALER)" = fsr3 ]'
+		printf 'KYTY_UPSCALER=hlx_fsr4\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+		run
+		check "${t% *}: HLX is not set up: Kyty is told of the choice, and why" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_UPSCALER)" = hlx_fsr4 ] && [ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ] && quiet'
+		printf 'KYTY_IMAGE_SOURCE=standard\n' > "$C/menu/$ID"
+		run
+		check "${t% *}: without PS5 Pro nothing is picked" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
+		rm -rf "$T"
+	done
+	echo "== the settings of tests/upscaler-start.txt: what is handed over (what Kyty makes of it: picture_run_tests, UpscalerAtTheStart)"
+	lines() { [ "$1" = - ] || printf '%s\n' "${1//,/$'\n'}"; }
+	while read -r title env menu _ base upscaler sized _; do
+		case $title in \#* | '') continue ;; esac
+		version=01.002.001
+		[ "$title" = PPSA07631 ] && version=01.005.002
+		menu_text=$(lines "$menu")
+		route "$title" "$version" "${menu_text//$'\n'/\\n}\n" "$(lines "$env")" < /dev/null
+		[ "$sized" = '?' ] || { [ -n "$(envv KYTY_UPSCALE_PRESET)" ] && sized_now=yes || sized_now=no; [ "$sized" = "$sized_now" ] || sized="$sized, and it is $sized_now"; }
+		given=$(envv KYTY_PSSR_BASE) chosen=$(envv KYTY_UPSCALER)
+		check "$title $env $menu: ${given:--} ${chosen:--} $sized" '[ "${given:--} ${chosen:--}" = "$base $upscaler" ] && [ "${sized#*,}" = "$sized" ]'
+		rm -rf "$T"
+	done < "$REPO/tests/upscaler-start.txt"
+	# QSSR is chosen and a switch holds it back: a start for the game's own upscaler, which is what Kyty runs then; the choice is passed on, for Kyty says why.
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002"; do
+		for off in KYTY_QSSR=0 KYTY_QSSR_STORE=0 "KYTY_QSSR_PSSR=0 KYTY_QSSR_TAA=0"; do
+			for source in '' 'KYTY_IMAGE_SOURCE=pssr\n'; do
+				[[ $t$source = PPSA38500* ]] || [ -n "$source" ] || continue # (without PS5 Pro nothing of Kyty's runs there)
+				route $t "KYTY_UPSCALER=qssr\n$source" KYTY_QSSR=1 KYTY_QSSR_PICK=0 $off
+				check "${t% *}: $off, ${source:+PS5 Pro, }a start for the game's own" '[ -z "$(envv KYTY_PSSR_BASE)$(envv KYTY_RENDER_PRESET_PATCH)$(envv KYTY_UPSCALE_PRESET)" ] && [ "$(envv KYTY_UPSCALER)" = qssr ] && quiet'
+				rm -rf "$T"
+			done
+		done
+	done
+	route PPSA38500 01.002.001 'KYTY_UPSCALER=qssr\n' KYTY_QSSR=1 KYTY_QSSR_TAA=0
+	check "KYTY_QSSR_TAA=0 beside the game's TAA: the same" '[ -z "$(envv KYTY_RENDER_PRESET_PATCH)" ] && [ "$(envv KYTY_UPSCALER)" = qssr ]'
+	printf 'KYTY_UPSCALER=qssr\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+	printf 'KYTY_QSSR=1\nKYTY_QSSR_STORE=0\n' > "$C/env/$ID"
+	run
+	check "where Kyty picks another for it: a start for that one" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)" = performance1440 ] && [ "$(envv KYTY_UPSCALER)" = qssr ]'
+	rm -rf "$T"
+	route PPSA38500 01.002.001 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
+	sizes() { envv KYTY_UPSCALE_PRESET; envv KYTY_UPSCALE_OUTPUT; envv KYTY_RENDER_PRESET_PATCH; }
+	none=$(sizes)
+	printf 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+	run
+	check "the title's preset and output, as with a chosen one" '[ "$none" = "$(sizes)" ] && [ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ]'
+	printf 'KYTY_IMAGE_SOURCE=pssr\nKYTY_QSSR_AGAIN=2026-01-02T03:04:05Z\n' > "$C/menu/$ID"
+	run
+	check "the plugin's Try again gets to Kyty" '[ "$(envv KYTY_QSSR_AGAIN)" = 2026-01-02T03:04:05Z ]'
+	rm -rf "$T"
 	ID=TEST00001
 fi
 echo "== 1080p that only the game's own upscaler makes, with one of Kyty's: the menu's line without a word, the env file's as before"

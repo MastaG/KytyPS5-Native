@@ -186,14 +186,9 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_pssr_bridge_tests)
 endif()
 
-# The frame ledger's switch and hooks (frameLedgerHooks.h), and where the translator puts a stamp (frameLedgerStamp.h), with the upscaler's
-# answers given by the test. The ledger itself is tested in picture_tests.
-add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
-	"${KYTY_TESTS_DIR}/FrameLedgerHooksTests.cpp"
+# What the translator tests with a made-up upscaler are linked with: the ledger's hooks and the stamp (frameLedgerStamp.h), and what those need.
+set(translator_with_ledger_src
 	"${KYTY_TESTS_DIR}/FrameLedgerStampTests.cpp"
-	"${KYTY_TESTS_DIR}/FrameLedgerCostTests.cpp"
-	"${KYTY_TESTS_DIR}/FrameLedgerTranslatorTests.cpp"
-	"${KYTY_TESTS_DIR}/FrameLedgerWritersTests.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
@@ -216,6 +211,15 @@ add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/passTrail.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/writerSearch.cpp"
 )
+# The frame ledger's switch and hooks (frameLedgerHooks.h), and where the translator puts a stamp, with the upscaler's answers given by the test. The ledger
+# itself is tested in picture_tests.
+add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/FrameLedgerHooksTests.cpp"
+	"${KYTY_TESTS_DIR}/FrameLedgerCostTests.cpp"
+	"${KYTY_TESTS_DIR}/FrameLedgerTranslatorTests.cpp"
+	"${KYTY_TESTS_DIR}/FrameLedgerWritersTests.cpp"
+	${translator_with_ledger_src}
+)
 target_include_directories(frame_ledger_hooks_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 target_compile_definitions(frame_ledger_hooks_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
 target_link_libraries(frame_ledger_hooks_tests PRIVATE Threads::Threads)
@@ -223,6 +227,21 @@ target_link_libraries(frame_ledger_hooks_tests PRIVATE Threads::Threads)
 if(BUILD_TESTING)
 	add_test(NAME frame_ledger_hooks COMMAND $<TARGET_FILE:frame_ledger_hooks_tests>)
 	add_dependencies(kyty_tests frame_ledger_hooks_tests)
+endif()
+
+# A buffer of commands of Kyty's own in the title's frame (Boundary::call): what is let in, where it stands, and that every register is the title's again. Made-up
+# buffers, CPU only.
+add_executable(native_gpu_library_call_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuLibraryCallTests.cpp"
+	${translator_with_ledger_src}
+)
+target_include_directories(native_gpu_library_call_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+target_compile_definitions(native_gpu_library_call_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
+target_link_libraries(native_gpu_library_call_tests PRIVATE Threads::Threads)
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_library_call COMMAND $<TARGET_FILE:native_gpu_library_call_tests>)
+	add_dependencies(kyty_tests native_gpu_library_call_tests)
 endif()
 
 # Hang watchdog decisions (nativeWatch.h, ringWatch.h, the stream's chain in nativeStreamFlush.h): pure, so it runs everywhere.
@@ -370,6 +389,9 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/titles/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/*.cpp"
+	"${KYTY_SOURCE_DIR}/loader/fadePatternCode.cpp"
+	"${KYTY_SOURCE_DIR}/loader/noiseOrderCode.cpp"
+	"${KYTY_SOURCE_DIR}/loader/taaJitterOrderCode.cpp"
 )
 # What memory each frame generator needs (framegen/'s folders): framegen/memoryNeed.cpp asks them all, so every test with that file has them.
 file(GLOB framegen_need_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/memoryNeed.cpp")
@@ -388,7 +410,7 @@ list(APPEND picture_tests_src ${framegen_need_src}
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
-target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Threads::Threads)
+target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt xbyak::xbyak Threads::Threads)
 target_compile_definitions(picture_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 
 if(BUILD_TESTING)
@@ -515,7 +537,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
 	)
 	target_include_directories(picture_run_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
-	target_compile_definitions(picture_run_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1
+	target_compile_definitions(picture_run_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1 KYTY_UPSCALER_STARTS="${KYTY_TESTS_DIR}/upscaler-start.txt"
 		KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 	target_link_libraries(picture_run_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads)
 

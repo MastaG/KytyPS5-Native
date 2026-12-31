@@ -261,6 +261,7 @@ PrivateModule::Loaded PrivateModule::Load(std::span<const uint8_t> file, const c
 		if (!s.bytes.empty()) std::memcpy(reinterpret_cast<void*>(at), s.bytes.data(), s.bytes.size());
 		// As for a title's module: data goes into memory that the GPU has too (shaders lie there). The processor may still write all of it.
 		if ((s.rights & PF_X) == 0 && !Memory::SetProgramMemoryProtection(at, PageUp(s.size), ModeOf(s.rights))) return {nullptr, kNotProtected};
+		if ((s.rights & PF_X) == 0) module->m_data.push_back({at, at + PageUp(s.size)});
 		if ((s.rights & PF_W) != 0) module->m_writable.push_back({at, at + PageUp(s.size)});
 	}
 	for (const Store& s: read.stores) {

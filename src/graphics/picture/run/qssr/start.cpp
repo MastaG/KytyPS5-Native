@@ -3,16 +3,22 @@
 #include "graphics/picture/run/start.h"
 
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <thread>
 #include <utility>
 
 #include "common/shippedFile.h"
+#include "common/singleton.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/switches.h"
+#include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/upscale/qssr/check.h"
+#include "graphics/picture/upscale/qssr/host.h"
 #include "graphics/picture/upscale/qssr/library.h"
+#include "graphics/picture/upscale/qssr/lookByItself.h"
 #include "kytyGitVersion.h"
+#include "loader/runtimeLinker.h"
 
 namespace Picture::Run {
 namespace {
@@ -23,28 +29,66 @@ Qssr::KnownBuilds Known() {
 	return Qssr::ReadKnownBuilds(Common::ShippedFile("qssr", "KYTY_QSSR_BUILDS_DIR", "known-builds.json"));
 }
 
-void TakeAndLog(const fs::path& game, const std::string& folder) {
+using Tell = std::function<void(const Qssr::CopyFacts&)>;
+
+void TellAndLog(const Tell& tell, const Qssr::CopyFacts& facts) {
+	tell(facts);
+	LogJson("{\"event\":\"qssr_copy\",\"copy\":\"%s\",\"in_game\":%d,\"bad_end\":\"%s\"}", Qssr::Name(facts.copy), facts.in_game ? 1 : 0, facts.bad_end.c_str());
+}
+
+void TakeAndLog(const fs::path& game, const std::string& folder, const Tell& tell) {
+	using Step = Qssr::Taken::Step;
 	auto known = Known();
 	if (!known.error.empty()) {
 		LogJson("{\"event\":\"qssr_store\",\"step\":\"failed\",\"reason\":\"%s\"}", known.error.c_str());
+		TellAndLog(tell, {.copy = Qssr::Copy::Unusable, .detail = known.error});
 		return;
 	}
-	const auto taken = Qssr::Store(folder, std::move(known.builds)).TakeFrom(game, Qssr::How::GameStart);
-	if (taken.step == Qssr::Taken::Step::NotThere) return; // (as nearly every game)
-	LogJson("{\"event\":\"qssr_store\",\"step\":\"%s\",\"build\":\"%s\",\"reason\":\"%s\"}", Qssr::Name(taken.step), taken.found.build.build_text.c_str(),
-	        taken.reason.c_str());
+	const Qssr::Store store(folder, std::move(known.builds));
+	const auto        last  = store.LastMark(); // (first: this run may leave its own soon)
+	const auto        taken = store.TakeFrom(game, Qssr::How::GameStart);
+	const auto        found = [&] {
+        auto facts    = store.Facts(KYTY_GIT_HASH);
+        facts.bad_end = last ? last->since : "";
+        facts.in_game = taken.step != Step::NotThere && (taken.step != Step::Failed || taken.found.verdict == Qssr::Verdict::Known);
+        return facts;
+	};
+	auto facts = found();
+	if (facts.copy == Qssr::Copy::Unchecked) facts.copy = Qssr::Copy::BeingChecked; // (which is what follows)
+	TellAndLog(tell, facts);
+	if (taken.step != Qssr::Taken::Step::NotThere) { // (as nearly every game)
+		LogJson("{\"event\":\"qssr_store\",\"step\":\"%s\",\"build\":\"%s\",\"reason\":\"%s\"}", Qssr::Name(taken.step), taken.found.build.build_text.c_str(),
+		        taken.reason.c_str());
+	}
+	// The best copy, whichever game it came with.
+	const std::string why = Qssr::LookByItself(store, KYTY_GIT_HASH, Memory::ReadSystemMemory(false).available, [] {
+		std::error_code ec;
+		const auto      self = fs::read_symlink("/proc/self/exe", ec);
+		return ec ? Qssr::LookEnd {"Kyty does not find its own program"} : Qssr::LookInAnotherProcess(self.string());
+	});
+	if (facts.copy != Qssr::Copy::BeingChecked) return;
+	facts = found();
+	if (facts.copy == Qssr::Copy::Unchecked) facts.detail = why;
+	TellAndLog(tell, facts);
 }
 } // namespace
 
-void TakeQssr(const fs::path& game) {
+void TakeCopy(const fs::path& game, Tell tell) {
 	const auto qssr = Control::QssrOfThisProcess();
 	if (!qssr.on || !qssr.store) return;
 	// It reads two files of a megabyte and waits for the disk: not at the cost of the game's start. A process that ends meanwhile leaves at most an unfinished
 	// file, which the next one deletes.
-	std::thread([game, folder = qssr.folder] { TakeAndLog(game, folder); }).detach();
+	std::thread([game, folder = qssr.folder, tell = std::move(tell)] { TakeAndLog(game, folder, tell); }).detach();
+}
+Upscale::InFrame* MakeQssr(std::string title) {
+	auto known = Known();
+	if (!known.error.empty()) LogJson("{\"event\":\"qssr_builds\",\"error\":\"%s\"}", known.error.c_str()); // (then no copy is of a known one, and the start says so)
+	return new Qssr::Host(Qssr::Store(Control::QssrOfThisProcess().folder, std::move(known.builds)), *Common::Singleton<Loader::RuntimeLinker>::Instance()->Symbols(),
+	                      std::move(title));
 }
 // It is asked for in so many words, so KYTY_QSSR does not matter; the store's own switch does.
-int CheckQssr(const Loader::SymbolDatabase& functions) {
+int CheckQssr(const Loader::SymbolDatabase& functions, Gpu::CallWalk walk, bool missing) {
+	if (missing) Qssr::BecomeTheLook();
 	const auto qssr = Control::QssrOfThisProcess();
 	if (!qssr.store) {
 		std::puts("skipped: the store is off (KYTY_QSSR_STORE=0)");
@@ -55,7 +99,7 @@ int CheckQssr(const Loader::SymbolDatabase& functions) {
 		std::printf("failed: %s\n", known.error.c_str());
 		return 1;
 	}
-	return Qssr::Check(Qssr::Store(qssr.folder, std::move(known.builds)), functions, KYTY_GIT_HASH, stdout);
+	return Qssr::Check(Qssr::Store(qssr.folder, std::move(known.builds)), functions, walk, KYTY_GIT_HASH, stdout, missing);
 }
 
 } // namespace Picture::Run

@@ -574,12 +574,12 @@ static void PadDebugShake(PadData* data) {
 }
 
 static void pad_fill_data(PadData* data, const ControllerState& state, bool connected,
-                          int connected_count) {
+                          int connected_count, bool intercepted) {
 	EXIT_IF(data == nullptr);
 
 	std::memset(data, 0, sizeof(*data));
 
-	data->buttons           = state.buttons | (g_pad_intercepted.load(std::memory_order_relaxed) ? PAD_BUTTON_INTERCEPTED : 0u);
+	data->buttons           = state.buttons | (intercepted ? PAD_BUTTON_INTERCEPTED : 0u);
 	data->left_stick_x      = state.axes[static_cast<int>(Axis::LeftX)];
 	data->left_stick_y      = state.axes[static_cast<int>(Axis::LeftY)];
 	data->right_stick_x     = state.axes[static_cast<int>(Axis::RightX)];
@@ -2969,6 +2969,18 @@ static void TellFarPads(int handle) {
 	}
 }
 
+// PAD_BUTTON_INTERCEPTED for what is read of this player's pad: every one's while the Home menu is open, and a far pad's while its player's own system has it.
+static bool IsIntercepted(int handle) {
+	if (g_pad_intercepted.load(std::memory_order_relaxed)) {
+		return true;
+	}
+	if (FarPads::g_count.load(std::memory_order_relaxed) == 0) {
+		return false;
+	}
+	const auto pad = FarPads::Find(PlayerForHandle(handle)->GetActiveControllerId());
+	return pad != nullptr && pad->Intercepted();
+}
+
 int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
 	PRINT_NAME();
 	const Common::DipRecorder::Scope dip(Common::DipRecorder::Kind::Pad, 500, Common::DipRecorder::Name("PadReadState"));
@@ -2991,7 +3003,7 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
 		connected  = false;
 	}
 
-	pad_fill_data(data, state, connected, connected_count);
+	pad_fill_data(data, state, connected, connected_count, IsIntercepted(handle));
 	if (handle == PAD_HANDLE) {
 		PadVrWatchOptions(OptionsOf::Pad, connected && (data->buttons & PAD_BUTTON_OPTIONS) != 0);
 	}
@@ -3031,8 +3043,9 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
 		ret_num = 1;
 	}
 
+	const bool intercepted = IsIntercepted(handle);
 	for (int i = 0; i < ret_num; i++) {
-		pad_fill_data(&data[i], states[i], connected, connected_count);
+		pad_fill_data(&data[i], states[i], connected, connected_count, intercepted);
 	}
 	if (handle == PAD_HANDLE) {
 		PadVrWatchOptions(OptionsOf::Pad, connected && (data[ret_num - 1].buttons & PAD_BUTTON_OPTIONS) != 0); // (the newest)

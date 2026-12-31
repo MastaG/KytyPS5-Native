@@ -206,8 +206,13 @@ int DetectedOutputChannels(bool refresh) {
 	return found;
 }
 
+int TitleOutputChannels() {
+	const int app = Surround::Told();
+	return app != 0 ? app : DetectedOutputChannels();
+}
+
 int ReportedOutputChannels() {
-	const int device = DetectedOutputChannels();
+	const int device = TitleOutputChannels();
 	if (device <= 0) {
 		return 2;
 	}
@@ -291,6 +296,7 @@ private:
 		uint32_t    clock_hz        = 0; // the rate the stream is taken at now; 0: never set
 
 		SDL_AudioStream*                      stream  = nullptr;
+		std::unique_ptr<Surround::Beside>     beside; // with more than two channels, while an app plays them (audioSurround.h)
 		Controller::DualSenseHaptics::Stream* haptics = nullptr;
 	};
 
@@ -329,10 +335,11 @@ private:
 	static void            CloseSdlDevice(PortIn* port);
 	static const void*     PrepareOutputBuffer(const PortOut& port, const void* data,
 	                                           std::vector<uint8_t>* buffer, float gain,
-	                                           const float* gains);
+	                                           const float* gains, uint32_t output_channels);
 	static bool QueueSdlAudio(PortOut* port, const void* data, bool blocking, float gain,
 	                          const float* gains);
 	static void FollowTitleClock(PortOut* port);
+	static void FollowSurround(PortOut* port, uint32_t frame_bytes);
 };
 
 static Audio* g_audio = nullptr;
@@ -502,7 +509,32 @@ void Audio::FollowTitleClock(PortOut* port) {
 		port->clock_ratio = {};
 		return;
 	}
+	if (port->beside != nullptr) {
+		port->beside->Ratio(ClockRatio::ForSdl(hz, port->freq));
+	}
 	port->clock_hz = hz;
+}
+
+// Before a block goes in: a second stream for an app with 5.1 or 7.1, as long as one plays the title's sound. `frame_bytes`: of the first one.
+void Audio::FollowSurround(PortOut* port, uint32_t frame_bytes) {
+	const bool wanted = port->channels_num > 2 && Surround::App() != 0;
+	if (wanted == (port->beside != nullptr)) {
+		return;
+	}
+	Tap::SetBeside(port->stream, nullptr);
+	port->beside = wanted ? Surround::Beside::Open(SdlFormat(port->format), static_cast<int>(port->freq), static_cast<int>(frame_bytes)) : nullptr;
+	if (port->beside == nullptr) {
+		return;
+	}
+	if (port->clock_hz != 0) {
+		port->beside->Ratio(ClockRatio::ForSdl(port->clock_hz, port->freq));
+	}
+	{
+		const Surround::Together together(port->stream, port->beside.get());
+		port->beside->StartOver(SDL_GetAudioStreamQueued(port->stream));
+	}
+	Tap::SetBeside(port->stream, port->beside.get());
+	LOGF("AudioOut: a port with %d channels goes to KytyLink's app in %d (KYTY_KYTYLINK_SURROUND)\n", port->channels_num, Surround::App());
 }
 
 void Audio::CloseSdlDevice(PortOut* port) {
@@ -511,6 +543,10 @@ void Audio::CloseSdlDevice(PortOut* port) {
 	port->haptics = nullptr;
 
 	if (port->stream != nullptr) {
+		if (port->beside != nullptr) {
+			Tap::SetBeside(port->stream, nullptr);
+			port->beside.reset();
+		}
 		Tap::Closing(port->stream);
 		SDL_DestroyAudioStream(port->stream);
 		SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -522,13 +558,12 @@ void Audio::CloseSdlDevice(PortOut* port) {
 
 const void* Audio::PrepareOutputBuffer(const PortOut& port, const void* data,
                                        std::vector<uint8_t>* buffer, float gain,
-                                       const float* gains) {
+                                       const float* gains, const uint32_t output_channels) {
 	EXIT_IF(data == nullptr);
 	EXIT_IF(buffer == nullptr);
 
 	const auto frames           = port.samples_num;
 	const auto channels         = static_cast<uint32_t>(port.channels_num);
-	const auto output_channels  = OutputChannels(port);
 	const auto bytes_per_sample = BytesPerSample(port.format);
 	const bool reorder          = channels >= 8 && !FormatIsStd(port.format);
 
@@ -628,10 +663,14 @@ bool Audio::QueueSdlAudio(PortOut* port, const void* data, bool blocking, float 
 	}
 
 	std::vector<uint8_t> prepared_buffer;
-	const void*          prepared_data = PrepareOutputBuffer(*port, data, &prepared_buffer, gain, gains);
 	const auto           output_channels = OutputChannels(*port);
+	const void*          prepared_data = PrepareOutputBuffer(*port, data, &prepared_buffer, gain, gains, output_channels);
 	const auto           prepared_size =
 	    BytesPerSample(port->format) * output_channels * port->samples_num;
+
+	FollowSurround(port, BytesPerSample(port->format) * output_channels);
+	std::vector<uint8_t> beside_buffer;
+	const void*          beside_data = port->beside != nullptr ? PrepareOutputBuffer(*port, data, &beside_buffer, gain, gains, Surround::CHANNELS) : nullptr;
 
 	uint32_t min_queued_size = 0;
 	int      queued          = -1;
@@ -681,6 +720,7 @@ bool Audio::QueueSdlAudio(PortOut* port, const void* data, bool blocking, float 
 		const bool dry =
 		    blocking && port->queue_primed && !late && queued < static_cast<int>(prepared_size);
 		if (((port->queue_primed || !blocking) && (stalled || backlog)) || dry) {
+			const Surround::Together together(port->stream, port->beside.get());
 			SDL_ClearAudioStream(port->stream);
 			queued = 0;
 			if (blocking) {
@@ -689,6 +729,9 @@ bool Audio::QueueSdlAudio(PortOut* port, const void* data, bool blocking, float 
 				                           static_cast<int>(silence.size()))) {
 					queued = static_cast<int>(silence.size());
 				}
+			}
+			if (port->beside != nullptr) {
+				port->beside->StartOver(queued);
 			}
 			port->taken_time = now;
 			Counts::Add(stalled ? Counts::g_stalled : backlog ? Counts::g_backlog : Counts::g_dry);
@@ -713,8 +756,16 @@ bool Audio::QueueSdlAudio(PortOut* port, const void* data, bool blocking, float 
 		}
 	}
 
-	FollowTitleClock(port);
-	if (!SDL_PutAudioStreamData(port->stream, prepared_data, static_cast<int>(prepared_size))) {
+	bool put = false;
+	{
+		const Surround::Together together(port->stream, port->beside.get());
+		FollowTitleClock(port);
+		put = SDL_PutAudioStreamData(port->stream, prepared_data, static_cast<int>(prepared_size));
+		if (put && port->beside != nullptr) {
+			port->beside->Put(beside_data, port->samples_num);
+		}
+	}
+	if (!put) {
 		LOGF("AudioOut: SDL_PutAudioStreamData failed: %s\n", SDL_GetError());
 		port->queue_primed = false;
 		port->after_put    = queued;

@@ -124,6 +124,43 @@ PICTURE_TEST(ImagesMarks) {
 	CHECK(closed.images.DoneAt(ImageWork::Frame, 5) == 0);
 }
 
+// Kyty's own, for an upscaler without a server: one piece of memory, whose use is proven also where that of a server's images is not. It goes once the GPU is through.
+PICTURE_TEST(ImagesOfKytys) {
+	for (const bool prove: {true, false}) {
+		Fixture          f(prove);
+		auto&            kfd = PictureTests::FakeKfd::The();
+		Gpu::OwnedBuffer memory;
+		CHECK(memory.Create(0x200000, false) && f.images.Adopt(std::move(memory)) && memory.Va() == 0);
+		f.images.Note(ImageWork::EarlyCopies, 5), f.images.Note(ImageWork::Frame, 7);
+		CHECK(!f.images.Idle());
+		const int freed = kfd.freed;
+		CHECK(!f.images.Drop());
+		f.Done(5, ImageWork::EarlyCopies);
+		f.images.Reap();
+		CHECK(kfd.freed == freed);
+		f.Done(7);
+		f.images.Reap();
+		CHECK(kfd.freed == freed + 1 && f.images.Drop() && Board::The().freed.empty());
+		// Nobody has used the next ones; and a frame that never comes is none that they wait for.
+		for (const bool taken_back: {false, true}) {
+			CHECK(memory.Create(0x200000, false) && f.images.Adopt(std::move(memory)));
+			if (taken_back) f.images.Note(ImageWork::Frame, 9), f.images.TakeBack(ImageWork::Frame, 9);
+			CHECK(f.images.Drop());
+		}
+		CHECK(kfd.freed == freed + 3);
+		// A server's after them: its frames get an end mark only where somebody will ask for it. One of the former images' keeps its word.
+		CHECK(memory.Create(0x200000, false) && f.images.Adopt(std::move(memory)));
+		f.images.Note(ImageWork::Frame, 10);
+		const uint64_t word = f.images.DoneAt(ImageWork::Frame, 10);
+		f.Done(10);
+		CHECK(f.images.Drop() && f.Import().has_value());
+		f.images.Note(ImageWork::Frame, 11);
+		CHECK((f.images.DoneAt(ImageWork::Frame, 11) != 0) == prove && word != 0);
+		if (prove) f.Done(11);
+		CHECK(f.images.Drop() && Board::The().freed.size() == 6);
+	}
+}
+
 // A stopped server's images go once the GPU has passed every frame that uses them, of either count.
 PICTURE_TEST(ImagesWaitForTheirReaders) {
 	Fixture f;

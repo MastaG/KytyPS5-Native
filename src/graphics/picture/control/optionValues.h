@@ -10,8 +10,8 @@
 
 namespace Picture::Control {
 
-// The options of the Upscaler and Frame generation rows, in the catalog's order: a number is a place in the row. Files hold their keys, never
-// the numbers.
+// The options of the Upscaler and Frame generation rows, in the catalog's order: a number is a place in the row, or, for an upscaler from Upscale::kInTheRow on, none.
+// Files hold their keys, never the numbers.
 using UpscalerKind = Upscale::Kind;
 using FrameGenMode = FrameGen::Mode;
 constexpr bool IsMako(FrameGenMode mode) { return Of(mode).maker == FrameGen::Maker::Mako; }

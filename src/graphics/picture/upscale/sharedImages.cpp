@@ -17,7 +17,7 @@ bool Reached(uint32_t written, uint64_t id) {
 } // namespace
 
 // The place for the next set. Nothing: every one is kept.
-std::optional<size_t> SharedImages::TakePlace() {
+std::optional<size_t> SharedImages::TakePlace(bool marks) {
 	const double began = MonoSec();
 	for (;;) {
 		Reap();
@@ -33,6 +33,7 @@ std::optional<size_t> SharedImages::TakePlace() {
 						for (auto& id: work) id.store(0);
 					}
 				}
+				frames_[place].marks.store(marks);
 				free->state = State::Mapped;
 				mapped_.store(place);
 				return place;
@@ -43,9 +44,8 @@ std::optional<size_t> SharedImages::TakePlace() {
 }
 
 std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output, bool marks) {
-	const auto place = TakePlace();
+	const auto place = TakePlace(marks);
 	if (!place) return std::nullopt;
-	if (marks) marks_.store(true);
 	const uint64_t        first = kBase + uint64_t {*place} * Wire::kRegions * Gpu::kImportRoom;
 	Textures              out {};
 	std::vector<uint64_t> handles;
@@ -66,16 +66,30 @@ std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, c
 		set.state = State::Free;
 		return std::nullopt;
 	}
+	set.proves  = prove_;
 	set.handles = std::move(handles);
 	set.bytes   = bytes;
 	output_     = keep_output ? std::move(files.file[Wire::kOutput]) : OwnedFd();
 	return out; // (the other files are closed: the mapping holds the memory)
 }
 
-// Its handles are this thread's while its state is Freeing.
-void SharedImages::Free(Set& set) {
-	ops_.free(set.handles);
+bool SharedImages::Adopt(Gpu::OwnedBuffer memory) {
+	const auto place = TakePlace(true);
+	if (!place) return false;
 	std::lock_guard lock(sets_mutex_);
+	Set&            set = sets_[*place];
+	set.proves          = true;
+	set.bytes           = memory.Size();
+	set.own             = std::move(memory);
+	return true;
+}
+
+// Its memory is this thread's while its state is Freeing.
+void SharedImages::Free(Set& set) {
+	if (!set.handles.empty()) ops_.free(set.handles);
+	set.own.Free();
+	std::lock_guard lock(sets_mutex_);
+	frames_[static_cast<size_t>(&set - sets_.data())].marks.store(false);
 	set = {};
 }
 
@@ -86,16 +100,17 @@ bool SharedImages::Drop() {
 	{
 		std::lock_guard lock(sets_mutex_);
 		if (set.state != State::Mapped) return true; // there are none
-		pending   = prove_ ? Pending(mapped_) : 0;
+		pending   = set.proves ? Pending(mapped_) : 0;
 		set.state = pending == 0 ? State::Freeing : State::Left;
 		set.since = MonoSec();
 	}
 	if (pending != 0) {
-		LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,\"frames\":%zu}", size_t {Wire::kRegions}, pending);
+		LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,\"frames\":%zu}", set.handles.size(), pending);
 		return false;
 	}
+	const bool proven = set.proves;
 	Free(set);
-	if (prove_) LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":0}");
+	if (proven) LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":0}");
 	return true;
 }
 
@@ -113,7 +128,6 @@ void SharedImages::Keep() {
 }
 
 void SharedImages::Reap() {
-	if (!prove_) return;
 	for (size_t place = 0; place < kSets; place++) {
 		Set&     set   = sets_[place];
 		State    was   = State::Free;
@@ -146,8 +160,8 @@ void SharedImages::Reap() {
 }
 
 void SharedImages::Note(ImageWork work, uint64_t id) {
-	if (!marks_.load()) return;
 	const size_t   w = static_cast<size_t>(work), slot = id % Gpu::kSlots, set = mapped_;
+	if (!Marks(set)) return;
 	Frames&        frames = frames_[set];
 	const uint64_t before = frames.noted[w][slot].exchange(id);
 	if (before == id) return;
@@ -168,10 +182,11 @@ void SharedImages::TakeBack(ImageWork work, uint64_t id) {
 
 // In the words of the set that the frame was noted for: by the time its commands are written that can be one of a stopped server.
 uint64_t SharedImages::DoneAt(ImageWork work, uint64_t id) const {
-	if (!marks_.load() || id == 0 || !page_.Ready()) return 0;
+	if (id == 0 || !page_.Ready()) return 0;
 	const size_t w    = static_cast<size_t>(work), slot = id % Gpu::kSlots, mapped = mapped_;
 	const auto   uses = [&](const Frames& frames) { return frames.noted[w][slot].load() == id; };
 	const auto   it   = uses(frames_[mapped]) ? frames_.end() : std::find_if(frames_.begin(), frames_.end(), uses);
+	if (it == frames_.end() && !Marks(mapped)) return 0;
 	return page_.TableVa(Gpu::SetId::ImagesDone, WordOf(it == frames_.end() ? mapped : static_cast<size_t>(it - frames_.begin()), w, id));
 }
 

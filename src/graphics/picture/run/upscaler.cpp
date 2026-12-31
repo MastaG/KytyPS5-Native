@@ -72,6 +72,7 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .images      = images_,
                 .fsr31_start = [this] { return fsr31_.Start(); },
                 .fsr31_join  = [this](double seconds) { return fsr31_.Join(seconds); },
+                .in_frame    = [this] { return in_frame_.Get([this] { return emulator_.qssr(emulator_.title_id()); }); },
                 .network_new = [this] { BeginHistory(); },
                 .images_gone = [this] { ImagesGone(); },
                 .memory_back = [this](long mib, bool short_of_memory) { BroughtBack(mib, short_of_memory); },
@@ -93,6 +94,7 @@ Admission Upscaler::Ask(const CapturedFrame& frame, const AdmissionFacts& facts)
 	if (answer == Admission::Starts) {
 		(void)session_.Start([this] { return Chosen(); }, [this, copy = frame] {
 			if (choices_.Upscales()) WatchFrom(copy); // (a diagnostic mode takes none of the memory that this is about)
+			if (Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame) return SetUpInFrame(copy);
 			return MakeRoom(copy) && SetUp(copy);
 		});
 	}
@@ -169,6 +171,7 @@ Upscale::LayoutFacts Upscaler::FactsOf(const CapturedFrame& s) const {
 	}
 	f.target = choices_.Target();
 	f.packet = s.stage == kPssrStage;
+	if (f.packet && ReadsSceneInPlace() && choices_.KeepsOutput(choices_.Now())) f.output_lines = Titles::kFullLines;
 	if (f.packet) {
 		f.packet_render       = PacketRender(s);
 		f.packet_keeps_output = title_.Switches().pssr.tonemap;
@@ -178,6 +181,10 @@ Upscale::LayoutFacts Upscaler::FactsOf(const CapturedFrame& s) const {
 	f.motion_two       = title.TaaIsDraw();
 	f.motion_rebuilt   = title.RebuildsMotion();
 	f.before_last_pass = choices_.UpscalesAtLastPass();
+	if (f.before_last_pass && Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame) {
+		f.colour_in_place = true;
+		f.output_format   = title_.LastPassScene().scene_format; // (the draw that shows the picture takes it for the scene)
+	}
 	return f;
 }
 void Upscaler::LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout) {
@@ -203,8 +210,9 @@ void Upscaler::LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& 
 
 // What is counted is what will be laid out (SetUp), for this frame's images and output.
 Upscaler::Lines Upscaler::LinesFor(const CapturedFrame& s) const {
-	const auto layout = Upscale::Plan(FactsOf(s), fit_.Need());
-	return {.render = static_cast<int>(layout.At(Upscale::Role::Colour).h), .output = static_cast<int>(layout.At(Upscale::Role::Output).h)};
+	const auto facts  = FactsOf(s);
+	const auto layout = Upscale::Plan(facts, fit_.Need());
+	return {.render = static_cast<int>(layout.At(facts.colour_in_place ? Upscale::Role::Depth : Upscale::Role::Colour).h), .output = static_cast<int>(layout.At(Upscale::Role::Output).h)};
 }
 // Before anything is allocated: the title's own FSR3 gives its memory back first, and a start that would not fit even then does not happen (the title's
 // own upscaler goes on, untouched).
@@ -215,7 +223,7 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 	const bool own_fsr3 = !title_.Profile().taa && !packet;
 	if (own_fsr3 && title_.Switches().game_fsr3.lend_memory) { // (its images are located some 60 frames after the check that lets a start happen)
 		const double until = MonoSec() + 5.0;
-		while (!game_memory_.Located() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		while (!game_memory_.Located() && MonoSec() < until && !game_ends_) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 	const auto [render_h, output_h] = LinesFor(s);
 	const auto fits = [&, r = render_h, o = output_h](long frames) { return RoomFor(up, r, o, game_memory_.MiB() + frames) == Memory::Room::Fits; };
@@ -227,7 +235,7 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 		return false;
 	}
 	takes_.store(session_.Now().generation, std::memory_order_release);
-	for (int i = 0; i < 150 && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = stage.Holds()}); i++) {
+	for (int i = 0; i < 150 && !game_ends_ && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = stage.Holds()}); i++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
 	if (!fits(0)) {
@@ -235,7 +243,7 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 		return false;
 	}
 	holds_mib_.store(std::max(0L, NeedMiB(up, render_h, output_h)));
-	counted_ = {up, Control::UpscalerNeedMiB(up, render_h, output_h, fit_.On())};
+	counted_ = {up, TableMiB(up, render_h, output_h)};
 	game_memory_.Give();
 	return true;
 }
@@ -262,17 +270,21 @@ Upscale::FrameNumbers Upscaler::TrialOf(CapturedFrame s) const {
 	(void)Upscale::UsableNumbers().Mend(n);
 	return n;
 }
+void Upscaler::TakeLayout(const Upscale::ImageLayout& layout) {
+	for (unsigned i = 0; i < kResCount; i++) layout_.region[i] = i == kExposure ? Gpu::LinearPlane {} : layout.At(RoleOf(i));
+	layout_.output_as_target = layout.output_as_target;
+}
 // Once there is room: the shared images laid out for this frame's kind, and the server that makes them.
 bool Upscaler::SetUp(const CapturedFrame& s) {
 	if (!page_.Open()) return false;
 	const auto facts  = FactsOf(s);
 	const auto fit    = choices_.Upscales() ? fit_.Need() : Upscale::Fit {};
 	const auto layout = Upscale::Plan(facts, fit);
-	for (unsigned i = 0; i < kResCount; i++) layout_.region[i] = i == kExposure ? Gpu::LinearPlane {} : layout.At(RoleOf(i));
-	layout_.output_as_target = layout.output_as_target;
+	TakeLayout(layout);
 	if (facts.packet) {
 		packet_output_w_.store(facts.output.w);
 		packet_output_h_.store(facts.output.h);
+		choices_.OutputKept(choices_.Now(), layout.note == Upscale::OutputNote::KeptForRender);
 	}
 	LogLayout(facts, fit, layout);
 	const auto mode  = choices_.Mode();
@@ -300,6 +312,158 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	        static_cast<unsigned long long>(bytes));
 	return true;
 }
+// One without a server of its own. It says itself how much memory it takes, so there is room to be made only once it is asked.
+// "Upscale to" is `makes`, and the game's pictures are larger: an upscaler does not make one smaller, so it makes the whole output, as every other does
+// (Upscale::OutputNote::KeptForRender). A game that moves its render size may have been below it at the start; once it was above, this holds until the player
+// chooses another size or OutputFreed ends it, or the upscaler would start again with every turn.
+bool Upscaler::KeepsOutput(const CapturedFrame& s, Size makes) const {
+	const Size render = PacketRender(s);
+	return render.w > makes.w || render.h > makes.h || choices_.KeepsOutput(choices_.Now());
+}
+// Each end of the hold costs a start of the upscaler, and its next turn another one: about a second of plainly scaled pictures for each, more with one that has a
+// process of its own. A render size that follows the load comes and goes within seconds; after a minute without one that is larger it is another scene or mode of the
+// game, and at worst there are two starts a minute. (The row says "a minute" too: beta/image-options.json, render_larger.)
+bool Upscaler::OutputFreed(const CapturedFrame& s) {
+	constexpr double kSmallForSec = 60;
+	const auto       now          = choices_.Now();
+	const Size       render = PacketRender(s), makes = Upscale::AtLines(s.n.output, static_cast<uint32_t>(Control::TargetLines(now, static_cast<int>(s.n.output.h))));
+	if (!choices_.KeepsOutput(now) || render.w > makes.w || render.h > makes.h) {
+		small_since_ = 0;
+		return false;
+	}
+	const double time = MonoSec();
+	if (small_since_ == 0) small_since_ = time;
+	if (time - small_since_ < kSmallForSec) return false;
+	small_since_ = 0;
+	choices_.OutputKept(now, false);
+	LogJson("{\"event\":\"hlx_output_freed\",\"route\":\"pssr\",\"render_max_h\":%u,\"output_h\":%u}", render.h, makes.h);
+	AskStop();
+	BeginHistory();
+	return true;
+}
+bool Upscaler::MadeInFrame(const CapturedFrame& s) {
+	if (PacketOutput() != s.n.output || color_space_.load() != s.pssr_color_space) return false;
+	const Size makes = in_frame_makes_.load();
+	if (makes == Size {} || (s.n.render.w <= makes.w && s.n.render.h <= makes.h)) return true;
+	choices_.OutputKept(choices_.Now(), true);
+	return false;
+}
+bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
+	if (game_ends_) return false;
+	layout_ = {};
+	if (choices_.UpscalesAtLastPass()) return SetUpAtLastPass(s);
+	packet_output_w_.store(s.n.output.w);
+	packet_output_h_.store(s.n.output.h);
+	color_space_.store(s.pssr_color_space);
+	const auto room = [&](uint64_t bytes) -> std::string {
+		TakeAsked(s, bytes);
+		const bool there = MakeRoom(s);
+		return game_ends_ ? "the game ends" : there ? "" : "there is too little memory for it";
+	};
+	const auto now  = choices_.Now();
+	const int  full = static_cast<int>(s.n.output.h), lines = Control::TargetLines(now, full); // ("Upscale to")
+	Size       makes = lines < full ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {};
+	const bool kept  = makes != Size {} && KeepsOutput(s, makes);
+	if (kept) {
+		LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"render above output\",\"render_max_h\":%u,\"output_h\":%d}", PacketRender(s).h, lines);
+		makes = {};
+		choices_.OutputKept(now, true);
+	}
+	in_frame_makes_ = makes, output_kept_ = kept;
+	const auto& qssr = title_.Switches().qssr;
+	if (!session_.StartInFrame({.output         = s.n.output,
+	                            .color_space    = s.pssr_color_space,
+	                            .although       = choices_.Although(),
+	                            .makes          = makes,
+	                            .format         = Gpu::FormatOf(s.res[kOutput].t),
+	                            .resizes_itself = qssr.resize == Control::QssrResize::Own},
+	                           room)) {
+		return false;
+	}
+	choices_.InFrameRan();
+	BeginHistory();
+	return true;
+}
+// The same at the game's last pass. There the picture goes into an image that the game's draw reads in the place of its scene, and depth and motion are copies from the
+// game's TAA, for the game uses their memory again before this pass: three images of Kyty's, made in one piece when there is room for them and for the upscaler.
+constexpr unsigned kLastPassImages[] = {kDepth, kMotion, kOutput};
+
+uint64_t Upscaler::LastPassBytes() const { // 0: one of them cannot be made
+	uint64_t all = 0;
+	for (const unsigned i: kLastPassImages) {
+		const auto&    plane = layout_.region[i];
+		const uint64_t bytes = plane.bytes != 0 ? Gpu::TiledBytes({plane.w, plane.h}, plane.format) : 0;
+		if (bytes == 0) return 0;
+		all += bytes;
+	}
+	return all;
+}
+bool Upscaler::MakeLastPassImages() {
+	Gpu::OwnedBuffer memory;
+	if (!memory.Create(LastPassBytes(), false)) return false;
+	uint64_t at = memory.Va(); // (2 MiB aligned)
+	auto     images = layout_.image;
+	for (const unsigned i: kLastPassImages) {
+		const auto& plane = layout_.region[i];
+		images[i]         = Gpu::TiledTexture(at, {plane.w, plane.h}, plane.format);
+		at += Gpu::TiledBytes({plane.w, plane.h}, plane.format);
+	}
+	if (!images_.Adopt(std::move(memory))) return false;
+	layout_.image = images;
+	return true;
+}
+bool Upscaler::SetUpAtLastPass(const CapturedFrame& s) {
+	if (!page_.Open()) return false;
+	const auto facts  = FactsOf(s);
+	const auto layout = Upscale::Plan(facts, {});
+	TakeLayout(layout);
+	LogLayout(facts, {}, layout);
+	(void)CreateFlags(0); // (what the images mean, for the frames to come)
+	const auto& picture = layout_.region[kOutput];
+	packet_output_w_.store(picture.w);
+	packet_output_h_.store(picture.h);
+	color_space_.store(0);
+	const auto room = [&](uint64_t bytes) -> std::string {
+		const uint64_t images = LastPassBytes();
+		if (images == 0) return "one of the game's images has a format that Kyty cannot make";
+		TakeAsked(s, bytes + images);
+		const bool there = MakeRoom(s);
+		return game_ends_ ? "the game ends" : !there ? "there is too little memory for it" : MakeLastPassImages() ? "" : "its images could not be made";
+	};
+	if (!session_.StartInFrame({.output = {picture.w, picture.h}, .although = choices_.Although(), .format = picture.format}, room)) {
+		(void)images_.Drop();
+		layout_ = {};
+		return false;
+	}
+	choices_.InFrameRan();
+	LogJson("{\"event\":\"in_frame_images\",\"render\":[%u,%u],\"output\":[%u,%u],\"format\":%u,\"mib\":%.1f}", layout_.region[kDepth].w, layout_.region[kDepth].h, picture.w,
+	        picture.h, picture.format, static_cast<double>(LastPassBytes()) / static_cast<double>(kMiB));
+	BeginHistory();
+	return true;
+}
+void Upscaler::GameWillEnd() {
+	double first = 0;
+	(void)asked_to_end_.compare_exchange_strong(first, MonoSec());
+	game_ends_ = true; // (a start that has not looked yet starts nothing; one that has is seen in GameEnds)
+	if (Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame) session_.AskStop();
+}
+void Upscaler::GameEnds() {
+	constexpr double kMostSec = 2;
+	GameWillEnd();
+	const auto run = [this] { return session_.Now(); };
+	if (Upscale::Of(run().kind).server != Upscale::Server::InFrame) return;
+	const auto over = [&] { return Upscale::MayStart(run()) || run().phase == Upscale::Phase::Failed || run().phase == Upscale::Phase::Waiting; };
+	while (!over() && MonoSec() - asked_to_end_.load() < kMostSec) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	if (over()) return;
+	LogJson("{\"event\":\"in_frame_not_stopped\",\"why\":\"%s\"}", run().phase == Upscale::Phase::Starting ? "it is still starting" : "the GPU has not finished its pictures");
+}
+void Upscaler::EndsWithTheGpuIdle() {
+	game_ends_ = true;
+	if (auto* const server = InFrame(); server != nullptr) server->EndsWithTheGpuIdle();
+}
+void Upscaler::GameEndedWithTheGpuIdle() {
+	if (asked_to_end_.load() != 0) EndsWithTheGpuIdle();
+}
 bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, or dumps. One that is there is used again: it is never freed, so a restart must not add one)
 	if (bytes == 0 || (staging_.Size() < bytes && !staging_.Create(bytes, false))) {
 		LogJson("{\"event\":\"error\",\"what\":\"staging buffer\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
@@ -320,7 +484,19 @@ void Upscaler::ImagesGone() {
 
 // ---- Memory ----
 long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const {
-	return Memory::CountedAgain(Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On()), LastTook(upscaler));
+	if (const auto asked = in_frame_asked_.load(); Upscale::Of(upscaler).server == Upscale::Server::InFrame && asked.mib != 0 && asked.output == output_h &&
+	    (asked.render == render_h || title_.PssrSession())) { // (there its context is for the output alone)
+		return asked.mib; // (its own word is better than the table's)
+	}
+	return Memory::CountedAgain(TableMiB(upscaler, render_h, output_h), LastTook(upscaler));
+}
+int Upscaler::TableMiB(UpscalerKind upscaler, int render_h, int output_h) const {
+	const int mib = Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
+	return mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && !title_.PssrSession() ? mib + Control::LastPassImagesMiB(render_h, output_h, title_.LastPassScene().scene_format) : mib;
+}
+void Upscaler::TakeAsked(const CapturedFrame& s, uint64_t bytes) {
+	const auto lines = LinesFor(s);
+	in_frame_asked_.store({static_cast<uint16_t>(lines.render), static_cast<uint16_t>(lines.output), static_cast<int32_t>((bytes + kMiB - 1) / kMiB)});
 }
 void Upscaler::BroughtBack(long mib, bool short_of_memory) {
 	const auto took = Memory::Measured(counted_.mib, mib);

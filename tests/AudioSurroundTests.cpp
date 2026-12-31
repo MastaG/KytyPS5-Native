@@ -1,0 +1,408 @@
+// A title's ports in 5.1 and 7.1 on their way to an app of KytyLink (libs/audioSurround.h): audio.cpp as it is, SDL's driver that writes what the TV would get into a file, and what the link hands on.
+// Nothing is heard.
+#include "graphics/presentation/link/sound.h"
+#include "kernel/titleClock.h"
+#include "libs/audio.cpp"
+
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+
+namespace Libs::Controller {
+int   GetActiveControllerId() { return 0; }
+float GetSettingScale(Setting) { return 1.0f; }
+int   GetActiveControllerIdForUser(int) { return 0; }
+float GetPadSettingScale(Setting, int) { return 1.0f; }
+namespace DualSenseHaptics {
+Stream*  Open(uint32_t, bool) { return nullptr; }
+void     Close(Stream*) {}
+bool     HasOwnSender(const Stream*) { return false; }
+uint64_t Queue(Stream*, int, const void*, uint32_t, uint32_t, bool, const int*, float, const float*) { return 0; }
+} // namespace DualSenseHaptics
+} // namespace Libs::Controller
+
+namespace {
+double g_title_rate = 1.0;
+double g_hurry      = 1.0; // the title's time goes so much faster than the device's, and nobody says so
+int    g_failed     = 0;
+} // namespace
+
+namespace Libs::LibKernel {
+uint64_t KYTY_SYSV_ABI KernelGetProcessTime() { // from the title's thread alone
+	static uint64_t last = SDL_GetTicksNS();
+	static double   at   = static_cast<double>(last);
+	const uint64_t  now  = SDL_GetTicksNS();
+	at += static_cast<double>(now - last) * g_hurry;
+	last = now;
+	return static_cast<uint64_t>(at / 1000);
+}
+double                 KernelTitleClockRate() { return g_title_rate; }
+} // namespace Libs::LibKernel
+namespace Loader::Timer {
+double GetTimeMs() { return static_cast<double>(SDL_GetTicksNS()) / 1e6; }
+} // namespace Loader::Timer
+
+namespace {
+
+namespace Surround = Libs::Audio::Surround;
+using Audio        = Libs::Audio::Audio;
+using Format       = Audio::Format;
+
+void Check(bool is, const char* what, int line) {
+	if (!is) {
+		std::printf("FAILED line %d: %s\n", line, what);
+		g_failed++;
+	}
+}
+#define CHECK(x) Check((x), #x, __LINE__)
+
+constexpr double   PI     = 3.14159265358979;
+constexpr double   LOUD   = 0.1;
+constexpr uint32_t FRAMES = 256;
+// A tone for each of a port's channels: left, right, centre, LFE, sides, backs, and the four above.
+constexpr std::array<double, 12> TONES = {500, 700, 1100, 100, 1300, 1700, 1900, 2300, 2700, 2900, 3100, 3500};
+
+const std::string& File() {
+	static const std::string file = (std::filesystem::temp_directory_path() / ("kyty-surround-" + std::to_string(SDL_GetTicksNS()) + ".raw")).string();
+	return file;
+}
+
+struct App { // what the link would send, with the number of channels that it had
+	std::mutex           mutex;
+	int                  channels = 0;
+	std::vector<int16_t> samples; // since the number changed last
+	std::atomic<int>     takes {2};
+	int                  changes = 0;
+
+	Libs::Link::Sound sound {[] { return true; }, [] { return true; }, // (the TV goes on, so that the file has it)
+	                         [this](std::span<const uint8_t> bytes, int with) {
+		                         std::lock_guard lock(mutex);
+		                         if (with != channels) {
+			                         samples.clear();
+			                         changes += channels != 0 ? 1 : 0;
+			                         channels = with;
+		                         }
+		                         const auto* first = reinterpret_cast<const int16_t*>(bytes.data());
+		                         samples.insert(samples.end(), first, first + bytes.size() / 2);
+	                         },
+	                         [this] { return takes.load(); }};
+
+	~App() { Surround::Set(0, 0); }
+	void Has(int loudspeakers) { // as Host::Serve does it
+		takes = loudspeakers;
+		Surround::Set(loudspeakers > 2 ? loudspeakers : 0, loudspeakers > 2 ? loudspeakers : 0);
+	}
+	// The last so many frames.
+	std::vector<float> Last(int with, size_t frames) {
+		std::lock_guard    lock(mutex);
+		std::vector<float> out;
+		const size_t       count = frames * static_cast<size_t>(with);
+		if (channels == with && samples.size() >= count) {
+			std::transform(samples.end() - static_cast<ptrdiff_t>(count), samples.end(), std::back_inserter(out), [](int16_t v) { return static_cast<float>(v) / 32767.0f; });
+		}
+		return out;
+	}
+};
+
+struct Port {
+	Audio::Id id;
+	Format    format;
+	int       channels;
+};
+
+// A title's sound thread with one port or several.
+struct Title {
+	Audio             audio;
+	std::vector<Port> ports;
+	uint64_t          at = 0;
+
+	void Open(Format format, int channels) { ports.push_back({audio.AudioOutOpen(0, FRAMES, 48000, format), format, channels}); }
+	// `value(port, channel, frame)`: between -1 and 1.
+	template <typename Value>
+	void Play(double seconds, Value value) {
+		std::vector<std::vector<float>>   floats(ports.size());
+		std::vector<std::vector<int16_t>> shorts(ports.size());
+		for (const uint64_t until = at + static_cast<uint64_t>(seconds * 48000); at < until; at += FRAMES) {
+			std::vector<Audio::OutputParam> params;
+			for (size_t p = 0; p < ports.size(); p++) {
+				floats[p].clear();
+				for (uint32_t i = 0; i < FRAMES; i++) {
+					for (int c = 0; c < ports[p].channels; c++) {
+						floats[p].push_back(static_cast<float>(value(p, c, at + i)));
+					}
+				}
+				const void* data = floats[p].data();
+				if (ports[p].format == Format::Signed16bit8Ch) {
+					shorts[p].resize(floats[p].size());
+					std::transform(floats[p].begin(), floats[p].end(), shorts[p].begin(), [](float v) { return static_cast<int16_t>(std::lround(v * 32767)); });
+					data = shorts[p].data();
+				}
+				params.push_back({ports[p].id, data});
+			}
+			(void)audio.AudioOutOutputs(params.data(), static_cast<uint32_t>(params.size()));
+		}
+	}
+	void Tones(double seconds) {
+		Play(seconds, [](size_t, int c, uint64_t i) { return LOUD * std::sin(2 * PI * TONES[static_cast<size_t>(c)] * static_cast<double>(i) / 48000); });
+	}
+};
+
+double Loud(const std::vector<float>& said, int channels, int channel, double hz) {
+	const size_t frames = said.size() / static_cast<size_t>(channels);
+	double       s = 0, c = 0;
+	for (size_t i = 0; i < frames; i++) {
+		const double v = static_cast<double>(said[i * static_cast<size_t>(channels) + static_cast<size_t>(channel)]) * (1 - std::cos(2 * PI * static_cast<double>(i) / static_cast<double>(frames)));
+		s += v * std::sin(2 * PI * hz * static_cast<double>(i) / 48000);
+		c += v * std::cos(2 * PI * hz * static_cast<double>(i) / 48000);
+	}
+	return 2 * std::sqrt(s * s + c * c) / static_cast<double>(std::max<size_t>(frames, 1));
+}
+
+// `where`: for each of the title's channels those of the app's that say it, whole; all others are silent of it.
+bool Arrives(App& app, int channels, const std::vector<std::vector<int>>& where, const char* what) {
+	const auto said = app.Last(channels, 12000);
+	if (said.empty()) {
+		std::printf("%s: nothing came in %d channels\n", what, channels);
+		return false;
+	}
+	double least = 1e9, most = 0, other = 0;
+	for (size_t t = 0; t < TONES.size(); t++) {
+		for (int c = 0; c < channels; c++) {
+			const double loud = Loud(said, channels, c, TONES[t]) * (channels == 6 && c >= 4 ? std::sqrt(2.0) : 1.0); // (the pair behind has two pairs in it, each 3 dB quieter)
+			if (t < where.size() && std::find(where[t].begin(), where[t].end(), c) != where[t].end()) {
+				least = std::min(least, loud);
+				most  = std::max(most, loud);
+			} else {
+				other = std::max(other, loud);
+			}
+		}
+	}
+	std::printf("%s: a tone at its loudspeaker from %.2f to %.2f dB, at any other %.0f dB\n", what, 20 * std::log10(least / LOUD), 20 * std::log10(most / LOUD), 20 * std::log10(std::max(other, 1e-9) / LOUD));
+	return least > LOUD * 0.97 && most < LOUD * 1.03 && other < LOUD * 0.01;
+}
+
+// SDL's order in 7.1: left, right, centre, LFE, backs, sides. A title's: left, right, centre, LFE, sides, backs.
+const std::vector<std::vector<int>> EIGHT = {{0}, {1}, {2}, {3}, {6}, {7}, {4}, {5}};
+const std::vector<std::vector<int>> STD   = {{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}};
+const std::vector<std::vector<int>> SIX   = {{0}, {1}, {2}, {3}, {4}, {5}, {4}, {5}};
+const std::vector<std::vector<int>> ABOVE = {{0}, {1}, {2}, {3}, {6}, {7}, {4}, {5}, {0}, {1}, {4}, {5}};
+const std::vector<std::vector<int>> PLAIN = {{0}, {1}};
+
+void EachItsOwn() {
+	struct Case {
+		Format                               format;
+		int                                  channels;
+		const std::vector<std::vector<int>>* in_eight;
+		const char*                          name;
+	};
+	for (const auto& one: {Case {Format::Float8Ch, 8, &EIGHT, "8 channels"}, Case {Format::Signed16bit8Ch, 8, &EIGHT, "8 channels of 16 bits"}, Case {Format::Float8ChStd, 8, &STD, "8 channels, standard order"},
+	                       Case {Format::Float12Ch, 12, &ABOVE, "12 channels"}, Case {Format::FloatStereo, 2, &PLAIN, "stereo"}}) {
+		App   app;
+		Title title;
+		app.Has(8);
+		title.Open(one.format, one.channels);
+		title.Tones(1.0);
+		CHECK(Arrives(app, 8, *one.in_eight, one.name));
+		if (one.format == Format::Float8Ch) {
+			app.Has(6);
+			title.Tones(1.0);
+			CHECK(Arrives(app, 6, SIX, "the same for 5.1"));
+		}
+	}
+}
+
+// What the TV has got until now, as SDL wrote it.
+std::vector<float> OnTv() {
+	std::ifstream      in(File(), std::ios::binary);
+	std::vector<char>  bytes((std::istreambuf_iterator<char>(in)), {});
+	std::vector<float> all(bytes.size() / sizeof(float) / 2 * 2);
+	std::memcpy(all.data(), bytes.data(), all.size() * sizeof(float));
+	return all;
+}
+
+// What the TV gets is what it got without the app, and the app with two channels gets that too.
+void StereoStays() {
+	std::array<std::vector<float>, 3> tv, there;
+	const std::array<int, 3>          apps = {2, 8, 6};
+	for (size_t n = 0; n < apps.size(); n++) {
+		App app;
+		{
+			Title title;
+			app.Has(apps[n]);
+			title.Open(Format::Float8Ch, 8);
+			title.Tones(1.5);
+			CHECK(Libs::Audio::DetectedOutputChannels() == 2 && Libs::Audio::TitleOutputChannels() == apps[n] && Libs::Audio::ReportedOutputChannels() == (apps[n] == 2 ? 2 : 8));
+			there[n] = app.Last(apps[n], 12000);
+		}
+		const auto all = OnTv();
+		if (all.size() >= 24000 * 2) { // (at the end is what the port held when it closed, or silence)
+			tv[n].assign(all.end() - 2 * 24000, all.end() - 2 * 12000);
+		}
+		CHECK(!tv[n].empty() && !there[n].empty());
+	}
+	double worst = 0;
+	for (size_t t = 0; t < 8; t++) {
+		for (int side = 0; side < 2; side++) {
+			const double alone = Loud(tv[0], 2, side, TONES[t]);
+			worst              = std::max({worst, std::abs(alone - Loud(there[0], 2, side, TONES[t])), std::abs(alone - Loud(tv[1], 2, side, TONES[t])), std::abs(alone - Loud(tv[2], 2, side, TONES[t]))});
+		}
+	}
+	std::printf("the TV's sound with an app in 7.1 or 5.1, and a stereo app's, differ from the TV's alone by %.5f of a tone's %.2f\n", worst, LOUD);
+	CHECK(worst < LOUD * 0.01 && Loud(tv[0], 2, 0, TONES[0]) > LOUD * 0.98 && Loud(tv[0], 2, 0, TONES[2]) > LOUD * 0.68 && Loud(tv[0], 2, 0, TONES[3]) < LOUD * 0.01);
+}
+
+// How many frames after a click on the left the nearest one on the right comes, in the last half second.
+int Apart(const std::vector<float>& said, size_t channels) {
+	std::array<std::vector<int>, 2> clicks;
+	const auto                      frames = static_cast<int>(said.size() / channels);
+	for (size_t side: {0, 1}) {
+		for (int i = std::max(1, frames - 24000); i < frames; i++) {
+			if (said[static_cast<size_t>(i) * channels + side] > 0.25f && said[static_cast<size_t>(i - 1) * channels + side] <= 0.25f) {
+				clicks[side].push_back(i);
+			}
+		}
+	}
+	if (clicks[0].size() < 4 || clicks[1].empty()) {
+		return 99999;
+	}
+	const int from = clicks[0][clicks[0].size() / 2];
+	return *std::min_element(clicks[1].begin(), clicks[1].end(), [from](int x, int y) { return std::abs(x - from) < std::abs(y - from); }) - from;
+}
+
+// Two ports with the same clicks, one in 7.1 and one in stereo: the one has a second stream and the other has none. The app hears them as far apart as the TV does, whatever has happened to the queues.
+void InStep() {
+	const auto clicks = [](size_t port, int c, uint64_t i) { return c == static_cast<int>(port) && i % 4800 < 24 ? 0.5 : 0.0; }; // left from the first, right from the second
+	for (const auto [rate, app_first]: {std::pair {1.0, false}, {0.9995, false}, {0.9995, true}}) {
+		g_title_rate = rate;
+		App   app;
+		Title title;
+		if (app_first) {
+			app.Has(8);
+		}
+		title.Open(Format::Float8Ch, 8);
+		title.Open(Format::FloatStereo, 2);
+		const auto put_right = [] {
+			std::lock_guard lock(Libs::Audio::Tap::g_state.mix);
+			return Libs::Audio::Tap::g_state.beside.size() == 1 ? Libs::Audio::Tap::g_state.beside[0].second->PutRight() : 99999;
+		};
+		const auto same = [&](const char* when) {
+			const int there = Apart(app.Last(8, 24000), 8), here = Apart(OnTv(), 2);
+			std::printf("the title's clock at %.4f of ours, %s: the two ports are apart by %d frames at the app and by %d on the TV; put right %u times\n", rate, when, there, here, put_right());
+			return std::abs(there) < 4800 && std::abs(there - here) <= 1 && put_right() <= 2;
+		};
+		title.Play(0.5, clicks); // the app comes while they play
+		app.Has(8);
+		title.Play(1.0, clicks);
+		CHECK(same("the app has come"));
+		for (int i = 0; i < 6; i++) { // the title stops for a moment, and both queues run dry
+			std::this_thread::sleep_for(std::chrono::milliseconds(120 + 7 * i));
+			title.Play(0.2, clicks);
+		}
+		title.Play(1.0, clicks);
+		CHECK(same("after gaps"));
+		app.Has(6);
+		title.Play(0.3, clicks);
+		app.Has(2);
+		title.Play(0.3, clicks);
+		app.Has(8);
+		title.Play(1.0, clicks);
+		CHECK(same("after other loudspeakers"));
+		const auto backlogs = Libs::Audio::Counts::g_backlog.load();
+		g_hurry = 1.5; // the queue becomes too long, and starts over several times
+		title.Play(1.5, clicks);
+		g_hurry = 1.0;
+		title.Play(1.0, clicks);
+		CHECK(Libs::Audio::Counts::g_backlog.load() > backlogs + 2 && same("after queues that were too long"));
+	}
+	g_title_rate = 1.0;
+}
+
+// What rarely happens between two threads, one after the other: the two streams of a port are a period apart, and with the next one in step again.
+void OutOfStep() {
+	constexpr size_t PERIOD = 100;
+	const SDL_AudioSpec stereo {SDL_AUDIO_F32, 2, 48000};
+	for (const bool too_much: {false, true}) {
+		auto* const first  = SDL_CreateAudioStream(&stereo, &stereo);
+		const auto  beside = Surround::Beside::Open(SDL_AUDIO_F32, 48000, sizeof(float) * 2);
+		CHECK(first != nullptr && beside != nullptr);
+		int        n   = 0; // each frame has its number, from 1
+		const auto put = [&](uint32_t frames) {
+			std::vector<float> two, eight;
+			for (uint32_t i = 0; i < frames; i++) {
+				n++;
+				two.insert(two.end(), 2, static_cast<float>(n));
+				eight.insert(eight.end(), 8, static_cast<float>(n));
+			}
+			(void)SDL_PutAudioStreamData(first, two.data(), static_cast<int>(two.size() * sizeof(float)));
+			beside->Put(eight.data(), frames);
+		};
+		const auto from_first = [&] {
+			std::array<float, PERIOD * 2> out {};
+			(void)SDL_GetAudioStreamData(first, out.data(), sizeof(out));
+			return out[0];
+		};
+		if (too_much) { // the first one was asked before the device knew of the other
+			put(5 * PERIOD);
+			CHECK(from_first() == 1.0f && from_first() == PERIOD + 1.0f);
+			(void)beside->Take(first, PERIOD, 48000);
+		} else { // the first one had run dry, and then something came
+			CHECK(from_first() == 0.0f);
+			put(5 * PERIOD);
+			(void)beside->Take(first, PERIOD, 48000);
+			CHECK(from_first() == 1.0f && beside->Take(first, PERIOD, 48000)[0] == 0.0f); // (it has said that)
+		}
+		for (int i = 0; i < 2; i++) {
+			const float there = from_first(), here = beside->Take(first, PERIOD, 48000)[0];
+			std::printf("%s: %.0f and %.0f\n", too_much ? "too much" : "ran dry", static_cast<double>(there), static_cast<double>(here));
+			CHECK(there > 1.0f && there == here);
+		}
+		SDL_DestroyAudioStream(first);
+	}
+}
+
+// The app's loudspeakers change while a title plays, and back; then the app goes.
+void Changes() {
+	Title title;
+	title.Open(Format::Float8Ch, 8);
+	const auto before = Surround::Changes();
+	{
+		App app;
+		title.Tones(0.5);
+		CHECK(app.Last(2, 4800).size() == 9600 && Surround::Changes() == before);
+		app.Has(8);
+		title.Tones(1.0);
+		CHECK(Arrives(app, 8, EIGHT, "7.1 after stereo"));
+		app.Has(2);
+		title.Tones(0.5);
+		CHECK(app.Last(2, 4800).size() == 9600);
+		app.Has(6);
+		title.Tones(1.0);
+		CHECK(Arrives(app, 6, SIX, "5.1 after stereo"));
+		CHECK(app.changes == 3 && Surround::Changes() == before + 3 && Libs::Audio::Tap::g_state.beside.size() == 1);
+	}
+	title.Tones(0.1);
+	CHECK(Libs::Audio::Tap::g_state.beside.empty()); // nothing is left that costs anything
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+	std::setvbuf(stdout, nullptr, _IOLBF, 0);
+	SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "disk");
+	SDL_SetHint(SDL_HINT_AUDIO_DISK_OUTPUT_FILE, File().c_str());
+	SDL_SetLogPriorities(SDL_LOG_PRIORITY_INVALID);
+	SDL_SetHint(SDL_HINT_AUDIO_CHANNELS, "2");
+	const std::string only = argc > 1 ? argv[1] : "";
+	if (only.empty() || only == "own") EachItsOwn();
+	if (only.empty() || only == "stereo") StereoStays();
+	if (only.empty() || only == "step") InStep();
+	if (only.empty() || only == "race") OutOfStep();
+	if (only.empty() || only == "changes") Changes();
+	std::error_code ignored;
+	std::filesystem::remove(File(), ignored);
+	std::puts(g_failed == 0 ? "AudioSurroundTests: all cases passed" : "AudioSurroundTests: FAILED");
+	return g_failed == 0 ? 0 : 1;
+}
