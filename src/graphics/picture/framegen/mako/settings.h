@@ -18,7 +18,8 @@ struct ProgramSettings {
 
 // The HUD, for a title with a picture without it.
 struct HudSettings {
-	bool  on = true;
+	bool  on     = true;
+	bool  scaled = true; // not with KYTY_MAKO_FG_HUDLESS_SCALE=0: a picture without HUD that is smaller than the frame, of its shape, is scaled
 	// Given by the user: the per-channel difference (encoded values) between the two pictures from which a pixel is HUD, and is all HUD.
 	bool  custom = false;
 	float lo = 0.02f, hi = 0.10f;

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <semaphore>
 #include <thread>
 #include <vector>
 
@@ -17,6 +18,26 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
+
+// Stop each wait between registration and its second read, outside the queue lock.
+namespace Libs::LibKernel::SyncOnAddress::Interleaving {
+std::binary_semaphore queued{0};
+thread_local std::binary_semaphore *resume = nullptr;
+void Registered(const auto &slot) {
+  queued.release();
+  if (resume != nullptr) {
+    resume->acquire();
+    if (!slot.Released()) {
+      std::fprintf(stderr, "SyncOnAddressTests: original waiter did not receive the wake\n");
+      std::abort();
+    }
+  }
+}
+} // namespace Libs::LibKernel::SyncOnAddress::Interleaving
+
+#define KYTY_ADDRESS_INTERLEAVING
+#include "kernel/syncOnAddress.cpp"
+#undef KYTY_ADDRESS_INTERLEAVING
 
 namespace {
 
@@ -401,6 +422,31 @@ void TestNanosecondTimeout() {
         "a wait ends at a guest signal safe-point");
 }
 
+void TestForwardedWakeCutoff() {
+  namespace Race = Libs::LibKernel::SyncOnAddress::Interleaving;
+  uint32_t word = 0;
+  std::binary_semaphore a{0}, b{0};
+  auto mismatched = [&](std::binary_semaphore *resume) {
+    Race::resume = resume;
+    Check(Race::Wait32(&word, 0, nullptr, nullptr) == Libs::LibKernel::KERNEL_ERROR_EAGAIN,
+          "original waiter forwards on mismatch");
+  };
+  std::thread first(mismatched, &a);
+  Race::queued.acquire();
+  std::thread second(mismatched, &b);
+  Race::queued.acquire();
+  Store(&word, 1u);
+  Check(Race::Wake(&word, 1) == 1, "wake A while only A and B are registered");
+  std::thread late([&] { Check(Race::Wait32(&word, 1, nullptr, nullptr) == OK, "C receives a new wake"); });
+  Race::queued.acquire();
+  a.release();
+  first.join();
+  b.release();
+  second.join();
+  Check(Race::Wake(&word, 1) == 1, "C is still waiting after A and B forward the old wake");
+  late.join();
+}
+
 void TestWakeOneThenAll() {
   constexpr int WAITER_COUNT = 4;
   uint32_t word = 0;
@@ -635,6 +681,7 @@ int main(int argc, char **argv) {
 #else
   const char *part = "";
 #endif
+  TestForwardedWakeCutoff();
   TestInvalidAddress();
   TestMismatchReturnsImmediately();
   TestTimeout();

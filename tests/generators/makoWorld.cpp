@@ -41,7 +41,8 @@ bool Take(uint64_t after, Picture::FrameGen::GuideFrame* out, uint64_t /*wanted*
 	out->depth        = {4096, w, h, w};
 	out->motion       = {8192, w, h, w};
 	out->mv_scale[0] = out->mv_scale[1] = 1.0f;
-	out->hudless                        = {1u << 20u, g_world->size.width, g_world->size.height, g_world->size.width};
+	const auto hudless                  = g_world->hudless.width != 0 ? g_world->hudless : g_world->size;
+	out->hudless                        = {1u << 20u, hudless.width, hudless.height, hudless.width};
 	out->hudless_ok                     = g_world->has_way && g_world->hud_free;
 	CHECK(g_books.held.insert(out->set).second);
 	return true;

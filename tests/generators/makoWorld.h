@@ -53,6 +53,7 @@ struct MakoWorld {
 	bool         has_way    = false;                 // the title has such pictures (as the runtime was made for)
 	bool         hud_moves  = false;                 // the player's switch: HUD elements go with the scene
 	bool         hud_skip   = false;                 // the other: the work only where there is HUD
+	vk::Extent2D hudless {0, 0};                     // that picture's size; 0: the frame's own
 
 	std::vector<Picture::FrameGen::Unfit> unusable; // what it told of frames that it can make nothing from
 

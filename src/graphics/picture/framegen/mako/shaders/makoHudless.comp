@@ -3,6 +3,11 @@
 // plane: the scene before the UI, in the real frame's format) into a history image, so MAKO FG interpolates the scene
 // without the HUD; makoHudPaste.comp puts the newest real frame's HUD back on the generated frame. Kyty's code, GPL-2.
 //
+// The frame can be smaller than the display (SDR with an upscaler's output below 4K, which the title's last pass scales
+// up). makoHudPaste.comp takes every difference from the real frame for HUD, and a stretch of our own differs from the
+// title's at sharp edges. So where the real pixel lies in the range of the 4x4 small pixels around it, with room for a
+// cubic filter's overshoot, it is scene and is kept as it is; elsewhere it is HUD, and the small frame is taken, bilinear.
+//
 // Rebuild the header: glslangValidator -V --target-env vulkan1.2 --vn kMakoHudlessSpv -o makoHudless.spv.h makoHudless.comp
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -10,26 +15,49 @@ layout(std430, binding = 0) readonly buffer Guides {
 	uint g[];
 };
 layout(binding = 1) writeonly uniform image2D u_dst; // format-less store (shaderStorageImageWriteWithoutFormat)
+layout(binding = 2) uniform sampler2D u_real;        // the same real frame, with its HUD
 
 layout(push_constant) uniform Pc {
 	ivec2 size;
+	ivec2 hl_size;   // the HUD-less frame's, in texels: at most `size`
 	uint  hl_offset; // in 4-byte words
 	uint  hl_pitch;  // in texels
 	uint  packed10;  // 1: A2B10G10R10, 0: R8G8B8A8
 } pc;
+
+vec4 Hudless(ivec2 q) {
+	q = clamp(q, ivec2(0), pc.hl_size - 1);
+	const uint v = g[pc.hl_offset + uint(q.y) * pc.hl_pitch + uint(q.x)];
+	if (pc.packed10 != 0u) {
+		return vec4(vec3(float(v & 1023u), float((v >> 10u) & 1023u), float((v >> 20u) & 1023u)) / 1023.0, float(v >> 30u) / 3.0);
+	}
+	return unpackUnorm4x8(v);
+}
+
+vec4 Scaled(ivec2 p) {
+	const vec2  at    = (vec2(p) + 0.5) * vec2(pc.hl_size) / vec2(pc.size) - 0.5;
+	const ivec2 first = ivec2(floor(at));
+	vec4 lo = vec4(1.0), hi = vec4(0.0), bilinear = vec4(0.0);
+	for (int y = -1; y <= 2; y++) {
+		for (int x = -1; x <= 2; x++) {
+			const ivec2 q = first + ivec2(x, y);
+			const vec4  c = Hudless(q);
+			const vec2  w = max(1.0 - abs(at - vec2(q)), 0.0);
+			lo = min(lo, c);
+			hi = max(hi, c);
+			bilinear += c * w.x * w.y;
+		}
+	}
+	const vec4 real  = texelFetch(u_real, p, 0);
+	const vec4 room  = 0.15 * (hi - lo) + 0.01;
+	const vec3 apart = max(lo - room - real, real - hi - room).rgb;
+	return mix(real, bilinear, clamp(max(apart.r, max(apart.g, apart.b)) * 50.0, 0.0, 1.0));
+}
 
 void main() {
 	const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
 	if (p.x >= pc.size.x || p.y >= pc.size.y) {
 		return;
 	}
-	const uint v = g[pc.hl_offset + uint(p.y) * pc.hl_pitch + uint(p.x)];
-	vec4 c;
-	if (pc.packed10 != 0u) {
-		c = vec4(float(v & 1023u), float((v >> 10u) & 1023u), float((v >> 20u) & 1023u), 0.0) / 1023.0;
-		c.a = float(v >> 30u) / 3.0;
-	} else {
-		c = unpackUnorm4x8(v);
-	}
-	imageStore(u_dst, p, c);
+	imageStore(u_dst, p, pc.hl_size == pc.size ? Hudless(p) : Scaled(p));
 }

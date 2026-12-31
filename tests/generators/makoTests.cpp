@@ -54,6 +54,54 @@ PICTURE_TEST(MakoRuns) {
 	}
 }
 
+// A picture without HUD that is smaller than the frame (an upscaler's output below 4K in SDR) is scaled, not left out; a larger one and one of
+// another shape are left out.
+PICTURE_TEST(MakoScalesTheHudless) {
+	struct Constants { // as makoHudless.comp has them
+		int32_t  w, h, hudless_w, hudless_h;
+		uint32_t offset, pitch, packed10;
+	};
+	const auto taken = [](vk::Extent2D size) {
+		std::optional<Constants> last;
+		for (const auto& push: FakeVulkan::TakePushes()) {
+			Constants c;
+			if (push.constants.size() != sizeof(c)) continue;
+			std::memcpy(&c, push.constants.data(), sizeof(c));
+			last = c;
+		}
+		return last && last->w == 3840 && last->h == 2160 && last->hudless_w == static_cast<int32_t>(size.width) &&
+		       last->hudless_h == static_cast<int32_t>(size.height) && last->pitch == size.width && last->offset == (1u << 18u) && last->packed10 == 0;
+	};
+	{
+		MakoWorld w({}, true);
+		w.format = vk::Format::eR8G8B8A8Unorm;
+		for (const vk::Extent2D size: {vk::Extent2D {3840, 2160}, vk::Extent2D {1920, 1080}, vk::Extent2D {2560, 1440}}) {
+			w.hudless = size;
+			(void)w.Fixed();
+			CHECK(w.Fixed() && taken(size));
+		}
+		w.hudless = {1366, 768}; // (16:9 to a pixel)
+		CHECK(w.Fixed() && taken(w.hudless));
+		for (const vk::Extent2D other: {vk::Extent2D {4096, 2160}, vk::Extent2D {3840, 1080}, vk::Extent2D {1920, 2160}, vk::Extent2D {1920, 800}, vk::Extent2D {1920, 0}}) {
+			w.hudless = other;
+			CHECK(w.Fixed() && !taken(other) && !w.Get().Failed());
+		}
+	}
+	{
+		Mako::RuntimeSettings settings; // KYTY_MAKO_FG_HUDLESS_SCALE=0
+		settings.hud.scaled = false;
+		MakoWorld w(settings, true);
+		w.format  = vk::Format::eR8G8B8A8Unorm;
+		w.hudless = {1920, 1080};
+		(void)w.Fixed();
+		CHECK(w.Fixed() && !taken(w.hudless));
+		w.hudless = {3840, 2160};
+		CHECK(w.Fixed() && taken(w.hudless));
+	}
+	CheckRules();
+	CHECK(FakeVulkan::Living() == 0);
+}
+
 // A frame in a format that it cannot take is not its end: the model and the images stay, and the next usual one begins a new history.
 PICTURE_TEST(MakoTellsOfAFormat) {
 	constexpr auto kUsual = vk::Format::eA2B10G10R10UnormPack32, kOdd = vk::Format::eB8G8R8A8Unorm;

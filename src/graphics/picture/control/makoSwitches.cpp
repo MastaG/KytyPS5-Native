@@ -79,7 +79,8 @@ bool OwnQueueFrom(Environment env) {
 
 Picture::FrameGen::Mako::HudSettings HudSettingsFrom(Environment env) {
 	Picture::FrameGen::Mako::HudSettings s;
-	s.on = OnUnlessNot1(env, "KYTY_MAKO_FG_HUD_MASK");
+	s.on     = OnUnlessNot1(env, "KYTY_MAKO_FG_HUD_MASK");
+	s.scaled = !Is(env, "KYTY_MAKO_FG_HUDLESS_SCALE", "0");
 	if (const char* v = Set(env, "KYTY_MAKO_FG_HUD_DIFF")) {
 		float lo = 0, hi = 0;
 		if (std::sscanf(v, "%f,%f", &lo, &hi) == 2 && lo >= 0 && hi > lo) {

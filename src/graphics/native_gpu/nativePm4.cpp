@@ -9073,7 +9073,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				}
 				stats.dma_data++;
 				{
-					const uint64_t bytes = bptr[5] & 0x1fffffu;
+					const uint64_t bytes = bptr[5] & 0x03ffffffu;
 					const uint32_t src_sel = (bptr[0] >> 29u) & 0x3u; // 1 GDS, 2 immediate data
 					const uint32_t dst_sel = (bptr[0] >> 20u) & 0x3u; // 1 GDS
 					stats.dma_gds_dst += dst_sel == 1u ? 1u : 0u;
@@ -9091,12 +9091,6 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						const uint64_t dst = static_cast<uint64_t>(bptr[3]) | (static_cast<uint64_t>(bptr[4]) << 32u);
 						add_ref(dst, bytes, false);
 						note_gpu_written(dst, dst + bytes);
-#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-						// (BYTE_COUNT has 26 bits; `bytes` holds 21, too few for a whole picture)
-						if (const uint64_t all = bptr[5] & 0x3ffffffu; ledger != nullptr && ledger->Covers(dst, all)) {
-							LedgerRecord(LedgerCall::Write)->Write(dst, dst + all);
-						}
-#endif
 					}
 				}
 				break;

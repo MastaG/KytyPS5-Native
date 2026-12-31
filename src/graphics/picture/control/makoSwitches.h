@@ -14,6 +14,8 @@
 //   KYTY_MAKO_FG_PACKAGE, _HOST         where the model is: ModelFolder
 //   KYTY_MAKO_FG_HUD_MASK=0             the HUD of a title with a picture without it is interpolated with the scene. On by default since
 //                                       2026-12-18: PPSA38500, no measurable fps cost, n=3
+//   KYTY_MAKO_FG_HUDLESS_SCALE=0        a picture without HUD that is smaller than the frame is left out, and not scaled to it (then the HUD
+//                                       is interpolated with the scene)
 //   KYTY_MAKO_FG_HUD_DIFF=<lo>,<hi>     HudSettings lo and hi (default 1.5 and 3 steps of the format). A third value, of a pass that is
 //                                       gone, is let be
 //   KYTY_MAKO_FG_DUMP=<directory>       raw dumps, framegen/mako/dump.h (diagnostic); with it:
