@@ -55,6 +55,7 @@ struct TitleCaps {
 	bool        hlx_backend_row    = false; // the HLX helper has its Vulkan route
 	// One that works in the game's own frame (Upscale::Server::InFrame):
 	bool        in_frame_on       = false; // its switch: without it the row does not have it
+	int         render_now_h = 0;          // the height in use, of a size that is set in play (0: not known)
 	Cause       in_frame_place;            // why this start of the game has no place for it (Run::Choices::NoPlaceInFrame); None: it has
 	Cause       in_frame_copy;             // what is the matter with its library (AgainstInFrame)
 	uint32_t    in_frame_last_pass = 0; // its place is the game's last pass, which takes a scene of this format: with images of Kyty's (LastPassImagesMiB), and only in HDR

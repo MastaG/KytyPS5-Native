@@ -846,7 +846,7 @@ dlss_asked, dlss_before = False, ''
 # switched there): it wins over title-defaults and over the env file's line for the same name (below). KYTY_UPSCALE_PRESET (render resolution) and
 # KYTY_UPSCALE_OUTPUT (output resolution) lines there are the player's choices, from the menu's rows for the next start
 # or the Decky plugin; no line = the game's own size (as on a PS5). KYTY_HLX_BACKEND (d3d12 or vulkan): the menu's HLX
-# DLSS backend row (no line: D3D12, the default). KYTY_RENDER_RESOLUTION (game, scale:<N>, fixed:<H>): the menu's and
+# DLSS backend row (no line: D3D12, the default). KYTY_RENDER_RESOLUTION (game, fixed:<H>; scale:<N> where the engine has limits to set): the menu's and
 # the plugin's Render resolution rows, read by Kyty itself for a title with a backend for them (PPSA38500's live render
 # scale with its own TAA, Ghost of Yotei's mapped table); no line: the title default. KYTY_HLX_DESPECKLE (0 or 2):
 # the menu's and the plugin's Despeckle row (the composite route's scene clean-up; Kyty's menu changes it live); no line: 1.
@@ -1450,7 +1450,7 @@ if not hlx_run and 'KYTY_RENDER_RESOLUTION' in menu_set and 'KYTY_UPSCALE_PRESET
 # route, nativeUpscaler.cpp StartupSized; the live render scale applies a choice at start only with the game's TAA,
 # runtimeLinker.cpp). A Render resolution line (menu file or env file) picks that preset (gaps.md G39): game = the
 # game's own size (the preset of its height), fixed:<H> = the largest preset not above H (the smallest when none is),
-# scale:<N> = N % of the game's own height, then the same. The env file's KYTY_UPSCALE_PRESET still wins; one from the
+# scale:<N> (a menu file from before the table of heights) = the height of the table nearest to N % of the game's own, then the same. The env file's KYTY_UPSCALE_PRESET still wins; one from the
 # menu file or title-defaults gives way. A title whose own height is not known here takes fixed:<H> only.
 PRESET_HEIGHTS = {'dlaa': 2160, 'ultra_quality': 1656, 'quality': 1440, 'balanced': 1296, 'performance': 1080,
                   'ultra_performance': 720}  # (beta/image-options.json preset_heights; the Decky tests compare them)
@@ -1460,11 +1460,19 @@ own_h = rp['game_lines'] if isinstance(rp.get('game_lines'), int) else 0  # the 
 export('KYTY_MENU_GAME_LINES', str(own_h) if own_h else '', force=True)
 
 
+RENDER_HEIGHTS = (2160, 1800, 1656, 1440, 1296, 1152, 1080, 1008, 936, 864, 720)  # (loader/renderResolution.h kFixedHeights; the Decky tests compare them)
+
+
+def rr_height(own_h, percent):  # the nearest, and of two as near the larger one (renderResolution.h NearestHeight)
+    lines = own_h * percent / 100
+    return min(RENDER_HEIGHTS, key=lambda h: (abs(h - lines), -h)) if lines > 0 else 0
+
+
 def rr_preset(value, own_h, offered):
     v = (value or '').split(',')[0].strip().lower()
     kind, _, n = v.partition(':')
     try:
-        h = own_h if kind == 'game' else int(n) if kind == 'fixed' else round(own_h * int(n) / 100) if kind == 'scale' else 0
+        h = own_h if kind == 'game' else int(n) if kind == 'fixed' else rr_height(own_h, int(n)) if kind == 'scale' else 0
     except ValueError:
         h = 0
     offered = [p for p in offered if p in PRESET_HEIGHTS]
@@ -1480,7 +1488,7 @@ has_preset = True  # ... and a preset stands for it
 if shipped and hlx_run and not env_preset and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_RENDER_RESOLUTION'):
     p = rr_preset(E['KYTY_RENDER_RESOLUTION'], own_h, offered)
     kind, _, n = E['KYTY_RENDER_RESOLUTION'].split(',')[0].strip().lower().partition(':')
-    asked_size = OWN_SIZE if kind == 'game' else 'Scale %s %%' % n if kind == 'scale' and n.isdigit() else ''
+    asked_size = OWN_SIZE if kind == 'game' else ('%dp' % rr_height(own_h, int(n)) if own_h else 'Scale %s %%' % n) if kind == 'scale' and n.isdigit() else ''
     has_preset = bool(p)
     if p:
         print('kytyps5-run: render preset %s from the Render resolution choice %s (%s; %dp)' % (p, E['KYTY_RENDER_RESOLUTION'],

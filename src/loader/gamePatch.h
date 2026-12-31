@@ -30,6 +30,8 @@ struct CheatToggleResult {
 };
 [[nodiscard]] std::vector<CheatInfo> ListCheats();
 [[nodiscard]] std::string CheatStatus();
+// The names of the patches that are on and that one of Kyty's own fixes kept out of this start, once; empty: none. Any thread.
+[[nodiscard]] std::string TakeNotice();
 [[nodiscard]] CheatToggleResult ToggleCheat(size_t index);
 
 bool Apply(const std::filesystem::path& plan_path, Program* main_program,

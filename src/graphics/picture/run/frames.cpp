@@ -297,7 +297,8 @@ bool Frames::Insert(const FramePtr& s, bool compute_ring, bool reader, Boundary*
 // ---- A TAA whose result a last pass shows (picture/adapters/composite): the scene is handed on, the upscaler works at the last pass ----
 // The game renders at another size than the upscaler was made for: it starts again at that one, and the game's TAA stays meanwhile.
 void Frames::FollowRenderSize(Size render, bool whole) {
-	const int          seen = Titles::LevelOfSize(render);
+	// (a size between the steps is followed only where it was asked for: the TAA's shader can run for another image too)
+	const int          seen = render == title_.SizeAsked() ? Titles::LevelToSet(render) : Titles::LevelOfSize(render);
 	std::optional<int> to;
 	const char*        event = "rr_composite_follow";
 	int                from  = 0;

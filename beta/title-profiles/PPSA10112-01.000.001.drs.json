@@ -1,0 +1,28 @@
+{
+ "schema": "kyty-drs-grid",
+ "schema_version": 1,
+ "game": {
+  "title_id": "PPSA10112",
+  "version": "01.000.001",
+  "sha256": "2b83640bf4e1bd49ae6098c1cb586b95d80eaa989aeebe2fdfbd8fb0e6b767af"
+ },
+ "note": [
+  "Read in the executable on 2026-12-31. The function works out the fraction for the views: average, smallest change upwards, slower way up, then the limits. The blend at 0x3934a14 is the last step of the limits. What follows compares the result with the current fraction and stores it there (0x3934a3f).",
+  "The current fraction is at 32 in the object (r13). bl is 1 after too many frames over the time.",
+  "The view's rectangle (0x2ae38b0) and the engine's record of what a size has cost (0x393b685) both take the fraction that is stored here."
+ ],
+ "drs_grid": {
+  "function": {
+   "at": "0x3934300",
+   "bytes": 1886,
+   "sha256": "2d5823d09086aea9d68d0e6d133ade7e07a043cf20d0663801c87208f3da7ffe"
+  },
+  "kind": "after_clamp",
+  "at": "0x3934a14",
+  "from": "c4e3794ac310",
+  "next": "c4c1782e4520",
+  "panic": 3,
+  "object": 13,
+  "current": 32
+ }
+}

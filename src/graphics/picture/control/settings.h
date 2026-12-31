@@ -132,6 +132,8 @@ void LogStart(const Start& start, const Choices& now);
 struct ChangeFacts {
 	Titles::Sizing sizing {};
 	int            written_level = Titles::kNoLevel;
+	int            live_level    = Titles::kNoLevel; // sized_live: the size that is set in play
+	bool           sized_live    = false;
 	int            best_level    = Titles::kNoLevel;
 	bool           any_render_size = false; // the upscaler that runs takes pictures of any (Run::Upscaler::TakesAnyRenderSize): a level is no reason to begin it again
 };

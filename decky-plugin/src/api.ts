@@ -177,14 +177,13 @@ export interface GameInfo {
   // else game | scale:<percent> | fixed:<height>), the steps offered, the game's own height where known (0: not
   // without the game running), whether the value is an upper limit (dynamic resolution), Yotei's title-default preset.
   rr_backend: string;
-  rr_second_mode: boolean; // "mode": the game has a Cinematic mode, which Scale leaves alone and Fixed changes too
+  rr_second_mode: boolean; // "mode": the game has a Cinematic mode, of another size than its Performance mode's; Fixed is both's
   rr_supported: boolean;
   rr: string;
   rr_scales: number[];
   rr_heights: number[];
   rr_ps5: number;
   rr_game: number; // "mode": the size without a choice (the PSSR route of a game can have another than rr_ps5; 0: another backend)
-  rr_step: number; // "mode": a Scale choice comes to a multiple of it
   rr_drs: boolean;
   rr_by_game: boolean; // the next start takes the game's PSSR route, on which nothing but the game sets its size
   rr_default: string;

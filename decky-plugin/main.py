@@ -84,15 +84,16 @@ PSSR_LIVE_FOV_MARK = b"KYTY_PSSR_FG_LIVE_FOV set: off"  # builds where the switc
 PSSR_CB_SIL_MARK = b"KYTY_PSSR_CB_SIL"
 # A kyty_emulator with the PSSR route's reversible tonemap bridge for HLX DLSS (KYTY_PSSR_TONEMAP_BRIDGE) names the switch.
 PSSR_TONEMAP_BRIDGE_MARK = b"KYTY_PSSR_TONEMAP_BRIDGE"
-# The Render resolution rows (Game / Scale / Fixed), here and in the Home menu: KYTY_RENDER_RESOLUTION in the menu file,
-# "game", "scale:<percent>" or "fixed:<height>"; no line: the title default. A kyty_emulator that reads it logs the first
+# The Render resolution rows (Game / Fixed, and Scale for the titles with limits to set), here and in the Home menu: KYTY_RENDER_RESOLUTION in
+# the menu file, "game", "fixed:<height>" or "scale:<percent>"; no line: the title default. A "scale:" line of another title, from before there
+# was one table of heights, is the nearest height of it (_table_choice; loader/renderResolution.h AsHeight). A kyty_emulator that reads it logs the first
 # bytes; a wrapper that passes it on from the menu file names the second among the menu file's keys. Backends: PPSA38500
 # 01.002.001 with its live render scale on (the game's own TAA), a title whose upscaler profile maps its table of sizes
 # (PPSA26344), PPSA03671 01.001.005 (its own fixed path on its resolution table: a Kyty with that backend logs RENDER_RES_STEP_MARK).
 RENDER_RES_MARK = b"render resolution: KYTY_RENDER_RESOLUTION="
 RENDER_RES_WRAPPER_MARK = "'KYTY_RENDER_RESOLUTION'"
 RENDER_RES_SCALES = (150, 115, 100, 90, 85, 80, 75, 67, 60, 50)
-RENDER_RES_HEIGHTS = (2160, 1800, 1656, 1440, 1296, 1080, 720)
+RENDER_RES_HEIGHTS = (2160, 1800, 1656, 1440, 1296, 1152, 1080, 1008, 936, 864, 720)  # (kFixedHeights)
 # Wolverine's table heights (loader/renderResolution.h kStepHeights); its two graphics modes reach steps 0..8 (1872 ..
 # 936) and 3..8 (1440 .. 936). Without the game running the mode is not known: all of 1872 .. 936 are offered, each an
 # upper limit (the mode's nearest height not above it).
@@ -101,16 +102,13 @@ RENDER_RES_STEP_MARK = b"render step table: fixed path"
 RENDER_RES_STEP_HEIGHTS = (2160, 2016, 1872, 1728, 1584, 1440, 1296, 1152, 1080, 1008, 936)
 RENDER_RES_STEP_OFFERED = RENDER_RES_STEP_HEIGHTS[2:]
 # A render size written at start (loader/renderModeTable.h; a Kyty with it logs RENDER_RES_MODE_MARK), no dynamic
-# resolution: Demon's Souls 01.007.000's display-mode table (Scale of its Performance mode's 1440p, every step: 150 and
-# 115 too, its own Cinematic mode renders 4K) and Gran Turismo 7 01.710.000's render-size immediates (Scale of 2160p, up
-# to 100: above 2160 is its 8K path). Fixed every RENDER_RES_HEIGHTS. Value: (the game's own height, the largest Scale,
-# whether it has a Cinematic mode, which Scale leaves alone).
-RENDER_RES_MODE = {("PPSA01341", "01.007.000"): (1440, 150, True), ("PPSA01317", "01.710.000"): (2160, 100, False)}
-RENDER_RES_MODE_STEP = 8  # (loader/renderResolution.h ModeTableHeight)
+# resolution: Demon's Souls 01.007.000's display-mode table and Gran Turismo 7 01.710.000's render-size immediates (above 2160 is its 8K
+# path). Value: (the game's own height, whether it has a Cinematic mode of another size).
+RENDER_RES_MODE = {("PPSA01341", "01.007.000"): (1440, True), ("PPSA01317", "01.710.000"): (2160, False)}
 RENDER_RES_MODE_MARK = b"render mode table: %s, KYTY_RENDER_RESOLUTION="
 # Saros 01.005.002: Unreal Engine's dynamic-resolution bounds, live (loader/renderDrsBounds.h), the game's 900p..1296p:
 # Scale and Fixed set the upper bound (2160 .. 720). A Kyty with RENDER_RES_FLOOR_MARK also takes the lower bound, the
-# Lowest row: ",min:<height>" after the value ("scale:75,min:540", "game,min:720"), one of RENDER_RES_FLOOR_HEIGHTS;
+# Lowest row: ",min:<height>" after the value ("scale:75,min:576", "game,min:720"), one of RENDER_RES_FLOOR_HEIGHTS;
 # none: the game's 900p (capped at the upper bound). Before that Kyty, Scale scaled both bounds.
 RENDER_RES_BOUNDS = ("PPSA07631", "01.005.002")
 RENDER_RES_BOUNDS_MARK = b"Saros 01.005.002"  # (the title's label in kTitles; older builds: inside their log line)
@@ -124,7 +122,8 @@ RENDER_RES_BOUNDS_ALL = {
     ("PPSA13195", "01.014.001"): (b"PPSA13195 01.014.001", 1440, 1080),
 }
 RENDER_RES_FLOOR_MARK = b"max %.3f %% (%.0fp to "
-RENDER_RES_FLOOR_HEIGHTS = (1296, 1080, 900, 810, 720, 648, 540, 450)
+RENDER_RES_FLOOR_HEIGHTS = (1296, 1152, 1080, 936, 864, 720, 648, 576, 504, 432)  # (kFloorHeights; the game's own beside them)
+RENDER_RES_FORMER_FLOORS = {900: 936, 810: 864, 540: 576, 450: 432}  # (kFormerFloors: 16:9 or whole steps they were not)
 RENDER_RES_GAME_FLOOR = 900
 # Astro Bot 01.019.000: its own Fixed Resolution setting holds one of its tiers, live (loader/renderFixedTier.h);
 # Fixed only, 2160 / 1872 / 1368 (the PS5's gameplay cap). A Kyty with the resize mark also offers the heights between
@@ -140,7 +139,6 @@ DMEM_WINMAP_MARK = b"[dmem-winmap] on (mode "
 # A kyty_emulator that writes KYTY_STATUS_SHM (flip intervals for the USB status panel) has this log line.
 STATUS_SHM_MARK = b"status shm: flip intervals in "
 RR_COMPOSITE_MARK = b"the render mode table wrote no render size"
-CINEMATIC_SCALE_MARK = b"would scale it too"
 # Rows of switches newer than a Kyty may be: a log format each brings.
 VRR_ANCHOR_MARK = b"counted from their due time (KYTY_VRR_ANCHOR="
 VRR_TELL_MARK = b"KYTY_VRR_TELL_TITLE=1: the title is told"
@@ -435,7 +433,6 @@ FLAG_TITLES = {
     "pssr_tonemap_bridge": (GFX_TITLE,),  # KYTY_PSSR_TONEMAP_BRIDGE: its PSSR route
     "rr_mode": tuple(t for t, _ in RENDER_RES_MODE),  # KYTY_RENDER_MODE_TABLE (loader/renderModeTable.cpp)
     "rr_composite": tuple(t for t, _ in RENDER_RES_MODE),  # KYTY_UPSCALER_RR_COMPOSITE: needs the mode table's size
-    "cinematic_scale": ("PPSA01341",),  # KYTY_RENDER_SCALE_CINEMATIC: the mode table's Cinematic stubs
     "rr_step": (RENDER_RES_STEP[0],),  # KYTY_RENDER_STEP_TABLE
     "rr_bounds": tuple(t for t, _ in RENDER_RES_BOUNDS_ALL),  # KYTY_RENDER_DRS_BOUNDS, KYTY_RENDER_DRS_LOCK
     "rr_upsampling": ("PPSA10112",),  # KYTY_RENDER_DRS_UPSAMPLING (renderDrsBounds.cpp kTitles upsample_obj)
@@ -3474,7 +3471,6 @@ def _flags(tid):
                      "dmem_winmap": _binary_has(_emulator(), DMEM_WINMAP_MARK),
                      "status_shm": _binary_has(_emulator(), STATUS_SHM_MARK),
                      "rr_composite": _binary_has(_emulator(), RR_COMPOSITE_MARK),
-                     "cinematic_scale": _binary_has(_emulator(), CINEMATIC_SCALE_MARK),
                      "vrr_anchor": _binary_has(_emulator(), VRR_ANCHOR_MARK), "vrr_tell": _binary_has(_emulator(), VRR_TELL_MARK), "vblank_follow": _binary_has(_emulator(), VBLANK_FOLLOW_MARK),
                      "display_pace": _binary_has(_emulator(), DISPLAY_PACE_MARK),
                      "present_tiled_import": _binary_has(_emulator(), PRESENT_TILED_IMPORT_MARK),
@@ -3544,7 +3540,20 @@ def _render_res_split(value):
     base, sep, floor = str(value).partition(",min:")
     if not sep:
         return base, 0
-    return base, int(floor) if floor.isdigit() and floor == str(int(floor)) and int(floor) in RENDER_RES_FLOOR_HEIGHTS else 0
+    n = int(floor) if floor.isdigit() and floor == str(int(floor)) else 0
+    return base, RENDER_RES_FORMER_FLOORS.get(n, n if n in RENDER_RES_FLOOR_HEIGHTS else 0)
+
+
+def _table_choice(value, backend, own_h, most, two_modes):
+    """A "scale:<percent>" of a title without limits as the height it means (loader/renderResolution.h AsHeight), where the size it is a
+    percentage of is known here; else as it is."""
+    if backend not in ("live", "mode") or not value.startswith("scale:") or not own_h:
+        return value
+    percent = int(value[6:])
+    if two_modes and percent == 100:
+        return "game"
+    lines = own_h * percent / 100
+    return "fixed:%d" % min((h for h in RENDER_RES_HEIGHTS if h <= most), key=lambda h: (abs(h - lines), -h))
 
 
 def _render_res_ok(value):
@@ -3597,7 +3606,7 @@ def _render_resolution(tid, version, defaults, menu, env):
                else "mode" if key in RENDER_RES_MODE and str(env.get("KYTY_RENDER_MODE_TABLE", "")) != "0"
                else "bounds" if key in RENDER_RES_BOUNDS_ALL and str(env.get("KYTY_RENDER_DRS_BOUNDS", "")) != "0"
                else "tier" if key == RENDER_RES_TIER and str(env.get("KYTY_RENDER_FIXED_TIER", "")) != "0" else "")
-    own_h, max_scale, second_mode = RENDER_RES_MODE.get(key, (0, 0, False))
+    own_h, second_mode = RENDER_RES_MODE.get(key, (0, False))
     bounds_mark, bounds_h, bounds_floor = RENDER_RES_BOUNDS_ALL.get(key, (b"", 0, 0))
     value = menu.get("KYTY_RENDER_RESOLUTION", "")
     p38500 = backend == "live"
@@ -3619,28 +3628,27 @@ def _render_resolution(tid, version, defaults, menu, env):
         and (backend != "mode" or _binary_has(_emulator(), RENDER_RES_MODE_MARK))
         and (backend != "bounds" or _binary_has(_emulator(), bounds_mark))
         and (backend != "tier" or _binary_has(_emulator(), RENDER_RES_TIER_MARK)),
-        "rr": _render_res_split(value)[0] if _render_res_ok(value) else "default",
+        "rr": _table_choice(_render_res_split(value)[0], backend, 1440 if p38500 else lines.get("scale_of", own_h),
+                            1440 if p38500 else 2160, second_mode) if _render_res_ok(value) else "default",
         # Saros: the Lowest row (a Kyty that takes ",min:"): the floor height in the menu file (0: the game's), the
         # heights offered (the page shows those not above the upper limit), the game's own.
         "rr_floor_supported": backend == "bounds" and _binary_has(_emulator(), RENDER_RES_FLOOR_MARK),
         "rr_floor": _render_res_split(value)[1] if _render_res_ok(value) else 0,
-        "rr_floors": list(RENDER_RES_FLOOR_HEIGHTS) if backend == "bounds" else [],
+        "rr_floors": sorted({*RENDER_RES_FLOOR_HEIGHTS, bounds_floor}, reverse=True) if backend == "bounds" else [],
         "rr_game_floor": bounds_floor if backend == "bounds" else 0,
-        "rr_scales": ([p for p in RENDER_RES_SCALES if p <= max_scale] if backend == "mode"
-                      else [p for p in RENDER_RES_SCALES if p * bounds_h <= 2160 * 100]  # (up to the 4K output)
-                      if backend == "bounds" else [] if backend == "tier" else [p for p in RENDER_RES_SCALES if p <= 100]),
+        # (a percentage only of an engine's own upper limit, up to the 4K output)
+        "rr_scales": [p for p in RENDER_RES_SCALES if p * bounds_h <= 2160 * 100] if backend == "bounds" else [],
         "rr_heights": (list(RENDER_RES_STEP_OFFERED) if backend == "step"
                        else list(RENDER_RES_TIER_OFFERED if _binary_has(_emulator(), RENDER_RES_TIER_RESIZE_MARK) else RENDER_RES_TIER_HEIGHTS)
                        if backend == "tier" else [h for h in RENDER_RES_HEIGHTS if not p38500 or h <= 1440]),
         "rr_ps5": 1440 if p38500 else own_h if backend == "mode" else bounds_h if backend == "bounds" else 1368 if backend == "tier" else 0,
-        # "mode": what the game renders at without a choice, and the lines that a Scale choice is rounded to.
+        # "mode": what the game renders at without a choice.
         "rr_game": lines.get("default", own_h) if backend == "mode" else 0,
-        "rr_step": lines.get("step", RENDER_RES_MODE_STEP) if backend == "mode" else 0,
         "rr_drs": backend in ("table", "step", "bounds"),
         # The game's PSSR route holds no table of sizes (picture/control/imageOptions.cpp TableLeftToGame): the game chooses, and the rows say so.
         "rr_by_game": backend == "table" and bool(route),
         "rr_default": preset,
-        "rr_second_mode": second_mode,  # Scale leaves its Cinematic mode alone, Fixed changes both
+        "rr_second_mode": second_mode,  # it has a Cinematic mode of another size: Fixed is both's
     }
     steps = _plan_steps(tid, backend)  # (the steps Kyty offered at the title's last start, when its plan file has them)
     if steps:

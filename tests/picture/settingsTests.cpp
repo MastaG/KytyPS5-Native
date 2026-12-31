@@ -384,8 +384,8 @@ PICTURE_TEST(ChangeOfTheRow) {
 	CHECK(!AtBestLevel(scaled, best)); // not known
 	best.best_level = 0;
 	const auto at   = AtBestLevel(scaled, best);
-	CHECK(at && at->level == 8 && at->preset == Preset::Custom); // 1620 lines asked: 1584 is the next below
-	scaled.level = 8;
+	CHECK(at && at->level == 7 && at->preset == Preset::UltraQuality); // 1620 lines asked: 1656 is the nearest height
+	scaled.level = 7;
 	CHECK(!AtBestLevel(scaled, best)); // there already
 	scaled.row = Kind::Fixed;
 	CHECK(!AtBestLevel(scaled, best));

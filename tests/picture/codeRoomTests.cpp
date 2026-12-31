@@ -85,11 +85,12 @@ PICTURE_TEST(CodeRoomHasOneOwner) {
 	Room says(100, 0x4000); // a patch that uses only what it writes: from its page on, and code and data of Kyty's come before that
 	CHECK(says.room.TakeForPlayer(0x3e00) && !says.room.Players() && says.room.TakeForPlayer(0x3f00));
 	const auto before = says.room.Take(says.title, 64, 64);
-	CHECK(before && before->code == 128 && before->data == 0x3000 - 64 && !says.room.TakeForPlayer(0x3e00));
+	CHECK(before && before->code == 128 && before->data == 0x3000 - 64 && says.room.TakeForPlayer(0x3e00) && !says.room.TakeForPlayer(0x2e00));
 	CHECK(!says.room.Take(says.title, 0x3000, 0) && std::strcmp(says.room.WhyNot(), "a patch of the player's uses the room behind its code") == 0);
 
 	Room kytys(100, 0x4000);
 	CHECK(kytys.room.Take(kytys.title, 64, 0) && !kytys.room.TakeForPlayer() && !kytys.room.Players() && kytys.room.Take(kytys.title, 64, 64));
+	CHECK(kytys.room.TakeForPlayer(0x3000) && !kytys.room.TakeForPlayer(0x2fff) && !kytys.room.Players() && kytys.room.KytysAt(0x2fff) && !kytys.room.KytysAt(0x3000)); // the last page is a patch's
 
 	Room too_small(100, 0x4000); // what does not fit has taken nothing
 	CHECK(!too_small.room.Take(too_small.title, 0x4000, 0) && std::strcmp(too_small.room.WhyNot(), "there is no room behind its code") == 0 && too_small.room.TakeForPlayer());
@@ -98,14 +99,14 @@ PICTURE_TEST(CodeRoomHasOneOwner) {
 // Code from the front, data from the back, and no page has both.
 PICTURE_TEST(CodeRoomKeepsDataFromCode) {
 	const auto is = [](const std::optional<Pieces>& p, uint32_t code, uint32_t data) { return p && p->code == code && p->data == data; };
-	Room       r(100, 0x3000);
+	Room       r(100, 0x4000);
 	CHECK(is(r.room.Take(r.title, 100, 200), 128, 0x3000 - 256) && is(r.room.Take(r.title, 64, 0), 256, 0) && is(r.room.Take(r.title, 64, 10), 320, 0x3000 - 320));
 	r.image[256 + 64] = 1; // (its own code: only what is still free has to be zero)
 	CHECK(!r.room.Take(r.title, 0x2000 - 384 + 1, 0) && !r.room.Take(r.title, 64, 0x2000 - 319)); // the page of the data, and that of the title's code
 	r.image[320] = 1, r.image[256 + 64] = 0;
 	CHECK(is(r.room.Take(r.title, 64, 0x1000 - 320), 384, 0x2000) && !r.room.Take(r.title, 0x2000, 0) && is(r.room.Take(r.title, 0x2000 - 448, 0), 448, 0));
 	for (const uint32_t at: {101u, 0x1800u, 0x2fffu}) { // something is there
-		Room used(100, 0x3000);
+		Room used(100, 0x4000);
 		used.image[at] = 1;
 		CHECK(!used.room.Take(used.title, 64, 64));
 	}
@@ -114,8 +115,8 @@ PICTURE_TEST(CodeRoomKeepsDataFromCode) {
 	CHECK(!CodeRoom().Take({}, 64, 0));
 }
 
-// All three on each shipped version, whichever comes first, in the room that it has; what is written while the title runs is in no page with code. With a patch of the
-// player's there all three leave everything as it was.
+// All three on each shipped version, whichever comes first, in the room that it has; what is written while the title runs is in no page with code. The shipped patch
+// fits beside them. In a room that is another's already all three leave everything as it was.
 PICTURE_TEST(CodeRoomOfTheShippedTitles) {
 	int versions = 0;
 	for (const auto& [name, bytes]: {std::pair {"PPSA38500-01.002.001-4a8b2d1dc72d.json", 0x8f692dcu}, {"PPSA38500-01.003.001-a8a89fac5b24.json", 0x8ec92ccu}}) {
@@ -149,7 +150,7 @@ PICTURE_TEST(CodeRoomOfTheShippedTitles) {
 				written++;
 				CHECK(!title.code_pages.contains(static_cast<uint32_t>((title.Bytes() + i) / kPage)) && (title.Bytes() + i) / kPage != title.Bytes() / kPage);
 			}
-			CHECK(written >= 3);
+			CHECK(written >= 3 && title.room.TakeForPlayer(players_at) && !title.room.TakeForPlayer()); // (the shipped patch fits behind them)
 			CHECK(!beside || (std::equal(players.begin(), players.end(), title.text + players_at) && *title.code_pages.rbegin() < players_at / kPage));
 			versions++;
 		} while (std::next_permutation(turn, turn + 3));

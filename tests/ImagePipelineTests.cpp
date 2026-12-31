@@ -227,7 +227,7 @@ void Ppsa38500Block() {
 	const TitleCaps c = Ppsa38500();
 	CHECK(c.pssr_path); // pssrUnlock.h knows this executable
 	ImageSettings s;
-	s.render   = {RR::Kind::Scale, 75};
+	s.render   = {RR::Kind::Fixed, 1080};
 	s.render_h = 1080;
 	s.upscaler = UpscalerKind::Hlx;
 	Plan p     = R(c, s);
@@ -395,13 +395,13 @@ void Ppsa38500Block() {
 	CHECK(p.Row(RowKey::Upscaler).reason == "set_by_env");
 	// Status line.
 	s          = ImageSettings {};
-	s.render   = {RR::Kind::Scale, 75};
+	s.render   = {RR::Kind::Fixed, 1080};
 	s.render_h = 1080;
 	s.upscaler = UpscalerKind::Hlx;
 	s.fps_cap  = 0;
 	p          = R(c, s);
 	CHECK(StatusLine(p, c, s, DisplayState {false, 60}) ==
-	      "1080p (75 %) \xe2\x86\x92 HLX FSR 4.1.2 Lite \xe2\x86\x92 4K \xc2\xb7 FG off \xc2\xb7 cap 60 fps");
+	      "1080p \xe2\x86\x92 HLX FSR 4.1.2 Lite \xe2\x86\x92 4K \xc2\xb7 FG off \xc2\xb7 cap 60 fps");
 	// The plan file is one JSON object with every row.
 	const auto j = nlohmann::json::parse(PlanJson(p, c, s, DisplayState {}, 1), nullptr, false);
 	CHECK(!j.is_discarded() && j["rows"].size() == static_cast<size_t>(kRowCount) && j["title"] == "PPSA38500");
@@ -438,9 +438,9 @@ void DesBlock() {
 			return Why(R(all, at), RowKey::Output, output);
 		};
 		CHECK(why(RR::Kind::Game, 0, 0, "1080") == "needs:render=fixed" && why(RR::Kind::Game, 0, 0, "1800") == "needs:render=fixed" && why(RR::Kind::Game, 0, 0, "1440") == "");
-		CHECK(why(RR::Kind::Fixed, 1080, 1080, "1080") == "" && why(RR::Kind::Fixed, 720, 720, "1080") == "" && why(RR::Kind::Scale, 50, 720, "1800") == "");
-		CHECK(why(RR::Kind::Scale, 100, 1440, "1800") == "needs:render=fixed" && why(RR::Kind::Scale, 100, 1440, "1440") == "" && why(RR::Kind::Fixed, 1440, 1440, "1800") == "");
-		CHECK(why(RR::Kind::Scale, 67, 968, "1080") == "needs:render=fixed" && why(RR::Kind::Fixed, 1440, 1440, "1080") == "below_render");
+		CHECK(why(RR::Kind::Fixed, 1080, 1080, "1080") == "" && why(RR::Kind::Fixed, 720, 720, "1080") == "" && why(RR::Kind::Fixed, 720, 720, "1800") == "");
+		CHECK(why(RR::Kind::Fixed, 1440, 1440, "1800") == "");
+		CHECK(why(RR::Kind::Fixed, 936, 936, "1080") == "" && why(RR::Kind::Fixed, 936, 936, "1800") == "" && why(RR::Kind::Fixed, 1440, 1440, "1080") == "below_render");
 		CHECK(why(RR::Kind::Fixed, 2160, 2160, "1800") == "below_render" && ReasonText("needs:render=fixed") == "Needs Render resolution: Fixed");
 	}
 	s.upscaler = UpscalerKind::Game;
@@ -483,17 +483,19 @@ void YoteiBlock() {
 	}
 	CHECK(!Shown(p, RowKey::Output));
 	s.render_h = 1440;
-	CHECK(StatusLine(p, c, s, DisplayState {false, 60}).rfind("Up to 1440p (67 %)", 0) == 0);
-	// Scale 90 % (G42): before the mode's best size is known, the line names the waiting choice; then its height
+	CHECK(StatusLine(p, c, s, DisplayState {false, 60}).rfind("Up to 1440p", 0) == 0);
+	// A former Scale line, before the mode's best size is known: the game's own size runs; then its height
 	TitleCaps u = c;
 	u.ps5_h     = 0;
 	s.render    = {RR::Kind::Scale, 90};
 	s.render_h  = 0;
 	p           = R(u, s);
-	CHECK(StatusLine(p, u, s, DisplayState {}).rfind("The game's size, Scale 90 % soon", 0) == 0);
+	CHECK(StatusLine(p, u, s, DisplayState {}).rfind("The game's size \xe2", 0) == 0);
+	CHECK(p.Row(RowKey::Render).selected == 2 && O(p, RowKey::Render, "scale").hidden);
 	u.ps5_h    = 2016;
+	s.render   = {RR::Kind::Fixed, 1800};
 	s.render_h = 1800;
-	CHECK(StatusLine(R(u, s), u, s, DisplayState {}).rfind("Up to 1800p (89 %)", 0) == 0);
+	CHECK(StatusLine(R(u, s), u, s, DisplayState {}).rfind("Up to 1800p \xe2", 0) == 0);
 	// A game whose own TAA does not upscale: its last pass stretches the picture, and the line says so
 	TitleCaps own     = Plain();
 	own.profile       = true;
@@ -632,23 +634,20 @@ void ValuesAndEngineBlock() {
 	CHECK(UpscalerOfKey("hlx_fsr4_full") == UpscalerKind::HlxFull && UpscalerOfKey("nonsense") == UpscalerKind::Game);
 	CHECK(FrameGenOfKey("mako") == FrameGenMode::Mako && FrameGenOfKey("auto") == FrameGenMode::Fsr3 && FrameGenOfKey("off") == FrameGenMode::Off);
 	CHECK(FrameGenOfKey("fsr3_dynamic") == FrameGenMode::Fsr3Dynamic && FrameGenOfKey("fsr3") == FrameGenMode::Fsr3);
-	// A former render preset maps to a Scale step of the PS5's 1440p on PPSA38500; its height on the PSSR route
-	// (pssrUnlock.h RenderHeight, the engine's reading of the preset) stays within 3 % of the migrated choice's.
+	// A former render preset maps to its height on PPSA38500; the one on the PSSR route (pssrUnlock.h RenderHeight, the engine's reading of the
+	// preset) stays within 3 % of it.
 	const auto* t = Loader::PssrUnlock::Find("PPSA38500", "01.002.001");
 	CHECK(t != nullptr);
-	const std::vector<int> scales(std::begin(RR::kScaleSteps), std::end(RR::kScaleSteps));
 	for (const char* preset: {"dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"}) {
-		const RR::Choice ch = PresetChoice(preset, 1440, scales);
-		CHECK(ch.kind == RR::Kind::Scale);
-		if (t == nullptr || ch.kind != RR::Kind::Scale) continue;
-		const double was = Loader::PssrUnlock::RenderHeight(*t, preset, 0, 0);
-		const double now = Loader::PssrUnlock::RenderHeight(*t, nullptr, 0, static_cast<uint32_t>(ch.value));
+		const RR::Choice ch = PresetChoice(preset);
+		CHECK(ch.kind == RR::Kind::Fixed && RR::InList(RR::kFixedHeights, std::size(RR::kFixedHeights), ch.value));
+		if (t == nullptr || ch.kind != RR::Kind::Fixed) continue;
+		const double was = Loader::PssrUnlock::RenderHeight(*t, preset, 0);
+		const double now = Loader::PssrUnlock::RenderHeight(*t, nullptr, static_cast<uint32_t>(ch.value));
 		CHECK(std::fabs(was - now) <= 0.03 * was);
 	}
-	CHECK((PresetChoice("quality", 1440, scales) == RR::Choice {RR::Kind::Scale, 100}));
-	CHECK((PresetChoice("performance", 1440, scales) == RR::Choice {RR::Kind::Scale, 75}));
-	CHECK((PresetChoice("quality", 0, scales) == RR::Choice {RR::Kind::Fixed, 1440})); // PS5 height unknown: Fixed
-	CHECK(PresetChoice("nonsense", 1440, scales).kind == RR::Kind::Default);
+	CHECK((PresetChoice("quality") == RR::Choice {RR::Kind::Fixed, 1440}) && (PresetChoice("performance") == RR::Choice {RR::Kind::Fixed, 1080}));
+	CHECK(PresetChoice("nonsense").kind == RR::Kind::Default);
 	// Every Scale step and Fixed height the menu offers parses back (renderResolution.h).
 	for (const int v: RR::kScaleSteps) CHECK((RR::Parse(RR::Key({RR::Kind::Scale, v}).c_str()) == RR::Choice {RR::Kind::Scale, v}));
 }
@@ -685,7 +684,7 @@ void MigrationBlock() {
 	CHECK(MigrateMenu(&up, 1440) && Get(up, "KYTY_SHARPEN") == "off");
 	// A preset without a render size becomes one.
 	MenuLines pr = {{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_UPSCALE_PRESET", "performance"}};
-	CHECK(MigrateMenu(&pr, 1440) && Get(pr, "KYTY_RENDER_RESOLUTION") == "scale:75" && Get(pr, "KYTY_SHARPEN") == "<none>");
+	CHECK(MigrateMenu(&pr, 1440) && Get(pr, "KYTY_RENDER_RESOLUTION") == "fixed:1080" && Get(pr, "KYTY_SHARPEN") == "<none>");
 	// Frame generation's rows: a Kyty from before the two were renamed finds them too. What was not chosen has no line.
 	CHECK((FrameGenLines({"game", "0", "1", "0"}) == MenuLines {{"KYTY_MAKO_FG_VARIANT", "game"}, {"KYTY_FRAMEGEN_DRAW_AHEAD", "0"}, {"KYTY_MAKO_FG_DRAW_AHEAD", "0"},
 	                                                            {"KYTY_MAKO_FG_HUD_MASK", "1"}, {"KYTY_FRAMEGEN_PACE_LEAD", "0"}, {"KYTY_MAKO_FG_PACE_LEAD", "0"}}));
@@ -1132,11 +1131,10 @@ void GreyBeforehandBlock() {
 	t.backend  = Backend::Table;
 	t.output_h = 1080;
 	p          = Resolve(t, ImageSettings {}, DisplayState {}, MemBudget {});
-	CHECK(!p.Row(RowKey::Render).options[1].ok && ReasonText(p.Row(RowKey::Render).options[1].reason) == "Needs Upscale to: 4K");
-	CHECK(!p.Row(RowKey::Render).options[2].ok && p.Row(RowKey::Render).options[0].ok);
+	CHECK(!p.Row(RowKey::Render).options[2].ok && ReasonText(p.Row(RowKey::Render).options[2].reason) == "Needs Upscale to: 4K" && p.Row(RowKey::Render).options[0].ok);
 	t.output_h = 2160;
 	p          = Resolve(t, ImageSettings {}, DisplayState {}, MemBudget {});
-	CHECK(p.Row(RowKey::Render).options[1].ok && p.Row(RowKey::Render).options[2].ok);
+	CHECK(p.Row(RowKey::Render).options[1].hidden && p.Row(RowKey::Render).options[2].ok);
 	// On the title's PSSR path nothing holds the table: a size that is chosen all the same is shown with the reason, and counts for nothing.
 	t.pssr_path = t.profile = true;
 	s           = {};

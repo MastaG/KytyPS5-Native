@@ -26,17 +26,15 @@
 //   render H 0x250eb5c, output W 0x250eb70, output H 0x250eb84). The render targets are allocated at the render size
 //   when the mode changes (every boot switches 2 -> 3). No dynamic resolution.
 // - Mode 3's render constant 0x24f9550 {2560, 1440} is used only by mode 3 (its output is 0x24f4830 {3840, 2160}).
-// Set A (Performance, Scale or Fixed): that constant and the getter's row 3 (index 2).
-// Set B (Fixed, every mode): the two jump-table entries of mode 4 point at mode 3's case (so mode 4 renders the
-// constant above and keeps its 4K output) and the getter's row 4 (index 3) gets the same size. Mode 4 keeps its number
-// (its 30 fps config and 4K video-out buffers stay). Scale in the Cinematic mode is not possible data-only (mode 4's
-// render constant is every 4K mode's output). Set C (Scale below 100, KYTY_RENDER_SCALE_CINEMATIC=1; 2026-12-14):
-// mode 4's two jump-table entries point at two stubs Kyty writes into the unused tail of the code segment (segment 0
+// Set A: that constant and the getter's row 3 (index 2).
+// Set B: the two jump-table entries of mode 4 point at mode 3's case (so mode 4 renders the constant above and keeps its 4K output) and the
+// getter's row 4 (index 3) gets the same size. Mode 4 keeps its number (its 30 fps config and 4K video-out buffers stay). A choice writes
+// both sets: one height in every mode.
+// In play mode 4's jump-table entry of the setter points at a stub that Kyty writes into the unused tail of the code segment (segment 0
 // ends at 0x1e7848c, segment 1 starts at 0x1e7c000; the program is mapped read-write-execute as one block and nothing
-// refers to that tail). Each stub does what mode 3's case does with its own constant: output (xmm1) from 0x24f4830
-// {3840, 2160}, render (xmm0) from an 8-byte slot after the stubs that holds the scaled Cinematic size, then jumps
-// to the code after the cases (setter 0x90a6ab, init 0x90b210). Mode 4 originally loads 0x24f4830 into xmm0 and copies
-// it to xmm1 (0x90a66d, 0x90b1d2). The getter's row 4 gets the scaled size too. Without the switch: as before.
+// refers to that tail). It does what mode 3's case does with a constant of its own: output (xmm1) from 0x24f4830 {3840, 2160}, render
+// (xmm0) from an 8-byte slot after the stub, then jumps to the code after the cases (setter 0x90a6ab). Mode 4 originally loads 0x24f4830
+// into xmm0 and copies it to xmm1 (0x90a66d).
 // No relocation covers these bytes. Not covered: the game itself only uses TAA ratios 1.0 and 1.5; other ratios were
 // not run on the box.
 //
@@ -86,9 +84,8 @@ constexpr uint8_t  kJumpSet4On[]   = {0x6f, 0xbb, 0x3f, 0xfe}; // -> mode 3's ca
 constexpr uint8_t  kJumpInit4Off[] = {0xb6, 0xc6, 0x3f, 0xfe};
 constexpr uint8_t  kJumpInit4On[]  = {0xc0, 0xc6, 0x3f, 0xfe};
 constexpr uint64_t kArrays          = 0x250eb48; // the four getter arrays (render W, render H, output W, output H)
-// Set C: the Cinematic mode's own scaled render size (stubs in the code segment's unused tail, see the notes above).
+// The Cinematic mode's own size in play (a stub in the code segment's unused tail, see the notes above).
 constexpr uint64_t kSetTable      = 0x250eb08; // setter jump table (entries relative to it)
-constexpr uint64_t kInitTable     = 0x250eb1c; // init jump table
 constexpr uint64_t kOut4K         = 0x24f4830; // {3840, 2160}: every 4K mode's output (mode 4's render too)
 constexpr uint64_t kSetAfter      = 0x90a6ab;  // setter: the code after the cases (render xmm0, output xmm1)
 constexpr uint64_t kInitAfter     = 0x90b210;  // init: the same
@@ -97,8 +94,7 @@ constexpr uint64_t kInitCase4     = 0x90b1d2;  // init: mode 4's case
 constexpr uint64_t kCodeTailStart = 0x1e7848c; // segment 0's end (file and memory size)
 constexpr uint64_t kCodeTailEnd   = 0x1e7c000; // segment 1's start
 constexpr uint64_t kStubSet       = 0x1e7bf00; // the setter's stub (21 bytes)
-constexpr uint64_t kStubInit      = 0x1e7bf20; // the init's stub (21 bytes)
-constexpr uint64_t kStubSlot      = 0x1e7bf40; // u32 W, u32 H: the Cinematic render size the stubs load
+constexpr uint64_t kStubSlot      = 0x1e7bf40; // u32 W, u32 H: the Cinematic render size the stub loads
 constexpr uint8_t  kCase4Bytes[]  = {0xc5, 0xfb, 0x10, 0x05}; // vmovsd xmm0, [rip+disp32] at both mode 4 cases
 constexpr uint8_t  kSetAfterBytes[]  = {0x48, 0xb9, 0x00, 0x0f, 0x00, 0x00, 0x70, 0x08, 0x00, 0x00}; // movabs rcx, ...
 constexpr uint8_t  kInitAfterBytes[] = {0x4c, 0x8b, 0x35, 0xa9, 0x70, 0xdc, 0x01};                 // mov r14, [rip+..]
@@ -212,22 +208,19 @@ int32_t Rel32(uint64_t from_next, uint64_t to) {
 	return static_cast<int32_t>(static_cast<int64_t>(to) - static_cast<int64_t>(from_next));
 }
 
-// KYTY_RENDER_SCALE_CINEMATIC=1 (Demon's Souls title default; off by default): Scale also scales the Cinematic mode.
-bool CinematicScaleWanted() {
-	const char* v = std::getenv("KYTY_RENDER_SCALE_CINEMATIC");
-	return v != nullptr && std::strcmp(v, "1") == 0;
+// The choice as a height (a Scale line of before the table too).
+RR::Choice Taken(const RR::Choice& c, const Info& info) {
+	return RR::AsHeight(c, info.base_h, info.max_h, info.two_modes);
 }
-
-// The height a choice comes to; 0: the game's own sizes.
+// The height it comes to; 0: the game's own sizes.
 int HeightOf(const RR::Choice& c, const Info& info) {
-	const int  h   = RR::ModeTableHeight(c, info.base_h);
-	const bool des = info.game == Game::DemonsSouls;
-	if (h > info.max_h || (c.kind == RR::Kind::Scale && c.value > info.max_scale)) return 0; // (GT7: above 2160 is its 8K path)
-	return h == info.base_h && (!des || c.kind != RR::Kind::Fixed) ? 0 : h;
+	const int h = RR::ModeTableHeight(Taken(c, info));
+	if (h > info.max_h) return 0; // (GT7: above 2160 is its 8K path)
+	return h == info.base_h && !info.two_modes ? 0 : h;
 }
 
-// Set C's preconditions: the two mode 4 cases load 0x24f4830, the code after the cases is what was analysed, 0x24f4830
-// is {3840, 2160}, and the code tail the stubs use is inside the mapping and all zero.
+// The stub's preconditions: the two mode 4 cases load 0x24f4830, the code after the cases is what was analysed, 0x24f4830
+// is {3840, 2160}, and the code tail the stub uses is inside the mapping and all zero.
 bool DesCinematicStubsFit(uint64_t base, uint64_t size) {
 	if (kCodeTailEnd > size) return false;
 	const auto* b = reinterpret_cast<const uint8_t*>(base);
@@ -277,21 +270,16 @@ constexpr ModeSize kPerformance {kMode3Render, kRowW3, kRowH3}, kCinematic {kStu
 struct Heights {
 	int performance = RR::kModeTableHeight, cinematic = 2160;
 };
-Heights HeightsOf(const RR::Choice& c, Info* info) {
+Heights HeightsOf(const RR::Choice& asked, Info* info) {
 	Heights   to;
-	const int h        = HeightOf(c, *info);
+	const int h        = HeightOf(asked, *info);
+	const auto c       = Taken(asked, *info);
 	info->kind         = static_cast<int>(c.kind);
 	info->value        = c.value;
 	info->height       = h;
 	info->width        = h > 0 ? RR::ModeTableWidth(h) : 0;
-	info->every_mode   = h > 0 && c.kind == RR::Kind::Fixed;
-	info->cin_height   = info->cin_width = 0;
-	if (h > 0) to.performance = h;
-	if (info->every_mode) to.cinematic = h;
-	if (const int scaled = c.kind == RR::Kind::Scale ? RR::ModeTableHeight(c, 2160) : 0; h > 0 && scaled > 0 && scaled < 2160 && CinematicScaleWanted()) {
-		info->cin_height = to.cinematic = scaled;
-		info->cin_width  = RR::ModeTableWidth(scaled);
-	}
+	info->every_mode   = h > 0;
+	if (h > 0) to.performance = to.cinematic = h;
 	return to;
 }
 
@@ -477,10 +465,8 @@ void Setup(uint64_t base, uint64_t size) {
 		g_info.base_h     = static_cast<int>(t.scale_of);
 		g_info.game_h     = static_cast<int>(t.default_render_h);
 		g_info.max_h      = static_cast<int>(t.max_render_h);
-		g_info.max_scale  = static_cast<int>(100 * t.max_render_h / t.scale_of);
 		g_info.width      = static_cast<int>(route->render_w);
 		g_info.height     = static_cast<int>(route->render_h);
-		g_info.step       = static_cast<int>(t.render_step);
 		g_info.every_mode = true;
 		g_info.kind       = static_cast<int>(c.kind);
 		g_info.value      = c.value;
@@ -507,14 +493,13 @@ void Setup(uint64_t base, uint64_t size) {
 	const bool       des  = game == Game::DemonsSouls;
 	const char*      name = des ? "Demon's Souls 01.007.000" : "Gran Turismo 7 01.710.000";
 	const char*      rr   = std::getenv("KYTY_RENDER_RESOLUTION");
-	const RR::Choice c    = RR::Parse(rr);
 	std::scoped_lock lock(g_mutex);
 	g_info.status    = 1;
 	g_info.game      = game;
 	g_info.base_h    = des ? RR::kModeTableHeight : 2160;
 	g_info.max_h     = 2160;
-	g_info.max_scale = des ? 150 : 100;
 	g_info.two_modes = des;
+	const RR::Choice c = Taken(RR::Parse(rr), g_info);
 	g_info.kind      = static_cast<int>(c.kind);
 	g_info.value     = c.value;
 	if (des && ChangesInPlay(base, size, kLiveCode, kWants4KGame + 4) && DesCinematicStubsFit(base, size)) {
@@ -538,40 +523,13 @@ void Setup(uint64_t base, uint64_t size) {
 		Put32(base, kMode3Render + 4, static_cast<uint32_t>(h));
 		Put32(base, kRowW3, w);
 		Put32(base, kRowH3, static_cast<uint32_t>(h));
-		const bool every = c.kind == RR::Kind::Fixed;
-		if (every) {
-			std::memcpy(reinterpret_cast<void*>(base + kJumpSet4), kJumpSet4On, 4);
-			std::memcpy(reinterpret_cast<void*>(base + kJumpInit4), kJumpInit4On, 4);
-			Put32(base, kRowW4, w);
-			Put32(base, kRowH4, static_cast<uint32_t>(h));
-		}
+		std::memcpy(reinterpret_cast<void*>(base + kJumpSet4), kJumpSet4On, 4);
+		std::memcpy(reinterpret_cast<void*>(base + kJumpInit4), kJumpInit4On, 4);
+		Put32(base, kRowW4, w);
+		Put32(base, kRowH4, static_cast<uint32_t>(h));
 		g_info.width      = static_cast<int>(w);
-		g_info.every_mode = every;
-		// Set C: Scale below 100 scales the Cinematic mode's own 4K too (Scale is a percent of the current mode's size).
-		const int h4 = c.kind == RR::Kind::Scale ? RR::ModeTableHeight(c, 2160) : 0;
-		std::string cin = every ? " and the Cinematic mode" : " (Cinematic keeps 3840x2160)";
-		if (!every && h4 > 0 && h4 < 2160) {
-			if (!CinematicScaleWanted()) {
-				cin += " (KYTY_RENDER_SCALE_CINEMATIC=1 would scale it too)";
-			} else if (!DesCinematicStubsFit(base, size)) {
-				cin += " (its stubs do not fit this executable: Cinematic left as it is)";
-			} else {
-				const auto w4 = static_cast<uint32_t>(RR::ModeTableWidth(h4));
-				WriteStub(base, kStubSet, kSetAfter);
-				WriteStub(base, kStubInit, kInitAfter);
-				Put32(base, kStubSlot, w4);
-				Put32(base, kStubSlot + 4, static_cast<uint32_t>(h4));
-				Put32(base, kSetTable + 3 * 4, static_cast<uint32_t>(Rel32(kSetTable, kStubSet)));
-				Put32(base, kInitTable + 3 * 4, static_cast<uint32_t>(Rel32(kInitTable, kStubInit)));
-				Put32(base, kRowW4, w4);
-				Put32(base, kRowH4, static_cast<uint32_t>(h4));
-				g_info.cin_width  = static_cast<int>(w4);
-				g_info.cin_height = h4;
-				cin = " and " + std::to_string(w4) + "x" + std::to_string(h4) + " in the Cinematic mode";
-			}
-		}
-		::printf("render mode table: %s, KYTY_RENDER_RESOLUTION=%s: render %ux%d in the Performance mode%s (output 3840x2160 kept)\n",
-		         name, rr, w, h, cin.c_str());
+		g_info.every_mode = true;
+		::printf("render mode table: %s, KYTY_RENDER_RESOLUTION=%s: render %ux%d in both modes (output 3840x2160 kept)\n", name, rr, w, h);
 	} else {
 		const auto w = static_cast<uint32_t>(RR::Gt7Width(h));
 		Put32(base, kGt7Size + 3, w / 2);  // (n = 2 at Kyty's 4K output)

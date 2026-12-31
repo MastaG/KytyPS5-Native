@@ -18,12 +18,12 @@ std::string TextOf(const std::filesystem::path& path) {
 	std::ifstream in(path);
 	return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
-// Without the calibrations, the plans and the PSSR routes that lie beside them.
+// Without the calibrations, the plans, the PSSR routes and the places of the render size that lie beside them.
 std::vector<std::filesystem::path> Profiles() {
 	std::vector<std::filesystem::path> out;
 	for (const auto& e: std::filesystem::directory_iterator(KYTY_TITLE_PROFILES)) {
 		const std::string name = e.path().filename().string();
-		if (name.ends_with(".json") && !name.ends_with(".calibration.json") && !name.ends_with(".pssr.json") && name.find("-render-") == std::string::npos) out.push_back(e.path());
+		if (name.ends_with(".json") && !name.ends_with(".calibration.json") && !name.ends_with(".pssr.json") && !name.ends_with(".drs.json") && name.find("-render-") == std::string::npos) out.push_back(e.path());
 	}
 	return out;
 }

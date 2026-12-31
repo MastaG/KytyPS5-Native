@@ -76,7 +76,7 @@ Expected Reference(const LayoutFacts& f, const Fit& fit) {
 		if (fixed && i == Role::Output && f.upscales && f.before_last_pass) {
 			const uint32_t h = f.output_lines;
 			if (h < 2160 && h >= f.fixed_render.h) {
-				r.w = out_h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(out_w) * h / out_h) : h * 16u / 9u;
+				r.w = h * 16u / 9u;
 				r.h = h;
 			}
 		}
@@ -180,6 +180,15 @@ PICTURE_TEST(LayoutKeeps4KWhereMoreIsRendered) { // before the last pass, whatev
 	}
 	f.fixed_render = {1920, 1080};
 	CHECK(Plan(f, {}).At(Role::Output).h == 1080 && Plan(f, {}).note == OutputNote::None);
+	// A render size whose fraction was dropped: the output is the one that was asked for, to the pixel.
+	for (const Size render: {Size {1715, 964}, Size {1720, 968}}) {
+		f.fixed_render = f.output = render;
+		for (const Size asked: {Size {1920, 1080}, Size {2560, 1440}, Size {3200, 1800}, Size {3840, 2160}}) {
+			f.output_lines   = asked.h;
+			const auto made = Plan(f, {}).At(Role::Output);
+			CHECK(made.w == asked.w && made.h == asked.h);
+		}
+	}
 }
 
 // An upscaler that reads the scene where the game has it: depth, motion and the picture, which is made in the format that the game's draw reads there.

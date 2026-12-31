@@ -203,7 +203,17 @@ Changed ChangeTo(const Choices& now, const Settings& asked, const ChangeFacts& f
 	          : asked.preset == Preset::Custom ? asked.level
 	                                           : LevelOfPreset(asked.preset, target, facts.sizing);
 	if (facts.written_level > 0) c.level = facts.written_level;
-	c.preset          = sized_by_row ? PresetOfLevel(c.level, target, facts.sizing) : asked.preset;
+	c.preset = sized_by_row ? PresetOfLevel(c.level, target, facts.sizing) : asked.preset;
+	if (facts.sized_live) { // (the game's own takes any size as it comes: a level that nobody follows would be a wrong one after the next change)
+		if (c.upscaler == UpscalerKind::Game) {
+			c.level = kNoLevel;
+		} else if (facts.live_level >= 0 || now.upscaler == UpscalerKind::Game) {
+			c.level = facts.live_level;
+		} else { // (4K, where the last pass has nothing to gain: Kyty's upscaler waits with the level it had, and does not go to the TAA's place)
+			c.level = now.level;
+		}
+		c.preset = c.level >= 0 ? PresetOfLevel(c.level, target, facts.sizing) : Preset::Dynamic;
+	}
 	to.other_upscaler = c.upscaler != now.upscaler;
 	to.other_images   = to.other_upscaler || (c.upscaler != UpscalerKind::Game && ((c.level != now.level && !facts.any_render_size) || c.output_h != now.output_h));
 	return to;

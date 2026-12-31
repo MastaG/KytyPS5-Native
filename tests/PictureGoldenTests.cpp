@@ -1369,18 +1369,6 @@ void CompositeEffectsExposed() {
 	hdr.taa.exposure = 1.25f;
 	hdr.Play(64, "the last pass for HDR");
 }
-void CompositeTwoSizes() {
-	g_mode_table.status     = 1;
-	g_mode_table.width      = 1920;
-	g_mode_table.height     = 1080;
-	g_mode_table.cin_width  = 2560;
-	g_mode_table.cin_height = 1440;
-	CompositeGame g(1920, 1080);
-	g.Start();
-	g.Play(61, "the first mode");
-	CompositeGame other(2560, 1440);
-	other.Play(62, "the other mode: the helper restarts");
-}
 
 // ---- A TAA that is a draw: replaced at the draw once the pass that reads it has shown its descriptor ----
 struct RasterTaa {
@@ -2297,7 +2285,6 @@ const std::vector<Case>& Cases() {
 		     With(With(old, {planned[1], planned[2]}), fsr3), CompositeOldProfile},
 		    {"composite_roots", "a composite read through a root of pointers", roots, With(r, With(fsr3, {"KYTY_UPSCALER_RR_COMPOSITE=1"})), CompositeRoots},
 		    {"composite_effects_exposed", "the TAA applies an exposure, and the glow is made from its result", roots, With(r, With(fsr3, {"KYTY_UPSCALER_RR_COMPOSITE=1"})), CompositeEffectsExposed},
-		    {"composite_two_sizes", "the render size follows the display mode", roots, With(r, With(fsr3, {"KYTY_UPSCALER_RR_COMPOSITE=1"})), CompositeTwoSizes},
 
 		    {"raster", "a TAA that is a draw", draw, With(d, fsr3), Raster},
 		    {"raster_output_1440", "an output of 1440 lines, stretched", draw,

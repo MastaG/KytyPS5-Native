@@ -24,7 +24,7 @@ bool IsLevelTable(const std::array<Size, kEntries>& table) {
 		if (table[static_cast<size_t>(level)] != LevelSize(level)) return false;
 	}
 	const int last = LevelOfSize(table.back());
-	return last >= kEntries - 1;
+	return last >= kEntries - 1 && last <= kLevelLowest;
 }
 } // namespace
 

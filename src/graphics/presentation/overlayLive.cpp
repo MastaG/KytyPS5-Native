@@ -64,6 +64,7 @@ struct Fed {
 	uint64_t   flips = 0;
 	bool       hdr   = false;
 	Figures    figures;
+	DayClock   clock;
 
 	[[nodiscard]] double Ms(double at) const { return (at - began) * 1000; }
 
@@ -276,17 +277,19 @@ std::string BuildName() {
 }
 
 // What is only known on the present thread, or changes with the second.
-void OfNow(Figures& f, bool hdr) {
+void OfNow(Fed& fed, double now) {
+	auto& f = fed.figures;
 	static const std::string build = BuildName();
 	const auto&              title = RunningTitle();
-	const std::time_t        t     = std::time(nullptr);
+	std::timespec            t {};
 	std::tm                  tm {};
-	localtime_r(&t, &tm);
-	f.clock         = ClockNow();
-	f.second_of_day = tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec;
-	f.title         = title.id.empty() ? "" : title.id + (title.version.empty() ? "" : " v" + title.version);
-	f.build         = build;
-	f.hdr           = hdr;
+	std::timespec_get(&t, TIME_UTC);
+	localtime_r(&t.tv_sec, &tm);
+	f.clock = ClockNow();
+	f.began = fed.clock.Began(tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec + static_cast<double>(t.tv_nsec) / 1e9, now);
+	f.title = title.id.empty() ? "" : title.id + (title.version.empty() ? "" : " v" + title.version);
+	f.build = build;
+	f.hdr   = fed.hdr;
 }
 
 } // namespace
@@ -305,6 +308,7 @@ void Begin() {
 		fed.drawn               = 0;
 		fed.flips               = 0;
 		fed.figures             = {};
+		fed.clock               = {};
 		g_begun++;
 	}
 	g_wake.notify_all();
@@ -387,7 +391,7 @@ Corner Draw(vk::Extent2D extent, Level level, int percent, Position position) {
 		const Measure    measure = [&](std::string_view text, float em) { return TextWidth(font, text, em * scale) / scale; };
 		// Twice a second for what moves in the panels, else once; the graph moves in between.
 		if (level != painted || extent != size || percent != sized || position != placed || began != fed.began || now - at >= (level >= Level::Panel ? 500 : 1000)) {
-			OfNow(fed.figures, fed.hdr);
+			OfNow(fed, now);
 			const Place place {SizeOf(percent, fed.figures.link && fed.figures.link->headset), position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole, Fkat::On()};
 			scale                   = whole * place.size;
 			painting                = Compose(fed.judge, fed.figures, level, measure, place);

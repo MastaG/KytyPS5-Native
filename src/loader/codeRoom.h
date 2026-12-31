@@ -1,13 +1,16 @@
 #pragma once
 
 // The room behind a title's code: the zeros between its end and that of its last page. Nothing of the title's uses them, and they are near enough for a jump. Two want
-// them: Kyty, for the code it generates and what that works with (loader/fadePattern.h, loader/taaJitterOrder.h, loader/noiseOrder.h), and a patch of the player's
+// them: Kyty, for the code it generates and what that works with (loader/fadePattern.h, loader/taaJitterOrder.h, loader/noiseOrder.h, loader/drsGrid.h), and a patch of the player's
 // (loader/gamePatch.h). That such bytes are zero does not say that nobody has them: a patch may keep there what is zero at first.
 //
-// So the room has one owner, whoever comes first, and the other leaves it alone. A patch of the player's that writes one byte there has all of it, since nobody knows what
-// else its code uses beside that byte. One that says so of itself (CodeRoom="written", loader/gamePatch.cpp) has only the pages from its first byte there to the end, and
-// what lies before them is still free. Kyty's changes share theirs: code from the front, data from the back, and never both in one page of 4 KiB, since a write beside
-// code that runs costs the processor the code it has decoded. For the same reason no data comes into the page in which the title's code ends.
+// Kyty's fixes come first (the owner, 31 December 2026: "fixes are more important than any patches"): they take their pieces before a patch of the player's is
+// applied, and one that needs the same bytes is left out, which the player is told. A patch that writes one byte there may use any other beside it, so it is left
+// out too, unless it says that it uses only what it writes (CodeRoom="written", loader/gamePatch.cpp) and that lies behind Kyty's pieces. For such a one Kyty leaves
+// the last page free where there are two whole ones. Without a piece of Kyty's the room is the patch's, and what comes later leaves it alone.
+//
+// Kyty's changes share theirs: code from the front, data from the back, and never both in one page of 4 KiB, since a write beside code that runs costs the
+// processor the code it has decoded. For the same reason no data comes into the page in which the title's code ends.
 //
 // It is used while the title is loaded, by one thread.
 
@@ -37,16 +40,19 @@ public:
 	}
 	// One that uses nothing there before `first`, from the executable's start.
 	bool TakeForPlayer(uint64_t first) {
-		if (Kytys()) return false; // (its data is at the end)
+		if (Kytys()) return first >= kytys_end_;
 		end_ = std::min(end_, first / kPage * kPage);
 		return true;
 	}
 	[[nodiscard]] bool Players() const { return players_; }
 	[[nodiscard]] bool Kytys() const { return code_end_ != 0; }
+	// Whether a place behind the title's code is in Kyty's part. It held zeros.
+	[[nodiscard]] bool KytysAt(uint64_t at) const { return Kytys() && at < kytys_end_; }
 
 	// Both pieces or nothing, for one of Kyty's changes. `data` may be 0.
 	std::optional<Pieces> Take(const LoadedCode& title, uint32_t code, uint32_t data) {
-		const uint64_t end  = std::min(title.bytes + title.spare, end_);
+		uint64_t end = std::min(title.bytes + title.spare, end_);
+		if (end_ == UINT64_MAX && end >= Up(title.bytes, kPage) + 2 * kPage) end = end / kPage * kPage - kPage; // (the last one is a patch's)
 		const uint64_t from = Up(std::max(title.bytes, code_end_), kLine), back = data_at_ != 0 ? data_at_ : end;
 		if (players_ || title.text == nullptr || end > INT32_MAX || back < data) return std::nullopt;
 		const uint64_t work = data != 0 ? (back - data) / kLine * kLine : back;
@@ -54,7 +60,7 @@ public:
 		if (from + code > to) return std::nullopt;
 		const auto zero = [](uint8_t b) { return b == 0; };
 		if (!std::all_of(title.text + std::max(title.bytes, code_end_), title.text + back, zero)) return std::nullopt;
-		code_end_ = from + code;
+		code_end_ = from + code, kytys_end_ = end;
 		if (data != 0) data_at_ = work;
 		return Pieces {.code = static_cast<uint32_t>(from), .data = static_cast<uint32_t>(data != 0 ? work : 0)};
 	}
@@ -67,6 +73,7 @@ private:
 	bool     players_  = false;
 	uint64_t end_     = UINT64_MAX;       // where a patch of the player's begins that says what it uses
 	uint64_t code_end_ = 0, data_at_ = 0; // of what Kyty has; 0: nothing
+	uint64_t kytys_end_ = 0;              // up to where the room is Kyty's
 };
 
 // `patch` with a jump to `to` in the place of its bytes, and nops up to its length, which is five at least.

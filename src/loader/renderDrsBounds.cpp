@@ -1,5 +1,6 @@
 #include "loader/renderDrsBounds.h"
 
+#include "loader/drsGrid.h"
 #include "loader/renderGuestMemory.h"
 #include "loader/renderResolution.h"
 
@@ -225,7 +226,7 @@ void UpTick() {
 	if (g_sec_game < 0) g_sec_game = s[0] >= 0 && s[0] <= 100 ? s[0] : 0;
 	const int oh = OutH();
 	if (oh == static_cast<int>(kOutputH) && !g_sec_held) return;
-	const float sw = oh != static_cast<int>(kOutputH) ? static_cast<float>(100.0 * oh / kOutputH) : g_sec_game;
+	const float sw = oh != static_cast<int>(kOutputH) ? static_cast<float>(Under(100.0 * oh / kOutputH)) : g_sec_game;
 	if (s[0] != sw || s[1] != sw) {
 		const float w[2] = {sw, sw};
 		WriteGuest(sd, w, 8);
@@ -306,9 +307,9 @@ void Tick() {
 		}
 		return;
 	}
-	const Bounds b  = BoundsAtOutput(Wanted() ? BoundsFor(static_cast<int>(g_choice.kind), g_choice.value, g_lock, g_choice.floor, g_t->game_min, g_t->game_max)
-	                                          : Bounds {},
-	                                 g_t->game_min, g_t->game_max, OutH());
+	const Bounds b  = Under(BoundsAtOutput(Wanted() ? BoundsFor(static_cast<int>(g_choice.kind), g_choice.value, g_lock, g_choice.floor, g_t->game_min, g_t->game_max)
+	                                                : Bounds {},
+	                                       g_t->game_min, g_t->game_max, OutH()));
 	const auto   mn = static_cast<float>(b.min), mx = static_cast<float>(b.max);
 	if (g_t->modes && g_held && ForeignMode(n.v, mn, mx, g_t->game_min, g_t->game_max)) {
 		// The title writes a mode's bounds one by one: only a pair that stays for a second tick is a mode.
@@ -336,7 +337,8 @@ void Worker() {
 	std::unique_lock lock(g_mutex);
 	for (;;) {
 		// Ticks until the game's bounds are seen (to show them), then while a choice is held.
-		const bool active = !g_ready || g_held || Wanted() || g_up_want || g_up_held || g_sec_held || (g_heur_ticks > 0 && g_heur_logged < kHeurLogMax);
+		const bool active = !g_ready || g_held || Wanted() || g_up_want || g_up_held || g_sec_held || (g_heur_ticks > 0 && g_heur_logged < kHeurLogMax) ||
+		                    DrsGrid::Follows();
 		if (active) {
 			g_cv.wait_for(lock, kTick, [] { return g_wake; });
 		} else {
@@ -344,6 +346,7 @@ void Worker() {
 		}
 		g_wake = false;
 		Tick();
+		if (g_ready) DrsGrid::Follow({.min = g_last.min, .max = g_last.max, .output_h = g_last.output_h});
 	}
 }
 

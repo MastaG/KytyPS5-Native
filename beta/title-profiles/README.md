@@ -11,6 +11,7 @@ addresses, shader hashes and offsets, and decides nothing. A title without one r
 | the same with `.calibration.json` | what was measured of the title's TAA, the start of Kyty's own measurement | Kyty (`adapters/calibration`), beside the profile |
 | `<name>-render-<preset>.json`, written by the two `*-render-preset.py` | a plan that fixes the render size at the start: bytes in the executable, with `"source_base": "0"`, so that the offsets count from its start and every byte is compared before one is written | run script; the loader applies it |
 | `<title id>-<version>.pssr.json` | how the loader opens the game's own PSSR on a base console, described at the end | Kyty (`loader/pssrUnlockFile.h`), run script, Decky plugin |
+| `<title id>-<version>.drs.json` | where Unreal Engine's dynamic resolution keeps its fraction, for sizes in steps of 128x72; the last section | Kyty (`loader/drsGridFile.h`) |
 
 `tools/upscaler-scan` writes a first version of a profile from the game's files. The rest comes from captures of the running game.
 
@@ -215,7 +216,7 @@ With a render size that is fixed at the start, Kyty's upscaler works here: the p
 | `taa.upscale_composite.hdr.shader_hash`, `taa.upscale_composite.hdr.scene_format` | the pass the game has instead where it shows HDR, with the same table. Also read by the run script | hash, format | Kyty's upscalers work in SDR only |
 | `taa.upscale_composite.hdr.display_referred`, `taa.upscale_composite.hdr.keep_taa_shader_hashes` | as above, for that pass | | false, none |
 | `taa.startup_render_presets.patch` | the plans that fix the render size at the start, with `<preset>` in their name; read by the run script and the plugin. Kyty looks whether the object is there | file name | the game keeps its render size |
-| `taa.startup_render_presets.game_lines` | the height the game itself renders at with its 4K output, where that is one size. A Scale of the Render resolution is a share of it, and a plan for another output is not larger, since the game plans its memory for it. Read by the run script and the plugin | lines | only a Fixed size becomes a preset |
+| `taa.startup_render_presets.game_lines` | the height the game itself renders at with its 4K output, where that is one size. A Render resolution saved as a percentage was a share of it, and a plan for another output is not larger, since the game plans its memory for it. Read by the run script and the plugin | lines | only a Fixed size becomes a preset |
 | `taa.startup_render_presets.generator` | a script in this folder that makes such a plan for an output below 4K (`KYTY_RENDER_PRESET_SCALED=1`): `<preset> <output lines> <file> --version=<game.version>`; it prints the render size. Read by the run script | file name | the plans here, which are for 4K |
 | `kind`, `presets`, `render_pair`, `setup` in `taa.startup_render_presets` | the same as numbers in the profile, of which `tools/upscaler-scan/kyty-render-preset` makes a plan; no file here has them | | |
 
@@ -279,7 +280,7 @@ For a game that calls the older PSSR library (`interface` `psml` or `psml_legacy
 | `output_exposed` | `true`: what the game does after PSSR takes the output as already multiplied by the exposure that it gave PSSR, as its own TAA leaves it. No upscaler here does that, nor plain scaling, so Kyty multiplies the output by the exposure image's value on the GPU, whoever wrote it. A packet without such an image goes to no upscaler, and the log says why. Found in the game's code: its TAA applies the exposure and nothing after it does. Without it the picture is far too dark, or too bright. Not needed |
 | `auto_exposure` | `true`: Kyty's upscalers that are not given the game's exposure image (all but QSSR) meter the picture themselves, for the pre-exposure in the packets does not tell them how bright it is. Not needed; without it they go by the pre-exposure |
 | `vr` | `false`: the game never uses its PSSR for a VR headset, and nothing on the route changes the headset's picture. The route is open all the same; while the game shows its picture in a headset the Upscaler row says that the upscaler rests. Not needed; without it the game's PSSR is taken to serve a headset too |
-| `render_lines` | `min`, `max` and `default` height of the render sizes on this route; `default` is the size without a choice. With `"scale_code"` also `step`, of which every height is a multiple, and `scale_of`, the lines that the choice "Scale" is a percentage of: the same as without the route |
+| `render_lines` | `min`, `max` and `default` height of the render sizes on this route; `default` is the size without a choice. With `"scale_code"` also `step`, of which every height is a multiple, and `scale_of`, the lines that a Render resolution saved as a percentage was a share of: the same as without the route |
 | `output` | width and height of the PSSR context's output |
 | `blocks` | how many blocks the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |
 | `blocks.size_kib` | how large such a block is and how it is aligned, 64 to 2048, a power of two: for a game that has less than its blocks of 2 MiB left and takes a count of 0 for an error. Not needed; without it 2048, as on the console |
@@ -329,3 +330,34 @@ One run with `KYTY_PSSR_TRACE=1` proves a route or not. In its log:
 
 Then look at the picture: standing still, edges must not shake (jitter's sign or order); in motion nothing trails (motion's sign or scale); at a cut nothing of
 the scene before remains.
+
+## Unreal Engine's dynamic resolution in steps
+
+`<title id>-<version>.drs.json`, schema `kyty-drs-grid`, `schema_version` 1. It says where the engine has the fraction of the output that it draws the next frame at,
+so that Kyty can take it down to a step of 128x72 (`src/loader/drsGrid.h` says why and how). It is no upscaler profile, on purpose: the steps count with the game's
+own upscaler too, a title may have no profile, and the menu must not offer an upscaler for this file. The run script and the plugin do not read it.
+
+Kyty reads it at the start by title id and version, and changes the code before the game runs. All fields are needed. A file that cannot be used, a byte that
+differs, a function with another hash: nothing is changed, and one line of the log says why (`[drs-grid]`). `KYTY_RENDER_DRS_GRID=0` leaves the engine's sizes. The
+limits come from the title's entry in `src/loader/renderDrsBounds.cpp`; without one the code is changed and the sizes stay the engine's.
+
+An address is a number, or a text as `"0x1234"`, from where the main executable is mapped. A register goes by its number: rbx 3, rbp 5, rsi 6, rdi 7, r8 to r15. The
+others are Kyty's own there, or the stack's.
+
+| Field | Meaning | Unit, values |
+|---|---|---|
+| `game.title_id`, `game.version` | as in the file's name | |
+| `game.sha256` | of the executable that was read, for people. Kyty does not compare it: to hash the whole file would make each start longer, and the function's hash says more | |
+| `drs_grid.function.at`, `drs_grid.function.bytes`, `drs_grid.function.sha256` | the function that works out the fraction, from its first byte to the next function's or its last. The facts below were read in all of it, so all of it is compared | address; bytes; SHA-256 as hex digits |
+| `drs_grid.kind` | `store_indexed`: `at` stores the clamped fraction, `c5fa110488`, into an array with one for each thing that the engine scales (Unreal Engine 5). `after_clamp`: `at` is the last instruction of the clamping (Unreal Engine 4). Either way the fraction is in xmm0 | |
+| `drs_grid.at`, `drs_grid.from` | the place: whole instructions that run at any place, and that no jump leads into the middle of. It has to lie before the engine compares the new fraction with the current one, or its count of frames without a change is wrong | address; the bytes there, 5 to 8, as hex digits |
+| `drs_grid.next` | the bytes behind it, only compared | 1 to 8, as hex digits |
+| `drs_grid.panic` | the register whose lowest bit is 1 after too many frames over the time: then the size goes down at once | register |
+| `drs_grid.object`, `drs_grid.current` | the register with the engine's object, and where in it the fraction in use is; with `store_indexed` the array of them | register; bytes |
+| `drs_grid.heap` | `store_indexed` alone: where the object has the address of that array when it is not in the object itself, else 0 | bytes |
+| `drs_grid.budget`, `drs_grid.picture` | `store_indexed` alone: the register with the number of the thing that is worked at, and the one with the picture's number | registers |
+
+What a run has to show: `[drs-grid]` says the sizes between the limits, and every half minute in which the size moves how often it did and at which lines;
+`0 frames at none of the steps`, but for a few after a change of the output or the limits. A size that never moves proves nothing.
+
+`tests/picture/drsGridTests.cpp` runs the generated code at every place that is shipped here.

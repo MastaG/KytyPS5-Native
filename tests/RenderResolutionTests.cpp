@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -20,6 +21,7 @@
 #include <nlohmann/json.hpp>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -91,7 +93,6 @@ void TestModeTableInPlay() {
 	namespace Table = Loader::RenderModeTable;
 	const auto ask  = [](RenderResolution::Kind kind, int value) { Table::Request(static_cast<int>(kind), value); };
 	using enum RenderResolution::Kind;
-	setenv("KYTY_RENDER_SCALE_CINEMATIC", "1", 1);
 	for (const char* start: {"", "fixed:1080", "scale:75"}) {
 		ModeTableGame game;
 		game.Starts(start);
@@ -107,15 +108,15 @@ void TestModeTableInPlay() {
 
 		ask(Scale, 75); // the present mode's targets again, and it has its own number back
 		CHECK(!game.Frame() && game.Mode() == 3 && game.Builds() == 3 && game.width == 1920 && game.height == 1080);
-		CHECK(game.Frame() && Table::State().width == 1920 && Table::State().cin_height == 1624 && !Table::State().every_mode);
+		CHECK(game.Frame() && Table::State().width == 1920 && Table::State().every_mode); // (a line of before the table: 1080 lines, in both modes)
 		game.At<uint32_t>(ModeTableGame::kWants) = 4; // the game's own change to the Cinematic mode
-		CHECK(!game.Frame() && game.height == 1624);
+		CHECK(!game.Frame() && game.height == 1080);
 		ask(Fixed, 1440), ask(Fixed, 1800); // (the last one counts)
 		CHECK(!game.Frame() && game.Frame() && game.Mode() == 4 && game.width == 3200 && game.height == 1800);
 		ask(Game, 0);
 		CHECK(!game.Frame() && game.height == 2160 && game.Frame() && Table::State().height == 0 && Table::State().width == 0);
 		const uint32_t builds = game.Builds();
-		ask(Scale, 100); // (the same sizes: nothing is built)
+		ask(Scale, 100); // (each mode's own size, as before: nothing is built)
 		CHECK(!game.Frame() && game.Frame() && game.Builds() == builds);
 		game.At<uint32_t>(ModeTableGame::kWants) = 0;
 		CHECK(!game.Frame() && game.height == 1440);
@@ -190,11 +191,11 @@ void TestDirtyByteInPlay() {
 	game.Boots();
 	CHECK(game.Frames(1440) && game.Size()[0] == 2560);
 	ask(Scale, 80);
-	CHECK(game.Frames(1728) && game.Size()[0] == 3072);
+	CHECK(game.Frames(1800) && game.Size()[0] == 3200); // (1728 lines: of two heights as near the larger one)
 	game.ScreenState() = 3; // (its output changes meanwhile)
 	ask(Fixed, 1080), ask(Game, 0);
 	std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	CHECK(game.Size()[1] == 1728 && game.At<uint8_t>(DirtyByteGame::kDirty) == 0);
+	CHECK(game.Size()[1] == 1800 && game.At<uint8_t>(DirtyByteGame::kDirty) == 0);
 	game.ScreenState() = 0;
 	CHECK(game.Frames(0) && game.Size()[0] == 3840 && *byte() == 1); // (the other frames may still be of the smaller size)
 	game.At<uint8_t>(DirtyByteGame::kVr) = 1;
@@ -220,6 +221,23 @@ void TestFrameCheck() {
 		other[i] ^= 1;
 		CHECK(!IsFrameCheck(other, kAt, kFlag));
 	}
+}
+
+// loader/liveRenderScale.h: the title's output from the size it renders at, and the size that a scale comes to.
+void TestOutputOfALiveScale() {
+	using namespace Loader::LiveRenderScale;
+	using S = std::pair<uint32_t, uint32_t>;
+	CHECK(SizeOf(0.6666667f, 3840, 2160) == S(2560, 1440) && SizeOf(1.0f / 3.0f, 3840, 2160) == S(1280, 720) && SizeOf(0.5f, 3840, 2160) == S(1920, 1080));
+	CHECK(SizeOf(0.6666667f * 0.67f, 3840, 2160) == S(1715, 964) && SizeOf(0.6666667f, 1920, 1080) == S(1280, 720));
+	// (a third is a hair under 720 lines without it; a scale that means a fraction stays)
+	using Loader::LiveRenderScale::SnapScale;
+	CHECK(SizeOf(SnapScale(0.3333333f), 3840, 2160) == S(1280, 720) && SnapScale(0.6666667f * 0.67f) == 0.6666667f * 0.67f);
+	struct Preset { int height; } constexpr kPresets[] = {{2160}, {1656}, {1440}, {1296}, {1080}, {720}};
+	const auto lines = [&](int h) { return RenderResolution::PresetLinesFor(kPresets, h); };
+	CHECK(lines(964) == 720 && lines(1080) == 1080 && lines(1439) == 1296 && lines(2160) == 2160 && lines(500) == 720);
+	CHECK(OutputOf({1280, 720}, 1.0f / 3.0f) == Output::Is4K && OutputOf({1280, 720}, 0.6666667f) == Output::Is1080);
+	// None yet, one half written, and the former one while a request waits: that says nothing of the output.
+	CHECK(OutputOf({0, 0}, 0.5f) == Output::NotSeen && OutputOf({1920, 720}, 0.5f) == Output::NotSeen && OutputOf({2560, 1440}, 0.5f) == Output::NotSeen);
 }
 
 // loader/renderFixedTier.h: the executable is the known one with each of its shipped start plans applied too, and the plan's height is read
@@ -282,16 +300,17 @@ void TestRouteSetsTheSize() {
 	game.Starts("scale:75");
 	const auto i = Table::State();
 	CHECK(game.image == before);
-	CHECK(i.status == 1 && i.decided && !i.live && i.every_mode && !i.two_modes && i.width == 2944 && i.height == 1656 && i.base_h == 2160 && i.game_h == 1440 && i.max_h == 2160 && i.max_scale == 100 && i.step == 72);
+	CHECK(i.status == 1 && i.decided && !i.live && i.every_mode && !i.two_modes && i.width == 2944 && i.height == 1656 && i.base_h == 2160 && i.game_h == 1440 && i.max_h == 2160);
 	Route::g_active.store(nullptr);
 	game.Starts("");
-	CHECK(Table::State().game_h == 0 && Table::State().base_h == 1440 && Table::State().step == 8 && Table::State().two_modes);
+	CHECK(Table::State().game_h == 0 && Table::State().base_h == 1440 && Table::State().two_modes);
 }
 
 int main() {
 	using namespace RenderResolution;
 	TestRouteSetsTheSize();
 	TestFrameCheck();
+	TestOutputOfALiveScale();
 	TestModeTableInPlay();
 	TestDirtyByteInPlay();
 	TestTierCodeWithPlans();
@@ -314,15 +333,30 @@ int main() {
 	for (int h: kFixedHeights) CHECK(Parse(Key(Choice {Kind::Fixed, h}).c_str()) == (Choice {Kind::Fixed, h}));
 
 	// The first row cycles Game -> Scale -> Fixed; the title default steps as Game.
-	CHECK(StepKind(Kind::Game, 1) == Kind::Scale);
-	CHECK(StepKind(Kind::Scale, 1) == Kind::Fixed);
-	CHECK(StepKind(Kind::Fixed, 1) == Kind::Game);
-	CHECK(StepKind(Kind::Game, -1) == Kind::Fixed);
-	CHECK(StepKind(Kind::Default, 1) == Kind::Scale);
+	CHECK(StepKind(Kind::Game, 1, true) == Kind::Scale);
+	CHECK(StepKind(Kind::Scale, 1, true) == Kind::Fixed);
+	CHECK(StepKind(Kind::Fixed, 1, true) == Kind::Game);
+	CHECK(StepKind(Kind::Game, -1, true) == Kind::Fixed);
+	CHECK(StepKind(Kind::Default, 1, true) == Kind::Scale);
+	for (const int d: {-1, 1}) { // without limits to set: Game and Fixed
+		CHECK(StepKind(Kind::Game, d, false) == Kind::Fixed && StepKind(Kind::Default, d, false) == Kind::Fixed && StepKind(Kind::Fixed, d, false) == Kind::Game);
+	}
+
+	// The table: 16:9 in whole pixels, in blocks of 128x72. A former percentage is the nearest height, and of two as near the larger one.
+	for (int h: kFixedHeights) CHECK(h % kSizeStep == 0 && h * 16 % 9 == 0 && h * 16 / 9 % 128 == 0);
+	for (int h: kFloorHeights) CHECK(h % kSizeStep == 0);
+	const auto height = [](int percent, double base, int most = 2160) { return AsHeight(Choice {Kind::Scale, percent}, base, most); };
+	for (const auto& [percent, lines]: {std::pair {100, 1440}, {90, 1296}, {85, 1296}, {80, 1152}, {75, 1080}, {67, 936}, {60, 864}, {50, 720}, {150, 2160}, {115, 1656}}) {
+		CHECK((height(percent, 1440) == Choice {Kind::Fixed, lines}));
+	}
+	CHECK(height(90, 2160).value == 1800 && height(75, 2160).value == 1656 && height(67, 2160).value == 1440 && height(150, 1440, 1440).value == 1440);
+	CHECK(height(50, 720).value == 720 && height(75, 1440, 100).value == 720); // (never under the table)
+	CHECK((AsHeight(Choice {Kind::Scale, 100, 576}, 1440, 2160, true) == Choice {Kind::Game, 0, 576}) && AsHeight(Choice {Kind::Scale, 90}, 1440, 2160, true).value == 1296);
+	CHECK((AsHeight(Choice {Kind::Fixed, 1872}, 1440) == Choice {Kind::Fixed, 1872}) && (AsHeight(Choice {}, 1440) == Choice {}));
 
 	// Limits and steps (largest first, no wrap).
 	const auto fixed_1440 = FixedHeights(1440);
-	CHECK(fixed_1440.size() == 4 && fixed_1440.front() == 1440 && fixed_1440.back() == 720);
+	CHECK(fixed_1440.size() == 8 && fixed_1440.front() == 1440 && fixed_1440.back() == 720);
 	const auto steps = ScaleSteps(100);
 	CHECK(steps.front() == 100 && steps.back() == 50);
 	CHECK(StepValue(steps, 75, 1) == 80);
@@ -344,7 +378,7 @@ int main() {
 	CHECK(LevelForHeight(720) == 20);
 	CHECK(LevelForHeight(100) == kLevelLowest);
 	for (int h: kFixedHeights) CHECK(LevelHeight(LevelForHeight(h)) == h);
-	// Scale: a percent of the mode's best level, never above it nor the upscaler's target.
+	// A former Scale line: a percent of the mode's best level, never above it nor the upscaler's target.
 	CHECK(LevelFor(Choice {Kind::Scale, 75}, 5, 0) == LevelForHeight(1350)); // 75 % of 1800 = 1350 -> 1296
 	CHECK(LevelFor(Choice {Kind::Scale, 100}, 5, 0) == 5);
 	CHECK(LevelFor(Choice {Kind::Scale, 150}, 5, 0) == 5); // the mode's best is the top
@@ -355,38 +389,32 @@ int main() {
 	CHECK(LevelFor(Choice {Kind::Game, 0}, 5, 0) == -1);
 	CHECK(LevelFor(Choice {}, 5, 0) == -1);
 
-	// PPSA38500's scale: Scale of the game's start scale, Fixed at the output, inside [0.2, max].
+	// PPSA38500's scale: Fixed at the output, inside [0.2, max].
 	const double q = 2.0 / 3.0;
-	CHECK(HeightOf(ScaleFor(Choice {Kind::Scale, 75}, q, q, 2160), 2160) == 1080);
-	CHECK(HeightOf(ScaleFor(Choice {Kind::Scale, 90}, q, q, 2160), 2160) == 1296);
 	CHECK(HeightOf(ScaleFor(Choice {Kind::Fixed, 1296}, q, q, 2160), 2160) == 1296);
 	CHECK(HeightOf(ScaleFor(Choice {Kind::Fixed, 2160}, q, q, 2160), 2160) == 1440); // the memory plan's limit
 	CHECK(HeightOf(ScaleFor(Choice {Kind::Game, 0}, q, q, 2160), 2160) == 1440);
 	CHECK(HeightOf(ScaleFor(Choice {}, 0.5, q, 2160), 2160) == 1080);
 	CHECK(ScaleFor(Choice {Kind::Fixed, 720}, q, q, 7200) >= 0.2);
-	CHECK(MaxPercent(q, q) == 100);
+	// Every height is that size to the pixel, at both outputs a console has, and none above the limit.
+	for (const int out: {2160, 1080}) {
+		for (const int h: FixedHeights(out * 2 / 3)) {
+			const auto s = Loader::LiveRenderScale::SizeOf(Loader::LiveRenderScale::SnapScale(static_cast<float>(ScaleFor(Choice {Kind::Fixed, h}, q, q, out))), static_cast<uint32_t>(out) * 16 / 9, static_cast<uint32_t>(out));
+			CHECK(s.second == static_cast<uint32_t>(h) && s.first * 9 == s.second * 16);
+		}
+	}
 	// G61: a Kyty upscaler's start (setter patched to the ultra_performance preset, 1/3): the rows refer to the PS5's 2/3
 	const double up = 1.0 / 3.0, base = BaseScale(up, q, true);
 	CHECK(base == q && BaseScale(up, q, false) == up && BaseScale(up, 0, true) == up);
-	CHECK(HeightOf(ScaleFor(Choice {Kind::Scale, 50}, base, std::max(q, up), 2160), 2160) == 720);  // what runs
-	CHECK(HeightOf(ScaleFor(Choice {Kind::Scale, 100}, base, std::max(q, up), 2160), 2160) == 1440); // the PS5's
+	CHECK(AsHeight(Choice {Kind::Scale, 50}, base * 2160).value == 720 && AsHeight(Choice {Kind::Scale, 100}, base * 2160).value == 1440); // (what runs, and the PS5's)
 	CHECK(HeightOf(ScaleFor(Choice {Kind::Game, 0}, base, std::max(q, up), 2160), 2160) == 1440);
-	CHECK(MaxPercent(base, std::max(q, up)) == 100);
-	CHECK(MaxPercent(q, 0.7666667) == 115);
-	CHECK(MaxPercent(0.5, q) == 133);
 
 	// Labels.
-	CHECK(DlssName(1440, 2160) != nullptr && std::string(DlssName(1440, 2160)) == "Quality");
-	CHECK(std::string(DlssName(1080, 2160)) == "Performance");
-	CHECK(std::string(DlssName(1296, 2160)) == "Balanced");
-	CHECK(std::string(DlssName(1656, 2160)) == "Ultra Quality");
-	CHECK(std::string(DlssName(720, 2160)) == "Ultra Performance");
-	CHECK(std::string(DlssName(2160, 2160)) == "DLAA");
-	CHECK(DlssName(1800, 2160) == nullptr);
-	CHECK(DlssName(0, 2160) == nullptr);
-	CHECK(ValueLabel(Choice {Kind::Scale, 75}, 1350, false, 0, nullptr) == "75 % \xc2\xb7 1350p");
-	CHECK(ValueLabel(Choice {Kind::Fixed, 1440}, 1440, false, 1440, nullptr) == "1440p (PS5)");
-	CHECK(ValueLabel(Choice {Kind::Fixed, 1440}, 1440, true, 0, "Quality") == "up to 1440p \xc2\xb7 Quality");
+	CHECK(ShareLabel(1080, 1800, false) == "60 % of 1800p" && ShareLabel(1440, 2160, false) == "67 % of 4K" && ShareLabel(2160, 2160, false) == "100 % of 4K");
+	CHECK(ShareLabel(1080, 2160, true) == "stretched to 4K" && ShareLabel(2160, 2160, true).empty() && ShareLabel(0, 2160, false).empty() && ShareLabel(1080, 0, false).empty());
+	CHECK(ValueLabel(Choice {Kind::Scale, 75}, 936, true, 0, "43 % of 4K") == "75 % \xc2\xb7 up to 936p");
+	CHECK(ValueLabel(Choice {Kind::Fixed, 1440}, 1440, false, 1440, "") == "1440p (PS5)");
+	CHECK(ValueLabel(Choice {Kind::Fixed, 1440}, 1440, true, 0, "67 % of 4K") == "up to 1440p \xc2\xb7 67 % of 4K");
 	CHECK(StatusLine("Quality RT", 1800, false, 1440, 1800, 1350) ==
 	      "Game mode: Quality RT \xc2\xb7 PS5: 1800p (1440-1800) \xc2\xb7 now 1350p");
 	CHECK(StatusLine("", 1440, false, 0, 0, 1080) == "PS5: 1440p \xc2\xb7 now 1080p");
@@ -441,34 +469,17 @@ int main() {
 	for (int h: kStepHeights) CHECK(Parse(Key(Choice {Kind::Fixed, h}).c_str()) == (Choice {Kind::Fixed, h}));
 	CHECK(Parse("fixed:1500").kind == Kind::Default);
 
-	// A display-mode table (Demon's Souls 01.007.000): Scale of the Performance mode's 1440, multiples of 8; Fixed only
-	// kFixedHeights; widths 16:9 to a multiple of 8.
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 100}, kModeTableHeight) == 1440));
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 150}, kModeTableHeight) == 2160));
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 115}, kModeTableHeight) == 1656));
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 85}, kModeTableHeight) == 1224));
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 67}, kModeTableHeight) == 968));
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 60}, kModeTableHeight) == 864));
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 50}, kModeTableHeight) == 720));
-	CHECK((ModeTableHeight(Choice {Kind::Fixed, 1800}, kModeTableHeight) == 1800));
-	CHECK((ModeTableHeight(Choice {Kind::Fixed, 2016}, kModeTableHeight) == 0)); // a Wolverine step height: not here
-	CHECK((ModeTableHeight(Choice {Kind::Game, 0}, kModeTableHeight) == 0) && (ModeTableHeight(Choice {}, kModeTableHeight) == 0));
+	// A display-mode table (Demon's Souls 01.007.000): Fixed only kFixedHeights; widths 16:9 to a multiple of 8.
+	for (int h: kFixedHeights) CHECK(ModeTableHeight(Choice {Kind::Fixed, h}) == h);
+	CHECK((ModeTableHeight(Choice {Kind::Fixed, 2016}) == 0)); // a Wolverine step height: not here
+	CHECK((ModeTableHeight(Choice {Kind::Game, 0}) == 0) && (ModeTableHeight(Choice {}) == 0) && (ModeTableHeight(Choice {Kind::Scale, 75}) == 0)); // (AsHeight first)
+	CHECK((ModeTableHeight(Choice {Kind::Game, 0}, 1440) == 1440) && (ModeTableHeight(Choice {Kind::Fixed, 1296}, 1440) == 1296));
 	CHECK(ModeTableWidth(2160) == 3840 && ModeTableWidth(1800) == 3200 && ModeTableWidth(1656) == 2944);
 	CHECK(ModeTableWidth(1440) == 2560 && ModeTableWidth(1224) == 2176 && ModeTableWidth(968) == 1720);
 	CHECK(ModeTableWidth(864) == 1536 && ModeTableWidth(720) == 1280);
-	// GT7: Scale of its 2160 (its 8K path above 2160 is the backend's to refuse); widths to a multiple of 16.
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 90}, 2160) == 1944) && Gt7Width(1944) == 3456);
-	CHECK((ModeTableHeight(Choice {Kind::Game, 0}, 2160, 1440, 72) == 1440) && (ModeTableHeight(Choice {Kind::Scale, 75}, 2160, 1440, 72) == 1656));
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 67}, 2160, 1440, 72) == 1440) && (ModeTableHeight(Choice {Kind::Fixed, 1296}, 2160, 1440, 72) == 1296));
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 67}, 2160) == 1448) && Gt7Width(1448) == 2576);
-	CHECK((ModeTableHeight(Choice {Kind::Scale, 75}, 2160) == 1624) && Gt7Width(1624) == 2880); // (1620 to a multiple of 8)
+	// GT7: widths to a multiple of 16.
 	CHECK(Gt7Width(2160) == 3840 && Gt7Width(1440) == 2560 && Gt7Width(1656) == 2944 && Gt7Width(720) == 1280);
 	for (int h: kFixedHeights) CHECK(Gt7Width(h) % 16 == 0 && h % 8 == 0);
-	for (int s: kScaleSteps) {
-		const int h = ModeTableHeight(Choice {Kind::Scale, s}, kModeTableHeight);
-		CHECK(h % 8 == 0 && ModeTableWidth(h) % 8 == 0 && h >= 720 && h <= 2160);
-	}
-
 	// Astro Bot 01.019.000's tiers: its own three live; the heights between them resize tier 3 at start.
 	CHECK(TierNow(2160, 0) == 4 && TierNow(1872, 0) == 3 && TierNow(1368, 0) == 2);
 	CHECK(TierNow(1800, 0) == -1 && TierNow(1440, 0) == -1 && TierNow(4000, 0) == -1);
@@ -504,8 +515,24 @@ int main() {
 		CHECK(near(s100.max, 60) && near(s100.min, 41.666)); // the game's own
 		const auto s50 = BoundsFor(static_cast<int>(Kind::Scale), 50, false);
 		CHECK(near(s50.max, 30) && near(s50.min, 30)); // the game's floor capped at the upper bound: one size
-		const auto s50f = BoundsFor(static_cast<int>(Kind::Scale), 50, false, 450);
-		CHECK(near(s50f.max, 30) && near(s50f.min, 20.833)); // 450p .. 648p: what Scale 50 % was before the floor row
+		const auto s50f = BoundsFor(static_cast<int>(Kind::Scale), 50, false, 432);
+		CHECK(near(s50f.max, 30) && near(s50f.min, 20)); // 432p .. 648p
+		// A percentage comes to whole steps of 72 lines, the smaller of two as near.
+		for (const auto& [percent, lines]: {std::pair {100, 1296}, {90, 1152}, {85, 1080}, {80, 1008}, {75, 936}, {67, 864}, {60, 792}, {50, 648}}) {
+			CHECK(near(BoundsFor(static_cast<int>(Kind::Scale), percent, false).max, lines / 21.6));
+		}
+		for (const auto& [percent, lines]: {std::pair {90, 1944}, {85, 1800}, {80, 1728}, {75, 1584}, {67, 1440}, {60, 1296}}) {
+			CHECK(near(BoundsFor(static_cast<int>(Kind::Scale), percent, false, 0, 60.0, 100.0).max, lines / 21.6));
+		}
+		// What is written: the engine rounds a size up, in floats, and comes to the height itself on both sides.
+		using Loader::RenderDrsBounds::Under;
+		CHECK(Under(100.0) == 100.0 && Under(0.0) == 0.0 && Under(60.0) < 60.0 && Under(60.0) > 59.999);
+		for (const int out: {2160, 1800, 1440, 1080}) {
+			for (int h = 432; h <= out; h += 72) {
+				const float f = static_cast<float>(Under(100.0 * h / out)) / 100.0f;
+				CHECK(static_cast<int>(std::ceil(static_cast<float>(out) * f)) == h && static_cast<int>(std::ceil(static_cast<float>(out * 16 / 9) * f)) == h * 16 / 9);
+			}
+		}
 		const auto f1440f = BoundsFor(static_cast<int>(Kind::Fixed), 1440, false, 1080);
 		CHECK(near(f1440f.max, 66.667) && near(f1440f.min, 50)); // a floor above the game's
 		const auto f720f = BoundsFor(static_cast<int>(Kind::Fixed), 720, false, 1080);
@@ -514,7 +541,7 @@ int main() {
 		CHECK(near(gf.max, 60) && near(gf.min, 33.333)); // Game's upper bound with a floor
 		// Another title's own bounds (PPSA10112: 60 .. 100): Scale is of its maximum, the game's floor its minimum.
 		const auto t67 = BoundsFor(static_cast<int>(Kind::Scale), 67, false, 0, 60.0, 100.0);
-		CHECK(near(t67.max, 67) && near(t67.min, 60));
+		CHECK(near(t67.max, 66.667) && near(t67.min, 60)); // 1440p
 		const auto t50 = BoundsFor(static_cast<int>(Kind::Scale), 50, false, 0, 60.0, 100.0);
 		CHECK(near(t50.max, 50) && near(t50.min, 50)); // the game's floor capped at the upper bound
 		const auto t150 = BoundsFor(static_cast<int>(Kind::Scale), 150, false, 0, 60.0, 100.0);
@@ -525,7 +552,7 @@ int main() {
 		CHECK(tg.max == 0 && tg.min == 0); // Game without a floor: none, the game's own
 		// The TAA step writing at 1440p (the Upscale to row): the same render heights as percentages of 1440p.
 		using Loader::RenderDrsBounds::BoundsAtOutput;
-		const auto o67 = BoundsAtOutput(t67, 60.0, 100.0, 1440); // 1296p .. 1447p -> 90 % .. 100 % (never above the target)
+		const auto o67 = BoundsAtOutput(t67, 60.0, 100.0, 1440); // 1296p .. 1440p -> 90 % .. 100 %
 		CHECK(near(o67.max, 100) && near(o67.min, 90));
 		const auto o50 = BoundsAtOutput(t50, 60.0, 100.0, 1440); // 1080p -> 75 %
 		CHECK(near(o50.max, 75) && near(o50.min, 75));
@@ -534,7 +561,7 @@ int main() {
 		const auto o18 = BoundsAtOutput(BoundsFor(static_cast<int>(Kind::Fixed), 1080, false, 720, 60.0, 100.0), 60.0, 100.0, 1800);
 		CHECK(near(o18.max, 60) && near(o18.min, 40)); // 720p .. 1080p of 1800p
 		const auto o4k = BoundsAtOutput(t67, 60.0, 100.0, 2160);
-		CHECK(near(o4k.max, 67) && near(o4k.min, 60)); // the 2160p output: unchanged
+		CHECK(near(o4k.max, 66.667) && near(o4k.min, 60)); // the 2160p output: unchanged
 		const auto df = BoundsFor(static_cast<int>(Kind::Default), 0, true, 720);
 		CHECK(near(df.max, 60) && near(df.min, 60)); // (the lock)
 		const auto g = BoundsFor(static_cast<int>(Kind::Game), 0, false);
@@ -558,7 +585,10 @@ int main() {
 
 	// The floor in the menu file's value (",min:<H>").
 	{
-		CHECK((Parse("scale:75,min:540") == Choice {Kind::Scale, 75, 540}));
+		CHECK((Parse("scale:75,min:576") == Choice {Kind::Scale, 75, 576}));
+		for (const auto& [former, now]: {std::pair {900, 936}, {810, 864}, {540, 576}, {450, 432}}) { // (from before they were whole steps)
+			CHECK((Parse(("game,min:" + std::to_string(former)).c_str()) == Choice {Kind::Game, 0, now}));
+		}
 		CHECK((Parse("fixed:1440,min:1080") == Choice {Kind::Fixed, 1440, 1080}));
 		CHECK((Parse("game,min:720") == Choice {Kind::Game, 0, 720}));
 		CHECK((Parse("scale:75,min:541") == Choice {Kind::Scale, 75, 0})); // not an offered floor: none
@@ -566,11 +596,11 @@ int main() {
 		CHECK(Parse("scale:74,min:720").kind == Kind::Default);
 		CHECK(Parse(",min:720").kind == Kind::Default);
 		CHECK(Parse(",min:720").floor == 0);
-		CHECK(Key(Choice {Kind::Scale, 75, 540}) == "scale:75,min:540");
+		CHECK(Key(Choice {Kind::Scale, 75, 576}) == "scale:75,min:576");
 		CHECK(Key(Choice {Kind::Game, 0, 720}) == "game,min:720");
 		CHECK(Key(Choice {Kind::Default, 0, 720}) == "game,min:720");
-		CHECK((Choice {Kind::Scale, 75, 540} != Choice {Kind::Scale, 75, 0}));
-		for (const char* v: {"game", "scale:50", "fixed:1080", "game,min:450", "scale:150,min:1296", "fixed:720,min:648"}) {
+		CHECK((Choice {Kind::Scale, 75, 576} != Choice {Kind::Scale, 75, 0}));
+		for (const char* v: {"game", "scale:50", "fixed:1080", "game,min:432", "scale:150,min:1296", "fixed:720,min:648"}) {
 			CHECK(Key(Parse(v)) == v);
 		}
 	}

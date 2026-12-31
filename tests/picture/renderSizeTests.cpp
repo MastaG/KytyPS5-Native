@@ -2,8 +2,11 @@
 #include "loader/renderModeTable.h"
 #include "picture/check.h"
 
+#include <array>
 #include <cstring>
 #include <set>
+#include <thread>
+#include <vector>
 
 using namespace Picture;
 using namespace Picture::Titles;
@@ -19,25 +22,56 @@ bool AreLevels(int target, const Sizing& sizing, const int (&levels)[N]) {
 	}
 	return true;
 }
-Loader::RenderModeTable::Info Table(int w, int h, int cin_w = 0, int cin_h = 0) {
+Loader::RenderModeTable::Info Table(int w, int h) {
 	Loader::RenderModeTable::Info t;
 	t.status     = 1;
 	t.width      = w;
 	t.height     = h;
-	t.cin_width  = cin_w;
-	t.cin_height = cin_h;
 	return t;
 }
 } // namespace
 
 PICTURE_TEST(RenderSizeLevels) {
 	CHECK((LevelSize(0) == Size {3840, 2160}) && (LevelSize(15) == Size {1920, 1080}) && (LevelSize(24) == Size {768, 432}));
-	CHECK(LevelSize(-1) == Size {} && LevelSize(25) == Size {});
+	CHECK(LevelSize(-1) == Size {} && LevelSize(127) == Size {});
 	for (int level = 1; level <= kLevelLowest; level++) CHECK(LevelOfSize(LevelSize(level)) == level);
 	CHECK(LevelOfSize({3840, 2160}) == kNoLevel); // (not below 4K: an upscaler has nothing to do there)
 	CHECK(LevelOfSize({1920, 1088}) == kNoLevel && LevelOfSize({1928, 1080}) == kNoLevel && LevelOfSize({640, 360}) == kNoLevel);
 	CHECK(LevelOfSize({}) == kNoLevel && LevelOfSize({4096, 2304}) == kNoLevel);
 	CHECK(LevelOfOutput(2160) == 0 && LevelOfOutput(1800) == 5 && LevelOfOutput(1440) == 10);
+}
+
+// A size between the steps is a level like the others once it has been set, and nothing while it is only seen. (The numbers stay for the whole program: this test leaves some.)
+PICTURE_TEST(RenderSizeBetweenTheSteps) {
+	constexpr Size kShare {1715, 964};
+	CHECK(LevelOfSize(kShare) == kNoLevel);
+	const int level = LevelToSet(kShare);
+	CHECK(level > kLevelLowest && LevelToSet(kShare) == level && LevelOfSize(kShare) == level && LevelSize(level) == kShare);
+	CHECK(PresetOfLevel(level, kFullLines, kTable) == Preset::Custom);
+	CHECK(LevelToSet({1920, 1080}) == 15 && LevelToSet({}) == kNoLevel && LevelToSet({0, 964}) == kNoLevel && LevelToSet({3840, 2160}) == kNoLevel);
+	CHECK(LevelSize(126) == Size {} && LevelSize(127) == Size {} && LevelSize(1000) == Size {} && SizeBetween(0) == Size {});
+	// The render mode table wrote such a size at the start (67 % of 1440 lines there): the last pass has it.
+	const auto written = LevelsWritten(true, false, Table(1720, 968));
+	CHECK(LevelSize(written.first) == Size(1720, 968) && written.second == kNoLevel && WrittenSize(written).Now() == written.first);
+	CHECK(CanBeSet({1720, 968}) && CanBeSet({999, 555}) && LevelOfSize({999, 555}) == kNoLevel && !CanBeSet({3840, 2160}) && !CanBeSet({}));
+	NumberSizesBetween(false);
+	CHECK(LevelToSet(kShare) == kNoLevel && !CanBeSet(kShare) && LevelToSet({1920, 1080}) == 15 && LevelsWritten(true, false, Table(1720, 968)).first == kNoLevel);
+	NumberSizesBetween(true);
+	// Several threads ask for the same sizes: each size has one number.
+	std::array<std::array<int, 12>, 4> found {};
+	std::vector<std::thread>           threads;
+	for (auto& mine: found) {
+		threads.emplace_back([&mine] {
+			for (int i = 0; i < 12; i++) mine[static_cast<size_t>(i)] = LevelToSet({1001, 500u + static_cast<uint32_t>(i)});
+		});
+	}
+	for (auto& t: threads) t.join();
+	for (const auto& mine: found) CHECK(mine == found[0]);
+	CHECK(std::set<int>(found[0].begin(), found[0].end()).size() == 12);
+	for (int i = 0; i < 12; i++) CHECK(LevelSize(found[0][static_cast<size_t>(i)]) == Size(1001, 500u + static_cast<uint32_t>(i)));
+	// No number is left: those that have one keep it.
+	for (uint32_t h = 600; h < 600 + kSizesBetween; h++) (void)LevelToSet({1003, h});
+	CHECK(LevelToSet({1003, 599}) == kNoLevel && LevelSize(level) == kShare && LevelToSet(kShare) == level);
 }
 
 // Every reduced output is a level, so that a render size as large as the output exists for each.
@@ -96,14 +130,8 @@ PICTURE_TEST(RenderSizeWritten) {
 	CHECK(all.first == 15 && all.second == kNoLevel && *all.why == 0);
 	const auto one = LevelsWritten(true, false, Table(1920, 1080));
 	CHECK(one.first == 15 && why(one, "Performance mode only"));
-	const auto two = LevelsWritten(true, false, Table(1920, 1080, 2560, 1440));
-	CHECK(two.first == 15 && two.second == 10 && *two.why == 0);
-	const auto cinematic = LevelsWritten(true, false, Table(3840, 2160, 2560, 1440));
-	CHECK(cinematic.first == kNoLevel && cinematic.second == 10 && why(cinematic, "only the Cinematic one"));
-	const auto performance = LevelsWritten(true, false, Table(1920, 1080, 3840, 2160));
-	CHECK(performance.first == 15 && performance.second == kNoLevel && why(performance, "that mode keeps"));
 	const auto none = LevelsWritten(true, false, Table(3840, 2160));
-	CHECK(none.first == kNoLevel && none.second == kNoLevel && why(none, "not a level below 4K"));
+	CHECK(none.first == kNoLevel && none.second == kNoLevel && why(none, "not below 4K"));
 }
 
 PICTURE_TEST(RenderSizeFollowsTheMode) {

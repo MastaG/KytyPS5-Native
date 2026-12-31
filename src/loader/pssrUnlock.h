@@ -120,7 +120,7 @@ struct Title {
 		std::vector<uint32_t> scale_at;
 	} scale_code;
 	uint32_t render_step = 2;    // the render heights are multiples of it
-	uint32_t scale_of    = 1440; // the lines that a Scale choice is a percentage of
+	uint32_t scale_of    = 1440; // the lines that a Scale line of a menu file from before the table is a percentage of
 	// The title's own dynamic resolution sets the render size, frame by frame (no scale load, no renderer state read; the
 	// inputs may be larger images than the frame's size).
 	bool title_render_size = false;
@@ -154,15 +154,12 @@ inline bool ScaleLoad(uint64_t scale_address, uint32_t site, uint32_t resume, st
 inline bool WritesScale(const Title& t) {
 	return !t.scale_code.writes.empty();
 }
-// The render height for the player's choice: a Render resolution height or percent (of scale_of lines: the same meaning
-// as without the route), else the HLX preset's ratio, else the title's default; kept within the path's range and to its
-// steps. preset: KYTY_UPSCALE_PRESET's value or nullptr; rr_fixed / rr_percent: 0 when not chosen.
-inline uint32_t RenderHeight(const Title& t, const char* preset, uint32_t rr_fixed, uint32_t rr_percent) {
+// The render height for the player's choice: a Render resolution height, else the HLX preset's ratio, else the title's default; kept within
+// the path's range and to its steps. preset: KYTY_UPSCALE_PRESET's value or nullptr; rr_fixed: 0 when not chosen.
+inline uint32_t RenderHeight(const Title& t, const char* preset, uint32_t rr_fixed) {
 	double h = t.default_render_h;
 	if (rr_fixed != 0) {
 		h = rr_fixed;
-	} else if (rr_percent != 0) {
-		h = static_cast<double>(t.scale_of) * rr_percent / 100.0;
 	} else if (preset != nullptr) {
 		static constexpr struct {
 			const char* name;

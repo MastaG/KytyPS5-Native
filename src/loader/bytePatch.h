@@ -51,6 +51,7 @@ struct LoadedCode {
 	uint64_t image = 0; // from `text` to the end of the executable, with its data
 	std::function<void(uint32_t at, uint8_t* to, uint32_t n)> read_file; // what the file has there
 	std::function<bool(uint32_t at, uint32_t n)>              flush;     // after a write
+	std::vector<BytePatch>* changes = nullptr; // what Kyty has changed there so far: a patch of the player's keeps off it (gamePatch.cpp)
 
 	[[nodiscard]] bool Has(uint32_t at, uint32_t n) const { return text != nullptr && n <= bytes && at <= bytes - n; }
 	// The loaded bytes are still the file's: no other patch is on them.
@@ -78,6 +79,7 @@ inline PatchPlace Look(const LoadedCode& code, const BytePatch& patch) {
 // False: the instruction cache could not be flushed, and the title must not run.
 inline bool Write(const LoadedCode& code, const BytePatch& patch) {
 	std::memcpy(code.text + patch.rva, patch.to, patch.len);
+	if (code.changes != nullptr) code.changes->push_back(patch);
 	return code.flush(patch.rva, patch.len);
 }
 

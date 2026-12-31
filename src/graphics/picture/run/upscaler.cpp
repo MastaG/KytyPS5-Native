@@ -168,7 +168,7 @@ Upscale::LayoutFacts Upscaler::FactsOf(const CapturedFrame& s) const {
 	f.output       = s.n.output;
 	f.upscales     = choices_.Upscales();
 	f.output_lines = static_cast<uint32_t>(Control::TargetLines(choices_.Now(), Titles::kFullLines)); // (2160: all of the output, whatever that is)
-	if (const auto level = Titles::LevelSize(choices_.Now().level); level.w != 0 && (f.output == Titles::kFullOutput || title_.SizedAtStart())) {
+	if (const auto level = Titles::LevelSize(choices_.Now().level); level.w != 0 && (f.output == Titles::kFullOutput || title_.SizeIsSet())) {
 		f.fixed_render = level;
 	}
 	f.target = choices_.Target();

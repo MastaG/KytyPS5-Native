@@ -19,7 +19,8 @@ inline LoadedCode CodeOf(Program* p) {
 	        .room      = &p->code_room,
 	        .image     = p->base_size,
 	        .read_file = [p, ph](uint32_t at, uint8_t* to, uint32_t n) { p->elf->LoadSegment(reinterpret_cast<uint64_t>(to), ph->p_offset + at, n); },
-	        .flush     = [p](uint32_t at, uint32_t n) { return Common::VirtualMemory::FlushInstructionCache(p->base_vaddr + at, n); }};
+	        .flush     = [p](uint32_t at, uint32_t n) { return Common::VirtualMemory::FlushInstructionCache(p->base_vaddr + at, n); },
+	        .changes   = &p->code_changes};
 }
 
 } // namespace Loader

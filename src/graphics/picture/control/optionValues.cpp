@@ -91,13 +91,9 @@ int PostFxSharpen(int sharpen) {
 	return sharpen <= 0 ? 0 : std::min(sharpen, 10) * 10;
 }
 
-RR::Choice PresetChoice(const std::string& preset, int ps5_h, const std::vector<int>& scales) {
+RR::Choice PresetChoice(const std::string& preset) {
 	for (const auto& p: Catalog::kPresetHeights) {
-		if (preset != p.preset) continue;
-		if (ps5_h > 0 && (p.height * 100) % ps5_h == 0 && std::find(scales.begin(), scales.end(), p.height * 100 / ps5_h) != scales.end()) {
-			return {RR::Kind::Scale, p.height * 100 / ps5_h};
-		}
-		return {RR::Kind::Fixed, p.height};
+		if (preset == p.preset) return {RR::Kind::Fixed, p.height};
 	}
 	return {};
 }

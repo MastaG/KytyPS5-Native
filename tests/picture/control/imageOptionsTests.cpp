@@ -309,6 +309,16 @@ PICTURE_TEST(OptionsQssrGreyedWithItsReason) {
 	CHECK(with_place(Because::NeedsFixed, [](Qssr& q) { q.want.render = {}, q.want.render_h = 0; }) == "Needs Render resolution: Fixed");
 	CHECK(with_place(Because::NeedsFixed, nothing) == "ok"); // (the row has one, for the next start)
 	CHECK(with_place(Because::SizeRefused, [](Qssr& q) { q.want.render_h = 2160; }) == "Lower Render resolution first");
+	{ // where the size is set in play: one that is only staged has to be applied first; one that is in use is no reason, and the next start makes its own of it
+		auto q                = whole;
+		q.caps.in_frame_place = {Because::NeedsFixed};
+		q.caps.backend_live   = true;
+		q.caps.render_now_h   = 1440;
+		q.want.render = {RenderResolution::Kind::Fixed, 720}, q.want.render_h = 720;
+		CHECK(q.Says() == "Lower Render resolution first");
+		q.caps.render_now_h = 720;
+		CHECK(q.Says() == "ok" && q.Is().when == When::NextStart);
+	}
 	auto sdr = whole;
 	sdr.disp.hdr = false;
 	CHECK(sdr.Says() == "Needs HDR: Decky, Settings");

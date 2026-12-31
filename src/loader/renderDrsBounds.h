@@ -1,6 +1,8 @@
 #ifndef KYTY_LOADER_RENDER_DRS_BOUNDS_H_
 #define KYTY_LOADER_RENDER_DRS_BOUNDS_H_
 
+#include "loader/renderResolution.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -42,13 +44,23 @@ void Request(int kind, int value, int floor_h);
 // the game's maximum times N / 100; Game / Default: the game's maximum (`game_max`; the defaults are PPSA07631's). The lower bound: the floor height's
 // (100 F / 2160), or the game's minimum (41.666) without one; never above the upper bound. Until 2026-12-16 Scale
 // scaled both bounds (Scale 50 % went down to 450p); the floor is a choice of its own since. The maximum is at most 100;
-// `lock`: min = max.
+// `lock`: min = max. A choice's bounds are whole steps of 72 lines, as every size of the table (loader/renderResolution.h); a Scale between
+// two takes the nearer, and of two as near the smaller one, for it is a limit.
 struct Bounds {
 	double min = 0, max = 0;
 };
 // The engine's bounds for a TAA step that writes at `out_h` instead of the 2160p output (Unreal's secondary screen
 // percentage: the bounds are then percentages of that size). `b` is BoundsFor's result, in percent of 2160p ({0, 0}: the
 // game's own). The same render heights where they fit; never above `out_h` (an upscaler does not downscale).
+// What is written for them: the engine takes the output times this for a size and rounds up, in floats, so that a percentage whose nearest float
+// is a hair too large gives one line and one column more (60 % of 2160: 1297). A ten-thousandth less stays inside the same line. 100 stays 100.
+constexpr double kUnder = 0.0001;
+inline double Under(double percent) {
+	return percent > 0 && percent < 100.0 - kUnder ? percent - kUnder : percent;
+}
+inline Bounds Under(Bounds b) {
+	return {Under(b.min), Under(b.max)};
+}
 inline Bounds BoundsAtOutput(Bounds b, double game_min, double game_max, int out_h) {
 	if (out_h <= 0 || out_h >= 2160) return b;
 	if (b.max <= 0) b = {game_min, game_max};
@@ -76,7 +88,8 @@ inline Bounds BoundsFor(int kind, int value, bool lock, int floor_h = 0, double 
 	if (kind == 3 && value > 0) { // RenderResolution::Kind::Fixed
 		b.max = std::min(100.0, 100.0 * value / kOutputH);
 	} else if (kind == 2 && value > 0) { // RenderResolution::Kind::Scale
-		b.max = std::min(100.0, game_max * value / 100.0);
+		constexpr double kStep = 100.0 * RenderResolution::kSizeStep / kOutputH;
+		b.max                  = std::min(100.0, std::ceil(game_max * value / 100.0 / kStep - 0.5 - 1e-6) * kStep);
 	} else if (floor_h > 0) { // Game / Default with a floor
 		b.max = game_max;
 	} else {

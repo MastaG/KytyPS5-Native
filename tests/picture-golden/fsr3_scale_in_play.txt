@@ -81,34 +81,34 @@ title PPSA26344 02.002.000
   log: {"event":"render_resolution","choice":"scale:75","applies":"now, after a probe"}
 
 [three quarters of 4K]
-  held at 8, rendered at 1584 lines; the choice is level 8, of 1584 lines
+  held at 7, rendered at 1656 lines; the choice is level 7, of 1656 lines
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
-  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 8, output 3840x2160
+  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 7, output 3840x2160
   frames waiting: 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132; in flight:; gates open for:
-  log: {"event":"render_resolution","mode_best":{"height":2160,"index":0,"level":0,"steady":1},"choice":"scale:75","level":8,"size":[2816,1584],"applied":1}
-  log: {"event":"drs_level","was":0,"now":8,"level":8,"size":[2816,1584]}
+  log: {"event":"render_resolution","mode_best":{"height":2160,"index":0,"level":0,"steady":1},"choice":"scale:75","level":7,"size":[2944,1656],"applied":1}
+  log: {"event":"drs_level","was":0,"now":7,"level":7,"size":[2944,1656]}
 
 [the lower mode]
-  held at 8, rendered at 1584 lines; the choice is level 8, of 1584 lines
+  held at 7, rendered at 1656 lines; the choice is level 7, of 1656 lines
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
-  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 8, output 3840x2160
+  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 7, output 3840x2160
   frames waiting: 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137; in flight:; gates open for:
 
 [the player's choice]
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
-  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 8, output 3840x2160
+  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 7, output 3840x2160
   frames waiting: 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137; in flight:; gates open for:
   log: {"event":"render_resolution","choice":"scale:75","applies":"now, after a probe"}
 
 [three quarters of 1656]
-  held at 13, rendered at 1224 lines; the choice is level 13, of 1224 lines
+  held at 12, rendered at 1296 lines; the choice is level 12, of 1296 lines
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
-  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 13, output 3840x2160
+  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 12, output 3840x2160
   frames waiting: 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149; in flight:; gates open for:
-  log: {"event":"drs_level","was":8,"now":0,"level":0,"size":[3840,2160]}
-  log: {"event":"render_resolution","mode_best":{"height":1656,"index":0,"level":7,"steady":1},"choice":"scale:75","level":13,"size":[2176,1224],"applied":1}
-  log: {"event":"drs_level","was":0,"now":13,"level":13,"size":[2176,1224]}
+  log: {"event":"drs_level","was":7,"now":0,"level":0,"size":[3840,2160]}
+  log: {"event":"render_resolution","mode_best":{"height":1656,"index":0,"level":7,"steady":1},"choice":"scale:75","level":12,"size":[2304,1296],"applied":1}
+  log: {"event":"drs_level","was":0,"now":12,"level":12,"size":[2304,1296]}

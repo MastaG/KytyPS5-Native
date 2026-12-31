@@ -43,6 +43,7 @@
 #include "graphics/presentation/vrInput.h"
 #include "kernel/memory.h"
 #include "loader/fadePattern.h"
+#include "loader/liveRenderScale.h"
 #include "loader/noiseOrder.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderDrsBounds.h"
@@ -107,7 +108,7 @@ std::optional<bool> DisplayMirrored() {
 std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 	const auto table = Loader::RenderModeTable::State();
 	if (!table.decided) return std::nullopt;
-	return Emulator::ModeSizes {Titles::LevelsWritten(last_pass, start_plan, table), table.width, table.height, table.cin_width, table.cin_height, table.live};
+	return Emulator::ModeSizes {Titles::LevelsWritten(last_pass, start_plan, table), table.width, table.height, 0, 0, table.live};
 }
 
 // ---- The presenter ----
@@ -130,6 +131,11 @@ constexpr Emulator kEmulator {
         },
     .pro_mode     = Loader::SystemContentIsTrinityMode,
     .mode_sizes   = ModeSizes,
+    .live_render_size =
+        [] {
+	        const auto size = Loader::LiveRenderScale::SizeAsked();
+	        return Size {size.first, size.second};
+        },
     .pssr_open    = Loader::PssrUnlock::Enabled,
     .pssr_session = PssrSessionNow,
     .pssr_largest_render =

@@ -92,6 +92,7 @@ std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
 std::atomic<bool>     g_older {false}; // it is the older library's, with the camera's jitter in its motion
 constexpr Libs::Graphics::Pssr::PacketForm kOlderForm {.source = Libs::Graphics::Pssr::Source::PsmlLegacy, .jitter_in_motion = true};
 std::atomic<bool>     g_exposed {false}; // and the game takes its output for exposed
+std::atomic<Size>     g_live_size {Size {}}; // what the loader sets the render size to in play
 std::atomic<Size>     g_largest {Size {}}; // where the game moves its render size by itself on that way: the largest it goes to now
 std::atomic<bool>     g_in_headset {false}; // the game shows its picture in a VR headset, for which it makes no PSSR
 std::atomic<bool>     g_held {false}; // Kyty's menu has paused the game
@@ -147,6 +148,7 @@ constexpr Run::Emulator kEmulator {
     .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return g_mode_sizes; },
+    .live_render_size    = [] { return g_live_size.load(); },
     .pssr_open           = [] { return g_pssr.load(); },
     .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_largest.load() != Size {}, .output = {3840, 2160}, .form = g_older ? kOlderForm : Libs::Graphics::Pssr::PacketForm {.output_exposed = g_exposed.load()}}; },
     .pssr_largest_render = [] { return g_largest.load(); },
@@ -3630,6 +3632,120 @@ PICTURE_TEST(RunFollowsWhatIsWritten) {
 	g_mode_sizes.emplace();
 	Leaves(run);
 	CHECK(Soon([&] { return session.Off(); }));
+}
+
+// The game was started with its own upscaler, and the loader sets its render size in play. One of Kyty's that is chosen then works at the game's last pass, at the size
+// that is in use, as after a start with it; and follows another one.
+PICTURE_TEST(RunChosenInPlayAtALiveSize) {
+	const Env own     = {{"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", "performance"}}; // (the preset is a start's with one of Kyty's: not this one's)
+	const auto preset = [](const Run::GameRun& run) { return std::pair {run.choices.Now().level, run.choices.Now().preset}; };
+	const std::pair games {Titles::kNoLevel, Preset::Dynamic};
+	g_live_size       = Size {1280, 720};
+	auto&      run    = NewRun(own);
+	const Menu menu {.run = run, .caps = Caps(Control::Backend::Live, {1440, 1080, 720})};
+	CHECK(preset(run) == games && !run.choices.UpscalesAtLastPass() && run.choices.NoPlaceInFrame().code == Control::Because::None);
+	CHECK(menu.room.Now().now.render_h == 720 && menu.room.Now().now.output_h == 2160 && run.choices.PassLines() == 0);
+	auto& session = run.upscaler.Session();
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }) && run.choices.UpscalesAtLastPass() && preset(run) == std::pair(20, Preset::UltraPerformance));
+	CHECK(run.title.FollowsSize() && run.choices.RestartForSize() == 0);
+	g_live_size = Size {1920, 1080}; // (stepped to with an output at once: made for both, once)
+	run.changes.Apply({.output_h = 1440});
+	CHECK(run.choices.Now().level == 15 && run.choices.Now().output_h == 1440 && Soon([&] { return session.Off(); }));
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	CHECK(preset(run) == games && !run.choices.UpscalesAtLastPass());
+	g_live_size = Size {2560, 1440}; // (while the game's own runs: nobody follows, and nothing has to)
+	run.changes.Apply({.upscaler = UpscalerKind::Hlx});
+	CHECK(run.choices.Now().level == 10 && run.choices.UpscalesAtLastPass());
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+
+	// A share of the game's size that lies between the levels (67 % of 1440 lines) is one like any other, chosen with it or gone to later.
+	const auto size = [&] { return Titles::LevelSize(run.choices.Now().level); };
+	g_live_size     = Size {1715, 964};
+	CHECK(run.choices.NoPlaceInFrame().code == Control::Because::None && menu.room.Now().now.render_h == 964);
+	run.changes.Apply({.upscaler = UpscalerKind::Hlx});
+	CHECK(size() == Size(1715, 964) && run.choices.Now().preset == Preset::Custom && run.choices.UpscalesAtLastPass() && run.choices.RestartForSize() == 0);
+	g_live_size = Size {3840, 2160}; // (nothing to gain there: it waits with the size it had, also when the output changes)
+	run.changes.Apply({.output_h = 1800});
+	CHECK(size() == Size(1715, 964) && run.choices.UpscalesAtLastPass());
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+
+	// None at all, and 4K: in the TAA's place, as without a size.
+	for (const auto& [size, why]: {std::pair(Size {}, Control::Because::NeedsFixed), std::pair(Size {3840, 2160}, Control::Because::NeedsFixed)}) {
+		g_live_size = size;
+		CHECK(run.choices.NoPlaceInFrame().code == why);
+		run.changes.Apply({.upscaler = UpscalerKind::Hlx});
+		CHECK(run.choices.Now().level <= 0 && !run.choices.UpscalesAtLastPass() && run.choices.RestartForSize() == 2);
+		run.changes.Apply({.upscaler = UpscalerKind::Game});
+	}
+	Leaves(run);
+
+	// With a plan the start has its size, and it is followed as before. Switched off: neither.
+	g_live_size = Size {1280, 720};
+	auto& planned = NewRun({});
+	planned.changes.Apply({.upscaler = UpscalerKind::Hlx});
+	CHECK(preset(planned) == std::pair(10, Preset::Quality) && !planned.title.SizedLive() && planned.title.FollowsSize());
+	auto off = own;
+	off.emplace_back("KYTY_UPSCALER_LIVE_FOLLOW", "0");
+	auto& former = NewRun(off);
+	former.changes.Apply({.upscaler = UpscalerKind::Hlx});
+	CHECK(preset(former) == games && !former.choices.UpscalesAtLastPass() && former.choices.NoPlaceInFrame().code == Control::Because::NeedsFixed);
+	g_live_size = Size {};
+}
+
+// Started with one of Kyty's and without a plan (the executable is not the plan's): nobody knows its size at first. Once the loader does, the upscaler goes to it after some
+// frames of it, and to another one that is set in play.
+PICTURE_TEST(RunFollowsALiveSize) {
+	LastPassGame g({{"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}});
+	const auto   level = [&] { return g.run.choices.Now().level; };
+	CHECK(level() == Titles::kNoLevel && !g.run.choices.UpscalesAtLastPass());
+	g_live_size = Size {2560, 1440};
+	CHECK(level() == Titles::kNoLevel && g.run.choices.UpscalesAtLastPass() && !g.Take().taken && !g.run.upscaler.Session().Running());
+	CHECK(g.Runs() && level() == 10 && g.Take().taken);
+	g_live_size = Size {1920, 1080};
+	CHECK(g.Until([&] { return g.Take().taken; }) && level() == 10); // (asked for, and the game is not there yet)
+	g.change = [](Adapters::CapturedFrame& s) {
+		s.n.render = s.n.output   = {1920, 1080};
+		s.res[Adapters::kOutput].t = Gpu::LinearTexture(0x4000000000ull + Adapters::kOutput * 0x10000000ull, 1920, 1080, Gpu::kRgba16f);
+	};
+	CHECK(!g.Take().taken && level() == 10);
+	g_live_size = Size {};
+	for (int i = 0; i < 40; i++) g.Marks(g.Take());
+	CHECK(level() == 10); // (nobody sets it: the game's own business)
+	g_live_size = Size {1920, 1080};
+	CHECK(g.Until([&] { return level() == 15; }));
+	// Between the levels: only a size that was asked for.
+	g.change = [](Adapters::CapturedFrame& s) {
+		s.n.render = s.n.output   = {1699, 956};
+		s.res[Adapters::kOutput].t = Gpu::LinearTexture(0x4000000000ull + Adapters::kOutput * 0x10000000ull, 1699, 956, Gpu::kRgba16f);
+	};
+	for (int i = 0; i < 40; i++) g.Marks(g.Take());
+	CHECK(level() == 15);
+	g_live_size = Size {1699, 956};
+	CHECK(g.Until([&] { return Titles::LevelSize(level()) == Size(1699, 956); }));
+	g_live_size = Size {};
+}
+// A start with a render preset, whose size the loader changes to the one asked for before the game's first picture: the upscaler goes there, with the switch only.
+PICTURE_TEST(RunFollowsFromAPresetToAnySize) {
+	for (const bool on: {true, false}) {
+		LastPassGame g({{"KYTY_UPSCALER_ANY_SIZE", on ? "" : "0"}});
+		const auto   size = [&] { return Titles::LevelSize(g.run.choices.Now().level); };
+		const Size   preset = size();
+		CHECK(preset.h != 0 && g.run.title.Plan().applied);
+		g_live_size = Size {1715, 964};
+		g.change    = [](Adapters::CapturedFrame& s) {
+			s.n.render = s.n.output   = {1715, 964};
+			s.res[Adapters::kOutput].t = Gpu::LinearTexture(0x4000000000ull + Adapters::kOutput * 0x10000000ull, 1715, 964, Gpu::kRgba16f);
+		};
+		if (on) {
+			CHECK(g.Until([&] { return size() == Size(1715, 964); }) && g.run.choices.UpscalesAtLastPass());
+		} else {
+			for (int i = 0; i < 40; i++) g.Marks(g.Take());
+			CHECK(size() == preset);
+		}
+		g_live_size = Size {};
+	}
 }
 
 // The player picks another upscaler while one runs, and there is no room for it: it is chosen and waits, without a dialog. The former one has gone for it; it would fit,

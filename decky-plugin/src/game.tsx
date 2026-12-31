@@ -66,21 +66,6 @@ const TABLE_PRESET_HEIGHTS: Record<string, number> = {
 // A 16:9 size beside the height the game has on a PS5.
 const sizeName = (height: number, own: number) =>
   `${Math.round((height * 16) / 9)}x${height} (${height === own ? "as on PS5" : height < own ? "below PS5" : height === 2160 ? "native 4K, above PS5" : "above PS5"})`;
-// The DLSS ratio a render height has at an upscaler's target height (output / render), for HLX's labels.
-const DLSS_RATIOS: [number, string][] = [
-  [1.0, "DLAA"],
-  [1.3, "Ultra Quality"],
-  [1.5, "Quality"],
-  [1.7, "Balanced"],
-  [2.0, "Performance"],
-  [3.0, "Ultra Performance"],
-];
-function dlssName(height: number, target: number): string {
-  const r = target / height;
-  const hit = DLSS_RATIOS.find(([ratio]) => Math.abs(r / ratio - 1) <= 0.03);
-  return hit ? hit[1] : "";
-}
-
 
 // Sizes and colours are those of Steam's page of a game, so the two read as one.
 const CSS = `
@@ -536,7 +521,7 @@ function SettingsTab(props: {
     const name = size === "game" ? "Game" : size.startsWith("scale:") ? `Scale ${size.slice(6)} %` : size.startsWith("fixed:") ? `${size.slice(6)}p` : size;
     return floor ? `${name}, Lowest ${floor}p` : name;
   };
-  // The Render resolution rows (Game / Scale / Fixed and its value), as in the Home menu, for the next start, with every
+  // The Render resolution rows (Game / Fixed, and Scale with limits to set, and its value), as in the Home menu, for the next start, with every
   // upscaler (PPSA38500's live scale too: its render preset row is gone with them, as in the Home menu).
   const upNext = envValue("KYTY_UPSCALER", game.upscaler) ?? (game.upscaler === "default" ? game.upscaler_default : game.upscaler);
   const rrShown = game.rr_supported;
@@ -549,12 +534,11 @@ function SettingsTab(props: {
     const table = game.rr_backend === "table";
     // Wolverine 01.001.005: its own fixed path holds one step of its resolution table; the heights are its table's.
     const step = game.rr_backend === "step";
-    // Demon's Souls 01.007.000 / GT7 01.710.000: a render size written at start; Scale of the game's own height
-    // (Demon's Souls: its Performance mode's 1440p; GT7 2160p).
+    // Demon's Souls 01.007.000 / GT7 01.710.000: a render size written at start.
     const mode = game.rr_backend === "mode";
     // Saros 01.005.002: Unreal Engine's dynamic-resolution bounds (900p .. 1296p on a PS5), live.
     const bounds = game.rr_backend === "bounds";
-    // Astro Bot 01.019.000: its own Fixed Resolution setting, its tiers (and tier 3 resized at start); no Scale.
+    // Astro Bot 01.019.000: its own Fixed Resolution setting, its tiers (and tier 3 resized at start).
     const tier = game.rr_backend === "tier";
     const hlx = upNext !== "game";
     const [kind, n]: [string, number] =
@@ -570,24 +554,21 @@ function SettingsTab(props: {
     const preset = envValue("KYTY_UPSCALE_PRESET", game.preset) ?? (game.preset === "default" ? game.preset_default : game.preset);
     const presetHeight = TABLE_PRESET_HEIGHTS[table ? game.rr_default : game.rr_backend === "live" && hlx ? preset : ""] || 0;
     const defHeight = !table && presetHeight === game.rr_ps5 ? 0 : presetHeight;
-    const shown = kind === "default" ? (defHeight ? "fixed" : "game") : kind;
+    // A percentage that the menu file still has from before the table of heights, of a size that only the running game shows: Kyty makes it a height.
+    const former = kind === "scale" && !bounds;
+    const shown = kind === "default" ? (defHeight ? "fixed" : "game") : former ? "fixed" : kind;
     // HLX's target: its output height when set below 4K (Ghost of Yotei), else 4K. Heights above it are not offered.
     const target = hlx && table && game.outputs_hlx.includes(game.output) ? Number(game.output) : 2160;
+    // What Kyty's upscaler makes of it (the row Upscale to): a height is told as a share of that.
+    const output = Number(envValue("KYTY_UPSCALE_OUTPUT", game.output) ?? game.output) || 2160;
     const heights = game.rr_heights.filter((h) => h <= target).sort((a, b) => b - a); // (large to small, for firstHeight)
     const heightLabel = (h: number) => {
-      const dlss = hlx && !step ? dlssName(h, target) : "";
-      return `${game.rr_drs ? "up to " : ""}${h}p${h === game.rr_ps5 ? " (PS5)" : ""}${dlss ? ` · ${dlss}` : ""}`;
+      const share = hlx ? ` · ${Math.round((100 * h) / output)} % of ${output === 2160 ? "4K" : `${output}p`}` : "";
+      return `${game.rr_drs ? "up to " : ""}${h}p${h === game.rr_ps5 ? " (PS5)" : ""}${share}`;
     };
-    // PPSA38500: a share of its own 2560x1440; Ghost of Yotei: of its current mode's best size, which only the running
-    // game shows (its Home menu gives the height).
-    const scaleLabel = (p: number) =>
-      game.rr_backend === "live"
-        ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100)}p`
-        : mode
-        ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100 / game.rr_step) * game.rr_step}p`
-        : bounds
-        ? `${p} % · up to ${Math.round((game.rr_ps5 * p) / 100)}p`
-        : `${p} % of the PS5 size${step && p > 100 ? " · the most this mode allows" : ""}`;
+    // A share of the game's own upper limit, in whole steps of 72 lines (src/loader/renderDrsBounds.h BoundsFor).
+    const scaleHeight = (p: number) => Math.min(2160, Math.ceil((game.rr_ps5 * p) / 100 / 72 - 0.5 - 1e-6) * 72);
+    const scaleLabel = (p: number) => `${p} % · up to ${scaleHeight(p)}p`;
     // Saros's Lowest row: the floor goes after the value (",min:<height>"); "default" with a floor is written as "game".
     const floorRow = bounds && game.rr_floor_supported;
     const floor = floorRow ? rrFloor : 0;
@@ -595,7 +576,7 @@ function SettingsTab(props: {
     const write = (value: string) =>
       apply({ rr: value, rr_floor: floor }, () => setRenderResolution(game.title_id, withFloor(value, floor)));
     // The upper limit's height (Game: the game's own 1296p), and the floors offered under it.
-    const ceiling = Math.min(2160, kind === "scale" ? Math.round((game.rr_ps5 * n) / 100) : kind === "fixed" ? n : game.rr_ps5);
+    const ceiling = kind === "scale" ? scaleHeight(n) : kind === "fixed" ? n : game.rr_ps5;
     const floorShown = Math.min(floor || game.rr_game_floor, ceiling);
     let floorValues = game.rr_floors
       .filter((h) => h <= ceiling)
@@ -618,7 +599,7 @@ function SettingsTab(props: {
         : [...heights].reverse().map((h) => ({ data: `fixed:${h}`, label: heightLabel(h) }));
     if (kind === "default" && defHeight) values.unshift({ data: "default", label: `${heightLabel(defHeight)} · this game's default` });
     if (kind !== "default" && kind !== "game" && !values.some((v) => v.data === rr))
-      values.push({ data: rr, label: `${kind === "scale" ? scaleLabel(n) : heightLabel(n)} (not offered now)` });
+      values.push({ data: rr, label: former ? `${n} % of the PS5 size` : `${kind === "scale" ? scaleLabel(n) : heightLabel(n)} (not offered now)` });
     return (
       <>
         <DropdownItem
@@ -631,13 +612,13 @@ function SettingsTab(props: {
               : mode && !game.rr_second_mode
               ? "Up to the PS5's size."
               : mode
-              ? "Scale: Performance only. Fixed: both modes."
+              ? "Fixed: in both of its modes."
               : bounds
               ? `${floorRow ? "Sets the upper limit" : "Scale moves both limits"}; ${game.rr_game_floor}-${game.rr_ps5}p on a PS5.`
               : tier
               ? "Fixed holds one size."
               : step
-              ? "Scale and Fixed hold the nearest size."
+              ? "Fixed holds the nearest size."
               : table
               ? "Sets the upper limit."
               : "Up to 1440p, as on a PS5.") +
