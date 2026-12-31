@@ -53,7 +53,7 @@ def main():
             elif op == 0x50 and len(body) >= 6:
                 c = body[0]
                 extra = (f" src_sel {(c >> 29) & 3} dst_sel {(c >> 20) & 3} src 0x{(body[2] << 32) | body[1]:x}"
-                         f" dst 0x{(body[4] << 32) | body[3]:x} bytes {body[5] & 0x1FFFFF}")
+                         f" dst 0x{(body[4] << 32) | body[3]:x} bytes {body[5] & 0x3FFFFFF}")
             elif op in (0x27, 0x35, 0x2D, 0x25):
                 extra = " " + " ".join(f"0x{v:x}" for v in body[:5])
             elif op == 0x58:

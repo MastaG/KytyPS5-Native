@@ -243,7 +243,8 @@ void PictureRows(Rows& rows, const Figures& f) {
 	if (f.picture) {
 		const auto& p    = *f.picture;
 		std::string text = p.render_h != 0 ? (p.up_to ? "up to " : "") + Lines(p.render_h) : std::string();
-		for (const auto& part: {p.upscaler, p.output_h != 0 ? Lines(p.output_h) : std::string()}) {
+		const bool  same = p.stretched && p.render_h >= p.output_h; // (nothing to stretch)
+		for (const auto& part: {p.stretched && !same ? "stretched" : p.upscaler, !same && p.output_h != 0 ? Lines(p.output_h) : std::string()}) {
 			if (!part.empty()) {
 				text += (text.empty() ? "" : " → ") + part;
 			}

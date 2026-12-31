@@ -37,6 +37,8 @@
 #include "graphics/picture/titles/ownUpscaler.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
+#include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/vrInput.h"
 #include "kernel/memory.h"
@@ -158,6 +160,7 @@ constexpr Emulator kEmulator {
 	        Loader::FadePattern::Follow(on);
 	        Loader::NoiseOrder::Follow(on);
         },
+    .holds_game         = [] { return Libs::Graphics::MenuPause::Covers(Libs::Graphics::GameMenuOpen()); },
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },
@@ -332,6 +335,11 @@ void NoteTitleHdr(bool hdr) { g_run.title.ToldHdr(hdr); }
 bool TitleSupported() { return g_run.choices.Offered(); }
 bool CompositeSdrOnly() { return g_run.title.OnlySdrIsKnown(); }
 bool GameStretches() { return g_run.title.Profile().last_pass.has_value(); }
+Picture::Control::OwnMade GameMade() {
+	if (g_run.title.PssrRoute()) return {}; // (its TAA does not make the picture there)
+	const auto own = g_run.frames.Own();
+	return {static_cast<int>(own.render), static_cast<int>(own.output)};
+}
 bool FgDynamicOnly() { return g_run.title.Profile().framegen.dynamic_only; }
 bool PssrRoute() { return g_run.title.PssrRoute(); }
 Settings CurrentSettings() { return g_run.choices.Now(); }

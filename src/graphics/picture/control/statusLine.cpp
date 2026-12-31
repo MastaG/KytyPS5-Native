@@ -100,8 +100,15 @@ std::string HeaderLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 	return PictureLine(plan, caps, s) + kDot + FrameGenBrief(plan, s);
 }
 
+bool OwnStretches(const OwnMade& own, bool by_profile, int screen) {
+	return own.output <= 0 ? by_profile : own.output <= own.render && own.output < screen;
+}
+
 int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts) {
-	if (s.upscaler == UpscalerKind::Game) return facts.screen_1080 ? 1080 : run.output_h; // (a size kept for one of Kyty's says nothing of this picture)
+	if (s.upscaler == UpscalerKind::Game) { // (a size kept for one of Kyty's says nothing of this picture)
+		const int screen = facts.screen_1080 ? 1080 : run.output_h;
+		return facts.own.output > facts.own.render ? std::min(facts.own.output, screen) : screen; // (else it upscales nothing: OwnStretches)
+	}
 	if (!facts.stands_in && facts.made > 0) return facts.made;
 	// Plain scaling goes to 4K, and so does an upscaler for which the size asked for is below the render size or of no use.
 	if (!facts.engine_writes && s.output != 0 && (facts.stands_in || s.output < s.render_h || facts.unused)) return 2160;

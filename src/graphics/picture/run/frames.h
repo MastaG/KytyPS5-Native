@@ -142,6 +142,11 @@ public:
 	void                                        EndRefusals() { render_size_.EndRefusals(); }
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
 	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler; on the way of the packets: without one, whatever became of them
+	[[nodiscard]] double                        GameSec() const { return game_time_.At(MonoSec()); } // for how long the game does something, or no more
+	struct OwnMade { // heights
+		uint32_t render = 0, output = 0;
+	};
+	[[nodiscard]] OwnMade                       Own() const { return own_made_.load(std::memory_order_relaxed); } // what the game's TAA had and wrote in its last run that could be read, shown or not; 0: none yet
 	[[nodiscard]] double                        OwnTaaSeconds() const; // on a base console's PSSR route: for how long the game has run its own TAA all the same. 0: it does not
 	// The height that the game's PSSR packets are rendered at, for a line that the player reads. None once they have stopped and the game's pictures go on without
 	// them, for as long as the row takes to say so, or at once where the game is seen to make its picture another way: at what height, nothing here knows.
@@ -214,6 +219,7 @@ private:
 	void                         TakeRun(const Adapters::Taa::Run& run, Frame s, WrittenNow written);
 	void                         TakeConverted(const Adapters::Taa::Pass& pass, const Adapters::Resource& image);
 	void                         NoteRun(Size render, bool captured, WrittenNow written);
+	void                         NoteOwn(const Adapters::CapturedFrame& s);
 	// pssrRoute.cpp
 	bool                         LiveFovWanted();
 	bool                         KeepsHistoryOverSizes() const;
@@ -277,7 +283,9 @@ private:
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 	IdleTime                                idle_;
+	GameTime                                game_time_;
 	RunsFor                                 own_taa_; // on a base console's PSSR route (PacketDispatch)
+	std::atomic<OwnMade>                    own_made_ {OwnMade {}}; // (TaaDispatch)
 	std::atomic<bool>                       packet_since_flip_ {false}, packets_come_ {false}; // the second: the frame before the last flip had one, or this one has
 	Adapters::Taa::UpscaledSizes            upscaled_; // under mutex_
 	bool                                    history_ends_ = false; // frames that the upscaler was to get were thrown away for good

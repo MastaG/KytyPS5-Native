@@ -72,6 +72,8 @@ public:
 
 // Runs the title's piece with its number in edx, and compares the flags and every register but rdx and rsi with what they were; rsi is what the piece makes of it.
 class Caller: Xbyak::CodeGenerator {
+	static constexpr int kRedZone = 128, kKept = 0x5a5a0000;
+
 public:
 	Caller() {
 		const Xbyak::Reg64 regs[] = {rcx, rdx, rbx, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15};
@@ -79,20 +81,29 @@ public:
 		push(rdi); // uint64_t[kCount]
 		push(rsi); // the code
 		mov(rax, rdi);
+		for (int i = 0; i < kRedZone; i += 8) mov(qword[rsp - 8 - kRedZone + i], kKept + i); // (behind the return address: where a function may keep values)
 		push(qword[rax + 8 * 15]);
 		popfq();
 		for (int i = 0; i < 14; i++) mov(regs[i], ptr[rax + 8 + i * 8]);
 		mov(rax, ptr[rax]);
 		call(ptr[rsp]);
+		lea(rsp, ptr[rsp - 8 - kRedZone]);
 		pushfq();
 		push(rax);
-		mov(rax, ptr[rsp + 24]);
+		mov(rax, ptr[rsp + 24 + 8 + kRedZone]);
 		for (int i = 0; i < 14; i++) mov(ptr[rax + 8 + i * 8], regs[i]);
+		for (int i = 0; i < kRedZone; i += 8) {
+			Xbyak::Label kept;
+			cmp(qword[rsp + 16 + i], kKept + i);
+			je(kept);
+			ud2(); // the generated code wrote over what the title keeps below its stack pointer
+			L(kept);
+		}
 		pop(rcx);
 		mov(ptr[rax], rcx);
 		pop(rcx);
 		mov(ptr[rax + 8 * 15], rcx);
-		add(rsp, 16);
+		add(rsp, 16 + 8 + kRedZone);
 		for (const auto& r: {r15, r14, r13, r12, rbp, rbx}) pop(r);
 		ret();
 	}

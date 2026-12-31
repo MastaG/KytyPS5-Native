@@ -44,6 +44,7 @@ struct PictureNow {
 	bool                  up_to    = false;
 	std::string           upscaler;
 	int                   output_h = 0;
+	bool                  stretched = false; // to that size, by the game's last pass: its own upscaler runs, and does not upscale
 	OverlayRules::Feature feature;
 };
 

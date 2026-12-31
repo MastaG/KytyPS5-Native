@@ -27,6 +27,7 @@ struct Figures {
 		bool        up_to    = false; // it changes with the load, up to that
 		std::string upscaler;         // that runs; empty: the game's own
 		int         output_h = 0;
+		bool        stretched = false; // the game's own TAA leaves the size as it is, and its last pass stretches the picture
 	};
 	std::optional<Picture> picture;
 	std::string            game_upscaler; // the title's own: "TAA (game)"; shown while none of Kyty's is chosen

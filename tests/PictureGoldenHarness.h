@@ -239,6 +239,9 @@ int SharpenStep() {
 }
 void SetSharpenStep(int, bool) { Golden::NotUnderTheLock("the Sharpening row"); }
 } // namespace Libs::Graphics::PostFx
+namespace Libs::Graphics {
+bool GameMenuOpen() noexcept { return false; } // (no case is about "Pause in menu": picture_run_tests)
+} // namespace Libs::Graphics
 namespace Libs::Vr {
 bool TitleShowsInHeadset() { return false; } // (no case is about a headset: headset_tests, picture_run_tests)
 } // namespace Libs::Vr

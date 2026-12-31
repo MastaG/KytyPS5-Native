@@ -698,6 +698,9 @@ struct TaaPass {
 	}
 	void Start(bool compute_ring = false) {
 		const uint64_t n = WarmUp([&](uint64_t f) { return Dispatch(f, compute_ring); });
+		if (const auto own = Picture::Run::GameMade(); own.render != static_cast<int>(h) || (own.output != static_cast<int>(out_h) && (own.output != 0 || !Inside::Profile().last_pass))) {
+			Step("WRONG: the TAA is said to make " + std::to_string(own.output) + " lines of " + std::to_string(own.render), [] {});
+		}
 		Step(FrameName(n, "the check has passed"), [&] { Dispatch(n, compute_ring); });
 		Starts();
 	}

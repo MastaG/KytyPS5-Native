@@ -49,6 +49,7 @@ struct Write {
 	std::vector<int16_t> pattern;
 	int64_t              mask_offset = 0;
 	std::vector<uint8_t> expected; // XML, Expect: the bytes that must be there; empty: the file says nothing
+	bool                 room_as_written = false; // XML, CodeRoom="written": of the zeros behind the title's code its patch uses only what it writes
 };
 
 struct CheatRecord {
@@ -131,8 +132,10 @@ bool ParseBytes(const std::string& text, std::vector<uint8_t>* bytes) {
 //       <Line Type="bytes" Address="0x0045ec831" Value="9090" />                  console address (image at 0x400000)
 //       <Line Type="mask" Address="8b 83 ?? 0e" Offset="0x10" Value="b83c00" />   found by pattern, written at +Offset
 //     </PatchList></Metadata> ...</Patch>
-// Two attributes are Kyty's own; other tools pass over them. <Line Expect="..">: the bytes the line replaces, as many as Value has; others there,
+// Three attributes are Kyty's own; other tools pass over them. <Line Expect="..">: the bytes the line replaces, as many as Value has; others there,
 // and the whole patch is left out. <Metadata Switch="KYTY_..">: with that variable at 0 the patch is left out of a start, also when it is on.
+// <Metadata CodeRoom="written">: of the zeros behind the title's code the patch uses only what it writes, and Kyty's own changes may have the rest
+// (codeRoom.h). Without it all of them are the patch's as soon as it writes one.
 // A patch with AppVer="mask" is for any version: all its lines are patterns. The file says nothing about which patches
 // are on; that is <file>.enabled, one patch Name per line ('#' starts a comment), so the downloaded file stays as it is.
 
@@ -306,12 +309,16 @@ bool LoadXmlPlan(const std::filesystem::path& path, Plan* plan, std::string* err
 		cheat.app_ver = XmlAttribute(meta, "AppVer");
 		cheat.note    = XmlAttribute(meta, "Note");
 		cheat.switch_name = XmlAttribute(meta, "Switch");
-		const auto elf = XmlAttribute(meta, "AppElf");
+		const auto elf  = XmlAttribute(meta, "AppElf");
+		const auto room = XmlAttribute(meta, "CodeRoom");
 		if (cheat.name.empty()) {
 			return Fail(error, "a patch in the file has no Name");
 		}
 		if (!cheat.switch_name.empty() && !cheat.switch_name.starts_with("KYTY_")) {
 			return Fail(error, "the Switch of patch '" + cheat.name + "' is not a KYTY_ variable");
+		}
+		if (!room.empty() && room != "written") {
+			return Fail(error, "the CodeRoom of patch '" + cheat.name + "' is not 'written'");
 		}
 		if (plan->process.empty()) {
 			plan->process = elf.empty() ? std::string("eboot.bin") : elf;
@@ -327,6 +334,7 @@ bool LoadXmlPlan(const std::filesystem::path& path, Plan* plan, std::string* err
 			const auto attrs    = XmlAttributes(text.substr(line + 1, line_end - line - 1));
 			const auto type     = XmlAttribute(attrs, "Type");
 			Write      write;
+			write.room_as_written = !room.empty();
 			if (!XmlLineBytes(type, XmlAttribute(attrs, "Value"), &write.on) || write.on.empty()) {
 				::printf("Game patch: '%s' has a line of type '%s' this loader does not write: left out\n",
 				         cheat.name.c_str(), type.c_str());
@@ -710,9 +718,14 @@ bool InCodeRoom(const LoadedCode& code, uint64_t target, size_t size) {
 }
 // False: the plan writes there, and Kyty has it.
 bool TakeCodeRoom(const Plan& plan, Program* program) {
-	const auto code = CodeOf(program);
-	const bool uses = std::any_of(plan.writes.begin(), plan.writes.end(), [&code](const Write& write) { return InCodeRoom(code, write.target_address, write.on.size()); });
-	return !uses || program->code_room.TakeForPlayer();
+	const auto code  = CodeOf(program);
+	uint64_t   first = UINT64_MAX; // of what is written there, from the executable's start
+	for (const auto& write: plan.writes) {
+		if (!InCodeRoom(code, write.target_address, write.on.size())) continue;
+		if (!write.room_as_written) return program->code_room.TakeForPlayer();
+		first = std::min(first, write.target_address - reinterpret_cast<uint64_t>(code.text));
+	}
+	return first == UINT64_MAX || program->code_room.TakeForPlayer(first);
 }
 
 void ReleaseCaves(std::vector<uint64_t>* cave_pages) {

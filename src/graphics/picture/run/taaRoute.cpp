@@ -173,6 +173,15 @@ void Frames::TaaDraw(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_
 	if (output != 0 && IsDrawnTaa(shader)) Taa().Raster().Drawn(ud, have, output);
 }
 
+// What the menu's line says of the game's own TAA. The shader can run for another image too, which is not the picture: where a size is set, by that. And an image is
+// only what the TAA may write: where nothing says how much of a larger one it does and the title's last pass can stretch, the output is not known (0).
+void Frames::NoteOwn(const Adapters::CapturedFrame& s) {
+	const auto level = Titles::LevelSize(choices_.Now().level);
+	if (level.w != 0 && s.n.render != level && (title_.SizedAtStart() || s.n.output == Titles::kFullOutput)) return;
+	const auto& title = title_.Profile();
+	const bool  told  = s.n.output == s.n.render || !title.last_pass || (title.taa && title.taa->numbers.output_size.Valid());
+	own_made_.store({s.n.render.h, told ? s.n.output.h : 0}, std::memory_order_relaxed);
+}
 void Frames::TaaDispatch(const Taa::Pass& pass, WrittenNow written) {
 	if (title_.PssrSession()) return;
 	const auto found = Taa().Recognise(pass);
@@ -184,6 +193,7 @@ void Frames::TaaDispatch(const Taa::Pass& pass, WrittenNow written) {
 	if (CapturedBefore(run->packet, written)) return;
 	auto captured = Taa().Capture(*run, TaaRoute());
 	NoteRun(captured.render, captured.frame.has_value(), written);
+	if (captured.frame) NoteOwn(*captured.frame);
 	if (!captured.refused.empty()) title_.Refused(std::move(captured.refused));
 	if (captured.frame) TakeRun(*run, std::move(*captured.frame), written);
 }

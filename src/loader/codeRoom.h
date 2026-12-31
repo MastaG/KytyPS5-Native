@@ -5,7 +5,8 @@
 // (loader/gamePatch.h). That such bytes are zero does not say that nobody has them: a patch may keep there what is zero at first.
 //
 // So the room has one owner, whoever comes first, and the other leaves it alone. A patch of the player's that writes one byte there has all of it, since nobody knows what
-// else its code uses beside that byte. Kyty's changes share theirs: code from the front, data from the back, and never both in one page of 4 KiB, since a write beside
+// else its code uses beside that byte. One that says so of itself (CodeRoom="written", loader/gamePatch.cpp) has only the pages from its first byte there to the end, and
+// what lies before them is still free. Kyty's changes share theirs: code from the front, data from the back, and never both in one page of 4 KiB, since a write beside
 // code that runs costs the processor the code it has decoded. For the same reason no data comes into the page in which the title's code ends.
 //
 // It is used while the title is loaded, by one thread.
@@ -34,12 +35,18 @@ public:
 		players_ = players_ || !Kytys();
 		return players_;
 	}
+	// One that uses nothing there before `first`, from the executable's start.
+	bool TakeForPlayer(uint64_t first) {
+		if (Kytys()) return false; // (its data is at the end)
+		end_ = std::min(end_, first / kPage * kPage);
+		return true;
+	}
 	[[nodiscard]] bool Players() const { return players_; }
 	[[nodiscard]] bool Kytys() const { return code_end_ != 0; }
 
 	// Both pieces or nothing, for one of Kyty's changes. `data` may be 0.
 	std::optional<Pieces> Take(const LoadedCode& title, uint32_t code, uint32_t data) {
-		const uint64_t end  = title.bytes + title.spare;
+		const uint64_t end  = std::min(title.bytes + title.spare, end_);
 		const uint64_t from = Up(std::max(title.bytes, code_end_), kLine), back = data_at_ != 0 ? data_at_ : end;
 		if (players_ || title.text == nullptr || end > INT32_MAX || back < data) return std::nullopt;
 		const uint64_t work = data != 0 ? (back - data) / kLine * kLine : back;
@@ -52,12 +59,13 @@ public:
 		return Pieces {.code = static_cast<uint32_t>(from), .data = static_cast<uint32_t>(data != 0 ? work : 0)};
 	}
 	// Why Take has given nothing.
-	[[nodiscard]] const char* WhyNot() const { return players_ ? "a patch of the player's uses the room behind its code" : "there is no room behind its code"; }
+	[[nodiscard]] const char* WhyNot() const { return players_ || end_ != UINT64_MAX ? "a patch of the player's uses the room behind its code" : "there is no room behind its code"; }
 
 private:
 	static constexpr uint64_t Up(uint64_t at, uint64_t to) { return (at + to - 1) / to * to; }
 
 	bool     players_  = false;
+	uint64_t end_     = UINT64_MAX;       // where a patch of the player's begins that says what it uses
 	uint64_t code_end_ = 0, data_at_ = 0; // of what Kyty has; 0: nothing
 };
 

@@ -94,6 +94,7 @@ constexpr Libs::Graphics::Pssr::PacketForm kOlderForm {.source = Libs::Graphics:
 std::atomic<bool>     g_exposed {false}; // and the game takes its output for exposed
 std::atomic<Size>     g_largest {Size {}}; // where the game moves its render size by itself on that way: the largest it goes to now
 std::atomic<bool>     g_in_headset {false}; // the game shows its picture in a VR headset, for which it makes no PSSR
+std::atomic<bool>     g_held {false}; // Kyty's menu has paused the game
 std::atomic<double>   g_refused_seconds {0}; // since when Kyty's PSSR library has refused the game something; 0: it has not
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
 std::atomic<Run::GameRun*> g_shares {nullptr}; // what the frame generation of this one holds is missing in the system
@@ -157,6 +158,7 @@ constexpr Run::Emulator kEmulator {
     .own_jitter_round    = [] { return 8u; },
     .set_jitter_round    = [](Picture::Facts::JitterSteps steps, const std::string&) { g_round = steps.frames, g_spread = steps.spread, g_rounds++; },
     .picture_by_kyty     = [](bool on) { g_by_kyty = on ? 1 : 0; },
+    .holds_game          = [] { return g_held.load(); },
     .sharpen_step        = [] { return g_sharpen.load(); },
     .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler, InTheMiddle(); },
     .mako_variant        = [] { return 0u; },
@@ -794,6 +796,74 @@ PICTURE_TEST(RunTellsThatNoFrameComes) {
 	run.changes.Apply({.upscaler = UpscalerKind::Game});
 	flips(run, 100, false);
 	CHECK(RowOfUpscaler(run).empty() && run.frames.Idle().seconds == 0);
+	MonoSetSource(nullptr);
+}
+
+// The game's time stands while Kyty holds the game, goes on from there, and never goes back, also for one that asks while it is let go.
+PICTURE_TEST(RunTimeOfTheGameNeverGoesBack) {
+	Run::GameTime time;
+	CHECK(time.At(100) == 100);
+	time.Flip(100, false), time.Flip(110, true), time.Flip(150, true);
+	CHECK(time.At(160) == 110);
+	time.Flip(160, false);
+	CHECK(time.At(161) == 111);
+	time.Flip(170, true), time.Flip(270, false);
+	CHECK(time.At(280) == 130);
+
+	std::atomic<double> clock {1000};
+	std::atomic<bool>   end {false}, back {false};
+	Run::GameTime       shared;
+	std::thread         asks([&] {
+		for (double last = 0; !end.load();) {
+			const double before = clock.load(), now = shared.At(before);
+			if (clock.load() != before) continue; // (a hold here is shorter than the question, which none in play is)
+			if (now < last) back = true;
+			last = now;
+		}
+	});
+	for (int i = 0; i < 200000; i++) { // each hold is 50 s
+		shared.Flip(clock.load(), true);
+		clock = clock + 50;
+		shared.Flip(clock.load(), false);
+	}
+	end = true;
+	asks.join();
+	CHECK(!back.load());
+}
+
+// Kyty's own menu pauses the game ("Pause in menu"), which shows its last picture on and on: that is no scene without a 3D pass, for however long. What was known
+// before stays, and the game's own pause is still told of.
+PICTURE_TEST(RunKnowsAPauseOfKytysFromTheGames) {
+	static std::atomic<double> later;
+	later = 0;
+	MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + later; });
+	const std::string scene = "Game: " + Control::WhyText({Control::Because::NoScene});
+	auto&             run   = NewRun({{"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}}, "PPSA01341");
+	const auto        flips = [&run](int seconds, bool held) { // (60 a second)
+		g_held = held;
+		for (int i = 0; i < seconds * 60; i++) {
+			if (i % 60 == 0) later = later + 1;
+			run.frames.FlipPassed();
+		}
+	};
+	run.title.RunsCode(Run::Title::Code::Profiled);
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }));
+	flips(2, false);
+	flips(60, true);
+	CHECK(RowOfUpscaler(run).empty());
+	later = later + 60; // (the menu is still open, and the game flips no more)
+	CHECK(RowOfUpscaler(run).empty());
+	flips(2, false); // it closes, and the game's own pause menu stays
+	CHECK(RowOfUpscaler(run).empty());
+	flips(4, false);
+	CHECK(RowOfUpscaler(run) == scene);
+	flips(60, true); // the menu over a picture without a scene
+	CHECK(RowOfUpscaler(run) == scene);
+	g_held = false;
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
 	MonoSetSource(nullptr);
 }
 
@@ -1614,6 +1684,19 @@ PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 	CHECK(RowOfUpscaler(run).empty());
 	later = later + 100; // the game stands still: nothing is known of its next picture, and the last is still there
 	CHECK(differs() && lines() == 1080);
+	game.Send();
+	g_held = true; // (Kyty's menu, over the scene: the game shows its last picture on and on)
+	plays(60, false);
+	CHECK(RowOfUpscaler(run).empty() && lines() == 1080);
+	g_held = false;
+	plays(12, true);
+	CHECK(run.frames.OwnTaaSeconds() > 5); // (not the row, which is waited for in real time)
+	g_held = true; // (over the picture of its own TAA, which stands still with it)
+	plays(60, false);
+	CHECK(RowOfUpscaler(run) == own && lines() == 0);
+	g_held = false;
+	run.upscaler.AskStop(); // (the next case's start would wait for this server's end: Fsr31::Host::Join)
+	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
 	g_pssr = false;
 	MonoSetSource(nullptr);
 }

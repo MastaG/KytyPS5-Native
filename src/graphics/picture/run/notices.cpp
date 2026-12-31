@@ -73,7 +73,7 @@ Control::UpscalerFacts Notices::Facts() {
 		f.packets.refused         = std::move(refused.why);
 		f.packets.refused_seconds = refused.seconds;
 		f.packets.plain_reason = now.plain_reason;
-		if (now.plain_since_ms != 0) f.packets.plain_seconds = std::max(0.0, MonoSec() - static_cast<double>(now.plain_since_ms) / 1e3);
+		if (now.plain_since_ms != 0) f.packets.plain_seconds = std::max(0.0, frames_.GameSec() - static_cast<double>(now.plain_since_ms) / 1e3);
 		f.packets.unwritten_ms = now.unwritten_ms;
 		f.packets.unfit_often  = now.unfit_often;
 		f.packets.taken        = frames_.Packets().Upscaled().load();

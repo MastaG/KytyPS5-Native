@@ -507,16 +507,18 @@ bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud
 // ---- Whether the upscaler has anything to do ----
 void Frames::FlipPassed() {
 	packets_come_.store(packet_since_flip_.exchange(false, std::memory_order_relaxed), std::memory_order_relaxed);
-	if (title_.PssrSession()) return idle_.Flip(MonoSec(), true); // (its packets tell: TakePacket)
+	const bool held = emulator_.holds_game();
+	game_time_.Flip(MonoSec(), held);
+	if (title_.PssrSession()) return idle_.Flip(GameSec(), true, held); // (its packets tell: TakePacket)
 	const bool runs = upscaler_.Session().Running();
 	if (runs || (choices_.Upscales() && title_.Verified() && upscaler_.Session().Off())) {
-		idle_.Flip(MonoSec(), runs);
+		idle_.Flip(GameSec(), runs, held);
 	} else {
 		idle_.Taken();
 	}
 }
 IdleTime::Answer Frames::Idle() const { // (a comparison leaves it without frames for as long as it says)
-	return title_.Switches().diagnostics.ab_seconds > 0 ? IdleTime::Answer {} : idle_.Now(MonoSec());
+	return title_.Switches().diagnostics.ab_seconds > 0 ? IdleTime::Answer {} : idle_.Now(GameSec());
 }
 
 // ---- What frame generation is told ----
