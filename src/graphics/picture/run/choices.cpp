@@ -145,6 +145,7 @@ Control::Cause Choices::NoPlaceInFrame() const {
 	return AtLastPassWith(now) ? Control::Cause {} : Control::Cause {Because::NeedsFixed, Control::UpscalerName(now.upscaler)};
 }
 Control::Cause Choices::AgainstInFrame() const {
+	if (!title_.Switches().qssr.store) return {Because::OffBy, "KYTY_QSSR_STORE=0"}; // (nobody looks at the copy then)
 	const auto            again = Although();
 	const std::lock_guard lock(copy_mutex_);
 	return Control::AgainstCopy(copy_, again);

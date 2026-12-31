@@ -1929,6 +1929,13 @@ PICTURE_TEST(RunPicksWithoutACopy) {
 	PickGame g("", Upscale::Qssr::Copy::None);
 	CHECK(g.Runs(UpscalerKind::Fsr3) && g.Chosen() == UpscalerKind::Game && g.Row().empty() && g.upscaler.starts == 0);
 }
+// With the store switched off nobody looks at the copy: that is the reason, and not that it is being looked at.
+PICTURE_TEST(RunPicksWithoutTheStore) {
+	PickGame g("", Upscale::Qssr::Copy::NotKnownYet, {{"KYTY_QSSR_STORE", "0"}});
+	CHECK(g.Runs(UpscalerKind::Fsr3) && g.upscaler.starts == 0);
+	const auto against = g.run.choices.AgainstInFrame();
+	CHECK(against.code == Control::Because::OffBy && against.detail == "KYTY_QSSR_STORE=0");
+}
 // HLX is not set up: another one runs, the row says why, and the choice is still his.
 PICTURE_TEST(RunPicksForAChoiceThatIsNotSetUp) {
 	for (const bool copy: {true, false}) {
