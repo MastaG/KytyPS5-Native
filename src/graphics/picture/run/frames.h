@@ -143,6 +143,9 @@ public:
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
 	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler; on the way of the packets: without one, whatever became of them
 	[[nodiscard]] double                        OwnTaaSeconds() const; // on a base console's PSSR route: for how long the game has run its own TAA all the same. 0: it does not
+	// The height that the game's PSSR packets are rendered at, for a line that the player reads. None once they have stopped and the game's pictures go on without
+	// them, for as long as the row takes to say so, or at once where the game is seen to make its picture another way: at what height, nothing here knows.
+	[[nodiscard]] Adapters::Pssr::PacketRoute::RenderLines PacketLines() const;
 	[[nodiscard]] bool                          JitterRefused() { return Taa().JitterRefused(); } // for so long that the player is told
 	[[nodiscard]] Adapters::Taa::UpscaledSizes  Upscaled(); // the last frame that the present run of the upscaler has taken from the game's TAA
 	void                                        JitterRoundBegins(Facts::JitterSteps steps) { Taa().JitterRoundBegins(steps); } // the game's jitters are about to come in these

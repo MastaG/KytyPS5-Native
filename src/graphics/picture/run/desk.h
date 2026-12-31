@@ -65,9 +65,9 @@ int                           MadeLines();
 // "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size, which is another
 // one. Only once a frame has shown that.
 bool                          OutputUnused();
-// The height that the title's PSSR packets are rendered at now (Adapters::Pssr::PacketRoute::RenderLines).
+// The height that the title's PSSR packets are rendered at now (Run::Frames::PacketLines).
 struct PacketSize {
-	int  lines      = 0;     // 0: none has come
+	int  lines      = 0;     // 0: none has come, or they have stopped
 	bool goes_below = false; // it is the most, and some are smaller
 };
 PacketSize                    PacketRenderSize();

@@ -1533,12 +1533,14 @@ PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 	run.frames.Prepare();
 	run.frames.StartWorker();
 	CHECK(game.Until([&] { return run.upscaler.Session().Running() && RowOfUpscaler(run).empty(); }, 14000));
+	const auto lines = [&] { return run.frames.PacketLines().Largest(); }; // what the overlay, the status line and the menu say the game renders at
+	CHECK(lines() == 1080);
 	plays(8, false);
-	CHECK(differs()); // (a moment)
+	CHECK(differs() && lines() == 1080); // (a moment)
 	plays(4, false);
-	CHECK(RowOfUpscaler(run) == nothing);
+	CHECK(RowOfUpscaler(run) == nothing && lines() == 0);
 	game.Send();
-	CHECK(RowOfUpscaler(run).empty());
+	CHECK(RowOfUpscaler(run).empty() && lines() == 1080);
 	for (int i = 0; i < 8; i++) { // (a pass that looks like its TAA while packets come is nothing to anybody, and is not looked at)
 		game.Send(), run.frames.FlipPassed();
 		later = later + 0.9;
@@ -1546,6 +1548,17 @@ PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 	}
 	CHECK(run.frames.OwnTaaSeconds() == 0);
 	run.frames.FlipPassed();
+	CHECK(lines() == 1080);
+	plays(2, true); // (its own TAA is seen: that is no moment without a scene, and nothing to wait for)
+	CHECK(lines() == 0 && differs());
+	game.Send();
+	CHECK(lines() == 1080);
+	run.frames.FlipPassed();
+	g_in_headset = true; // (the same: its pictures are made for a headset now)
+	CHECK(lines() == 1080);
+	run.frames.FlipPassed();
+	CHECK(lines() == 0);
+	g_in_headset = false;
 	plays(12, true);
 	CHECK(run.frames.OwnTaaSeconds() > 5 && RowOfUpscaler(run) == own);
 	g_refused_seconds = 6; // (Kyty's library has refused it, and that is why)
@@ -1555,8 +1568,8 @@ PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 	CHECK(RowOfUpscaler(run) == own);
 	game.Send();
 	CHECK(RowOfUpscaler(run).empty());
-	later = later + 100; // the game stands still: nothing is known of its next picture
-	CHECK(differs());
+	later = later + 100; // the game stands still: nothing is known of its next picture, and the last is still there
+	CHECK(differs() && lines() == 1080);
 	g_pssr = false;
 	MonoSetSource(nullptr);
 }
