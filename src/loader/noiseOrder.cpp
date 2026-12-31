@@ -32,7 +32,7 @@ bool Setup(Program* program) {
 }
 
 void Follow(bool upscaler) {
-	static const Common::Live::Int wanted("KYTY_NOISE_ORDER", kOwn);
+	static const Common::Live::Int wanted("KYTY_NOISE_ORDER", kFives32);
 	const std::scoped_lock         lock(g_mutex);
 	Say(g_follower.Follow(upscaler, static_cast<uint32_t>(wanted.Get())));
 }

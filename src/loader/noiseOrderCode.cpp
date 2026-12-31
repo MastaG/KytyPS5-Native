@@ -49,8 +49,8 @@ public:
 
 Result Apply(const std::optional<Picture::Facts::NoiseStep>& step, bool wanted, const LoadedCode& code) {
 	const auto own = [](const std::string& why) { return Result {Outcome::Own, "the numbers of the noise stay the game's own: " + why, {}}; };
-	if (!step) return wanted ? own("the title's profile has no taa.noise_step") : Result {};
-	if (!wanted) return own("KYTY_NOISE_ORDER is not set");
+	if (!step) return {};
+	if (!wanted) return own("KYTY_NOISE_ORDER is 0");
 	switch (Look(code, step->at)) {
 		case PatchPlace::Fits: break;
 		case PatchPlace::Written:
@@ -66,7 +66,7 @@ Result Apply(const std::optional<Picture::Facts::NoiseStep>& step, bool wanted, 
 	}
 	const Generated generated(code.text, step->at, *place);
 	if (!code.flush(place->code, generated.Bytes()) || !Write(code, WithJump(step->at, place->code))) return {Outcome::Failed, "the instruction cache could not be flushed", {}};
-	return {Outcome::Written, "the numbers of the noise can follow another order while one of Kyty's upscalers runs (KYTY_NOISE_ORDER)", Follower(work)};
+	return {Outcome::Written, "the numbers of the noise follow another order while one of Kyty's upscalers runs (KYTY_NOISE_ORDER=0: the game's own)", Follower(work)};
 }
 
 } // namespace Loader::NoiseOrder

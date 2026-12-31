@@ -165,7 +165,7 @@ PICTURE_TEST(NoiseOrderLeavesOtherCodeAlone) {
 		return result.line;
 	};
 	CHECK(Apply(std::nullopt, false, {}).outcome == Outcome::Nothing);
-	CHECK(Apply(std::nullopt, true, {}).line.find("taa.noise_step") != std::string::npos);
+	CHECK(Apply(std::nullopt, true, {}).outcome == Outcome::Nothing && Apply(std::nullopt, true, {}).line.empty());
 	{ Title t(step); CHECK(why(t, false).find("KYTY_NOISE_ORDER") != std::string::npos); }
 	{ Title t(step); t.text[step.at.rva + 1] ^= 1; CHECK(why(t).find("another patch") != std::string::npos); }
 	{ Title t(step); t.spare = 0x100; CHECK(why(t).find("no room") != std::string::npos); }

@@ -69,7 +69,7 @@ struct TaaSwitches {
 	bool     jitter_order  = true;  // KYTY_TAA_JITTER_ORDER=0: the game's own order of its jitters stays (loader/taaJitterOrder.h)
 	uint32_t jitter_round  = 0;     // KYTY_TAA_JITTER_ROUND=1..72, for a trial: so many steps in that order, whatever the sizes; 0: by them (adapters/taa/jitterRound.h)
 	bool     fade_pattern  = true;  // KYTY_FADE_PATTERN_ORDER=0: the pattern of see-through objects that fade stays in its place (loader/fadePattern.h)
-	bool     noise_order   = false; // KYTY_NOISE_ORDER, set to anything (0 too: then it can change in play): the title's noise can change in another order (loader/noiseOrder.h)
+	bool     noise_order   = true;  // KYTY_NOISE_ORDER=0: the title's noise changes in its own order; 1..5: another one than the default (loader/noiseOrder.h)
 	uint32_t glint_rank    = 0;     // KYTY_HLX_GLINT_RANK=1..4: the colour is capped at a pixel's n-th brightest neighbour; 0: not at all
 	Size     jitter_measured_at {1920, 1080}; // KYTY_HLX_JITTER_CAL_SIZE=<w>x<h>: the render size the image-measured jitter scale is for
 };

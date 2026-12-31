@@ -1,6 +1,7 @@
 #pragma once
 
-// The order in which a title's noise changes with the frame, while one of Kyty's upscalers makes the picture (KYTY_NOISE_ORDER=1..5; off unless set).
+// The order in which a title's noise changes with the frame, while one of Kyty's upscalers makes the picture: kFives32,
+// or another by KYTY_NOISE_ORDER=1..5 (also in play, by common/liveFlags.h). KYTY_NOISE_ORDER=0: the title's own, and its code stays as it is.
 //
 // A title takes few samples a pixel for soft shadows and the like, and scatters them by a noise that it moves with a number of the frame. With the numbers one after
 // the other the noise is the same picture, a little further in each frame: stripes that creep. An upscaler follows what moves, so some keep them as a detail of the
@@ -80,7 +81,7 @@ private:
 };
 
 enum class Outcome {
-	Nothing, // not asked for, and the profile has no such entry
+	Nothing, // the profile has no such entry
 	Written,
 	Own,    // the title's code stays as it is: `line` says why
 	Failed, // written, and the instruction cache not flushed
