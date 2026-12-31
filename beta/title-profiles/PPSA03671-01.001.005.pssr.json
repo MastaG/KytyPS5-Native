@@ -1,0 +1,40 @@
+{
+ "schema": "kyty-pssr-route",
+ "schema_version": 1,
+ "game": {"title_id": "PPSA03671", "version": "01.001.005"},
+ "note": [
+  "The bytes were compared with a copy of 01.001.005 with eboot.bin sha256 d42bb97536fc... (first segment 0x5f2257c). The route was made on the one of sha256 3f15c99e..., which code_bytes is from; Kyty compares every place with the program it starts.",
+  "The places are dmorazasanchez's (KytyPS5-Native-beta 4c781fc0b; eboot.bin sha256 3f15c99e...), read again in the program on 2026-12-31. The byte 0xad13be5 says PS5 Pro, 0xbeab174 the opposite: 0x3f83a30 writes it once, early in the renderer's start and before both places below that read it there. Some 60 other readers of the first keep the base console's answer, and the reported console stays the base one.",
+  "0x3ec4125 and 0x3ec4132 let the start of PSSR (0x3ec4100) run: module 0x137, the library's Initialize, shared resources and a context as large as the display. 0x3ec415d and 0x3ec417c choose the size of the shared resources there: row 0 of the table of render sizes, 3840x2160.",
+  "0x3f2a16c: the anti-aliasing mode, worked out once at the start, is 2 (PSSR) instead of 1 (the title's TAA): also its own 32 jitter places and its texture bias for PSSR. 0x3fb5dc0 and 0x3fb5dc9: the frame's choice of the pass asks whether PSSR is up (0xbdfa6e0) instead of for the PS5 Pro, so without it the title's TAA runs.",
+  "One block each for the library: Kyty never reads them, and the title has no memory to spare. It takes as many as it is told, by their number.",
+  "Its exposure image held 270 to 1090 beside a constant pre-exposure of 10 (dmorazasanchez). It is meant for PSSR; an upscaler that is told the pre-exposure alone meters by itself.",
+  "The context is for the display, 3840x2160; the Performance mode, and a while of loading, write 2560x1440 with it. render_lines: the largest step of the graphics mode once it is known, 1440 until then."
+ ],
+ "without_profile": false,
+ "code_bytes": "0x5f226a6",
+ "image_bytes": "0xe3c40d0",
+ "patches": [
+  {"at": "0x3ec4125", "from": "803db9fae40601", "to": "803db9fae40600"},
+  {"at": "0x3ec4132", "from": "803d3b70fe0700", "to": "803d3b70fe0701"},
+  {"at": "0x3ec415d", "from": "f6051070fe0701", "to": "f6051070fe0700"},
+  {"at": "0x3ec417c", "from": "803d62fae40600", "to": "803d62fae40601"},
+  {"at": "0x3f2a16c", "from": "f6d02205719ade06", "to": "b8010000000f1f00"},
+  {"at": "0x3fb5dc0", "from": "803d1eded50601", "to": "803d1949e40701"},
+  {"at": "0x3fb5dc9", "from": "803da453ef0700", "to": "803da453ef0701"}
+ ],
+ "unchanged": [
+  {"at": "0x3ec4125", "bytes": 7},
+  {"at": "0x3ec4132", "bytes": 7},
+  {"at": "0x3ec415d", "bytes": 7},
+  {"at": "0x3ec417c", "bytes": 7},
+  {"at": "0x3f2a16c", "bytes": 8},
+  {"at": "0x3fb5dc0", "bytes": 7},
+  {"at": "0x3fb5dc9", "bytes": 7}
+ ],
+ "blocks": {"shared": 1, "context": 1, "apart": true},
+ "output": [3840, 2160],
+ "render_lines": {"min": 720, "max": 2160, "default": 1440},
+ "render_size": "game",
+ "auto_exposure": true
+}

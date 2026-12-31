@@ -311,11 +311,16 @@ void TestPssrFiles() {
 			Json without = good, other = good;
 			without.erase(key);
 			other[key] = value.is_boolean() ? Json(1) : Json(true);
+			if (key == "auto_exposure") without = other; // (may be missing)
 			for (const auto& bad: {read(without), read(other)}) Check(bad.title == nullptr && !bad.problem.empty(), key.c_str());
 			if (!value.is_object()) continue;
 			for (const auto& [inner, _]: value.items()) {
 				Json less = good;
 				less[key].erase(inner);
+				if (key == "blocks" && inner == "table") { // (may be missing)
+					Check(read(less).title != nullptr, "blocks without a table");
+					continue;
+				}
 				const auto bad = read(less);
 				Check(bad.title == nullptr && bad.problem.find("\"" + inner + "\"") != std::string::npos, inner.c_str());
 			}
@@ -592,6 +597,28 @@ void TestPssrUnlockSaros() {
 	Check(!InfiniteFar(q.e), "a finite far plane");
 }
 
+// PPSA03671 01.001.005: patches, a render size the title steps, a profile beside the route.
+void TestPssrUnlockSteps() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA03671", "01.001.005");
+	Check(t != nullptr && U::Find("PPSA03671", "01.001.004") == nullptr, "PPSA03671 01.001.005 only");
+	Check(t->sites.empty() && t->jitter_order.empty() && t->patches.size() == 7 && t->title_render_size && t->auto_exposure, "patches, its own render size");
+	Check(U::BlocksMiB(*t) == 4 && t->blocks_apart, "a block each: 4 MiB, for the title has none to spare");
+	uint32_t bytes = 0;
+	for (const auto& p: t->patches) {
+		for (int i = 0; i < p.len; i++) bytes += p.from[i] != p.to[i];
+		const bool kept = std::any_of(t->intact.begin(), t->intact.end(), [&](const auto& s) { return s.rva <= p.rva && s.rva + s.bytes >= p.rva + p.len; });
+		Check(kept, "each place is compared with the file");
+	}
+	Check(bytes == 17, "what differs");
+	// Its Performance mode's output and its Fidelity mode's, on one context
+	static const U::Session session {0, t, 0, 0, 12000 * U::kMiB, nullptr};
+	U::g_active.store(&session);
+	Check(U::AcceptsOutput(3840, 2160) && U::AcceptsOutput(2560, 1440) && U::AutoExposure() && U::DynamicInputs(), "both of its outputs");
+	Check(U::RenderSizeOk(*t, 3328, 1872) && U::RenderSizeOk(*t, 2560, 1440) && U::RenderSizeOk(*t, 1280, 720), "the ends of its steps");
+	U::g_active.store(nullptr);
+}
+
 // An output below the context's, which a title that sets its render size itself may ask for (a 2560x1440 one with a 3840x2160 context).
 void TestSmallerOutput() {
 	namespace U = Loader::PssrUnlock;
@@ -773,6 +800,7 @@ int main() {
 	TestPssrFiles();
 	TestPssrUnlock();
 	TestPssrUnlockSaros();
+	TestPssrUnlockSteps();
 	TestSmallerOutput();
 	TestBaseViews();
 	TestPackSwitches();
