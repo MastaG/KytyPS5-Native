@@ -14,6 +14,7 @@
 namespace Loader::FadePattern {
 namespace {
 constexpr uint32_t kCodeBytes = 512; // room for the generated code
+constexpr int      kRedZone   = 128; // below the stack pointer, a function's own by the ABI: the title may have values there
 
 class Generated: Xbyak::CodeGenerator {
 public:
@@ -25,6 +26,7 @@ public:
 		const uint8_t* const begin = getCurr();
 		Xbyak::Label         ours, begins, own, chosen, has, second, done;
 		for (int i = 0; i < pattern_.frame.len; i++) db(pattern_.frame.from[i]);
+		lea(rsp, ptr[rsp - kRedZone]);
 		pushfq();
 		push(rax);
 		push(rcx);
@@ -67,6 +69,7 @@ public:
 		pop(rcx);
 		pop(rax);
 		popfq();
+		lea(rsp, ptr[rsp + kRedZone]);
 		jmp(title_ + pattern_.frame.rva + pattern_.frame.len, T_NEAR);
 		return begin;
 	}
