@@ -63,14 +63,15 @@ bool Within(int ms, const std::function<bool()>& is) {
 	return is();
 }
 
-// ---- The made-up gamescope: `gamescope LOG [hdr] [one] [still]`. SIGUSR1: HDR is switched. Each picture has its number in its first four bytes.
+// ---- The made-up gamescope: `gamescope LOG [hdr] [one] [still] [slow]`. SIGUSR1: HDR is switched. Each picture has its number in its first four bytes.
 // one: only the pictures of now, HDR or SDR, so that each switch makes those that were agreed on impossible.
+// slow: its thread that draws is at the last picture for up to 4 s after it was told to rest.
 // still: as the real one it draws only when a window has changed since the last picture that went out, to whomever that was (its paint_pipewire). SIGUSR2: one has.
 
 class MadeUp {
 public:
 	MadeUp(const char* log, const std::vector<std::string>& is)
-	    : m_log(std::fopen(log, "a")), m_hdr(std::ranges::count(is, "hdr") != 0), m_one(std::ranges::count(is, "one") != 0), m_still(std::ranges::count(is, "still") != 0) { std::setvbuf(m_log, nullptr, _IOLBF, 0); }
+	    : m_log(std::fopen(log, "a")), m_hdr(std::ranges::count(is, "hdr") != 0), m_one(std::ranges::count(is, "one") != 0), m_still(std::ranges::count(is, "still") != 0), m_draws_us(std::ranges::count(is, "slow") != 0 ? 4000000 : 200000) { std::setvbuf(m_log, nullptr, _IOLBF, 0); }
 
 	int Run() {
 		pw_init(nullptr, nullptr);
@@ -168,7 +169,7 @@ private:
 	}
 	// What gamescope can crash by: its buffers are taken away while pictures flow, or right behind them.
 	void Remove(pw_buffer* buffer) {
-		const bool bad = m_flows || NowUs() < m_paused_at + 200000;
+		const bool bad = m_flows || NowUs() < m_paused_at + m_draws_us;
 		std::fprintf(m_log, bad ? "taken-while-it-flows\n" : "taken-at-rest\n");
 		munmap(buffer->user_data, static_cast<size_t>(Bytes()));
 		close(static_cast<int>(buffer->buffer->datas[0].fd));
@@ -203,6 +204,7 @@ private:
 	std::FILE*    m_log;
 	bool          m_hdr;
 	const bool    m_one, m_still;
+	const uint64_t m_draws_us;
 	uint32_t      m_changes = 1, m_drawn = 0;
 	bool          m_card = false, m_flows = false;
 	uint64_t      m_paused_at = 0;
@@ -340,10 +342,11 @@ constexpr int HELD_MS = 1500;
 
 [[maybe_unused]] void CanBeHeld() {
 	struct sigaction is {};
-	is.sa_flags   = SA_RESTART;
-	is.sa_handler = [](int) {
+	is.sa_flags     = SA_RESTART | SA_SIGINFO;
+	is.sa_sigaction = [](int, siginfo_t* info, void*) {
 		const int before = errno;
-		timespec  left {HELD_MS / 1000, HELD_MS % 1000 * 1000000};
+		const int ms     = info->si_value.sival_int;
+		timespec  left {ms / 1000, ms % 1000 * 1000000};
 		while (nanosleep(&left, &left) != 0 && errno == EINTR) {
 		}
 		errno = before;
@@ -351,12 +354,21 @@ constexpr int HELD_MS = 1500;
 	CHECK(sigaction(SIGSYS, &is, nullptr) == 0);
 }
 std::string Read(const fs::path& file);
+[[maybe_unused]] bool HoldOne(pid_t program, pid_t thread, int ms) {
+	siginfo_t info {};
+	info.si_signo           = SIGSYS;
+	info.si_code            = SI_QUEUE;
+	info.si_pid             = getpid();
+	info.si_uid             = getuid();
+	info.si_value.sival_int = ms;
+	return syscall(SYS_rt_tgsigqueueinfo, program, thread, SIGSYS, &info) == 0;
+}
 // How many there are.
-[[maybe_unused]] int Hold(pid_t program, const char* name) {
+[[maybe_unused]] int Hold(pid_t program, const char* name, int ms = HELD_MS) {
 	int             count = 0;
 	std::error_code error;
 	for (fs::directory_iterator it("/proc/" + std::to_string(program) + "/task", error), end; !error && it != end; it.increment(error)) {
-		count += Read(it->path() / "comm").starts_with(name) && syscall(SYS_tgkill, program, std::atoi(it->path().filename().c_str()), SIGSYS) == 0 ? 1 : 0;
+		count += Read(it->path() / "comm").starts_with(name) && HoldOne(program, std::atoi(it->path().filename().c_str()), ms) ? 1 : 0;
 	}
 	return count;
 }

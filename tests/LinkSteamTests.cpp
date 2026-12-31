@@ -230,6 +230,32 @@ void Unheard(World& world) {
 	End(gamescope);
 }
 
+// Wanted and not any more in one moment, and gamescope takes its time to answer: its rest begins with that answer, and not with the pause.
+void AnswersLate(World& world) {
+	const pid_t gamescope = world.Gamescope("late");
+	Capture     capture;
+	std::string why;
+	CHECK(capture.Begin(why));
+	capture.Want(true);
+	world.Join();
+	Capture::Picture p;
+	CHECK(capture.Take(p, 3000));
+	capture.GiveBack(p.buffer);
+	CHECK(capture.Rest(2 * Capture::CLOSES_US));
+	CHECK(Hold(getpid(), "KytyLinkSteam", 500) == 1); // so that both go out together
+	capture.Want(true);
+	kill(gamescope, SIGSTOP);
+	capture.Want(false);
+	std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+	const auto answers_at = NowUs();
+	kill(gamescope, SIGCONT);
+	CHECK(capture.Rest(2 * Capture::CLOSES_US));
+	std::printf("  at rest %.2f s after the answer\n", static_cast<double>(NowUs() - answers_at) / 1e6);
+	CHECK(NowUs() - answers_at >= Capture::CLOSES_US);
+	capture.End();
+	End(gamescope);
+}
+
 // The connection to PipeWire breaks, by another error than when PipeWire goes: PipeWire lives, and has put this away. Nobody answers any more, and nobody is waited for.
 std::atomic_bool g_breaks {false};
 
@@ -255,10 +281,8 @@ void Breaks(World& world) {
 // The other one goes, and this does not hear of it before it goes as well: then it is the last one, and has to wait for gamescope.
 void TheOtherGoes(World& world) {
 	const auto            log       = world.folder / "goes";
-	const pid_t           gamescope = world.Gamescope("goes");
+	const pid_t           gamescope = world.Gamescope("goes", {"slow"}); // (so that it does not matter how long this machine takes for what comes)
 	const pid_t           other     = Start({world.self, "consumer"});
-	const std::atomic_bool may {true};
-	const Sleeper         sleeper(may);
 	world.Join();
 	CHECK(Within(3000, [&] { return Read(log).find("flows") != std::string::npos; }));
 	Capture     capture;
@@ -271,9 +295,9 @@ void TheOtherGoes(World& world) {
 	capture.GiveBack(p.buffer);
 	CHECK(capture.Rest(2000000));
 	CHECK(Hold(getpid(), "KytyLinkSteam") == 1); // PipeWire's thread in here: it hears nothing, and sends nothing
-	std::this_thread::sleep_for(std::chrono::milliseconds(HELD_MS - 150)); // (so that what it sends comes right behind the other's going)
+	const auto held_at = NowUs();
 	End(other);
-	CHECK(Within(1000, [&] { return Count(Read(log), "rests") == 1; }));
+	CHECK(Within(1000, [&] { return Count(Read(log), "rests") == 1; }) && NowUs() < held_at + uint64_t {HELD_MS} * 1000);
 	capture.End();
 	CHECK(Within(3000, [&] { return Count(Read(log), "taken-at-rest") > 0; }) && Count(Read(log), "taken-while-it-flows") == 0);
 	End(gamescope);
@@ -323,6 +347,7 @@ int main(int count, char** words) {
 	run("killed", [&] { Killed(world); });
 	run("hangs", [&] { Hangs(world, false); });
 	run("unheard", [&] { Unheard(world); });
+	run("answers late", [&] { AnswersLate(world); });
 	run("breaks", [&] { Breaks(world); });
 	run("beside another", [&] { BesideAnother(world); });
 	run("the other goes", [&] { TheOtherGoes(world); });

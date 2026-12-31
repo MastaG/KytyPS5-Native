@@ -173,8 +173,11 @@ struct Capture::Inside {
 		}
 		{
 			const std::lock_guard lock(in.mutex);
-			if (const bool runs = info->state == PW_NODE_STATE_RUNNING; std::exchange(in.node_runs, runs) && !runs) {
+			// Also when it was never said to run: a pause that comes before the start is through is all that is said of the two, and only once gamescope has answered it.
+			if (const bool runs = info->state == PW_NODE_STATE_RUNNING; !runs && (std::exchange(in.node_runs, runs) || info->state == PW_NODE_STATE_IDLE)) {
 				in.node_rested_at = NowUs();
+			} else {
+				in.node_runs = runs;
 			}
 		}
 		in.news.notify_all();
@@ -329,7 +332,8 @@ struct Capture::Inside {
 	//
 	// Who else takes gamescope's pictures is known here only as PipeWire has said it last, and he may have gone since: then this one is the last, and its going takes the buffers. So PipeWire is asked once more, and
 	// what is decided by its answer is done in the same moment, with the loop's lock held all the time.
-	// **What is left**: he can still go between that answer and PipeWire's hearing that this one goes, some milliseconds at most. PipeWire has no order "go if somebody else stays".
+	// **What is left**: he can still go between that answer and PipeWire's hearing that this one goes. That is as long as the answer and the order are on their way: mostly less than a millisecond, but there is no
+	// bound to it on a machine where this thread or PipeWire has to wait for its turn. PipeWire has no order "go if somebody else stays".
 	bool Goes() {
 		AskAgain();
 		pw->thread_loop_lock(loop);
