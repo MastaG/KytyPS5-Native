@@ -268,6 +268,8 @@ PICTURE_TEST(OptionsQssrGreyedWithItsReason) {
 	CHECK(with_copy({.copy = Copy::UnknownBuild, .detail = "15.x build 9: a"}) == "This QSSR version (15.x build 9: a) is not known to this version of Kyty yet");
 	CHECK(with_copy({.copy = Copy::Damaged}) == "This QSSR file is not the original one: it was changed or is damaged");
 	CHECK(with_copy({.copy = Copy::Encrypted}) == "This QSSR file is still encrypted. It has to come from a decrypted dump");
+	CHECK(with_copy({.copy = Copy::Unchecked, .detail = "no place left"}) == "Kyty could not check its file: no place left. It tries again when a game starts");
+	CHECK(with_copy({.copy = Copy::Unchecked}) == "Its file is not checked yet. Kyty does that when a game starts and enough memory is free");
 	CHECK(with_copy({.copy = Copy::Ready, .in_game = true}) == "This game has QSSR in its own menu");
 	CHECK(with_copy({.copy = Copy::Ready, .bad_end = "2025-12-31T00:00:00Z"}) == "The last run with it did not end cleanly");
 	CHECK(with_copy({.copy = Copy::Ready, .bad_end = "2026-01-01T00:00:00Z"}) == "ok"); // (KYTY_QSSR_AGAIN)

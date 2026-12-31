@@ -836,6 +836,11 @@
       "text": "Its file is not checked yet. Kyty does that when a game starts and enough memory is free"
     },
     {
+      "code": "qssr_no_answer",
+      "short": "not checked yet",
+      "text": "Kyty could not check its file: {x}. It tries again when a game starts"
+    },
+    {
       "code": "qssr_refused",
       "short": "file didn't pass",
       "text": "Its file did not pass Kyty's check"

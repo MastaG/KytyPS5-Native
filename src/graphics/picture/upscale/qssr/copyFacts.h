@@ -14,9 +14,9 @@ enum class Copy : uint8_t {
 	Encrypted,
 	Unusable,     // there is one, or there should be, and it cannot be read: `detail`
 	BeingChecked, // Kyty looks at it now
-	Unchecked,    // nobody has: there was too little memory for it, say
+	Unchecked,    // nobody has: there was too little memory for it, or `detail` says why a look at this start of a game has left no answer
 	Refused,      // the look has said no
-	LookFailed,   // it has come to a bad end every time, and is not made again: `detail` says to which
+	LookFailed,   // it has come to a bad end of its own every time, and is not made again: `detail` says to which
 	Ready
 };
 struct CopyFacts {

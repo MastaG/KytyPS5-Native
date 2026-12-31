@@ -20,6 +20,7 @@
 
 #include "graphics/picture/adapters/pssr/qssrInputs.h"
 #include "graphics/picture/gpu/image.h"
+#include "graphics/picture/upscale/qssr/check.h"
 #include "graphics/picture/upscale/qssr/dispatchLook.h"
 #include "graphics/picture/upscale/qssr/host.h"
 #include "graphics/picture/upscale/qssr/lookByItself.h"
@@ -575,10 +576,11 @@ TEST_F(QssrHost, AYesThatComesLaterCountsAtTheNextStart) {
 TEST_F(QssrHost, KytyLooksByItselfOnce) {
 	const std::string checksum = store_->Load().library->build.checksum;
 	int               runs     = 0;
+	std::string       told;
 	const auto        look     = [&](const std::string& kyty, const std::function<LookEnd()>& run, long available = 8000) { // the line of the log; empty: none
         Logged logged;
         runs = 0;
-        LookByItself(*store_, kyty, available, [&] { return runs++, run(); });
+        told = LookByItself(*store_, kyty, available, [&] { return runs++, run(); });
         return LineOf("qssr_look");
 	};
 	const auto dies = [] { return LookEnd {"it crashed (signal 11)", true}; };
@@ -595,8 +597,11 @@ TEST_F(QssrHost, KytyLooksByItselfOnce) {
 	for (uint32_t i = 0; i < 2 * Store::kMostTries; i++) { // the game ends first, and with it both processes; or something else ends that one
 		std::string error;
 		ASSERT_EQ(store_->BeginLook("another", &error), Store::Look::Yes) << i << " " << error;
-		is = look("another", [] { return LookEnd {"its process was ended by signal 9"}; });
-		EXPECT_TRUE(Has(is, "\"why\":\"its process was ended by signal 9\"") && runs == 1) << is;
+		for (const char* why: {"its process was ended by signal 9", "start: an import has no answer", ""}) { // nor one that says why, or says nothing
+			is = look("another", [&] { return LookEnd {why}; });
+			EXPECT_TRUE(Has(is, *why != '\0' ? "\"step\":\"failed\",\"why\":\"" + std::string(why) + "\"" : "\"step\":\"failed\",\"why\":\"it ended without an answer\"") && runs == 1) << is;
+			EXPECT_EQ(told, *why != '\0' ? why : "it ended without an answer");
+		}
 	}
 	for (uint32_t i = 0; i < Store::kMostTries; i++) {
 		is = look("another", dies);
@@ -612,17 +617,16 @@ TEST_F(QssrHost, KytyLooksByItselfOnce) {
 
 	// A copy from before there was such a look, or one just taken out of a game.
 	std::filesystem::remove(place_.root / "qssr" / "state.json");
-	is = look("abc123", says(0));
-	EXPECT_TRUE(Has(is, "\"step\":\"done\"") && Has(is, "\"dispatch\":0,\"own_resizing\":0}")) << is;
+	is = look("abc123", [&] { return (void)says(0)(), LookEnd {"1920x1080: an image does not suit it"}; }); // (a no says what it found, and is an answer)
+	EXPECT_TRUE(Has(is, "\"step\":\"done\",\"why\":\"\"") && Has(is, "\"dispatch\":0,\"own_resizing\":0}") && told.empty()) << is;
 	EXPECT_EQ(look("abc123", says(0)), "");
 	EXPECT_EQ(runs, 0);
 	EXPECT_EQ(store_->Facts("abc123"), (CopyFacts {.copy = Copy::Refused}));
 	for (uint32_t i = 0; i < Store::kMostTries; i++) {
 		EXPECT_EQ(store_->Facts("silent").copy, Copy::Unchecked);
-		is = look("silent", [] { return LookEnd {}; });
-		EXPECT_TRUE(Has(is, "\"step\":\"failed\",\"why\":\"it ended without an answer\"")) << is;
+		is = look("silent", dies);
 	}
-	EXPECT_EQ(store_->Facts("silent"), (CopyFacts {.copy = Copy::LookFailed, .detail = "it ended without an answer"})) << "nothing was refused";
+	EXPECT_EQ(store_->Facts("silent"), (CopyFacts {.copy = Copy::LookFailed, .detail = "it crashed (signal 11)"})) << "nothing was refused";
 	std::filesystem::remove_all(place_.root / "qssr");
 	EXPECT_EQ(look("abc123", dies), "") << "no copy, nothing to look at";
 	EXPECT_EQ(runs, 0);
@@ -653,6 +657,31 @@ TEST(QssrLook, IsAnotherProcess) {
 	EXPECT_TRUE(killed.why == "its process was ended by signal 9" && !killed.failed) << killed.why;
 	EXPECT_TRUE(crashed.why == "it crashed (signal 11)" && crashed.failed) << crashed.why;
 	EXPECT_TRUE(none.why.starts_with("its process could not be started: ") && !none.failed) << none.why;
+	const auto states = program("echo 'start: failed: an import has \"no\" answer'; echo; exit 1");
+	EXPECT_TRUE(states.why == "start: an import has 'no' answer" && !states.failed) << states.why;
+}
+// Two that do not end: one is at work all the time, the other gets nothing done, as beside a game that needs the whole processor.
+TEST(QssrLook, WithoutAnEndCountsOnlyWithTheProcessor) {
+	Common::ChildLauncher::Start(0, nullptr);
+	const Place place;
+	const auto  program = [&](const char* body, LookTime time) {
+        const auto path = place.root / "program";
+        std::ofstream(path, std::ios::trunc) << "#!/bin/sh\n" << body << "\n";
+        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+        return LookInAnotherProcess(path.string(), time);
+	};
+	const auto spins = program("while :; do :; done", {.most_ms = 1500, .own_ms = 200}), waits = program("sleep 30", {.most_ms = 1000, .own_ms = 200});
+	EXPECT_TRUE(spins.why.starts_with("it did not end in 1 s, with ") && spins.failed) << spins.why;
+	EXPECT_TRUE(waits.why == "it did not end in 1 s, with 0 s of the processor" && !waits.failed) << waits.why;
+}
+TEST(QssrLook, SaysWhyThereIsNoAnswer) {
+	EXPECT_EQ(WhyNoAnswer(""), "");
+	EXPECT_EQ(WhyNoAnswer("library: 1.2, checksum 00\nstart: done\n"), "");
+	EXPECT_EQ(WhyNoAnswer("failed: known-builds.json is not there\n"), "known-builds.json is not there");
+	EXPECT_EQ(WhyNoAnswer("skipped: no copy\n"), "no copy");
+	EXPECT_EQ(WhyNoAnswer("weights: failed: a\nend: done\nanswers in state.json: failed: another Kyty has it"), "answers in state.json: another Kyty has it") << "the last one";
+	EXPECT_EQ(WhyNoAnswer("start: done\n--- Build ---\nx\n--- Error ---\nno \"such\"\tthing in a.cpp:1\n"), "no 'such' thing in a.cpp:1");
+	EXPECT_EQ(WhyNoAnswer("start: failed: " + std::string(1000, 'a')).size(), 160u);
 }
 
 // Too little memory is no refusal of the library's: the start waits for memory, as any other.

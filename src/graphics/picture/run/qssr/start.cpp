@@ -61,12 +61,15 @@ void TakeAndLog(const fs::path& game, const std::string& folder, const Tell& tel
 		        taken.reason.c_str());
 	}
 	// The best copy, whichever game it came with.
-	Qssr::LookByItself(store, KYTY_GIT_HASH, Memory::ReadSystemMemory(false).available, [] {
+	const std::string why = Qssr::LookByItself(store, KYTY_GIT_HASH, Memory::ReadSystemMemory(false).available, [] {
 		std::error_code ec;
 		const auto      self = fs::read_symlink("/proc/self/exe", ec);
 		return ec ? Qssr::LookEnd {"Kyty does not find its own program"} : Qssr::LookInAnotherProcess(self.string());
 	});
-	if (facts.copy == Qssr::Copy::BeingChecked) TellAndLog(tell, found());
+	if (facts.copy != Qssr::Copy::BeingChecked) return;
+	facts = found();
+	if (facts.copy == Qssr::Copy::Unchecked) facts.detail = why;
+	TellAndLog(tell, facts);
 }
 } // namespace
 

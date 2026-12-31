@@ -16,13 +16,19 @@ namespace Picture::Upscale::Qssr {
 inline constexpr const char* kMissingOnly = "missing";
 
 struct LookEnd {
-	std::string why;            // there was no look, or not a whole one; empty: it has ended by itself
-	bool        failed = false; // by its own doing, a crash or no end: after a few of these nobody looks again (Store::LookFailed)
+	std::string why;            // what stands in the way of an answer, in the words of the process where it had any; it says nothing when the answer is in the store
+	bool        failed = false; // the look broke the process, or had its time and came to no end: after a few of these nobody looks again (Store::LookFailed)
 };
 // One line of the log when a look was made, or could not be. `run` makes it and waits. `kyty`: this build. `available_mib`: of memory, now.
-void LookByItself(const Store& store, const std::string& kyty, long available_mib, const std::function<LookEnd()>& run);
-// `run` for a game: `program`, which is Kyty's own, as another process, two minutes at most.
-LookEnd LookInAnotherProcess(const std::string& program);
+// Why a look that was begun, or could not begin, has left no answer. "": it has, or there was none to make now.
+std::string LookByItself(const Store& store, const std::string& kyty, long available_mib, const std::function<LookEnd()>& run);
+struct LookTime { // for that process
+	int most_ms = 120'000;
+	// Of the processor, by the end of that: then it is the look that does not end. With less the game beside it, which goes first, may have kept it from its end.
+	int own_ms = 60'000;
+};
+// `run` for a game: `program`, which is Kyty's own, as another process.
+LookEnd LookInAnotherProcess(const std::string& program, LookTime time = {});
 // What that process gets of the game's environment, for its answer stays: where the store and the program's libraries are, and QSSR's own switches. Any other of
 // Kyty's could make a no of a yes, and what else a game is started with (an overlay that Steam loads into it) has nothing to do there.
 std::vector<std::string> LookEnvironment(std::vector<std::string> of);
