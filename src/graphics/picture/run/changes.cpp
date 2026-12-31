@@ -46,7 +46,6 @@ bool Changes::Available(UpscalerKind upscaler) const {
 
 void Changes::Apply(const Control::Change& asked) {
 	std::lock_guard lock(mutex_);
-	if (asked.upscaler == UpscalerKind::Qssr) choices_.TryAgain(); // (chosen by hand: his word on a last run that did not end in order)
 	if (choices_.Picks() && (!asked.upscaler || Available(*asked.upscaler))) return ApplyPicking(asked);
 	ApplyNow(asked);
 	if (asked.upscaler && choices_.Now().upscaler == *asked.upscaler) { // (it is taken, also where it ran already in the place of one that a switch holds back)

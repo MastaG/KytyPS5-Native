@@ -30,7 +30,8 @@ public:
 
 	// ---- The menu ----
 	void Apply(const Control::Change& asked);
-	// Once more with the upscaler that the player has chosen, or that Kyty would pick: also after a run with QSSR that did not end in order. His press, never Kyty's.
+	// Once more with the upscaler that the player has chosen, or that Kyty would pick: also after a run with QSSR that did not end in order. His press, never Kyty's, and
+	// the only one that lifts that: Apply does not, for the menu goes back to QSSR with it too when he does not keep another.
 	void TryAgain();
 	void SetFrameGen(Control::FrameGenMode mode);
 	void SetRenderSize(const RenderResolution::Choice& row, bool now); // the Render resolution row, on a mapped table; `now` false: only logged

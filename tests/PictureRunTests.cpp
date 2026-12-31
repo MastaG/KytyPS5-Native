@@ -1992,6 +1992,10 @@ PICTURE_TEST(RunPicksAfterABadEnd) {
 	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready, .bad_end = "2026-01-02T03:04:05Z"});
 	CHECK(g.Runs(UpscalerKind::Fsr3) && g.upscaler.starts == 0);
 	CHECK(g.Row() == kFsr3Runs + Control::WhyText({Control::Because::BadEnd}));
+	for (const auto to: {UpscalerKind::Qssr, UpscalerKind::Fsr3, UpscalerKind::Qssr, UpscalerKind::Game}) { // (chosen, and the menu's own way back: no word on that run)
+		g.run.changes.Apply({.upscaler = to});
+		CHECK(g.run.choices.Although().empty() && g.run.choices.AgainstInFrame().code == Control::Because::BadEnd && g.run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	}
 	g.run.changes.TryAgain();
 	CHECK(g.Runs(UpscalerKind::Qssr) && g.upscaler.asked.although == "2026-01-02T03:04:05Z" && g.Row().empty() && g.Chosen() == UpscalerKind::Game);
 }
