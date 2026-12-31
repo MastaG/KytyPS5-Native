@@ -340,6 +340,35 @@ TEST_F(QssrHost, ASignalWithAnIdleGpuIsAnEndInOrder) {
 	EXPECT_FALSE(store_->LastMark());
 	EXPECT_EQ(host.Owed(), 1u) << "nothing is given back";
 }
+// In each phase. While it starts the library's own code runs, for the first time perhaps: a GPU without work says nothing of whether that comes to an end.
+TEST_F(QssrHost, AnIdleGpuEndsOnlyAContextThatRan) {
+	Host& host = New();
+	host.EndsWithTheGpuIdle(); // Off
+	EXPECT_FALSE(store_->LastMark());
+	Phase at_start = Phase::Off;
+	bool  marked   = false;
+	ASSERT_EQ(host.Start({.output = kOutput}, [&](uint64_t) {
+		host.EndsWithTheGpuIdle(); // as from another thread, with this one in the library
+		return at_start = host.Now(), marked = store_->LastMark().has_value(), std::string();
+	}), "");
+	EXPECT_EQ(at_start, Phase::Starting);
+	EXPECT_TRUE(marked) << "the next run is to know of it";
+	EXPECT_TRUE(store_->LastMark());
+
+	EXPECT_EQ(host.Record(Good(), 1, false).answer, Answer::Ready);
+	EXPECT_FALSE(host.Stop()) << "a picture is owed";
+	EXPECT_EQ(host.Now(), Phase::Stopping);
+	EXPECT_TRUE(store_->LastMark());
+	host.EndsWithTheGpuIdle();
+	EXPECT_FALSE(store_->LastMark());
+
+	Host& breaks = Running();
+	TheFake().now = Fake::WantsRoom;
+	EXPECT_EQ(breaks.Record(Good(), 1, false).answer, Answer::Broken);
+	TheFake().now = Fake::Right;
+	breaks.EndsWithTheGpuIdle();
+	EXPECT_TRUE(store_->LastMark()) << "that was no end in order";
+}
 
 TEST_F(QssrHost, ARunThatEndedBadlyIsNotRepeatedByItself) {
 	ASSERT_EQ(store_->Mark("TEST00002"), ""); // the last run, killed

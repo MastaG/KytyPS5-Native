@@ -54,7 +54,7 @@ public:
 	void                   Passed(uint64_t frame, bool ran) override;
 	// When all is given back but the library, the run's mark is gone.
 	[[nodiscard]] bool         Stop() override;
-	void                       EndsWithTheGpuIdle() override { ClearMark(); }
+	void                       EndsWithTheGpuIdle() override;
 	[[nodiscard]] const Reach& MayTouch() const override { return reach_; }
 	[[nodiscard]] const Makes& Leaves() const override { return leaves_; }
 

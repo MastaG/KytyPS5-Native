@@ -163,6 +163,11 @@ void Host::LetGo() {
 	memory_.reset();
 }
 
+// Only of a context that ran is an idle GPU the end. While it starts, the library's own code runs on the processor, for the first time perhaps, and may hang there: the
+// GPU is idle all the while, and the mark is for the next run to know of it.
+void Host::EndsWithTheGpuIdle() {
+	if (const Phase now = phase_.load(); now == Phase::Running || now == Phase::Stopping) ClearMark();
+}
 void Host::ClearMark() {
 	if (!marked_.exchange(false)) return;
 	if (const std::string wrong = store_.ClearMark(); !wrong.empty()) {
