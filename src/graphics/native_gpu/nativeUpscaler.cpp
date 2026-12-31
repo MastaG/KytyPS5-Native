@@ -371,5 +371,6 @@ void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_run.frames.Ca
 void GameWillEnd() { g_run.upscaler.GameWillEnd(); }
 void GameEnds() { g_run.upscaler.GameEnds(); }
 void EndsWithTheGpuIdle() { g_run.upscaler.EndsWithTheGpuIdle(); }
+void GameEndedWithTheGpuIdle() { g_run.upscaler.GameEndedWithTheGpuIdle(); }
 
 } // namespace Picture::Run

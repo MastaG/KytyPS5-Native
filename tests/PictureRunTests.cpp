@@ -2146,6 +2146,17 @@ PICTURE_TEST(RunInFrameEndsWithTheGame) {
 	CHECK(hangs.upscaler.idle_ends == 1 && hangs.upscaler.stops == 0);
 	NewRun({}).upscaler.EndsWithTheGpuIdle();
 
+	// The process goes on to its own way out, where the GPU is stopped: idle then, and the end was in order. After a failed check of Kyty's it was not.
+	InFrameGame drains;
+	CHECK(drains.Runs());
+	(void)drains.Take();
+	drains.run.upscaler.GameEndedWithTheGpuIdle();
+	CHECK(drains.upscaler.idle_ends == 0 && drains.Session().Running());
+	drains.run.upscaler.GameWillEnd();
+	CHECK(drains.upscaler.idle_ends == 0);
+	drains.run.upscaler.GameEndedWithTheGpuIdle();
+	CHECK(drains.upscaler.idle_ends == 1 && drains.upscaler.stops == 0);
+
 	// Amid its start, while that waits for frame generation to give way: the start is over at once, and nothing of it is left.
 	InFrameGame starts_late;
 	starts_late.upscaler.at_start = [&] { starts_late.run.upscaler.EndsWithTheGpuIdle(); };

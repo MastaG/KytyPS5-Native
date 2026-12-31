@@ -100,9 +100,10 @@ public:
 	[[nodiscard]] bool ReadsSceneInPlace() const { return Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame; } // it has no colour image of Kyty's
 	[[nodiscard]] bool MadeInFrame(const Adapters::CapturedFrame& s) const { return PacketOutput() == s.n.output && color_space_.load() == s.pssr_color_space; }
 	void               CalledInFrame(Size picture) { made_lines_ = static_cast<int>(picture.h); } // one that it made is in the game's commands
-	void               GameWillEnd(); // run/start.h, as the next two
+	void               GameWillEnd(); // run/start.h, as the next three
 	void               GameEnds();
 	void               EndsWithTheGpuIdle();
+	void               GameEndedWithTheGpuIdle();
 
 	// The shared images, and with them every server's context, take the job's size; with KYTY_UPSCALER_FIT=0 the largest a title of its kind
 	// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.6 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.

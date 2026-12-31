@@ -7010,8 +7010,7 @@ private:
 		char why[32];
 		std::snprintf(why, sizeof(why), "signal %d", sig);
 		WwatchFlush(why); // KYTY_NATIVE_GPU_WWATCH=1: the records of a watch still set, before _exit
-		// (after a stall the rings can be idle too, because the stop has let its waits go: that is no end in order)
-		if (StopGpu(why) && !m_stop_stalled) NativeUpscaler::EndsWithTheGpuIdle();
+		if (StopsClean(why)) NativeUpscaler::EndsWithTheGpuIdle();
 		ProfileCounts::Write();
 		::_exit(128 + sig);
 	}
@@ -7118,6 +7117,10 @@ public:
 			}
 		}
 		m_exit_writes.push_back(std::move(e));
+	}
+
+	bool StopsClean(const char* why) { // stops it, and there was no stall and the rings are idle
+		return StopGpu(why) && !m_stop_stalled; // (after a stall the rings can be idle too, because the stop has let its waits go: that is no end in order)
 	}
 
 	enum class StopMode { Exit, Watch };
@@ -15065,7 +15068,7 @@ void ShadowSubmitAcb(const uint32_t* acb, uint32_t size_in_dwords) {
 
 void ShadowStopGpu(const char* why) {
 	WwatchFlush(why); // the process's exit (quick_exit, exit, EXIT) and exec: a watch still set gets its block first
-	Shadow::Instance().StopGpu(why);
+	if (Shadow::Instance().StopsClean(why)) NativeUpscaler::GameEndedWithTheGpuIdle();
 }
 
 namespace {

@@ -153,6 +153,7 @@ void TakeQssr(const std::filesystem::path&) {}
 void GameWillEnd() {}
 void GameEnds() {}
 void EndsWithTheGpuIdle() {}
+void GameEndedWithTheGpuIdle() {}
 int CheckQssr(const Loader::SymbolDatabase&, Gpu::CallWalk, bool) { return std::puts("Not available in this build."), 1; }
 
 } // namespace Picture::Run

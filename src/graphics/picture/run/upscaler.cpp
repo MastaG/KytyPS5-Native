@@ -415,6 +415,9 @@ void Upscaler::EndsWithTheGpuIdle() {
 	game_ends_ = true;
 	if (auto* const server = InFrame(); server != nullptr) server->EndsWithTheGpuIdle();
 }
+void Upscaler::GameEndedWithTheGpuIdle() {
+	if (asked_to_end_.load() != 0) EndsWithTheGpuIdle();
+}
 bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, or dumps. One that is there is used again: it is never freed, so a restart must not add one)
 	if (bytes == 0 || (staging_.Size() < bytes && !staging_.Create(bytes, false))) {
 		LogJson("{\"event\":\"error\",\"what\":\"staging buffer\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
