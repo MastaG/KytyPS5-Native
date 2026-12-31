@@ -354,11 +354,30 @@ if [ "$KEEP_STEAM" = 0 ] && [ -z "${KYTYPS5_DETACHED:-}" ] && can_unload; then
 fi
 # ~/.config/KytyPS5-Native/env/<title id>: environment variables for this game's Kyty only, a NAME=VALUE a
 # line (# starts a comment). Read here, after the detach above, so the game unit gets these settings too.
+unset _env_empty _env_empty_keys _env_name _env_val
+declare -A _env_empty=()
 if [ -f "$CONFIG/env/$TITLE" ]; then
 	while IFS= read -r line || [ -n "$line" ]; do
 		line=$(printf '%s' "${line%%#*}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-		printf '%s' "$line" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*=' && export "$line"
+		if printf '%s' "$line" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*='; then
+			_env_name="${line%%=*}"
+			_env_val="${line#*=}"
+			case "$_env_name" in
+				_env_empty|_env_empty_keys|_env_name|_env_val) continue ;;
+			esac
+			if [ -z "$_env_val" ]; then
+				_env_empty["$_env_name"]=1
+			else
+				unset '_env_empty[$_env_name]'
+			fi
+			export "$line"
+		fi
 	done < "$CONFIG/env/$TITLE"
+fi
+_env_empty_keys=""
+export -n _env_empty _env_empty_keys _env_name _env_val 2>/dev/null || true
+if [ "${#_env_empty[@]}" -gt 0 ]; then
+	_env_empty_keys=$(printf '%s\n' "${!_env_empty[@]}")
 fi
 
 APPID=${SteamAppId:-${SteamGameId:-0}}
@@ -607,18 +626,16 @@ fi
 # Variables from the env file above win.
 EXTRA_ARGS=()
 SETUP=$(HDR=$HDR_ARGS HDR_FB=$HDR_FB HDR_FB_DETAIL=$HDR_FB_DETAIL HERE=$HERE CONFIG=$CONFIG SHARE=$SHARE TITLE=$TITLE GAME=$GAME EMU=$EMU PRESENT_SET=${#PRESENT_ARGS[@]} \
-	python3 -I - "$PARAM" 2>>"$LOG" <<'PY'
-import filecmp, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, time, zipfile
+	python3 -I - "$PARAM" 3<<<"$_env_empty_keys" 2>>"$LOG" <<'PY'
+import errno, filecmp, glob, hashlib, json, os, shlex, shutil, subprocess, sys, time, zipfile
 E = os.environ
-ENV_FILE_SET = set()
 try:
-    with open(os.path.join(E['CONFIG'], 'env', E['TITLE']), encoding='utf-8', errors='replace') as _ef:
-        for _line in _ef:
-            _line = _line.split('#', 1)[0].strip()
-            if _m := re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=', _line):
-                ENV_FILE_SET.add(_m.group(1))
-except OSError:
-    pass
+    with os.fdopen(3, encoding='utf-8', errors='replace', closefd=True) as _ef:
+        ENV_FILE_EMPTY = {k for k in _ef.read().splitlines() if k and k in E and E[k] == ''}
+except OSError as _e:
+    if _e.errno != errno.EBADF:
+        raise
+    ENV_FILE_EMPTY = set()
 user_upscaler = E.get('KYTY_UPSCALER', '')  # from the env file: the player's choice, kept as it is
 user_preset = E.get('KYTY_UPSCALE_PRESET', '')  # likewise: the env file's (or the launcher's) render preset
 env_preset = user_preset  # (the env file's alone: the menu file's is added to user_preset below)
@@ -629,8 +646,8 @@ out = []
 def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL
 
 
-def export(name, value, force=False):
-    if force or (name not in ENV_FILE_SET and not E.get(name)):
+def export(name, value, force=False, respect_empty=False):
+    if force or (not E.get(name) and not (respect_empty and name in ENV_FILE_EMPTY)):
         E[name] = str(value)
         out.append('export %s=%s' % (name, shlex.quote(str(value))))
 # Switches that were called something else. Each file's line gets the new name where the file is read: Kyty itself sees the names, not the files,
@@ -643,6 +660,7 @@ def name_now(name):
     return FORMER_NAMES.get(name, name)
 for k in FORMER_NAMES:
     if E.get(k): export(name_now(k), E[k])
+ENV_FILE_EMPTY |= {FORMER_NAMES[k] for k in list(ENV_FILE_EMPTY) if k in FORMER_NAMES}
 # No silent fallbacks (gaps.md G47, design decision 9): a choice that does not run as asked is logged, shown as a notice
 # once the game is up, and passed to Kyty as KYTY_FALLBACKS ("row|asked|running|why;...", picture/control/fallbacks.h
 # ParseFallbacks), whose menu status line and plan file (Decky) say it. Labels as the catalog's.
@@ -1060,17 +1078,18 @@ for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title
     if defaults is not None: break
 if defaults is None: defaults = {}  # (a title with a profile or a PSSR route and no file: the helper is set up for it below too)
 if isinstance(defaults, dict):
-    for k, v in (defaults.get('env') or {}).items(): export(k, v)
+    for k, v in (defaults.get('env') or {}).items(): export(k, v, respect_empty=True)
     # env_16cpu: only on a host with 16 or more CPUs for Kyty (an 8-core BC-250). A layout that keeps CPUs for Kyty's own
     # threads leaves a 6-core board (12 CPUs) too few for the game; those boards keep Kyty's default.
     try: ncpu = len(os.sched_getaffinity(0))
     except OSError: ncpu = os.cpu_count() or 0
     if ncpu >= 16:
-        for k, v in (defaults.get('env_16cpu') or {}).items(): export(k, v)
+        for k, v in (defaults.get('env_16cpu') or {}).items(): export(k, v, respect_empty=True)
     elif defaults.get('env_16cpu'):
         print('kytyps5-run: %d CPUs, title defaults for 16 CPUs left out (%s)' % (ncpu, ', '.join(defaults['env_16cpu'])), file=sys.stderr)
     # env_stock_kernel: only on a kernel without the BC-250 page-table patches (stock_kernel above), where DCBs are not
     # streamed; e.g. fixed-size chunks for a title whose compute waits behind whole graphics buffers there.
+    # Never let an explicit empty env-file value suppress stock-kernel safety guards.
     if stock_kernel:
         for k, v in (defaults.get('env_stock_kernel') or {}).items(): export(k, v)
     # A title with a PSSR route (pssr_route above) runs Kyty's upscalers on it without a profile: the helper is set up
@@ -1100,7 +1119,7 @@ if isinstance(defaults, dict):
             if defaults.get('upscale_output'): export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output']).split('x')[-1])
         if defaults.get('framegen'): export('KYTY_FRAMEGEN', defaults['framegen'])
         if E.get('KYTY_FRAMEGEN', 'off') != 'off':
-            for k, v in (defaults.get('env_framegen') or {}).items(): export(k, v)
+            for k, v in (defaults.get('env_framegen') or {}).items(): export(k, v, respect_empty=True)
     if defaults.get('present') in ('Fifo', 'Mailbox', 'Immediate') and E.get('PRESENT_SET') == '0':
         out.append('PRESENT_ARGS=(--present-mode %s)' % defaults['present'])
 
@@ -1111,12 +1130,16 @@ OWN = {'KYTY_UPSCALER', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT', 'KYTY_UPSC
        'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH', 'KYTY_RENDER_RESOLUTION', 'KYTYPS5_TRINITY'}
 # The Home menu's rows for every game (Console tab: Pause in menu, Headphones) write env-default too. A value this game
 # already has here (its env file) wins: Kyty is told which, and greys those rows.
+MENU_EVERY_KEYS = {'KYTY_MENU_PAUSE', 'KYTY_AUDIO_HEADPHONES'}
+SAFETY_KEYS = {'KYTY_NATIVE_GPU_VA_DEFER', 'KYTY_NATIVE_GPU_CHUNK', 'KYTY_NATIVE_GPU_CHUNK_STREAM'}
 export('KYTY_EVERY_GAME_OVERRIDDEN', ','.join(k for k in ('KYTY_MENU_PAUSE', 'KYTY_AUDIO_HEADPHONES') if E.get(k)), force=True)
 try:
     with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
         for line in f.read(1 << 20).splitlines():
             k, eq, v = line.split('#', 1)[0].strip().partition('=')
-            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(name_now(k), v.strip())
+            if eq and k.isidentifier() and k.isascii() and k not in OWN:
+                nk = name_now(k)
+                export(nk, v.strip(), respect_empty=(nk not in SAFETY_KEYS and nk not in MENU_EVERY_KEYS))
             elif eq and k in OWN:
                 print('kytyps5-run: env-default %s not taken (this script decides it: the env file or the menu sets it)' % k, file=sys.stderr)
 except OSError: pass
@@ -1325,6 +1348,7 @@ for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TE
 print('\n'.join(out))
 PY
 ) && eval "$SETUP"
+unset _env_empty _env_empty_keys _env_name _env_val
 # The BC-250 RADV's display-buffer DCC import (Mesa patches 0008/0009 in linux-cachyos-bc250): the driver offers the
 # PS5's DCC layouts as read-only import modifiers, which Kyty's DCC import (KYTY_PRESENT_DCC_IMPORT, on by default)
 # needs. On by default for Kyty's process only, for wider testing (2026-12-17); after the env file, env-default and the
