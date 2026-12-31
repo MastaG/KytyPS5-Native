@@ -484,7 +484,7 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 			'[ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ] && [ -z "$(envv KYTY_VIDEO_OUT_RESOLUTION)$(envv KYTY_RENDER_PRESET_PATCH)$(envv KYTY_UPSCALE_PRESET)" ]'
 		rm -rf "$T"
 	done
-	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002"; do
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002" "PPSA01341 01.007.000"; do
 		kept_case "${t% *} PSSR, the game's own upscaler" $t 'KYTY_UPSCALER=game\n' 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_IMAGE_SOURCE
 		check "${t% *}: the route is not asked for" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
 		printf 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
@@ -517,7 +517,7 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 		run
 	}
 	quiet() { ! envv KYTY_FALLBACKS | grep -qE "(^|;)(upscaler|source)[|]"; }
-	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002"; do
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002" "PPSA01341 01.007.000"; do
 		route $t 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
 		check "${t% *}: none chosen: the route is open, and nobody has written one" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ -z "$(envv KYTY_UPSCALER)" ] && quiet'
 		check "${t% *}: nor in the menu file" '[ "$(cat "$C/menu/$ID")" = KYTY_IMAGE_SOURCE=pssr ]'
@@ -545,6 +545,12 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 		check "${t% *}: without PS5 Pro nothing is picked" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
 		rm -rf "$T"
 	done
+	route PPSA01341 01.007.000 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n'
+	check "PPSA01341: its PSSR makes 4K, and so does the route" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = 2160 ]'
+	printf 'KYTY_UPSCALER=fsr3\n' > "$C/menu/$ID"
+	run
+	check "PPSA01341: at its TAA the output is as before" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ] && [ -z "$(envv KYTY_PSSR_BASE)" ]'
+	rm -rf "$T"
 	route PPSA38500 01.002.001 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
 	sizes() { envv KYTY_UPSCALE_PRESET; envv KYTY_UPSCALE_OUTPUT; envv KYTY_RENDER_PRESET_PATCH; }
 	none=$(sizes)

@@ -301,6 +301,19 @@ void TestPssrFiles() {
 		Check(read(good).title != nullptr, "the same, written again");
 		for (const auto& [key, value]: good.items()) {
 			if (key == "note" || key == "jitter_order_note") continue;
+			if (key == "interface" || key == "inputs" || key == "held_back_mib" || key == "display_mirror_x") { // (may be missing; not wrong)
+				Json without = good, other = good;
+				without.erase(key);
+				other[key] = true;
+				Check(read(without).title != nullptr && read(other).title == nullptr && !read(other).problem.empty(), key.c_str());
+				if (key == "inputs" || key == "display_mirror_x") {
+					for (const auto& [inner, _]: value.items()) {
+						other = good, other[key][inner] = "something else";
+						Check(read(other).title == nullptr && read(other).problem.find("\"" + inner + "\"") != std::string::npos, inner.c_str());
+					}
+				}
+				continue;
+			}
 			if (key == "jitter_order") { // (may be missing; not wrong)
 				Json without = good, other = good;
 				without.erase(key);
@@ -316,6 +329,12 @@ void TestPssrFiles() {
 			for (const auto& [inner, _]: value.items()) {
 				Json less = good;
 				less[key].erase(inner);
+				if (inner == "memory_type") { // (another title's)
+					Check(read(less).title != nullptr && read(less).title->memory_type == 11, "the usual kind of memory");
+					less[key][inner] = 16;
+					Check(read(less).title == nullptr, "no kind of memory");
+					continue;
+				}
 				const auto bad = read(less);
 				Check(bad.title == nullptr && bad.problem.find("\"" + inner + "\"") != std::string::npos, inner.c_str());
 			}
@@ -349,7 +368,7 @@ void TestPssrFiles() {
 		Check(U::ReadEntry(path).problem == "it is not a JSON object", "a file cut short");
 		std::filesystem::remove(path);
 	}
-	Check(seen >= 3, "the shipped files");
+	Check(seen >= 4, "the shipped files");
 	std::string problem = "x";
 	Check(U::Find("PPSA00000", "01.000.000", &problem) == nullptr && problem.empty(), "no file is no problem");
 }

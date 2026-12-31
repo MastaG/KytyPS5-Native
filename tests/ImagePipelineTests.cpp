@@ -409,12 +409,19 @@ void Ppsa38500Block() {
 
 void DesBlock() {
 	const TitleCaps c = Des();
-	CHECK(!c.pssr_path);
+	CHECK(c.pssr_path);
 	ImageSettings s;
 	s.upscaler = UpscalerKind::Fsr3;
 	Plan p     = R(c, s);
 	CHECK(Shown(p, RowKey::Render) && p.Row(RowKey::Render).when == When::NextStart); // Mode backend: next start
-	CHECK(!Shown(p, RowKey::Source));                                                 // no PSSR path
+	CHECK(Shown(p, RowKey::Source) && p.Row(RowKey::Source).selected == 0 && p.Row(RowKey::Source).when == When::NextStart && Ok(p, RowKey::Source, "pssr")); // PS5 unless asked
+	{ // with PS5 Pro its rows of the render size stay: they write the title's table of modes, which that path goes by too
+		auto pro   = s;
+		pro.source = Source::Pssr;
+		pro.render = {RR::Kind::Fixed, 1440};
+		const Plan on = R(c, pro);
+		CHECK(on.Row(RowKey::Source).selected == 1 && Shown(on, RowKey::Render) && Ok(on, RowKey::Render, "fixed") && Shown(on, RowKey::RenderValue));
+	}
 	CHECK(Shown(p, RowKey::Despeckle));                                               // composite route
 	CHECK(!Shown(p, RowKey::FrameGen));                                               // no FG guides, no MAKO package
 	CHECK(Why(p, RowKey::Output, "1800") == "no_hook");

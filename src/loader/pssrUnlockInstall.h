@@ -18,6 +18,7 @@
 #include "loader/pssrUnlock.h"
 #include "loader/pssrUnlockFile.h"
 #include "loader/renderDrsBounds.h"
+#include "loader/renderModeTable.h"
 #include "loader/renderResolution.h"
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
@@ -138,6 +139,9 @@ inline void MaxRenderNow(uint32_t* w, uint32_t* h) {
 	if (d.status == 1 && d.max > 0) {
 		*w = static_cast<uint32_t>(std::ceil(3840.0 * d.max / 100.0));
 		*h = static_cast<uint32_t>(std::ceil(2160.0 * d.max / 100.0));
+	} else if (const auto m = RenderModeTable::State(); m.decided && m.width > 0 && m.height > 0) { // (the size written for this start, or in play)
+		*w = static_cast<uint32_t>(m.width);
+		*h = static_cast<uint32_t>(m.height);
 	} else if (s != nullptr) {
 		*h = s->title->default_render_h;
 		*w = (s->title->default_render_h * s->title->output_w + s->title->output_h - 1) / s->title->output_h;
