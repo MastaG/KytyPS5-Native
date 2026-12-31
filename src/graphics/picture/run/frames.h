@@ -215,11 +215,11 @@ private:
 	Adapters::Pssr::Reason       PacketsClosed() const;
 	FramePtr                     FrameOfPacket(const Adapters::Pssr::Arrival& p, uint64_t packet, uint64_t id);
 	Adapters::Pssr::Reason       UpscalePacket(const Adapters::Pssr::Arrival& p, const FramePtr& s, Boundary* out);
-	struct AskedInFrame { // of an upscaler that works in the game's own frame, for one packet
-		uint64_t                          frame = 0; // 0: nothing
-		Upscale::InFramePicture           picture;
-		bool                              reset = false;
-		Adapters::Pssr::PacketRoute::Step step;
+	struct AskedInFrame { // of an upscaler that works in the game's own frame, for one packet or one last pass
+		uint64_t                frame = 0; // 0: nothing
+		Upscale::InFramePicture picture;
+		bool                    reset = false;
+		std::optional<Adapters::Pssr::PacketRoute::Step> step; // a packet's
 	};
 	Adapters::Pssr::Reason       AskInFrame(const Adapters::Pssr::Arrival& p, const Frame& s, AskedInFrame* asked);
 	Adapters::Pssr::Reason       CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu::Call>* call);
@@ -228,7 +228,15 @@ private:
 	void     NoteLastPass(Adapters::Composite::LastPass pass);
 	void     NoteStrictFrame(const Frame& s) const;
 	void     NoteEffectsPass();
-	bool     TakeLastPass(const Adapters::Taa::Pass& draw, Adapters::Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud, WrittenNow written);
+	struct LastPassInFrame { // for an upscaler that works in the game's own frame
+		AskedInFrame  asked;
+		FramePtr      frame;
+		Gpu::TableRef plain; // of the plain scaling that stands by
+	};
+	bool     TakeLastPass(const Adapters::Taa::Pass& draw, Adapters::Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud, LastPassInFrame* in_frame,
+	                      WrittenNow written);
+	void     InsertInFrame(const FramePtr& s, Boundary* out, LastPassInFrame* in_frame);
+	void     CallAtLastPass(const LastPassInFrame& in_frame, Boundary* out);
 	// takeBack.cpp
 	class LastPassChange {
 	public:

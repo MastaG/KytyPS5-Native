@@ -169,7 +169,7 @@ private:
 	void                                  Abandon(const Attempt& a);
 	void                                  CloseServer();
 	void                                  EndServer();
-	void                                  StopInFrame();
+	void                                  StopInFrame(const std::function<ImageUse()>& use);
 	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
 	[[nodiscard]] bool                    ShortLately() const;

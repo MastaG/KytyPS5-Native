@@ -180,6 +180,10 @@ Upscale::LayoutFacts Upscaler::FactsOf(const CapturedFrame& s) const {
 	f.motion_two       = title.TaaIsDraw();
 	f.motion_rebuilt   = title.RebuildsMotion();
 	f.before_last_pass = choices_.UpscalesAtLastPass();
+	if (f.before_last_pass && Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame) {
+		f.colour_in_place = true;
+		f.output_format   = title_.LastPassScene().scene_format; // (the draw that shows the picture takes it for the scene)
+	}
 	return f;
 }
 void Upscaler::LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout) {
@@ -205,8 +209,9 @@ void Upscaler::LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& 
 
 // What is counted is what will be laid out (SetUp), for this frame's images and output.
 Upscaler::Lines Upscaler::LinesFor(const CapturedFrame& s) const {
-	const auto layout = Upscale::Plan(FactsOf(s), fit_.Need());
-	return {.render = static_cast<int>(layout.At(Upscale::Role::Colour).h), .output = static_cast<int>(layout.At(Upscale::Role::Output).h)};
+	const auto facts  = FactsOf(s);
+	const auto layout = Upscale::Plan(facts, fit_.Need());
+	return {.render = static_cast<int>(layout.At(facts.colour_in_place ? Upscale::Role::Depth : Upscale::Role::Colour).h), .output = static_cast<int>(layout.At(Upscale::Role::Output).h)};
 }
 // Before anything is allocated: the title's own FSR3 gives its memory back first, and a start that would not fit even then does not happen (the title's
 // own upscaler goes on, untouched).
@@ -264,14 +269,17 @@ Upscale::FrameNumbers Upscaler::TrialOf(CapturedFrame s) const {
 	(void)Upscale::UsableNumbers().Mend(n);
 	return n;
 }
+void Upscaler::TakeLayout(const Upscale::ImageLayout& layout) {
+	for (unsigned i = 0; i < kResCount; i++) layout_.region[i] = i == kExposure ? Gpu::LinearPlane {} : layout.At(RoleOf(i));
+	layout_.output_as_target = layout.output_as_target;
+}
 // Once there is room: the shared images laid out for this frame's kind, and the server that makes them.
 bool Upscaler::SetUp(const CapturedFrame& s) {
 	if (!page_.Open()) return false;
 	const auto facts  = FactsOf(s);
 	const auto fit    = choices_.Upscales() ? fit_.Need() : Upscale::Fit {};
 	const auto layout = Upscale::Plan(facts, fit);
-	for (unsigned i = 0; i < kResCount; i++) layout_.region[i] = i == kExposure ? Gpu::LinearPlane {} : layout.At(RoleOf(i));
-	layout_.output_as_target = layout.output_as_target;
+	TakeLayout(layout);
 	if (facts.packet) {
 		packet_output_w_.store(facts.output.w);
 		packet_output_h_.store(facts.output.h);
@@ -302,10 +310,11 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	        static_cast<unsigned long long>(bytes));
 	return true;
 }
-// One without images or a server of its own. It says itself how much memory it takes, so there is room to be made only once it is asked.
+// One without a server of its own. It says itself how much memory it takes, so there is room to be made only once it is asked.
 bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 	if (game_ends_) return false;
 	layout_ = {};
+	if (choices_.UpscalesAtLastPass()) return SetUpAtLastPass(s);
 	packet_output_w_.store(s.n.output.w);
 	packet_output_h_.store(s.n.output.h);
 	color_space_.store(s.pssr_color_space);
@@ -325,6 +334,62 @@ bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 	                           room)) {
 		return false;
 	}
+	BeginHistory();
+	return true;
+}
+// The same at the game's last pass. There the picture goes into an image that the game's draw reads in the place of its scene, and depth and motion are copies from the
+// game's TAA, for the game uses their memory again before this pass: three images of Kyty's, made in one piece when there is room for them and for the upscaler.
+constexpr unsigned kLastPassImages[] = {kDepth, kMotion, kOutput};
+
+uint64_t Upscaler::LastPassBytes() const { // 0: one of them cannot be made
+	uint64_t all = 0;
+	for (const unsigned i: kLastPassImages) {
+		const auto&    plane = layout_.region[i];
+		const uint64_t bytes = plane.bytes != 0 ? Gpu::TiledBytes({plane.w, plane.h}, plane.format) : 0;
+		if (bytes == 0) return 0;
+		all += bytes;
+	}
+	return all;
+}
+bool Upscaler::MakeLastPassImages() {
+	Gpu::OwnedBuffer memory;
+	if (!memory.Create(LastPassBytes(), false)) return false;
+	uint64_t at = memory.Va(); // (2 MiB aligned)
+	auto     images = layout_.image;
+	for (const unsigned i: kLastPassImages) {
+		const auto& plane = layout_.region[i];
+		images[i]         = Gpu::TiledTexture(at, {plane.w, plane.h}, plane.format);
+		at += Gpu::TiledBytes({plane.w, plane.h}, plane.format);
+	}
+	if (!images_.Adopt(std::move(memory))) return false;
+	layout_.image = images;
+	return true;
+}
+bool Upscaler::SetUpAtLastPass(const CapturedFrame& s) {
+	if (!page_.Open()) return false;
+	const auto facts  = FactsOf(s);
+	const auto layout = Upscale::Plan(facts, {});
+	TakeLayout(layout);
+	LogLayout(facts, {}, layout);
+	(void)CreateFlags(0); // (what the images mean, for the frames to come)
+	const auto& picture = layout_.region[kOutput];
+	packet_output_w_.store(picture.w);
+	packet_output_h_.store(picture.h);
+	color_space_.store(0);
+	const auto room = [&](uint64_t bytes) -> std::string {
+		const uint64_t images = LastPassBytes();
+		if (images == 0) return "one of the game's images has a format that Kyty cannot make";
+		in_frame_mib_.store(static_cast<long>((bytes + images + kMiB - 1) / kMiB));
+		const bool there = MakeRoom(s);
+		return game_ends_ ? "the game ends" : !there ? "there is too little memory for it" : MakeLastPassImages() ? "" : "its images could not be made";
+	};
+	if (!session_.StartInFrame({.output = {picture.w, picture.h}, .although = title_.Switches().qssr.again, .format = picture.format}, room)) {
+		(void)images_.Drop();
+		layout_ = {};
+		return false;
+	}
+	LogJson("{\"event\":\"in_frame_images\",\"render\":[%u,%u],\"output\":[%u,%u],\"format\":%u,\"mib\":%.1f}", layout_.region[kDepth].w, layout_.region[kDepth].h, picture.w,
+	        picture.h, picture.format, static_cast<double>(LastPassBytes()) / static_cast<double>(kMiB));
 	BeginHistory();
 	return true;
 }

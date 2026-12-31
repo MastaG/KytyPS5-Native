@@ -29,6 +29,7 @@ public:
 	ImageLayout Run() {
 		for (size_t i = 0; i < kRoles; i++) {
 			const Role r = static_cast<Role>(i);
+			if (facts_.colour_in_place && (r == Role::Colour || IsMask(r))) continue;
 			if (KytysMask(r)) Mask(r);
 			else if (!Taken(r)) continue;
 			else if (facts_.packet) Packet(r);
@@ -85,6 +86,7 @@ private:
 		if (Fixed() && r != Role::Output) size = facts_.fixed_render;
 		if (Fixed() && r == Role::Output && facts_.upscales) size = FixedOutput(largest);
 		uint32_t format = Of(r).format;
+		if (r == Role::Output && facts_.colour_in_place) format = facts_.output_format;
 		if (r == Role::Motion && ((facts_.motion_two && format == kRgba16F) || facts_.motion_rebuilt)) format = kRg16F;
 		const Size unfitted  = size;
 		const bool own_size  = size == largest && !(Fixed() && r != Role::Output);

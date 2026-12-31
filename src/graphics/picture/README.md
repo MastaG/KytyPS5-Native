@@ -21,8 +21,9 @@ over a made-up Vulkan device and a stand-in for MAKO FG's program (`tests/genera
 `upscale/qssr` is Sony's upscaler QSSR as a game of the player's brings it: Kyty's copy of the library (`library`), the library as code in this process (`module`,
 `importTable`), what it takes for one picture (`inputs`; a PSSR packet becomes one in `adapters/pssr/qssrInputs.h`), the object that has its context and its command
 buffers while a game runs (`host`: its states, and why nothing there takes a lock) and the check without a game (`check`, `dispatchLook`; `run/qssr` calls it with
-the switches). The library itself is in no file here, no test and no log. It is the first upscaler of another kind, `upscale/inFrame.h`: one that has no server and no
-images, and writes its commands into the game's own frame.
+the switches). The library itself is in no file here, no test and no log. It is the first upscaler of another kind, `upscale/inFrame.h`: one that has no server and
+writes its commands into the game's own frame. For a PSSR packet it reads and writes the game's images; at a game's last pass it reads the scene there, and depth, motion and
+its picture are images of Kyty's (`Upscaler::SetUpAtLastPass`), for the game has used the memory of the first two again by then.
 What an upscaler or a generator is, is said once: `upscale/upscalers.h`, `framegen/generators.h` (below: how to add one).
 Frame generation is one object, `framegen/stage`: it owns what it is doing (the table in `stageState.h`, from which the menu's rows, the overlay
 and whether frames are copied for it follow), asks for all its memory before any of it is taken, and gives all of it back when it pauses.
@@ -175,7 +176,7 @@ host in `run/upscaler` and a choice between the two in `Session::Parts`.
 
 One that works in the game's own frame (`Server::InFrame`) is an `InFrame` that `run/emulator.h` makes: it answers for its memory, for each picture with commands, and for
 its end. Which packets, registers and memory its commands may use, `native_gpu/libraryCall.h` says, and what it takes of a packet its adapter (`adapters/pssr/qssrInputs.h`,
-asked in `Frames::AskInFrame`). A second one needs a choice there and in `Upscaler`'s constructor.
+asked in `Frames::AskInFrame`); of a frame at the last pass, `adapters/composite/inFramePicture.h`. A second one needs a choice there and in `Upscaler`'s constructor.
 
 `without_row` is for one that the player cannot choose yet: `KYTY_UPSCALER` alone does, and step 2 above waits.
 

@@ -118,7 +118,7 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 	}
 	if (choices_.Now().sharpness >= 0) asked->picture.sharpen = false; // (the player's row: the filter after the picture has its steps, Choices::PassSharpenOn)
 	asked->step  = packets_.Follow(p, MonoSec());
-	asked->reset = upscaler_.TakeHistoryBegins() || asked->step.reset;
+	asked->reset = upscaler_.TakeHistoryBegins() || asked->step->reset;
 	asked->frame = s.id;
 	return Reason::None;
 }
@@ -129,8 +129,11 @@ Pssr::Reason Frames::CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu:
 	const double    ms       = (MonoSec() - began) * 1e3;
 	const QuietLock lock(mutex_);
 	const auto      reason = calls_in_frame_.Take(recorded, asked.frame, asked.picture.render, ms, call);
-	if (reason != Pssr::Reason::None) return reason;
-	packets_.HandedOver(asked.step);
+	if (reason != Pssr::Reason::None) {
+		if (!asked.step) upscaler_.BeginHistory(); // (a packet's own route sees the hole)
+		return reason;
+	}
+	if (asked.step) packets_.HandedOver(*asked.step);
 	choices_.OutputIs(upscaler_.PacketOutput());
 	upscaler_.CalledInFrame(upscaler_.InFrame()->Leaves().size);
 	return reason;

@@ -40,6 +40,9 @@ struct LayoutFacts {
 	bool motion_rebuilt = false; // Kyty writes the motion (two 16-bit floats)
 	// The upscaler works before the game's last pass: the TAA's output is render-sized there, so it does not size the upscaler's.
 	bool before_last_pass = false;
+	// The upscaler reads the colours where the game has them: no image for them, and no masks. Its output has this format then.
+	bool     colour_in_place = false;
+	uint32_t output_format   = 0;
 };
 
 // What the job needs beyond the frame that starts it, from frames that did not fit (FitPolicy).

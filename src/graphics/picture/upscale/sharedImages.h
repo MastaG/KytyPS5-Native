@@ -1,5 +1,5 @@
-// The images the upscaler and the game's GPU work share: made by the upscaler's server, mapped here for the game's rings, and freed when
-// nothing on the GPU reads them any more.
+// The images the upscaler and the game's GPU work share: made by the upscaler's server and mapped here for the game's rings, or, for an upscaler without a server,
+// Kyty's own. They are freed when nothing on the GPU reads them any more.
 #pragma once
 #include <array>
 #include <atomic>
@@ -51,6 +51,9 @@ public:
 	// Maps them. Nothing: one was refused, and none is kept. Waits up to 2 s for a former server's images, whose memory would be there twice, and then
 	// goes to other addresses. `keep_output`: OutputFile is wanted. `marks`: Idle will be asked.
 	std::optional<Textures> Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output, bool marks = false);
+	// Images of Kyty's own in the place of Import, all of them in `memory`. False: there is no place for them, and the memory is given back. Their use
+	// is always proven, whatever `prove` says: a call into such an upscaler is over before the game's draw that reads its picture (Frames::TakeComposite).
+	bool              Adopt(Gpu::OwnedBuffer memory);
 	// The output image, to ask the kernel for the fence of the job that writes it; -1: not kept.
 	[[nodiscard]] int OutputFile() const { return output_.Get(); }
 	bool              Drop(); // of a server that stops: freed now (true), or once the GPU is done with them, also with work that nobody waits for any more
@@ -85,7 +88,9 @@ private:
 	};
 	struct Set { // of images, at addresses of its own
 		State                 state = State::Free;
-		std::vector<uint64_t> handles;
+		bool                  proves = false; // Pending says when they may go
+		std::vector<uint64_t> handles; // of a server's
+		Gpu::OwnedBuffer      own;     // Kyty's
 		uint64_t              bytes = 0; // of them all
 		double                since = 0; // Left
 	};

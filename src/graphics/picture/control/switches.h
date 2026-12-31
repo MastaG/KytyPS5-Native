@@ -93,6 +93,7 @@ struct QssrSwitches {
 	bool        on    = false; // KYTY_QSSR=1
 	bool        store = true;  // KYTY_QSSR_STORE=0: Kyty takes no copy of the library out of a game and uses none
 	bool        pssr  = true;  // KYTY_QSSR_PSSR=0: not for the packets of a game's PSSR
+	bool        taa   = true;  // KYTY_QSSR_TAA=0: not at the last pass of a game with a TAA
 	QssrResize  resize = QssrResize::Own; // KYTY_QSSR_RESIZE=kyty: with "Upscale to" below the output Kyty stretches its picture, not a filter of its own
 	std::string again;         // KYTY_QSSR_AGAIN=<time>: it starts although the run that began then did not end in order (the log has the time, event qssr_mark)
 	std::string folder;        // of the copy: KytyPS5-Native/qssr in XDG_DATA_HOME, else in ~/.local/share. Empty: there is no such place

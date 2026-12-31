@@ -327,7 +327,7 @@ bool Frames::OtherLastPass() {
 }
 // Whether the last pass will be able to give this frame to the upscaler: a TAA that is dropped for nothing shows a jittering scene.
 bool Frames::LastPassCanTake(const Frame& s) {
-	if (OtherLastPass()) return false;
+	if (OtherLastPass() || choices_.RefusesSdr()) return false;
 	if (other_pass_.Missing()) { // (a menu without it, or a pass that the profile does not know: the game's TAA stays until one is drawn again)
 		if (told_.last_pass_missing()) LogJson("{\"event\":\"last_pass_missing\",\"invocation\":%llu}", Ull(s.id));
 		return false;
@@ -380,7 +380,7 @@ std::optional<bool> Frames::HandOver(const std::shared_ptr<const Frame>& taa, bo
 	WriterFacts f;
 	f.way                     = Way::HandOver;
 	f.takes                   = LastPassCanTake(s);
-	f.fits                    = f.takes && (!strict || (!compute_ring && title_.Switches().taa.early_guides && Composite::ExactCopies(s, upscaler_.Images().region)));
+	f.fits                    = f.takes && (!strict || (!compute_ring && title_.Switches().taa.early_guides && Composite::ExactCopies(s, upscaler_.Images().region, upscaler_.ReadsSceneInPlace())));
 	const uint32_t rank       = title_.Switches().taa.glint_rank; // (before the game's bloom spreads single bright pixels)
 	const bool     asked_for  = KeepTaa().NextFrame() || s.keep_taa;
 	// (the filter needs a copy of the scene, and that is made in the TAA's place)
@@ -525,7 +525,7 @@ bool Frames::UpscalerAhead(const Upscale::Machine& run) {
 	if (!busy || !Upscale::MayStart(run)) return busy;
 	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
 	if (title_.PssrSession()) return guides_.Chosen().maker == FrameGen::Maker::None || guides_.ForPackets(); // (Pssr::Reason::Settings)
-	return !InputUnusable() && !(title_.OnlySdrIsKnown() && title_.WasToldHdr()) && 
+	return !InputUnusable() && !(title_.OnlySdrIsKnown() && title_.WasToldHdr()) && !choices_.RefusesSdr() &&
 	       !(choices_.UpscalesAtLastPass() && (render_size_.RefusedSize() != Size {} || no_last_pass_.load(std::memory_order_relaxed)));
 }
 

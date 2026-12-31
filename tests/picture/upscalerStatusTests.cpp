@@ -172,6 +172,16 @@ PICTURE_TEST(StatusOfTheInput) {
 	CHECK(Is(f, "Game", "1600x900", Lasts::Waits));
 	f.hdr_refused = true;
 	CHECK(Is(f, "Game", "without HDR"));
+	f.hdr_refused = false;
+	f.sdr_refused = true; // (and nobody waits for it: the player can change that)
+	CHECK(Is(f, "Game", Because::OnlyHdr));
+	for (const auto& why: {Cause {Because::OffBy, "KYTY_QSSR_TAA=0"}, Cause {Because::OnlyPssr}, Cause {Because::NeedsFixed, "QSSR"}}) { // an upscaler of the game's own frame, and no place in that
+		f.no_place = why;
+		CHECK(Is(f, "Game", WhyText(why)) && UpscalerState(f).why.code == why.code);
+		auto packets     = RunsWithPssr();
+		packets.no_place = why;
+		CHECK(UpscalerState(packets).why.code == why.code);
+	}
 }
 
 // The server is up, and no frame comes to it.

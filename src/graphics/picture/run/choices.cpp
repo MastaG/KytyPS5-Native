@@ -42,8 +42,7 @@ Control::Mode Choices::Mode() const {
 	const auto fixed = title_.Switches().mode;
 	if (fixed != Control::Mode::Off && fixed != Control::Mode::Hlx) return fixed;
 	const auto upscaler = Now().upscaler;
-	// (one that works in the game's frame takes the place of a PSSR packet, and of nothing else yet: elsewhere the game's own runs, and Notices says so)
-	const bool nowhere = Upscale::Of(upscaler).server == Upscale::Server::InFrame && !title_.PssrSession();
+	const bool nowhere  = Upscale::Of(upscaler).server == Upscale::Server::InFrame && NoPlaceInFrame().code != Control::Because::None; // (the game's own runs, and Notices says so)
 	return upscaler == UpscalerKind::Game || nowhere ? Control::Mode::Off : Control::Mode::Hlx;
 }
 
@@ -132,6 +131,19 @@ bool Choices::AtLastPassWith(const Control::Settings& s) const {
 }
 bool Choices::UpscalesAtLastPass() const {
 	return AtLastPassWith(Now()) && Upscales();
+}
+Control::Cause Choices::NoPlaceInFrame() const {
+	using Control::Because;
+	const auto& qssr = title_.Switches().qssr;
+	if (title_.PssrSession()) return qssr.pssr ? Control::Cause {} : Control::Cause {Because::OffBy, "KYTY_QSSR_PSSR=0"};
+	if (!title_.SizedAtStart() || !title_.Profile().last_pass || title_.ExactInputs() == nullptr) return {Because::OnlyPssr};
+	if (!qssr.taa) return {Because::OffBy, "KYTY_QSSR_TAA=0"};
+	const auto now = Now();
+	if (now.level == 0) return {Because::SizeRefused, "2160p"}; // (the game's last pass has nothing to gain there)
+	return AtLastPassWith(now) ? Control::Cause {} : Control::Cause {Because::NeedsFixed, Control::UpscalerName(now.upscaler)};
+}
+bool Choices::RefusesSdr() const {
+	return Upscale::Of(Now().upscaler).server == Upscale::Server::InFrame && UpscalesAtLastPass() && title_.LastPassSeen() && !title_.LastPassIsHdr();
 }
 int Choices::LinesWith(const Control::Settings& s) const {
 	if (title_.PssrSession()) return Control::TargetLines(s, Titles::kFullLines); // (a packet's output is 4K: Pssr::UpscalerContract)

@@ -33,7 +33,7 @@ struct UpscalerFacts {
 	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
 	std::string why_not;           // an upscaler that works in the game's frame: why it failed, in its own words
-	bool only_packets   = false;   // such a one: it takes the place of a PSSR packet and of nothing else
+	Cause no_place;                // such a one: why there is nowhere in this game's frames for it. None: there is
 	bool runs           = false;
 	bool size_moves     = false; // its network is for one render size, and the game changes that faster than it can be built again (upscale/networkSize.h)
 	double build_seconds = 0;    // how long it has been built again so far
@@ -56,6 +56,7 @@ struct UpscalerFacts {
 	bool input_proven    = false; // adapters/liveCheck.h
 	bool input_unreadable = false;
 	bool hdr_refused     = false; // the upscalers take only the SDR picture of this game, and it shows HDR
+	bool sdr_refused     = false; // the other way round, for this upscaler
 	Size refused_size;            // a render size the route before the last pass has refused for a while
 	bool jitter_refused  = false;
 	bool images_refused  = false; // for a while no frame's images have fitted the upscaler's

@@ -77,6 +77,7 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 	if (f.upscaler == UpscalerKind::Game) {
 		return lasts ? answer.Instead(Because::PssrWithoutUpscaler) : answer.AsAsked();
 	}
+	if (f.no_place.code != Because::None) return answer.Instead(f.no_place);
 	if (const auto gone = answer.Gone()) return *gone;
 	if (p.unwritten_ms < 0) return answer.NotYet(Because::FirstScene);
 	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing(Because::PssrUnusable);
@@ -90,7 +91,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	const Answer answer(f);
 	if (f.upscaler == UpscalerKind::Game && f.title_supported && f.own_waits) return answer.Instead(Because::Memory, Lasts::Waits);
 	if (f.upscaler == UpscalerKind::Game || !f.title_supported) return answer.AsAsked();
-	if (f.only_packets) return answer.Instead(Because::OnlyPssr);
+	if (f.no_place.code != Because::None) return answer.Instead(f.no_place);
 	if (!f.input_proven) {
 		if (f.packets_refused) return answer.Nothing(f.old_profile ? Because::OldProfile : Because::PssrUnknown); // (PSSR is all the game has there)
 		return f.input_unreadable ? answer.Instead(Because::GameUnreadable)
@@ -99,6 +100,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	if (const auto gone = answer.Gone()) return *gone;
 	// Before the state of the run: with these the upscaler is not even asked to start.
 	if (f.hdr_refused) return answer.Instead(Because::OnlySdr);
+	if (f.sdr_refused) return answer.Instead(Because::OnlyHdr);
 	if (f.refused_size != Size {}) {
 		return answer.Instead(Cause {Because::SizeRefused, std::to_string(f.refused_size.w) + "x" + std::to_string(f.refused_size.h)}, Lasts::Waits);
 	}

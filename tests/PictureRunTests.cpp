@@ -1918,7 +1918,10 @@ PICTURE_TEST(RunInFrameBesideFrameGen) {
 	CHECK(!g.upscaler.last.sharpen && g_filter_sharpens && g_sharpen == 6);
 }
 
-// A switch does not allow it, or the game's PSSR is not its way: the game's own upscaler runs, nothing starts, and the player reads why.
+// A switch does not allow it, or the game has no place for it: the game's own upscaler runs, nothing starts, and the player reads why.
+namespace {
+constexpr int kAsItIs = 99; // the level that the run began with
+}
 PICTURE_TEST(RunInFrameOnlyWhereItMay) {
 	const auto row = [](const Env& env, bool pssr, UpscalerKind chosen) {
 		g_in_frame = nullptr;
@@ -1926,7 +1929,7 @@ PICTURE_TEST(RunInFrameOnlyWhereItMay) {
 		Env all    = {{"KYTY_NATIVE_PSSR", pssr ? "hlx-hdr" : ""}, {"KYTY_UPSCALER", "qssr"}};
 		all.insert(all.end(), env.begin(), env.end());
 		auto& run = NewRun(all);
-		CHECK(run.choices.Now().upscaler == chosen && !run.choices.Upscales() == !(pssr && chosen != UpscalerKind::Game));
+		CHECK(run.choices.Now().upscaler == chosen && run.choices.Upscales() == (pssr && chosen != UpscalerKind::Game));
 		if (!pssr) {
 			Proves(run);
 			CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = run.choices.Upscales(), .checked = true, .run = run.upscaler.Session().Now()}) == Adapters::Admission::No);
@@ -1936,10 +1939,27 @@ PICTURE_TEST(RunInFrameOnlyWhereItMay) {
 	};
 	const std::string own = std::string(Control::UpscalerName(UpscalerKind::Game)) + ": ";
 	CHECK(row({}, false, UpscalerKind::Game).starts_with(own + "It is still a test. KYTY_QSSR=1 "));
-	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_QSSR_PSSR", "0"}}, false, UpscalerKind::Game) == own + "KYTY_QSSR_PSSR=0 turns it off");
+	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_QSSR_PSSR", "0"}, {"KYTY_QSSR_TAA", "0"}}, false, UpscalerKind::Game) == own + "KYTY_QSSR_PSSR=0 turns it off");
 	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_QSSR_STORE", "0"}}, false, UpscalerKind::Game) == own + "KYTY_QSSR_STORE=0 turns it off");
-	CHECK(row({{"KYTY_QSSR", "1"}}, false, UpscalerKind::Qssr) == own + "It works only with Upscaling mode PS5 Pro");
 	(void)row({{"KYTY_QSSR", "1"}}, true, UpscalerKind::Qssr);
+	// The way itself is what is missing: the one of the two that the game takes is off, or it takes neither.
+	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_QSSR_TAA", "0"}}, false, UpscalerKind::Qssr) == own + "KYTY_QSSR_TAA=0 turns it off");
+	CHECK(row({{"KYTY_QSSR", "1"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}}, false, UpscalerKind::Qssr) == own + "It works only with Upscaling mode PS5 Pro");
+	const auto no_place = [](const Env& env, bool pssr, int level) {
+		g_pssr    = pssr;
+		Env all   = {{"KYTY_NATIVE_PSSR", pssr ? "hlx-hdr" : ""}, {"KYTY_UPSCALER", "qssr"}, {"KYTY_QSSR", "1"}};
+		all.insert(all.end(), env.begin(), env.end());
+		auto& run = NewRun(all);
+		if (level != kAsItIs) run.choices.Change([&](Control::Choices& c) { c.level = level; });
+		const auto why = run.choices.NoPlaceInFrame().code;
+		CHECK(run.choices.Upscales() == (why == Control::Because::None));
+		g_pssr = false;
+		return why;
+	};
+	CHECK(no_place({}, false, kAsItIs) == Control::Because::None && no_place({}, true, kAsItIs) == Control::Because::None);
+	CHECK(no_place({{"KYTY_QSSR_PSSR", "0"}}, false, kAsItIs) == Control::Because::None && no_place({{"KYTY_QSSR_PSSR", "0"}}, true, kAsItIs) == Control::Because::OffBy);
+	CHECK(no_place({{"KYTY_QSSR_TAA", "0"}}, true, kAsItIs) == Control::Because::None);
+	CHECK(no_place({}, false, 0) == Control::Because::SizeRefused && no_place({}, false, Titles::kNoLevel) == Control::Because::NeedsFixed);
 }
 
 namespace {
@@ -2024,17 +2044,315 @@ private:
 	static uint64_t& SequenceOf(Run::Frames& f);
 	static void      QueueOf(Run::Frames& f, std::shared_ptr<Adapters::CapturedFrame> s);
 };
-template <auto Sequence, auto Queue>
+template <auto Sequence, auto Queue, auto Handover>
 struct OpenRecord {
+	friend void RecordTaaRun(Run::Frames& f) { (f.*Handover).NextRun(true); }
 	friend uint64_t& RecordSequence(Run::Frames& f) { return f.*Sequence; }
 	friend void      RecordQueue(Run::Frames& f, std::shared_ptr<Adapters::CapturedFrame> s) { (f.*Queue)(std::move(s)); }
 };
-template struct OpenRecord<&Run::Frames::sequence_, &Run::Frames::Queue>;
+template struct OpenRecord<&Run::Frames::sequence_, &Run::Frames::Queue, &Run::Frames::handover_>;
+void      RecordTaaRun(Run::Frames& f); // the scene's TAA, as it is noted where its dispatch is read
 uint64_t& RecordSequence(Run::Frames& f);
 void      RecordQueue(Run::Frames& f, std::shared_ptr<Adapters::CapturedFrame> s);
 uint64_t& AnyRoute::SequenceOf(Run::Frames& f) { return RecordSequence(f); }
 void      AnyRoute::QueueOf(Run::Frames& f, std::shared_ptr<Adapters::CapturedFrame> s) { RecordQueue(f, std::move(s)); }
 } // namespace
+
+// ---- The same upscaler at the game's last pass, in the place of its TAA ----
+namespace {
+// A game whose TAA is upscaled at its last pass, a draw that the test looks at frame by frame. In HDR, unless it is told otherwise.
+struct LastPassGame {
+	struct Shown { // one frame
+		Run::Boundary at_taa, at_draw;
+		bool          taken = false;
+		uint64_t      table = 0; // what the draw reads instead of its own; 0: its own
+	};
+	MadeUpInFrame& upscaler = *new MadeUpInFrame; // (as the emulator's, never freed)
+	Run::GameRun&  run;
+	uint64_t       sent = 0, runs = 0; // frames; the last one whose TAA has been noted
+	bool           hdr  = true;
+	std::function<void(Adapters::CapturedFrame&)> change = {}; // of what its TAA gets
+
+	explicit LastPassGame(const Env& more = {}): run(New(&upscaler, more)) {
+		run.title.ReadCalibration();
+		Proves(run);
+		run.frames.Prepare();
+		run.frames.StartWorker();
+	}
+	~LastPassGame() {
+		run.changes.SetFrameGen(FrameGenMode::Off);
+		run.changes.Apply({.upscaler = UpscalerKind::Game});
+		{
+			std::lock_guard lock(upscaler.mutex);
+			upscaler.owed.clear();
+		}
+		CHECK(Soon([&] { return !Upscale::IsUp(Session().Now()) && Session().Now().phase != Upscale::Phase::Starting; }));
+	}
+	static Run::GameRun& New(MadeUpInFrame* upscaler, const Env& more) {
+		static auto& kept = *new std::vector<MadeUpInFrame*>;
+		kept.push_back(upscaler);
+		g_in_frame = upscaler;
+		Env env    = {{"KYTY_NATIVE_PSSR", ""}, {"KYTY_UPSCALER", "qssr"}, {"KYTY_QSSR", "1"}};
+		env.insert(env.end(), more.begin(), more.end());
+		auto& run                      = NewRun(env);
+		PictureTests::FakeKfd::The().va = 0x612345600000ull; // (a buffer begins at a whole 2 MiB)
+		return run;
+	}
+	Upscale::Session& Session() { return run.upscaler.Session(); }
+	Shown             Take(const char* refused = nullptr, std::shared_ptr<Run::Written>* written = nullptr) {
+		std::shared_ptr<Run::Written> its;
+		auto* const                   to = written != nullptr ? written : &its;
+		auto                          s  = std::make_shared<Adapters::CapturedFrame>(TaaFrame());
+		s->packet        = 0x9000 + ++sent;
+		s->shader        = 7;
+		s->n.jitter[0]   = 0.25f;
+		s->for_last_pass = run.choices.UpscalesAtLastPass();
+		s->id            = sent;
+		if (change) change(*s);
+		if (sent > std::exchange(runs, sent)) RecordTaaRun(run.frames); // (a frame whose commands are written once more has run once)
+		Shown out;
+		RecordQueue(run.frames, s);
+		(void)run.frames.TakeBoundary(s->packet, s->shader, false, &out.at_taa, Run::WrittenNow(to));
+		Draw(&out, to);
+		InFrameGame::Answers(out.at_draw, refused);
+		return out;
+	}
+	void Draw(Shown* out, std::shared_ptr<Run::Written>* written) {
+		const auto& pass   = *run.title.Profile().last_pass;
+		const auto& inputs = pass.inputs;
+		const auto  scene  = Gpu::LinearTexture(0x7300000000ull, 2560, 1440, hdr ? pass.hdr->scene_format : pass.sdr.scene_format);
+		const float size[] = {2560, 1440};
+		const auto  points = [](auto& words, uint32_t at, const void* to) {
+			const uint64_t va = reinterpret_cast<uint64_t>(to);
+			std::memcpy(words.data() + at / 4u, &va, sizeof(va));
+		};
+		std::memcpy(constants.data(), size, sizeof(size));
+		std::memcpy((inputs.scene_in_constants ? constants : table).data() + inputs.scene / 4u, scene.fields, sizeof(scene.fields));
+		points(table, inputs.constants, constants.data());
+		std::array<uint32_t, 16> ud {};
+		points(ud, inputs.user_data * 4u, table.data());
+		const uint64_t shader = PictureTests::FakeShader(hdr ? 2 : 1, hdr ? pass.hdr->shader : pass.sdr.shader);
+		out->taken = run.frames.TakeComposite(0xa000 + sent, shader, ud.data(), 0xffff, &out->at_draw, &out->table, Run::WrittenNow(written));
+	}
+	void Marks(const Shown& out, bool draw_too = true) { // the GPU: the TAA, what is before the draw, and the draw itself with what it reads
+		GpuMarks(run, Upscale::ImageWork::EarlyCopies, out.at_taa.early_copies);
+		if (out.at_draw.id != 0) run.frames.InputsPassed(out.at_draw.id, true);
+		if (out.at_draw.retire_id != 0) run.frames.OutputPassed(out.at_draw.retire_id, true);
+		if (draw_too && (out.table != 0 || out.at_draw.reads_images)) GpuMarks(run, Upscale::ImageWork::Frame, out.at_draw.id);
+		if (draw_too) run.guides.Stage().FlipPassed();
+	}
+	template <class Done>
+	bool Until(Done done, int ms = 12000) {
+		const auto ends = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+		while (!done() && std::chrono::steady_clock::now() < ends) {
+			Marks(Take());
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		return done();
+	}
+	bool Runs() {
+		return Until([&] { return Session().Running(); }) && Soon([&] { return upscaler.Owed() == 0; });
+	}
+	[[nodiscard]] Gpu::Texture Reads(const Shown& out) const { // the scene of the draw
+		const auto&     inputs = run.title.Profile().last_pass->inputs;
+		const auto&     page   = run.page.Page();
+		const auto      words  = [&](uint64_t va) { return page.Cpu() + (va - page.Va()); };
+		uint64_t        from   = out.table;
+		if (inputs.scene_in_constants) std::memcpy(&from, words(from) + inputs.constants, sizeof(from));
+		Gpu::Texture t {};
+		std::memcpy(t.fields, words(from) + inputs.scene, sizeof(t.fields));
+		return t;
+	}
+
+private:
+	std::array<uint32_t, 256> table {}, constants {}; // the game's
+};
+bool SameImage(const std::array<uint32_t, 8>& a, const Gpu::Texture& b) {
+	return std::ranges::equal(a, b.fields);
+}
+} // namespace
+
+// The upscaler is called before the draw, reads the scene where the game has it and Kyty's copies of depth and motion, and makes an image that the draw reads as its
+// scene. Nothing waits at a gate, and the plain scaling into the same image stands by. The game's TAA is left out, so the upscaler gets its jitter.
+PICTURE_TEST(RunInFrameAtTheLastPass) {
+	LastPassGame g;
+	const auto   first = g.Take(); // (nothing runs yet: the game's own picture, and the start)
+	CHECK(!first.taken && first.table == 0 && first.at_draw.call == nullptr && !first.at_taa.skip_dispatch);
+	g.Marks(first);
+	CHECK(g.Runs() && g.upscaler.starts == 1);
+	CHECK(g.upscaler.asked.output == Size(3840, 2160) && g.upscaler.asked.makes == Size {} && g.upscaler.asked.color_space == 0);
+	const auto&    images = g.run.upscaler.Images().image;
+	const uint32_t scene  = g.run.title.Profile().last_pass->hdr->scene_format;
+	const uint64_t bytes  = Gpu::TiledBytes({2560, 1440}, Gpu::kR32f) + Gpu::TiledBytes({2560, 1440}, Gpu::kRg16f) + Gpu::TiledBytes({3840, 2160}, scene);
+	CHECK(Gpu::SizeOf(images[Adapters::kOutput]) == Size(3840, 2160) && Gpu::FormatOf(images[Adapters::kOutput]) == scene && images[Adapters::kOutput].TileMode() == Libs::Graphics::Prospero::TileMode::kRenderTarget);
+	CHECK(g.run.upscaler.HoldsMiB() == static_cast<long>(((171ull << 20u) + bytes + kMiB - 1) / kMiB));
+	uint64_t before = 0;
+	for (const uint32_t words: {0u, 0u, 3u, 3u}) { // (the first ones may have gone to Until)
+		const auto out = g.Take();
+		CHECK(out.taken && out.at_taa.early_copies != 0 && out.at_draw.call != nullptr && out.at_draw.gate == 0 && out.at_draw.before.empty() && out.at_draw.after.empty());
+		CHECK(out.at_draw.reads_later && out.at_draw.id == out.at_draw.retire_id && (before == 0 || out.at_draw.id == before + 1));
+		CHECK(!out.at_draw.call->instead.empty() && out.at_draw.call->behind.empty() && (words == 0 || InFrameGame::First(out.at_draw) == words));
+		const auto& asked = g.upscaler.last;
+		CHECK(asked.render == Size(2560, 1440) && SameImage(asked.color, Gpu::LinearTexture(0x7300000000ull, 2560, 1440, scene)));
+		CHECK(SameImage(asked.depth, images[Adapters::kDepth]) && SameImage(asked.motion, images[Adapters::kMotion]) && SameImage(asked.output, images[Adapters::kOutput]));
+		CHECK(asked.exposure == Upscale::InFramePicture::Image {} && asked.particle_mask == Upscale::InFramePicture::Image {} && asked.near_plane <= asked.far_plane);
+		CHECK(out.table != 0 && SameImage(asked.output, g.Reads(out)) && g.upscaler.Owed() == 1);
+		g.Marks(out);
+		CHECK(g.upscaler.Owed() == 0);
+		before = out.at_draw.id;
+	}
+	CHECK(RowOfUpscaler(g.run).empty() && g.run.upscaler.MadeLines() == 2160);
+
+	// The player goes back: it stops behind its last picture, and its images stay until the draw has read that.
+	auto&      kfd   = PictureTests::FakeKfd::The();
+	const int  freed = kfd.freed;
+	const auto last  = g.Take();
+	g.run.changes.Apply({.upscaler = UpscalerKind::Game});
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	CHECK(g.upscaler.stops == 0 && g.Session().Now().phase == Upscale::Phase::Draining);
+	g.Marks(last, false);
+	CHECK(Soon([&] { return g.upscaler.stops == 1; }));
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	CHECK(kfd.freed == freed);
+	g.Marks(last);
+	CHECK(Soon([&] { return kfd.freed == freed + 1 && g.Session().Off(); }) && g.run.upscaler.MadeLines() == 0);
+	const auto own = g.Take();
+	CHECK(!own.taken && own.table == 0 && !own.at_taa.skip_dispatch);
+}
+
+// "Upscale to": it is asked for the smaller picture, and the draw, which takes any size, stretches it.
+PICTURE_TEST(RunInFrameAtTheLastPassMakesASmallerPicture) {
+	LastPassGame g({{"KYTY_UPSCALE_OUTPUT", "1440"}});
+	CHECK(g.Runs() && g.upscaler.asked.output == Size(2560, 1440) && g.upscaler.asked.makes == Size {});
+	const auto out = g.Take();
+	CHECK(out.at_draw.call != nullptr && out.at_draw.call->behind.empty() && Gpu::SizeOf(g.Reads(out)) == Size(2560, 1440) && g.run.upscaler.MadeLines() == 1440);
+	g.Marks(out);
+}
+
+// None of its commands get in, for the translator, or it itself, says no: the draw then reads the scene scaled plainly, never an old picture. The next picture begins
+// a new history; after eight in a row it stops, the game's own TAA is back, and the player reads why.
+PICTURE_TEST(RunInFrameAtTheLastPassStopsAfterEight) {
+	using Answer = Upscale::Recorded::Answer;
+	for (const bool translator: {true, false}) {
+		LastPassGame g;
+		CHECK(g.Runs());
+		const auto send = [&](bool well) {
+			g.upscaler.says = !translator && !well ? Answer::Refused : Answer::Ready;
+			const auto out  = g.Take(translator && !well ? "a made-up check" : nullptr);
+			g.Marks(out);
+			return out;
+		};
+		for (int i = 0; i < 7; i++) {
+			const auto out = send(false);
+			CHECK(out.taken && out.table != 0 && (out.at_draw.call != nullptr) == translator);
+			CHECK(translator ? !out.at_draw.call->instead.empty() : !out.at_draw.before.empty() && out.at_draw.retire_id == 0);
+			CHECK(SameImage(g.upscaler.last.output, g.Reads(out)));
+		}
+		const auto well = send(true);
+		CHECK(well.at_draw.call != nullptr && InFrameGame::First(well.at_draw) == 1 && g.Session().Running() && g.upscaler.Owed() == 0);
+		for (int i = 0; i < 8; i++) (void)send(false);
+		if (translator) (void)send(true); // (its answer is read at the next frame)
+		CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && g.upscaler.stops == 1);
+		const std::string row = RowOfUpscaler(g.run);
+		CHECK(row.starts_with(std::string(Control::UpscalerName(UpscalerKind::Game)) + ": It stopped: it could not make 8 pictures in a row"));
+		CHECK(row.find(translator ? "a made-up check" : "a made-up reason") != std::string::npos);
+		const auto own = send(true);
+		CHECK(!own.taken && own.table == 0 && !own.at_taa.skip_dispatch && g.upscaler.starts == 1);
+	}
+}
+
+// Commands that are thrown away and written once more are the same picture's; those that never come begin a new history, and hold nothing.
+PICTURE_TEST(RunInFrameAtTheLastPassTakesItsCommandsBack) {
+	LastPassGame g;
+	CHECK(g.Runs());
+	g.Marks(g.Take());
+	std::shared_ptr<Run::Written> written;
+	const auto                    once = g.Take(nullptr, &written);
+	g.run.frames.TakeBack(*written);
+	written.reset(), g.sent--;
+	const auto again = g.Take(nullptr, &written);
+	CHECK(again.at_draw.call != nullptr && again.at_draw.call->va == once.at_draw.call->va && again.at_draw.id == once.at_draw.id && InFrameGame::First(again.at_draw) != 1);
+	g.run.frames.BufferEnds();
+	CHECK(g.upscaler.never.empty() && g.upscaler.Owed() == 1);
+	g.Marks(again);
+
+	written.reset();
+	const auto gone = g.Take(nullptr, &written);
+	g.run.frames.TakeBack(*written);
+	g.run.frames.BufferEnds();
+	CHECK(g.upscaler.never == std::vector<uint64_t> {gone.at_draw.id} && g.upscaler.Owed() == 0);
+	const auto next = g.Take();
+	CHECK(next.at_draw.call != nullptr && InFrameGame::First(next.at_draw) == 1);
+	g.Marks(next);
+	g.run.changes.Apply({.upscaler = UpscalerKind::Game}); // (and the images do not wait for the frame that never came)
+	const int freed = PictureTests::FakeKfd::The().freed;
+	CHECK(Soon([&] { return g.Session().Off() && PictureTests::FakeKfd::The().freed == freed + 1; }));
+}
+
+// There is no memory for it, or not for its images: it waits (and starts again as in RunInFrameHasItsMemory), or says so, and holds
+// nothing; the game's own TAA shows.
+PICTURE_TEST(RunInFrameAtTheLastPassHasItsMemory) {
+	LastPassGame g;
+	MemoryIs({.available = 171 + 48 + Memory::kKeepMiB - 1}); // (enough for the upscaler alone)
+	CHECK(g.Until([&] { return g.Session().Now().phase == Upscale::Phase::Waiting; }));
+	const auto waits = g.Take();
+	CHECK(!waits.taken && waits.table == 0 && RowOfUpscaler(g.run).ends_with(kWaits));
+	g.Marks(waits);
+
+	LastPassGame none; // (there is plenty again)
+	CHECK(none.run.page.Open()); // (it is made first)
+	PictureTests::FakeKfd::The().refuse = true;
+	CHECK(none.Until([&] { return none.Session().Now().phase == Upscale::Phase::Failed; }) && !none.upscaler.runs);
+	CHECK(RowOfUpscaler(none.run).ends_with("It could not start: its images could not be made"));
+	PictureTests::FakeKfd::The().refuse = false;
+}
+
+// Its colours are known in HDR alone: with the SDR last pass nothing starts and the player reads why. The game's switch to HDR in play is enough, and back again the
+// game's own TAA shows from the first frame on that has none for it.
+PICTURE_TEST(RunInFrameAtTheLastPassOnlyInHdr) {
+	LastPassGame      g;
+	const std::string only = std::string(Control::UpscalerName(UpscalerKind::Game)) + ": It works only with HDR in this game";
+	g.hdr                  = false;
+	for (int i = 0; i < 20; i++) {
+		const auto out = g.Take();
+		CHECK(!out.taken && out.table == 0 && !out.at_taa.skip_dispatch);
+		g.Marks(out);
+	}
+	CHECK(g.upscaler.starts == 0 && g.Session().Off() && RowOfUpscaler(g.run).starts_with(only));
+	CHECK(!g.run.frames.StageFacts().upscaler_ahead);
+	g.hdr = true;
+	CHECK(g.Runs());
+	g.Marks(g.Take());
+	CHECK(RowOfUpscaler(g.run).empty());
+	g.hdr = false;
+	for (int i = 0; i < 20; i++) {
+		const auto out = g.Take();
+		CHECK(out.at_draw.call == nullptr && out.table == 0 && (i == 0 || !out.at_taa.skip_dispatch));
+		g.Marks(out);
+	}
+	CHECK(RowOfUpscaler(g.run).starts_with(only));
+}
+
+// Frame generation gets the frame's depth and motion beside the call, each frame following the other.
+PICTURE_TEST(RunInFrameAtTheLastPassBesideFrameGen) {
+	LastPassGame g;
+	CHECK(g.Runs());
+	g.run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	CHECK(g.Until([&] { return g.run.guides.Stage().Runs(); }));
+	g.Marks(g.Take());
+	uint64_t after = 0;
+	for (int i = 0; i < 4; i++) {
+		const auto out = g.Take();
+		CHECK(out.at_draw.call != nullptr && out.at_draw.gate == 0 && !out.at_draw.before.empty() && !out.at_draw.call->instead.empty() && out.table != 0);
+		g.Marks(out);
+		FrameGen::GuideFrame got;
+		bool                 there = false;
+		CHECK(Soon([&] { return there = there || g.run.guides.Take(after, out.at_draw.id, &got, out.at_draw.id); }) && got.seq == out.at_draw.id);
+		CHECK(after == 0 || (got.seq == after + 1 && !got.reset));
+		after = got.seq;
+		g.run.guides.Release(got.set);
+	}
+}
 
 // An upscaler waits for memory, and there is enough for frame generation, which runs beside it: on each of the three ways every frame gives it depth and motion, one
 // following the other, as with the game's own upscaler chosen. So it does where the upscaler was lost in play, and where both have waited from the start.

@@ -26,7 +26,7 @@ enum class Server : uint8_t {
 	None,
 	Here,   // a thread of this process (fsr31/host.h)
 	Helper, // a program of its own (helperProcess.h)
-	InFrame, // none: its commands run in the game's own (inFrame.h). For the packets of a game's PSSR alone
+	InFrame, // none: its commands run in the game's own (inFrame.h), for the packets of a game's PSSR or at its last pass
 };
 // Where the library of one in the helper comes from, which says what it means when it is not there.
 enum class Library : uint8_t {

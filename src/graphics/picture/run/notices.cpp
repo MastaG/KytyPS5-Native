@@ -59,8 +59,8 @@ Control::UpscalerFacts Notices::Facts() {
 	f.build_seconds = upscaler_.Session().BuildsForSec();
 	f.pssr         = title_.PssrRoute();
 	if (Upscale::Of(up).server == Upscale::Server::InFrame) {
-		f.only_packets = true;
-		f.why_not      = upscaler_.Session().RunsOn().why;
+		f.no_place = choices_.NoPlaceInFrame();
+		f.why_not  = upscaler_.Session().RunsOn().why;
 	}
 	if (f.pssr) {
 		const auto now         = frames_.Packets().Now();
@@ -79,6 +79,7 @@ Control::UpscalerFacts Notices::Facts() {
 	f.input_proven     = title_.Verified();
 	f.input_unreadable = title_.Check().GaveUp();
 	f.hdr_refused      = title_.OnlySdrIsKnown() && title_.WasToldHdr() && choices_.Upscales();
+	f.sdr_refused      = choices_.RefusesSdr();
 	if (choices_.UpscalesAtLastPass()) f.refused_size = frames_.RefusedSize();
 	f.jitter_refused = frames_.JitterRefused();
 	f.calibration_waits = guides_.Stage().MeasureWaits();

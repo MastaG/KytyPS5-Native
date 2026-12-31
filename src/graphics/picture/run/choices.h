@@ -59,6 +59,11 @@ public:
 	// ---- With what the title is ----
 	[[nodiscard]] Control::ChangeFacts Facts() const; // for Control::ChangeTo and the like
 	[[nodiscard]] bool                 UpscalesAtLastPass() const; // the upscaler works there, not at the TAA
+	// One that works in the game's own frame (Upscale::Server::InFrame) takes the place of a PSSR packet, or makes the picture for a last pass whose TAA Kyty knows
+	// exactly. Why it can do neither with the choices of now; None: it can.
+	[[nodiscard]] Control::Cause       NoPlaceInFrame() const;
+	// Such a one at a last pass that shows SDR: how those colours are encoded is not something it can be told yet.
+	[[nodiscard]] bool                 RefusesSdr() const;
 	// The height of the picture that Kyty's upscaler would make with these settings, as far as the game's frames have shown their output; 4K where none has come.
 	// What a start lays its images out for is the word on it (Upscaler::MakeRoom): this is for the time before a frame.
 	[[nodiscard]] int                  LinesWith(const Control::Settings& s) const;

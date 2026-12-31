@@ -1,5 +1,6 @@
-// An upscaler that works in the game's own frame (Server::InFrame): no program, no images of Kyty's, no gate. For each picture it writes commands of its own, and the
-// translator puts them in the place of the game's upscaling (Boundary::call, run/answers.h). On the GPU they read the game's images and write its output.
+// An upscaler that works in the game's own frame (Server::InFrame): no program and no gate. For each picture it writes commands of its own, and the translator puts
+// them in the place of the game's upscaling (Boundary::call, run/answers.h), or in front of the draw that shows the picture. On the GPU they read the images and write
+// the output that the picture names: the game's own at a PSSR packet, for the most part Kyty's at a game's last pass (Upscaler::SetUpAtLastPass).
 //
 // Threads: Session starts and stops it, one after the other, on a thread that may wait; RECORD asks for the commands of a picture; the end mark behind them says
 // that the GPU is through. It takes no lock that RECORD could wait for: a picture is owed from before it looks whether it still runs, and Stop gives nothing back

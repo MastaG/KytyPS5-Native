@@ -822,6 +822,11 @@
       "text": "It works only without HDR in this game. HDR: Decky, Settings"
     },
     {
+      "code": "only_hdr",
+      "short": "only with HDR",
+      "text": "It works only with HDR in this game. HDR: Decky, Settings"
+    },
+    {
       "code": "vulkan_no_start",
       "short": "didn't start",
       "text": "Vulkan did not start on this PC"

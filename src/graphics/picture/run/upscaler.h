@@ -72,7 +72,7 @@ public:
 	// ---- What it was made for ----
 	struct Layout { // by role; kExposure unused. Written while the session starts and stops, by the thread that does it
 		Adapters::Planes                                 region {};
-		std::array<Gpu::Texture, Adapters::kResCount> image {}; // the server's, shared
+		std::array<Gpu::Texture, Adapters::kResCount> image {}; // the server's, shared; or Kyty's, for one that works in the game's frame
 		bool                                             output_as_target = false; // Upscale::ImageLayout's
 	};
 	// Nothing but while it runs or drains: the session's phase says when they are there (Upscale::Session::ImagesThere). RECORD holds the frames' lock while it
@@ -81,7 +81,8 @@ public:
 	[[nodiscard]] Adapters::UpscalerImages  ImagesForCommands() const { return {Images().region, Images().image}; }
 	[[nodiscard]] uint32_t                  Flags() const { return flags_.load(std::memory_order_acquire); } // the network's creation flags; 0: none ran yet
 	[[nodiscard]] Adapters::Composite::LastPass LastPass() const { return last_pass_.load(); } // the colours are this one's; None: none ran yet
-	// The output of the game's PSSR context. Its own output image is smaller with an "Upscale to" below 4K, so packets are compared with this.
+	// The output of the game's PSSR context. Its own output image is smaller with an "Upscale to" below 4K, so packets are compared with this. At the game's last
+	// pass: of the picture made there by one that works in the game's frame.
 	[[nodiscard]] Size                      PacketOutput() const { return {packet_output_w_.load(), packet_output_h_.load()}; }
 	// The numbers a server gets for this frame, whose extents are set (Adapters::SetExtents): in the sizes that are in the images.
 	[[nodiscard]] Upscale::FrameNumbers NumbersOf(const Adapters::CapturedFrame& s) const;
@@ -96,6 +97,7 @@ public:
 		auto* const* there = in_frame_.There();
 		return there != nullptr ? *there : nullptr;
 	}
+	[[nodiscard]] bool ReadsSceneInPlace() const { return Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame; } // it has no colour image of Kyty's
 	[[nodiscard]] bool MadeInFrame(const Adapters::CapturedFrame& s) const { return PacketOutput() == s.n.output && color_space_.load() == s.pssr_color_space; }
 	void               CalledInFrame(Size picture) { made_lines_ = static_cast<int>(picture.h); } // one that it made is in the game's commands
 	void               GameEnds(); // run/start.h, as the next
@@ -160,6 +162,10 @@ private:
 	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
 	bool                               SetUpInFrame(const Adapters::CapturedFrame& s);
+	bool                               SetUpAtLastPass(const Adapters::CapturedFrame& s);
+	[[nodiscard]] uint64_t             LastPassBytes() const;
+	bool                               MakeLastPassImages();
+	void                               TakeLayout(const Upscale::ImageLayout& layout);
 	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s) const;
 	bool                               SetUpStaging(uint64_t bytes);
 

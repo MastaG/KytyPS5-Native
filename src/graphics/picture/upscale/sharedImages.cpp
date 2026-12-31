@@ -66,15 +66,29 @@ std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, c
 		set.state = State::Free;
 		return std::nullopt;
 	}
+	set.proves  = prove_;
 	set.handles = std::move(handles);
 	set.bytes   = bytes;
 	output_     = keep_output ? std::move(files.file[Wire::kOutput]) : OwnedFd();
 	return out; // (the other files are closed: the mapping holds the memory)
 }
 
-// Its handles are this thread's while its state is Freeing.
+bool SharedImages::Adopt(Gpu::OwnedBuffer memory) {
+	const auto place = TakePlace();
+	if (!place) return false;
+	marks_.store(true);
+	std::lock_guard lock(sets_mutex_);
+	Set&            set = sets_[*place];
+	set.proves          = true;
+	set.bytes           = memory.Size();
+	set.own             = std::move(memory);
+	return true;
+}
+
+// Its memory is this thread's while its state is Freeing.
 void SharedImages::Free(Set& set) {
-	ops_.free(set.handles);
+	if (!set.handles.empty()) ops_.free(set.handles);
+	set.own.Free();
 	std::lock_guard lock(sets_mutex_);
 	set = {};
 }
@@ -86,16 +100,17 @@ bool SharedImages::Drop() {
 	{
 		std::lock_guard lock(sets_mutex_);
 		if (set.state != State::Mapped) return true; // there are none
-		pending   = prove_ ? Pending(mapped_) : 0;
+		pending   = set.proves ? Pending(mapped_) : 0;
 		set.state = pending == 0 ? State::Freeing : State::Left;
 		set.since = MonoSec();
 	}
 	if (pending != 0) {
-		LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,\"frames\":%zu}", size_t {Wire::kRegions}, pending);
+		LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,\"frames\":%zu}", set.handles.size(), pending);
 		return false;
 	}
+	const bool proven = set.proves;
 	Free(set);
-	if (prove_) LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":0}");
+	if (proven) LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":0}");
 	return true;
 }
 
@@ -113,7 +128,6 @@ void SharedImages::Keep() {
 }
 
 void SharedImages::Reap() {
-	if (!prove_) return;
 	for (size_t place = 0; place < kSets; place++) {
 		Set&     set   = sets_[place];
 		State    was   = State::Free;

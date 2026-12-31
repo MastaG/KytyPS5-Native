@@ -65,6 +65,7 @@ QssrSwitches ReadQssr(const Variables& v) {
 	s.on    = v.On("KYTY_QSSR");
 	s.store = v.NotOff("KYTY_QSSR_STORE");
 	s.pssr  = v.NotOff("KYTY_QSSR_PSSR");
+	s.taa   = v.NotOff("KYTY_QSSR_TAA");
 	if (v.TextOr("KYTY_QSSR_RESIZE", "") == "kyty") s.resize = QssrResize::Kyty;
 	s.again = v.TextOr("KYTY_QSSR_AGAIN", "");
 	if (const auto data = v.TextOr("XDG_DATA_HOME", ""); data.starts_with('/')) { // (one that is not absolute counts as not set: the XDG rule)
@@ -81,7 +82,7 @@ Cause NotAllowed(const Variables& v, UpscalerKind upscaler) {
 	const auto qssr = ReadQssr(v);
 	if (!qssr.on) return {Because::StillATest, "KYTY_QSSR=1"};
 	if (!qssr.store) return {Because::OffBy, "KYTY_QSSR_STORE=0"};
-	if (!qssr.pssr) return {Because::OffBy, "KYTY_QSSR_PSSR=0"}; // (it works with nothing else yet)
+	if (!qssr.pssr && !qssr.taa) return {Because::OffBy, "KYTY_QSSR_PSSR=0"}; // (which of the two a game has shows later: Choices::NoPlaceInFrame)
 	return {};
 }
 
