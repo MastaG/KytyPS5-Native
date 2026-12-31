@@ -346,6 +346,41 @@ PICTURE_TEST(ProfileOfTheOrderOfJitters) {
 	}
 }
 
+PICTURE_TEST(ProfileOfTheFadePattern) {
+	for (auto r: {Studied(), Found()}) {
+		auto& taa = r["taa"];
+		CHECK(!Read(r).taa->fade_pattern);
+		const Json good = Parse(R"({"table": 8192, "table_hash": "1abe397360aa56e9", "reads": [4096, 4200], "after_read": "f7df66333c70", "frame_at": 4300, "frame_code": "c5f81106895648",
+			"records": [9000, 9076], "indexes": [9200, 9204], "thread_flags": -240, "thread_mask": 38})");
+		taa["fade_pattern"] = good;
+		const auto pattern  = Read(r).taa->fade_pattern;
+		CHECK(pattern && WithoutEffect(r).empty() && pattern->table == 8192 && pattern->table_hash == 0x1abe397360aa56e9 && pattern->reads == std::vector<uint32_t>({4096, 4200}));
+		CHECK(pattern->after_read.len == 6 && pattern->after_read.from[0] == 0xf7 && pattern->frame.rva == 4300 && pattern->frame.len == 7 && pattern->frame.from[6] == 0x48);
+		CHECK(pattern->records[0] == 9000 && pattern->records[1] == 9076 && pattern->indexes[0] == 9200 && pattern->indexes[1] == 9204);
+		CHECK(pattern->thread_flags == -240 && pattern->thread_mask == 38);
+		// One field that is missing or cannot be used, and there is no entry. The rest of the profile stays.
+		const auto none = [&](const Json& entry) {
+			taa["fade_pattern"] = entry;
+			const auto names    = WithoutEffect(r);
+			CHECK(Read(r).usable && !Read(r).taa->fade_pattern && std::find(names.begin(), names.end(), "taa.fade_pattern") != names.end());
+		};
+		for (const auto& [key, value]: good.items()) {
+			Json without = good, other = good;
+			without.erase(key);
+			other[key] = "0x";
+			none(without), none(other);
+		}
+		for (const auto& [key, value]: {std::pair {"reads", Json::array()}, {"reads", Json({1, 2, 3, 4, 5})}, {"after_read", Json("f7df66333c70909090")}, {"frame_code", Json("90909090")},
+		                                {"frame_code", Json("909090909090909090")}, {"records", Json({9000})}, {"records", Json({9000, 9076, 9152})}, {"indexes", Json({9200, -1})},
+		                                {"thread_flags", Json(int64_t {1} << 40)}, {"thread_mask", Json(0)}, {"thread_mask", Json(256)}}) {
+			Json bad = good;
+			bad[key] = value;
+			none(bad);
+		}
+		for (const auto& other: {Json::array(), Json::object(), Json::array({good}), Json("c5")}) none(other);
+	}
+}
+
 // A copy from before the entry (schema_version 3) loses that alone: it is used with what it has, and said to be older.
 PICTURE_TEST(ProfileFromBeforeTheOrderOfJitters) {
 	for (const char* name: {"/PPSA38500-01.002.001-4a8b2d1dc72d.json", "/PPSA38500-01.003.001-a8a89fac5b24.json"}) {

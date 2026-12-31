@@ -88,6 +88,22 @@ struct JitterOrder {
 	uint8_t           number_at = 0; // in `code.to`: four bytes, aligned in memory; none is there yet
 	uint32_t          upscaler = 0, own = 0; // the lengths, with one of Kyty's and with the game's own
 };
+// The table of which pixels of a 2x2 block a fading see-through object has, and what moves it with the frame (loader/fadePattern.h). Places are offsets from the
+// executable's start.
+struct FadePattern {
+	static constexpr uint32_t kLevels    = 32; // words of 16 bits, four a pixel
+	static constexpr size_t   kMostReads = 4;
+
+	uint32_t              table      = 0;
+	uint64_t              table_hash = 0; // FNV-1a 64 of its bytes
+	std::vector<uint32_t> reads;          // where the code takes its address: lea rax, [rip + table]
+	Loader::BytePatch     after_read;     // `from`: what follows each time; it sets the flags before it asks for them
+	Loader::BytePatch     frame;          // `from`: where the code writes a frame's record, whose address is in rsi. It runs at any place
+	uint32_t              records[2] {};  // the two records, by their number
+	uint32_t              indexes[2] {};  // int32, the number of a thread's record: for most threads the first one,
+	int32_t               thread_flags = 0; // for those with one of the bits `thread_mask` in the byte here, from the thread's block, the second
+	uint8_t               thread_mask  = 0;
+};
 struct Taa {
 	uint64_t              shader = 0;
 	std::vector<uint64_t> upscaling_shaders; // the same pass where the engine's own TAA upscaling is on: the output alone is larger
@@ -102,6 +118,7 @@ struct Taa {
 	bool                         view_depth = false; // its depth is a distance; Kyty makes reversed Z of it, with the camera's near plane
 	uint32_t                     creation_flags = 0; // FidelityFX's, for an upscaler fed by this pass; 0: not known
 	std::optional<JitterOrder>   jitter_order;
+	std::optional<FadePattern>   fade_pattern;
 
 	[[nodiscard]] bool IsDraw() const { return !readers.empty(); }
 	[[nodiscard]] bool IsUpscaling(uint64_t hash) const {

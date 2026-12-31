@@ -203,6 +203,30 @@ std::optional<Facts::JitterOrder> ReadJitterOrder(Fields& taa) {
 	return std::nullopt;
 }
 
+// All of it or nothing, too.
+std::optional<Facts::FadePattern> ReadFadePattern(Fields& taa) {
+	constexpr size_t kJump = 5; // bytes that a jump takes
+	Fields           f     = taa.In("fade_pattern");
+	if (!f.Present()) return std::nullopt;
+	Facts::FadePattern p;
+	const auto         two = [&f](const char* key, uint32_t (&to)[2]) {
+		const auto both = f.Numbers<uint32_t>(key, 0, kOffset);
+		if (both.size() == 2) std::copy(both.begin(), both.end(), to);
+		return both.size() == 2;
+	};
+	const bool table = f.Number("table", 0, kOffset, &p.table) && f.Hash("table_hash", &p.table_hash);
+	p.reads          = f.Numbers<uint32_t>("reads", 0, kOffset);
+	p.after_read.len = Loader::PatchBytes(f.Text("after_read"), p.after_read.from);
+	p.frame.len      = Loader::PatchBytes(f.Text("frame_code"), p.frame.from);
+	const bool frame = f.Number("frame_at", 0, kOffset, &p.frame.rva) && two("records", p.records) && two("indexes", p.indexes);
+	int64_t    flags = 0;
+	const bool thread = f.Offset("thread_flags", &flags) && f.Number("thread_mask", 1, 0xff, &p.thread_mask) && flags == static_cast<int32_t>(flags);
+	p.thread_flags    = static_cast<int32_t>(flags);
+	if (table && frame && thread && !p.reads.empty() && p.reads.size() <= p.kMostReads && p.after_read.len != 0 && p.frame.len >= kJump) return p;
+	taa.Note("fade_pattern");
+	return std::nullopt;
+}
+
 void ReadCamera(Fields& taa, TitleProfile* p) {
 	constexpr float kNearOfViewDepth = 0.1f; // the near plane that copy1_rz.s and fg_guides.s convert a distance with
 	Fields          f = taa.In("camera");
@@ -368,6 +392,7 @@ bool ReadTaa(Fields& runtime, bool found_only, TitleProfile* p) {
 	taa.Path("keep_taa_flag", &t.keep_flag);
 	taa.Number("hlx_flags", 0, kAny32, &t.creation_flags);
 	t.jitter_order = ReadJitterOrder(taa);
+	t.fade_pattern = ReadFadePattern(taa);
 	ReadCamera(taa, p);
 	if (found_only) p->calibration = ReadCalibration(taa);
 	p->last_pass = ReadLastPass(taa);

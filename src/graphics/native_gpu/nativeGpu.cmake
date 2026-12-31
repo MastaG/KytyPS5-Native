@@ -389,6 +389,7 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/titles/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/*.cpp"
+	"${KYTY_SOURCE_DIR}/loader/fadePatternCode.cpp"
 )
 # What memory each frame generator needs (framegen/'s folders): framegen/memoryNeed.cpp asks them all, so every test with that file has them.
 file(GLOB framegen_need_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/memoryNeed.cpp")
@@ -407,7 +408,7 @@ list(APPEND picture_tests_src ${framegen_need_src}
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
-target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Threads::Threads)
+target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt xbyak::xbyak Threads::Threads)
 target_compile_definitions(picture_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 
 if(BUILD_TESTING)

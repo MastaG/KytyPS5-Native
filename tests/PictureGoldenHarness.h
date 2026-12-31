@@ -266,6 +266,9 @@ Info State() { return Golden::g_drs_bounds; }
 namespace TaaJitterOrder {
 void Follow(bool) { Golden::NotUnderTheLock("the order of the jitters"); }
 } // namespace TaaJitterOrder
+namespace FadePattern {
+void Follow(bool) { Golden::NotUnderTheLock("the pattern of what fades"); }
+} // namespace FadePattern
 namespace RenderModeTable {
 Info State() {
 	Golden::NotUnderTheLock("the table of modes");

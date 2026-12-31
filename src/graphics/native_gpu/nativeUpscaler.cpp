@@ -38,6 +38,7 @@
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
 #include "kernel/memory.h"
+#include "loader/fadePattern.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
@@ -125,7 +126,11 @@ constexpr Emulator kEmulator {
     .pssr_undecided     = Loader::PssrUnlock::Deciding,
     .want_upsampling    = Loader::RenderDrsBounds::WantUpsampling,
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },
-    .picture_by_kyty    = Loader::TaaJitterOrder::Follow,
+    .picture_by_kyty =
+        [](bool on) {
+	        Loader::TaaJitterOrder::Follow(on);
+	        Loader::FadePattern::Follow(on);
+        },
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },

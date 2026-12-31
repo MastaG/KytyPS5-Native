@@ -37,6 +37,7 @@
 #include "loader/renderModeTable.h"
 #include "loader/renderStepTable.h"
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
+#include "loader/fadePattern.h"
 #include "loader/pssrUnlockInstall.h" // KYTY_PSSR_BASE: PSSR on the base console (PPSA38500 01.002.001)
 #include "loader/taaJitterOrder.h"
 #endif
@@ -2111,6 +2112,9 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	// that it does not expect. No render size is asked for: the change is the same for all.
 	if (!TaaJitterOrder::Setup(m_programs.empty() ? nullptr : m_programs.front(), PssrUnlock::Enabled())) {
 		EXIT("Order of the TAA's jitters: instruction cache flush failed after the code was changed\n");
+	}
+	if (!FadePattern::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_FADE_PATTERN_ORDER, behind the same
+		EXIT("Pattern of fading objects: instruction cache flush failed after the code was changed\n");
 	}
 #endif
 	// PPSA38500 graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).

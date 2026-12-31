@@ -36,6 +36,8 @@ inline bool PatchMatches(const uint8_t* p, const BytePatch& patch) {
 struct LoadedCode {
 	uint8_t* text  = nullptr;
 	uint64_t bytes = 0; // as many as its file has of it
+	uint64_t spare = 0; // bytes behind those, in the last page of the code, that nothing of the title's uses
+	uint64_t image = 0; // from `text` to the end of the executable, with its data
 	std::function<void(uint32_t at, uint8_t* to, uint32_t n)> read_file; // what the file has there
 	std::function<bool(uint32_t at, uint32_t n)>              flush;     // after a write
 

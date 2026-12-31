@@ -33,6 +33,8 @@ emulator, the run script and this folder go to a PC together.
 | 3 | `pssr`, `framegen_depth`, `taa.exact_inputs`, `taa.draw_history`, `taa.hudless.ui`, `taa.hudless.hdr_ui_table`: until then Kyty knew these of single titles |
 | 1, 2 | the rest |
 
+`taa.fade_pattern` did not raise it: nothing uses it unless a switch is set.
+
 A new field raises it when a title shipped here would be worse without the field: in all files here, in `kProfileVersion`
 (`titles/profileReader.h`) and in the scanner (`SCHEMA_VERSION`). Not for a field that the scripts alone read: they read
 the file here, not a copy.
@@ -166,6 +168,11 @@ Without a field marked *needed* the profile is not usable.
 | `taa.jitter_order.at`, `taa.jitter_order.from`, `taa.jitter_order.to` | a change of the game's code that gives its jitters another order while one of Kyty's upscalers works at its TAA (`src/loader/taaJitterOrder.h` says what for): it has the length of their round in it as a number. Made at every start, before the game runs; where the bytes differ, or another patch has changed them, the game's own order stays. The log says what came of it (`[taa-jitter]`). `KYTY_TAA_JITTER_ORDER=0`, the PSSR route and Pro mode leave the game's code as it is. All of `taa.jitter_order` or nothing of it | rva; the bytes there and those in their place, 4 to 8, as many as there were, as hex digits | the game's own order |
 | `taa.jitter_order.number_at` | where that number is in `to`: four bytes, 0 in the file. In the game's memory they begin at a multiple of four, so that the number can change while the game runs | bytes from the first of `to` | the game's own order |
 | `taa.jitter_order.upscaler`, `taa.jitter_order.game` | the length while one of Kyty's upscalers makes the picture, and with the game's own: that is the one its code would give. The number follows within half a second when the player or the automatic start changes the upscaler | frames, 1 to 32 | the game's own order |
+| `taa.fade_pattern.table`, `taa.fade_pattern.table_hash` | which pixels of each block of 2x2 a see-through object has that fades between two detail levels: 32 words of 16 bits by the level of the fade, four bits a pixel. `KYTY_FADE_PATTERN_ORDER=1` moves them with the frame while one of Kyty's upscalers makes the picture (`src/loader/fadePattern.h` says how). The game's code is changed at the start and its table never; where one byte differs nothing is changed. The log says what came of it (`[fade-pattern]`). All of `taa.fade_pattern` or nothing of it | rva; FNV-1a 64 over its 64 bytes, as hex digits | the game's own pattern |
+| `taa.fade_pattern.reads`, `taa.fade_pattern.after_read` | where the code takes the table's address, each time as `lea rax, [rip + table]`; and what follows there, which has to set the flags before it asks for them | one to four rvas; 1 to 8 bytes as hex digits | the same |
+| `taa.fade_pattern.frame_at`, `taa.fade_pattern.frame_code` | where the code writes the record of a frame, once a frame, with the record's address in rsi: whole instructions that run at any place, in a function that calls others (Kyty's code uses its stack) | rva; the bytes there, 5 to 8, as hex digits | the same |
+| `taa.fade_pattern.records` | the two records, as rsi has them there | two rvas | the same |
+| `taa.fade_pattern.indexes`, `taa.fade_pattern.thread_flags`, `taa.fade_pattern.thread_mask` | the number of the record, 0 or 1, that a thread works with: the second index for threads with one of the mask's bits in the byte at `thread_flags`, the first for all others | two rvas; bytes from the thread's block, with a sign; 1 to 255 | the same |
 
 ### What is measured, for `taa_static_v1`
 
