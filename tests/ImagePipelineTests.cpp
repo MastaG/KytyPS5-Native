@@ -72,7 +72,9 @@ TitleCaps Ppsa38500() {
 	c.profile         = true;
 	c.despeckle_route = true;
 	c.outputs_kyty    = {1800, 1440, 1080};
-	c.pssr_path       = Loader::PssrUnlock::Find("PPSA38500", "01.002.001") != nullptr;
+	const auto* route = Loader::PssrUnlock::Find("PPSA38500", "01.002.001");
+	c.pssr_path       = route != nullptr;
+	c.pssr_mib        = route != nullptr ? Loader::PssrUnlock::BlocksMiB(*route) : 0;
 	c.fg_guides       = true;
 	c.hudless         = true;
 	c.hlx_backend_row = true;
@@ -193,7 +195,6 @@ void CatalogMatchesJson() {
 	for (int u = 1; u < static_cast<int>(Picture::Upscale::kInTheRow); u++) { // whether it fits can be asked of every one, at every size
 		for (const int out: {1080, 1440, 1800, 2160}) CHECK(UpscalerNeedMiB(static_cast<UpscalerKind>(u), 1080, out, true) > 0);
 	}
-	CHECK(C::kPssrMiB == j["memory"]["pssr"].get<int>());
 	CHECK(j["costs"].size() == std::size(C::kCosts));
 	CHECK(j["titles"].size() == std::size(C::kTitles));
 	CHECK(j["preset_heights"].size() == std::size(C::kPresetHeights));
@@ -289,7 +290,7 @@ void Ppsa38500Block() {
 		live.pssr_live = true;
 		CHECK(R(live, s).Row(RowKey::Render).when == When::Apply);
 	}
-	CHECK(p.source_mib == Catalog::kPssrMiB);
+	CHECK(p.source_mib == 310); // (its file's blocks: 123 + 32 of 2 MiB)
 	// MAKO FG with Kyty's runtime goes with PSSR (pssrUnlockInstall.h); with the program it does not.
 	s.framegen     = FrameGenMode::Mako;
 	TitleCaps cm   = c;
@@ -1045,6 +1046,7 @@ void PssrOnlyTitle() {
 	c.title_id     = "PPSA07631";
 	c.profile      = false;
 	c.pssr_path    = Loader::PssrUnlock::Find("PPSA07631", "01.005.002") != nullptr;
+	c.pssr_mib     = 4; // (a title that was asked for one block each)
 	c.outputs_kyty = {1800, 1440}; // (the run script's KYTY_MENU_OUTPUT_HLX for a title with a route)
 	CHECK(c.pssr_path);
 	ImageSettings s;
@@ -1064,7 +1066,7 @@ void PssrOnlyTitle() {
 	CHECK(runs.Row(RowKey::Upscaler).when == When::Apply && options[static_cast<size_t>(UpscalerKind::Fsr3)].when == When::Apply);
 	CHECK(options[static_cast<size_t>(UpscalerKind::Game)].when == When::NextStart && runs.Row(RowKey::Output).when == When::Apply);
 	CHECK(runs.Row(RowKey::Source).when == When::NextStart);
-	CHECK(Ok(p, RowKey::Output, "1440") && p.source_mib == Catalog::kPssrMiB);
+	CHECK(Ok(p, RowKey::Output, "1440") && p.source_mib == 4);
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR") != std::string::npos);
 	// MAKO FG's own program is not on the route, and Kyty's variants need a profile: only the game's own upscaler lets it run.
 	MakoPackage(c) = c.mako_program = true;

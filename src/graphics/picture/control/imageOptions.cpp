@@ -99,7 +99,7 @@ Added AddedMiB(const Ask& a, UpscalerKind u, int output, FrameGenMode fg, Source
 	const int own = a.caps.framegen_mib[static_cast<size_t>(fg)];
 	m.framegen    = std::max(own, 0);
 	m.partial     = m.partial || own < 0;
-	m.source   = (src == Source::Pssr || a.pssr_only) && a.caps.pssr_path && u != UpscalerKind::Game ? Catalog::kPssrMiB : 0;
+	m.source   = (src == Source::Pssr || a.pssr_only) && a.caps.pssr_path && u != UpscalerKind::Game ? a.caps.pssr_mib : 0;
 	return m;
 }
 // Shows what the option adds. Nothing where a part is not measured.

@@ -208,8 +208,6 @@ def generate(cat):
         w("    {%s, %s}," % (cstr(x["option"]), cstr(x["as"])))
     w("};")
     w("inline constexpr const char* kUpscalerMiBSource = %s;" % cstr(m["upscaler_source"]))
-    w("inline constexpr int         kPssrMiB           = %d;" % m["pssr"])
-    w("inline constexpr const char* kPssrSource        = %s;" % cstr(m["pssr_source"]))
     w("inline constexpr Title kTitles[] = {")
     for t in cat["titles"]:
         w("    {%s, %s, %s}," % (cstr(t["title"]), cstr(t["name"]), cstr(t.get("region_of", ""))))

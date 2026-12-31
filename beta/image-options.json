@@ -1415,9 +1415,7 @@
         "option": "hlx_fsr4_full",
         "as": "hlx_fsr4"
       }
-    ],
-    "pssr": 310,
-    "pssr_source": "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB"
+    ]
   },
   "titles": [
     {

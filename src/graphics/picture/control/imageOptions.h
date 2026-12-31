@@ -67,6 +67,7 @@ struct TitleCaps {
 	bool             output_caps_render = false; // the engine keeps the render size at or below the output (loader/renderDrsBounds)
 
 	bool pssr_path = false; // the executable has a PSSR path that Kyty opens (loader/pssrUnlock.h)
+	int  pssr_mib  = 0;     // what the game allocates for the PSSR library on it (PssrUnlock::BlocksMiB)
 	bool pssr_live = false; // and the live render scale works on it
 	bool pssr_runs = false; // it is open in this start
 

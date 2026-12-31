@@ -221,6 +221,10 @@ inline bool BlocksApart() {
 	const auto* s = Active();
 	return s != nullptr && s->title->blocks_apart;
 }
+// What the title allocates for the PSSR library on this route.
+inline int BlocksMiB(const Title& t) {
+	return static_cast<int>((uint64_t {t.shared_blocks} + t.context_blocks) * (kBlock / kMiB));
+}
 inline bool AutoExposure() {
 	const auto* s = Active();
 	return s != nullptr && s->title->auto_exposure;

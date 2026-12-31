@@ -955,7 +955,9 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		auto& o = ScreenOf1080() ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
 	}
-	c.pssr_path           = Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(t.id.c_str()), t.version.c_str()) != nullptr; // (pssrUnlock.h)
+	const auto* route     = Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(t.id.c_str()), t.version.c_str()); // (pssrUnlock.h)
+	c.pssr_path           = route != nullptr;
+	c.pssr_mib            = route != nullptr ? Loader::PssrUnlock::BlocksMiB(*route) : 0;
 	c.pssr_runs           = PssrRoute() && UpscalerCanChange();
 	c.pssr_live           = Loader::LiveRenderScale::Pssr() || v.backend == RrBackend::Bounds || v.backend == RrBackend::Step; // (these two hold on either path)
 	c.fg_guides           = c.profile; // (the menu offers FSR 3 on every title with a profile)
