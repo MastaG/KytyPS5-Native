@@ -22,8 +22,7 @@ int RenderHeight(const TitleCaps& caps, const ImageSettings& s) { // 0: not know
 std::string RenderText(const TitleCaps& caps, const ImageSettings& s) {
 	const int h = RenderHeight(caps, s);
 	if (h > 0) {
-		const bool  drs  = caps.backend == Backend::Table || caps.backend == Backend::Step || caps.backend == Backend::Bounds;
-		std::string text = (drs ? "up to " : "") + std::to_string(h) + "p";
+		std::string text = (caps.RendersUpTo() ? "up to " : "") + std::to_string(h) + "p";
 		if (caps.ps5_h <= 0) return text;
 		if (h == caps.ps5_h) return text;
 		return text + " (" + std::to_string(static_cast<int>(std::lround(100.0 * h / caps.ps5_h))) + " %)";

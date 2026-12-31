@@ -63,6 +63,8 @@ int                           MadeLines();
 // "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size, which is another
 // one. Only once a frame has shown that.
 bool                          OutputUnused();
+// The heights that the title's PSSR packets were rendered at in the last seconds, the lowest and the highest; {0, 0}: none has come.
+std::pair<int, int>           PacketRenderLines();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
 bool                          RenderTableMapped();
 // The profile knows that table, and this start does not get at it: Kyty holds it through the title's own FSR 3, which does not run on the title's PSSR route.

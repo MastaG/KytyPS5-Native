@@ -1095,6 +1095,11 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		im.run.render      = h > 0 ? RR::Choice {RR::Kind::Fixed, h} : RR::Choice {RR::Kind::Game, 0};
 		im.run.render_h    = h;
 	}
+	if (im.run.source == IP::Source::Pssr && im.run.render_h <= 0 && c.ps5_h <= 0) { // the game sizes itself, and nothing but its packets says how
+		const auto [lowest, highest] = NativeUpscaler::PacketRenderLines();
+		im.run.render_h              = highest;
+		c.size_moves                 = lowest != highest;
+	}
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, room);
 	auto fallbacks        = FallbacksNow();
 	if (!between) std::erase_if(fallbacks, IP::BetweenScenes); // (the plan file: what this run was like)
@@ -5961,7 +5966,7 @@ OverlayLive::PictureNow PictureOf(const V2Image& now) {
 	const auto fallback = IP::FallbackOf(now.plan_run.fallbacks, IP::RowKey::Upscaler);
 	OverlayLive::PictureNow p;
 	p.render_h = now.run.render_h > 0 ? now.run.render_h : std::max(now.caps.ps5_h, 0);
-	p.up_to    = now.caps.backend == IP::Backend::Table || now.caps.backend == IP::Backend::Step || now.caps.backend == IP::Backend::Bounds;
+	p.up_to    = now.caps.RendersUpTo();
 	p.upscaler = OverlayRules::UpscalerThatRuns(asked, fallback);
 	p.output_h = now.plan_run.output_h;
 	p.feature  = OverlayRules::UpscalerFeature(asked, fallback);

@@ -125,6 +125,14 @@ void PacketRoute::PutBack(const State& state) {
 	unwritten_since_ms_ = state.unwritten_since_ms;
 }
 
+void PacketRoute::RenderLines::See(uint32_t lines) {
+	constexpr int kPackets = 300;
+	if (count_ == kPackets) before_ = std::exchange(now_, {}), count_ = 0;
+	now_.lowest  = now_.lowest == 0 ? lines : std::min(now_.lowest, lines);
+	now_.highest = std::max(now_.highest, lines);
+	count_++;
+}
+
 void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now) {
 	if (outcome != Outcome::None && written_ != nullptr) written_(packet.r.output);
 	std::unique_lock lock(mutex_);
@@ -145,6 +153,7 @@ void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mo
 	} else {
 		unwritten_since_ms_  = 0;
 		status_.unwritten_ms = 0;
+		status_.render.See(packet.r.height);
 	}
 	const bool logged = gate_.Take(Kind(packet.r, packet.Ext(), packet.verdict) ^ (static_cast<uint64_t>(outcome) << 62u));
 	lock.unlock(); // (the line is long and goes to a file)

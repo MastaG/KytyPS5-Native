@@ -1147,6 +1147,14 @@ void GreyBeforehandBlock() {
 	s.source = Source::Standard;
 	p        = Resolve(t, s, DisplayState {}, MemBudget {});
 	CHECK(p.Row(RowKey::Render).options[2].ok && p.Row(RowKey::RenderValue).visible);
+	// What the title's packets say of the size, without a backend: one size, or the most of several.
+	TitleCaps packets;
+	packets.pssr_path = true;
+	auto runs         = unsaid;
+	runs.render_h     = 1440;
+	CHECK(PictureLine(Resolve(packets, runs, DisplayState {}, MemBudget {}), packets, runs).starts_with("1440p \xc2\xb7 PSSR"));
+	packets.size_moves = true;
+	CHECK(PictureLine(Resolve(packets, runs, DisplayState {}, MemBudget {}), packets, runs).starts_with("Up to 1440p \xc2\xb7 PSSR"));
 	t.backend = Backend::Mode; // (one that Kyty's PSSR route sets itself)
 	s.source  = Source::Pssr;
 	CHECK(Resolve(t, s, DisplayState {}, MemBudget {}).Row(RowKey::Render).options[2].ok);
