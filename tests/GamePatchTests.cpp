@@ -113,6 +113,20 @@ public:
 		std::ofstream(File(name)) << text;
 		return Patch::Apply(File(name), &program_, {&program_});
 	}
+	// One of Kyty's fixes on the shipped executable, and a file applied behind it.
+	void Fix(uint32_t rva, const Bytes& from, const Bytes& to) {
+		std::copy(shipped_.begin(), shipped_.end(), image_);
+		Unfix();
+		Loader::BytePatch patch {.rva = rva, .len = static_cast<uint8_t>(from.size())};
+		std::copy(from.begin(), from.end(), patch.from), std::copy(to.begin(), to.end(), patch.to);
+		CHECK(Loader::Look(Loader::CodeOf(&program_), patch) == Loader::PatchPlace::Fits && Loader::Write(Loader::CodeOf(&program_), patch));
+	}
+	void Unfix() { program_.code_changes.clear(); }
+	bool ApplyBehindFix(const std::string& text, const char* name) {
+		Patch::Clear();
+		std::ofstream(File(name)) << text;
+		return Patch::Apply(File(name), &program_, {&program_});
+	}
 	bool Has(uint64_t rva, const Bytes& bytes) const { return std::equal(bytes.begin(), bytes.end(), image_ + rva); }
 	bool Untouched() const { return std::equal(shipped_.begin(), shipped_.end(), image_); }
 	std::filesystem::path File(const char* name) const { return dir_ / name; }
@@ -258,7 +272,7 @@ void TestExpectAndSwitch(Game& game) {
 	CHECK(game.Apply(file(zeros, right, by), "patch.xml") && Applied());
 }
 
-// The zeros behind the code: a patch's or Kyty's, whoever comes first (loader/codeRoom.h).
+// The zeros behind the code: a fix of Kyty's comes before a patch (loader/codeRoom.h).
 void TestTheRoomBehindTheCode(Game& game) {
 	const uint64_t room = kText - 0x3000 + 0x800;
 	const Bytes    zeros(6), code = {0xc3, 0x90, 0x90, 0x90, 0x90, 0x90};
@@ -272,11 +286,12 @@ void TestTheRoomBehindTheCode(Game& game) {
 		CHECK(!game.KytyTakes());
 		game.Room() = {};
 		CHECK(game.Apply(File({{kOnce, kLoad, kNew}}, more)) && game.KytyTakes()); // (the zeros are there again)
-		CHECK(game.Apply(File({{kOnce, kLoad, kNew}, {room + 0x1000, zeros, code}}, more)) == (more != exact) && game.Untouched());
-		CHECK(more == exact || Refused().find("Kyty's own changes") != std::string::npos);
+		CHECK(Patch::TakeNotice().empty());
+		CHECK(game.Apply(File({{kOnce, kLoad, kNew}, {room + 0x1000, zeros, code}}, more)) && game.Untouched() && Refused().find("Kyty's own fixes") != std::string::npos);
+		CHECK(Patch::TakeNotice() == "One" && Patch::TakeNotice().empty()); // (the player is told, once)
 		CHECK(game.Apply(File({{kOnce, kLoad, kNew}}, more)) && Applied()); // one that does not need it
 	}
-	// CodeRoom="written": the patch has the pages from its first byte there on, Kyty what lies before them.
+	// CodeRoom="written": the patch has the pages from its first byte there on, Kyty what lies before them, whoever comes first.
 	const auto xml = [&](const char* says, const char* at) {
 		return std::string(R"(<Patch><TitleID><ID>PPSA00001</ID></TitleID><Metadata Name="One" AppVer="01.000.000" AppElf="eboot.bin")") + says + "><PatchList><Line Type=\"bytes\" Address=\"" + at +
 		       R"(" Value="c39090909090" Expect="000000000000"/><Line Type="bytes" Address="0x400500" Value="b80300000090" Expect="488b057a0271"/></PatchList></Metadata></Patch>)";
@@ -287,11 +302,42 @@ void TestTheRoomBehindTheCode(Game& game) {
 		CHECK(game.Apply(xml(says, "0x403e00"), "patch.xml") && Applied() && game.Has(0x3e00, code) && game.Room().Players() == (*says == 0));
 		const auto kytys = game.KytyTakes();
 		CHECK(kytys.has_value() == (*says != 0) && (!kytys || (kytys->code < 0x3000 && kytys->data == 0x3000 - 64)));
-		CHECK(!kytys || (game.Apply(xml(says, "0x403e00"), "patch.xml") && game.Untouched() && Refused().find("Kyty's own changes") != std::string::npos)); // (after Kyty: as any patch)
+		game.Room() = {};
+		CHECK(game.KytyTakes()->data == 0x3000 - 64 && game.Apply(xml(says, "0x403e00"), "patch.xml"));
+		CHECK(*says != 0 ? Applied() && game.Has(0x3e00, code) : game.Untouched() && Refused().find("Kyty's own fixes") != std::string::npos);
+		CHECK(game.Apply(xml(says, "0x402f00"), "patch.xml") && game.Untouched() && !Refused().empty()); // in a page of Kyty's
 	}
 	game.Room() = {};
 	CHECK(!game.Apply(xml(R"( CodeRoom="all")", "0x403e00"), "patch.xml") && game.Untouched()); // (a mistake in the file)
 	game.Room() = {};
+}
+
+// Code that one of Kyty's fixes has changed: the patch that is for it is left out with the fix as the cause, whatever kind of file it is in, and the others stay.
+void TestAFixComesFirst(Game& game) {
+	const Bytes jump = {0xe9, 1, 2, 3, 4, 0x90};
+	const auto  fixed = [&](const std::string& text, const char* name = "patch.json") {
+		game.Fix(kOnce, kLoad, jump);
+		const bool done = game.ApplyBehindFix(text, name);
+		return done && game.Has(kOnce, jump);
+	};
+	for (const char* more: {"", R"("source_base": "0", )"}) {
+		CHECK(fixed(File({{kOnce, kLoad, kNew}, {kFirst, kTwice, kNew}}, more)) && game.Has(kFirst, kTwice)); // whole, not by halves
+		CHECK(Refused().find("Kyty's own fixes") != std::string::npos && Patch::TakeNotice() == "One");
+		CHECK(fixed(File({{kFirst, kTwice, kNew}}, more)) && Applied() && game.Has(kFirst, kNew) && Patch::TakeNotice().empty());
+	}
+	const auto xml = [](const char* line, const char* first) {
+		return std::string(R"(<Patch><TitleID><ID>PPSA00001</ID></TitleID><Metadata Name="One" AppVer="01.000.000" AppElf="eboot.bin"><PatchList>)") + line +
+		       R"(</PatchList></Metadata><Metadata Name="Two" AppVer="01.000.000" AppElf="eboot.bin"><PatchList><Line Type="bytes" Address=")" + first + R"(" Value="b80300000090"/></PatchList></Metadata></Patch>)";
+	};
+	std::ofstream(game.File("patch.xml.enabled")) << "One\nTwo\n";
+	for (const char* line: {R"(<Line Type="bytes" Address="0x400500" Value="b803"/>)", R"(<Line Type="bytes" Address="0x400505" Value="90" Expect="71"/>)", // (one byte of the fix's)
+	                        R"(<Line Type="mask" Address="48 8b ?? 7a 02 71" Offset="0" Value="b803"/>)"}) {
+		CHECK(fixed(xml(line, "0x400100"), "patch.xml") && game.Has(kFirst, kNew) && Patch::TakeNotice() == "One");
+		const auto list = Patch::ListCheats();
+		CHECK(list.size() == 2 && !list[0].applied && list[0].refused.find("Kyty's own fixes") != std::string::npos && list[1].applied && list[1].refused.empty());
+	}
+	CHECK(fixed(xml(R"(<Line Type="bytes" Address="0x400500" Value="b803" Expect="1111"/>)", "0x400100"), "patch.xml") && Patch::ListCheats()[0].refused.find("Another version") != std::string::npos);
+	game.Unfix();
 }
 
 } // namespace
@@ -307,6 +353,7 @@ int main() {
 		TestOtherRegions(game);
 		TestLeftOutStaysChosen(game);
 		TestExpectAndSwitch(game);
+		TestAFixComesFirst(game);
 	}
 	{
 		Game game(kText - 0x3000);

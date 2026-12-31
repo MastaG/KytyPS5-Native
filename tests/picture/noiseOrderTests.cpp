@@ -173,6 +173,7 @@ PICTURE_TEST(NoiseOrderLeavesOtherCodeAlone) {
 	{ Title t(step); t.text[step.at.rva + 1] ^= 1; CHECK(why(t).find("another patch") != std::string::npos); }
 	{ Title t(step); t.spare = 0x100; CHECK(why(t).find("no room") != std::string::npos); }
 	{ Title t(step); CHECK(t.room.TakeForPlayer() && why(t).find("a patch of the player's") != std::string::npos); }
-	{ Title t(step); t.text[t.bytes + kSpare - 0x1000 + 3] = 1; CHECK(why(t).find("no room") != std::string::npos); }
+	{ Title t(step); t.text[t.bytes + kSpare - 0x2000 + 3] = 1; CHECK(why(t).find("no room") != std::string::npos); }
+	{ Title t(step); t.text[t.bytes + kSpare - 0x1000 + 3] = 1; CHECK(Apply(step, true, t.Code()).outcome == Outcome::Written); } // (the last page is left for a patch)
 	{ Title t(step); t.flush_fails = true; CHECK(Apply(step, true, t.Code()).outcome == Outcome::Failed); }
 }

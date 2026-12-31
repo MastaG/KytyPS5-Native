@@ -27,7 +27,7 @@ using Json = nlohmann::json;
 namespace {
 constexpr Start kStart {.wanted = true, .pssr_route = false, .pro_mode = false};
 
-constexpr uint32_t kBytes = 8192 + 100, kSpare = 3 * 4096 - 100, kLine = (kBytes + 63) / 64 * 64, kWord = kBytes + kSpare - 64; // where Kyty's code comes to lie, and its word
+constexpr uint32_t kBytes = 8192 + 100, kSpare = 3 * 4096 - 100, kLine = (kBytes + 63) / 64 * 64, kWord = kBytes + kSpare - 4096 - 64; // where Kyty's code comes to lie, and its word (the last page stays free for a patch: codeRoom.h)
 
 // An executable of zeros, but for the bytes that the change expects, with what a page has left behind them.
 struct Title {

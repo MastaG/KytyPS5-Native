@@ -2122,16 +2122,8 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	TimeStep::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_REAL_TIME_STEP; before the player's patches, which may change the bytes it looks for
 	AddressProbe::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_PROBE / KYTY_POKE, diagnosis only
 
-	if (!game_patch.empty()) {
-		if (!GamePatch::Apply(game_patch, m_programs.empty() ? nullptr : m_programs.front(),
-		                      m_programs)) {
-			EXIT("Failed to apply game cheat\n");
-		}
-	}
-	GamePatch::ListUnused(game_patch);
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
-	// KYTY_TAA_JITTER_ORDER. Behind the render preset and the player's patches: whichever of them has changed the same code keeps it, and none meets bytes
-	// that it does not expect. No render size is asked for: the change is the same for all.
+	// KYTY_TAA_JITTER_ORDER. Behind the render preset, which keeps what it has changed, and before the player's patches (codeRoom.h). No render size is asked for: the change is the same for all.
 	if (!TaaJitterOrder::Setup(m_programs.empty() ? nullptr : m_programs.front(), PssrUnlock::Enabled())) {
 		EXIT("Order of the TAA's jitters: instruction cache flush failed after the code was changed\n");
 	}
@@ -2142,6 +2134,14 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		EXIT("Order of the noise: instruction cache flush failed after the code was changed\n");
 	}
 #endif
+	// The player's patches, behind Kyty's fixes: one that needs the place of a fix is left out, and the player is told (GamePatch::TakeNotice).
+	if (!game_patch.empty()) {
+		if (!GamePatch::Apply(game_patch, m_programs.empty() ? nullptr : m_programs.front(),
+		                      m_programs)) {
+			EXIT("Failed to apply game cheat\n");
+		}
+	}
+	GamePatch::ListUnused(game_patch);
 	// PPSA38500 graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
 	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front());
 	// KYTY_PAD_GLYPHS (off by default; PPSA38500 01.002.001 and 01.003.001, checks its bytes): the controller-glyph switch's prompt

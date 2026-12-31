@@ -5954,6 +5954,7 @@ void FallbackNoticeTick() {
 			       std::none_of(start.begin(), start.end(), [&](const auto& f) { return !StartFallbackOver(f) && t == key_of(f); });
 		});
 	}
+	if (const auto patches = Loader::GamePatch::TakeNotice(); !patches.empty()) NotifySystemMessage("Patch not applied", patches + ": a fix of Kyty's needs the same place");
 	const uint64_t now = SDL_GetTicksNS();
 	const auto     all = FallbacksNow();
 	std::vector<std::pair<std::string, uint64_t>> still;

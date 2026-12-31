@@ -49,6 +49,7 @@ struct Write {
 	std::vector<int16_t> pattern;
 	int64_t              mask_offset = 0;
 	std::vector<uint8_t> expected; // XML, Expect: the bytes that must be there; empty: the file says nothing
+	size_t               cheat = SIZE_MAX; // in Plan::cheats, for one of Plan::writes
 	bool                 room_as_written = false; // XML, CodeRoom="written": of the zeros behind the title's code its patch uses only what it writes
 };
 
@@ -103,9 +104,10 @@ constexpr const char* kTwoPlaces = "Not applied: the patch fits more than one pl
 constexpr const char* kOwnFile   = "Not applied: your own patch file for this game is used in its place.";
 constexpr const char* kDeckyFile = "Not applied: the patches chosen in the Decky plugin are used in its place.";
 constexpr const char* kDeckyNone = "Not applied: the Decky plugin has patches for another version of this game. While they are there, no patch file is used.";
-constexpr const char* kRoom      = "Not applied: Kyty's own changes of this game use the memory that this patch needs.";
+constexpr const char* kFix       = "Not applied: one of Kyty's own fixes needs the same place in the game.";
 constexpr const char* kPreset    = "Not applied: with a Kyty upscaler the Render resolution row sets the size.";
 std::string g_live_status = kNoPatches;
+std::string g_left_out; // the patches that a fix of Kyty's kept out, for TakeNotice
 std::vector<CheatInfo> g_unused_cheats; // of a file that is not used (ListUnused): listed behind the others, and nothing else
 
 bool Fail(std::string* error, std::string message) {
@@ -134,8 +136,8 @@ bool ParseBytes(const std::string& text, std::vector<uint8_t>* bytes) {
 //     </PatchList></Metadata> ...</Patch>
 // Three attributes are Kyty's own; other tools pass over them. <Line Expect="..">: the bytes the line replaces, as many as Value has; others there,
 // and the whole patch is left out. <Metadata Switch="KYTY_..">: with that variable at 0 the patch is left out of a start, also when it is on.
-// <Metadata CodeRoom="written">: of the zeros behind the title's code the patch uses only what it writes, and Kyty's own changes may have the rest
-// (codeRoom.h). Without it all of them are the patch's as soon as it writes one.
+// <Metadata CodeRoom="written">: of the zeros behind the title's code the patch uses only what it writes. Without it a patch that writes one of them
+// is left out where a fix of Kyty's is there (codeRoom.h).
 // A patch with AppVer="mask" is for any version: all its lines are patterns. The file says nothing about which patches
 // are on; that is <file>.enabled, one patch Name per line ('#' starts a comment), so the downloaded file stays as it is.
 
@@ -437,6 +439,7 @@ bool LoadPlan(const std::filesystem::path& path, Plan* plan, std::string* error)
                 write.off.size() != write.on.size()) {
                 return Fail(error, "invalid mod memory bytes");
             }
+            write.cheat = plan->cheats.size();
             if (cheat.enabled && !cheat.suppressed) plan->writes.push_back(write);
             cheat.writes.push_back(std::move(write));
         }
@@ -489,6 +492,23 @@ bool IsInsideProgram(const Program& program, uint64_t address, size_t size) {
 	       address + size <= program.base_vaddr + program.mapped_size;
 }
 
+// The bytes at a place as they were before Kyty's own changes: what a patch is made for.
+std::vector<uint8_t> Original(const Program& program, uint64_t target, size_t size) {
+	const auto*          at = reinterpret_cast<const uint8_t*>(target);
+	std::vector<uint8_t> bytes(at, at + size);
+	const uint64_t       rva  = target - program.base_vaddr;
+	const auto*          phdr = program.elf->GetPhdr();
+	for (const auto& change: program.code_changes) {
+		for (size_t i = 0; i < change.len; i++) {
+			if (change.rva + i >= rva && change.rva + i - rva < size) bytes[change.rva + i - rva] = change.from[i];
+		}
+	}
+	for (size_t i = 0; program.code_room.Kytys() && i < size; i++) {
+		if (rva + i >= phdr->p_filesz && program.code_room.KytysAt(rva + i)) bytes[i] = 0;
+	}
+	return bytes;
+}
+
 bool IsZero(const std::vector<uint8_t>& bytes) {
 	return std::all_of(bytes.begin(), bytes.end(), [](uint8_t byte) { return byte == 0; });
 }
@@ -531,7 +551,7 @@ Fit Compare(Plan* plan, const Program& program, uint64_t source_base) {
 		const bool zero = IsZero(write.off);
 		if (!IsInsideProgram(program, write.target_address, write.off.size())) {
 			if (!zero) return Fit::OtherCode;
-		} else if (std::memcmp(reinterpret_cast<const void*>(write.target_address), write.off.data(), write.off.size()) != 0) {
+		} else if (Original(program, write.target_address, write.off.size()) != write.off) {
 			if (!zero) return Fit::OtherCode;
 			fit = Fit::Zeros;
 		}
@@ -545,7 +565,7 @@ bool TranslateAndValidate(Plan* plan, const Program& program, uint64_t source_ba
             if (w.source_address < source_base || w.source_address-source_base >= program.mapped_size) return false;
             Translate(program, source_base, w.source_address, &w.target_address);
             if (!StrictWriteRange(program,w) ||
-                std::memcmp(reinterpret_cast<const void*>(w.target_address),w.off.data(),w.off.size()) != 0) {
+                Original(program, w.target_address, w.off.size()) != w.off) {
                 ::printf("Game cheat: strict original-byte mismatch at source 0x%llx\n",
                          static_cast<unsigned long long>(w.source_address));
                 return false;
@@ -579,6 +599,17 @@ bool FindPattern(const Program& program, const std::vector<int16_t>& pattern, ui
 			if ((*count)++ == 0) {
 				*rva = static_cast<uint64_t>(found - begin) + segment.p_vaddr;
 			}
+		}
+	}
+	// Where one of Kyty's changes is on such a place.
+	for (const auto& change: program.code_changes) {
+		const uint64_t before = pattern.size() - 1, from = change.rva > before ? change.rva - before : 0;
+		if (from + 2 * pattern.size() + change.len > phdr->p_filesz) continue;
+		const auto     bytes = Original(program, program.base_vaddr + from, change.rva - from + change.len + before);
+		for (auto found = std::search(bytes.begin(), bytes.end(), pattern.begin(), pattern.end(), same); found != bytes.end();
+		     found      = std::search(found + 1, bytes.end(), pattern.begin(), pattern.end(), same)) {
+			const uint64_t at = from + static_cast<uint64_t>(found - bytes.begin());
+			if (at < change.rva + change.len && at + pattern.size() > change.rva && (*count)++ == 0) *rva = at;
 		}
 	}
 	return *count > 0;
@@ -620,15 +651,14 @@ bool MatchesXml(Plan* plan, const Program& program, uint64_t* source_base) {
 				problem = "an address is outside " + plan->process;
 				break;
 			}
-			if (!write.expected.empty() &&
-			    std::memcmp(reinterpret_cast<const void*>(write.target_address), write.expected.data(), write.expected.size()) != 0) {
+			write.off   = Original(program, write.target_address, write.on.size());
+			write.cheat = static_cast<size_t>(&cheat - plan->cheats.data());
+			if (!write.expected.empty() && write.expected != write.off) {
 				char where[32];
 				std::snprintf(where, sizeof(where), "0x%llx", static_cast<unsigned long long>(write.source_address));
 				problem = plan->process + " has other bytes at " + where + " than it replaces";
 				break;
 			}
-			write.off.assign(reinterpret_cast<const uint8_t*>(write.target_address),
-			                 reinterpret_cast<const uint8_t*>(write.target_address) + write.on.size());
 		}
 		if (!problem.empty()) {
 			if (cheat.enabled && !cheat.suppressed) {
@@ -716,16 +746,30 @@ bool InCodeRoom(const LoadedCode& code, uint64_t target, size_t size) {
 	const auto begin = reinterpret_cast<uint64_t>(code.text) + code.bytes;
 	return code.text != nullptr && target < begin + code.spare && target + size > begin;
 }
-// False: the plan writes there, and Kyty has it.
-bool TakeCodeRoom(const Plan& plan, Program* program) {
-	const auto code  = CodeOf(program);
-	uint64_t   first = UINT64_MAX; // of what is written there, from the executable's start
-	for (const auto& write: plan.writes) {
-		if (!InCodeRoom(code, write.target_address, write.on.size())) continue;
-		if (!write.room_as_written) return program->code_room.TakeForPlayer();
-		first = std::min(first, write.target_address - reinterpret_cast<uint64_t>(code.text));
+// Whether a write needs a place that one of Kyty's fixes has: on code that it changed, or in the room behind the code. Where Kyty has nothing there, the room becomes the patch's.
+bool NeedsFixesPlace(const Write& write, Program* program) {
+	const auto     code = CodeOf(program);
+	const uint64_t rva = write.target_address - program->base_vaddr, end = rva + write.on.size();
+	if (std::any_of(program->code_changes.begin(), program->code_changes.end(), [&](const BytePatch& c) { return rva < uint64_t {c.rva} + c.len && c.rva < end; })) return true;
+	if (!InCodeRoom(code, write.target_address, write.on.size())) return false;
+	return !(write.room_as_written ? program->code_room.TakeForPlayer(rva) : program->code_room.TakeForPlayer());
+}
+// Kyty's fixes come before patches (codeRoom.h): a patch that needs the place of one is left out whole, the others stay. It remains chosen, its row says why, and
+// the player is told (TakeNotice).
+void LeaveToFixes(Plan* plan, Program* program) {
+	std::vector<size_t> out;
+	for (const auto& write: plan->writes) {
+		if (write.cheat < plan->cheats.size() && std::find(out.begin(), out.end(), write.cheat) == out.end() && NeedsFixesPlace(write, program)) out.push_back(write.cheat);
 	}
-	return first == UINT64_MAX || program->code_room.TakeForPlayer(first);
+	for (const size_t i: out) {
+		auto& cheat = plan->cheats[i];
+		LeaveOut(&cheat, kFix);
+		std::erase_if(plan->writes, [i](const Write& write) { return write.cheat == i; });
+		std::erase(plan->mod_names, cheat.name);
+		::printf("Game patch: '%s' left out: one of Kyty's own fixes has the place that it needs\n", cheat.name.c_str());
+		std::scoped_lock lock(g_live_mutex);
+		g_left_out += (g_left_out.empty() ? "" : ", ") + cheat.name;
+	}
 }
 
 void ReleaseCaves(std::vector<uint64_t>* cave_pages) {
@@ -923,6 +967,13 @@ void SayRefused(const char* why) {
 		if (cheat.info.enabled && cheat.info.refused.empty()) cheat.info.refused = why;
 	}
 }
+
+} // namespace
+std::string TakeNotice() {
+	std::scoped_lock lock(g_live_mutex);
+	return std::exchange(g_left_out, {});
+}
+namespace {
 
 // *error: the cause, for the log. *changed: the file no longer is the one that was read at start.
 bool SaveSelection(size_t index, bool enabled, std::string* error, bool* changed) {
@@ -1188,12 +1239,7 @@ bool ApplyPending(Program* program) {
 	         program->file_name.filename().string().c_str(),
 	         static_cast<unsigned long long>(source_base));
 
-	if (!TakeCodeRoom(*g_pending_plan, program)) {
-		SayRefused(kRoom);
-		const bool may_go = !g_pending_plan->strict_rva; // (a start plan that is not written must not pass unseen)
-		g_pending_plan.reset();
-		return may_go;
-	}
+	LeaveToFixes(g_pending_plan.get(), program);
 
 	std::string error;
 	if (!ApplyWrites(g_pending_plan.get(), *program, &error)) {
@@ -1216,6 +1262,7 @@ void Clear() {
     {
         std::scoped_lock lock(g_live_mutex);
         g_live_cheats.clear();
+        g_left_out.clear();
         g_unused_cheats.clear();
         g_plan_path.clear();
         g_live_status = kNoPatches;
