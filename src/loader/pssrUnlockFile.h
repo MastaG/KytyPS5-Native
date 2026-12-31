@@ -85,6 +85,12 @@ public:
 		if (n == 0) Bad(key);
 		return n;
 	}
+	// The same for a longer piece of code.
+	std::vector<uint8_t> Code(const Json& object, const char* key, size_t most) {
+		auto bytes = HexBytes(Text(object, key), most);
+		if (bytes.empty()) Bad(key);
+		return bytes;
+	}
 	void Bad(const char* what) {
 		if (problem.empty()) problem = std::string("the field \"") + what + "\" is missing or not as it has to be";
 	}
@@ -130,7 +136,26 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 	if (root.contains("auto_exposure")) t.auto_exposure = f.Flag(root, "auto_exposure");
 
 	const std::string size = f.Text(root, "render_size");
-	t.title_render_size    = size == "game";
+	t.title_render_size    = size == "game" || size == "scale_code";
+	if (size == "scale_code") {
+		const Json& scale = f.Of(root, "scale_code");
+		auto&       c     = t.scale_code;
+		c.rva             = f.Number(scale, 0, code, "at");
+		c.from            = f.Code(scale, "from", 64);
+		c.to              = f.Code(scale, "to", 64);
+		if (c.to.size() != c.from.size()) f.Bad("to");
+		for (const Json& at: f.List(scale, "scale_at", 1, 8)) {
+			c.scale_at.push_back(f.Number(at, "scale_at", 0, c.to.size() < 4 ? 0 : c.to.size() - 4));
+			for (size_t i = c.scale_at.back(); i < c.scale_at.back() + 4 && i < c.to.size(); i++) {
+				if (c.to[i] != 0) f.Bad("scale_at"); // (the place is left empty for Kyty's number)
+			}
+		}
+		t.render_step = f.Number(lines, 2, t.output_h, "step");
+		t.scale_of    = f.Number(lines, 1, t.output_h, "scale_of");
+		for (const uint32_t h: {t.min_render_h, t.max_render_h, t.default_render_h}) {
+			if (t.render_step == 0 || h % t.render_step != 0) f.Bad("step");
+		}
+	}
 	if (!t.title_render_size) {
 		if (size != "scale_load") f.Bad("render_size");
 		const Json& load = f.Of(root, "scale_load");

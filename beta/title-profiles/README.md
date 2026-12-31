@@ -254,11 +254,12 @@ wrong is not used, and the log names the field (`[pssr-base]`). Before anything 
 | `patches` | `at`, and the bytes there `from` and `to`, at most 8, as many as there were. Not needed with `compares` |
 | `jitter_order` | patches like those above that give the game's jitters another order on this route (`KYTY_PSSR_JITTER_ORDER=0` leaves the game's own); where the bytes differ the game's order stays and the log says so. Not needed |
 | `unchanged` | `at` and `bytes`: code around them that has to be as in the file, or another patch is in the way |
-| `render_size` | `"scale_load"`: Kyty sets the render size; `"game"`: the game's dynamic resolution does |
+| `render_size` | `"scale_load"`: Kyty sets the render size, for each PSSR call; `"scale_code"`: Kyty sets it once, before the game runs; `"game"`: the game's dynamic resolution does |
 | `scale_load` | with `"scale_load"`: where the PSSR path loads its render scale (`at`), and where Kyty's own load goes on (`resume`) |
+| `scale_code` | with `"scale_code"`: the game's code that notes its render scale (`at`, the bytes there `from`), and the code that takes its place (`to`, as long, at most 64 bytes) with the scale as a 32-bit float at each of `scale_at`, counted from `at`; the file has zeros there. The rows of the Render resolution then choose the size on this route, and no other size is written |
 | `renderer` | with `"scale_load"`: what the renderer says of itself at each PSSR call. `support` with the bit `support_bit`, `mode` with `mode_value`; width and height of `render`, `post` and `display`; `pool` with `pool_pages` |
 | `auto_exposure` | `true`: Kyty's upscalers that are not given the game's exposure image (all but QSSR) meter the picture themselves, for the pre-exposure in the packets does not tell them how bright it is. Not needed; without it they go by the pre-exposure |
-| `render_lines` | `min`, `max` and `default` height of the render sizes on this route |
+| `render_lines` | `min`, `max` and `default` height of the render sizes on this route; `default` is the size without a choice. With `"scale_code"` also `step`, of which every height is a multiple, and `scale_of`, the lines that the choice "Scale" is a percentage of: the same as without the route |
 | `output` | width and height of the PSSR context's output |
 | `blocks` | how many blocks of 2 MiB the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |
 | `blocks.table` | how many blocks the game's own table of them holds; a file that asks for more is not used. Not needed |

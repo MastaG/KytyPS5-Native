@@ -643,7 +643,10 @@ RrShown RrDisplayChoice(const RrView& v) {
 int RrHeight(const RrView& v, const RR::Choice& c) {
 	if (v.backend == RrBackend::Live) return RR::HeightOf(RR::ScaleFor(c, v.game, v.max, v.output_h), v.output_h);
 	if (v.backend == RrBackend::Step) return v.mode_known || c.kind == RR::Kind::Fixed ? RR::StepHeight(RR::StepFor(c, v.steps)) : 0;
-	if (v.backend == RrBackend::Mode) return RR::ModeTableHeight(c, v.ps5_h);
+	if (v.backend == RrBackend::Mode) {
+		const auto i = Loader::RenderModeTable::State();
+		return RR::ModeTableHeight(c, v.ps5_h, i.game_h, i.step);
+	}
 	if (v.backend == RrBackend::Tier) return c.kind == RR::Kind::Fixed ? c.value : 0;
 	if (v.backend == RrBackend::Bounds) {
 		const auto bi = Loader::RenderDrsBounds::State();
@@ -716,7 +719,7 @@ std::string RrStatus(const RrView& v) {
 	}
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
 		const auto i   = Loader::RenderModeTable::State();
-		const bool gt7 = i.game == Loader::RenderModeTable::Game::Gt7;
+		const bool gt7 = i.game != Loader::RenderModeTable::Game::DemonsSouls; // (or one with a PSSR route: one size, whatever the mode)
 		if (i.height == 0) {
 			return gt7 ? "Now 4K, as on a PS5" : "As on a PS5: 1440p Performance, 4K Cinematic";
 		}

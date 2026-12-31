@@ -241,6 +241,12 @@ inline bool Install(Program* p) {
 		if (place == PatchPlace::OtherCode) return refuse("the PSSR plugin's start differs at ", at);
 		if (place != PatchPlace::Fits) return refuse("another patch changed the code at ", at, Because::PatchOn);
 	}
+	if (const auto& c = t->scale_code; WritesScale(*t)) {
+		const auto n = static_cast<uint32_t>(c.from.size());
+		std::snprintf(at, sizeof(at), "0x%x", c.rva);
+		if (!code.AsInFile(c.rva, n)) return refuse("another patch changed the code at ", at, Because::PatchOn);
+		if (std::memcmp(text + c.rva, c.from.data(), n) != 0) return refuse("the code of the render scale differs at ", at);
+	}
 	// The render size: the player's Render resolution choice, else the HLX preset's ratio, else the title's default.
 	uint32_t rr_fixed = 0, rr_percent = 0;
 	if (const char* rr = std::getenv("KYTY_RENDER_RESOLUTION"); rr != nullptr && *rr != '\0') {
@@ -248,9 +254,9 @@ inline bool Install(Program* p) {
 		if (c.kind == RenderResolution::Kind::Fixed) rr_fixed = static_cast<uint32_t>(c.value);
 		if (c.kind == RenderResolution::Kind::Scale) rr_percent = static_cast<uint32_t>(c.value);
 	}
-	// (title_render_size: the title's dynamic resolution, bounded by the Render resolution rows' backend; nothing here)
-	const uint32_t h     = t->title_render_size ? 0 : RenderHeight(*t, std::getenv("KYTY_UPSCALE_PRESET"), rr_fixed, rr_percent);
-	const float    scale = t->title_render_size ? 0.0f : ScaleFor(*t, h);
+	// (title_render_size without a scale_code: the title's dynamic resolution, bounded by the Render resolution rows' backend; nothing here)
+	const uint32_t h     = t->title_render_size && !WritesScale(*t) ? 0 : RenderHeight(*t, std::getenv("KYTY_UPSCALE_PRESET"), rr_fixed, rr_percent);
+	const float    scale = h == 0 ? 0.0f : ScaleFor(*t, h);
 	std::array<uint8_t, 16> load {};
 	if (!t->title_render_size && !ScaleLoad(reinterpret_cast<uint64_t>(&g_scale), t->scale_site, t->scale_resume, &load)) {
 		return refuse("the scale load cannot reach its resume point");
@@ -266,7 +272,7 @@ inline bool Install(Program* p) {
 		             new_order ? "" : why);
 	}
 	// Writes: none above this line.
-	g_scale = scale;
+	if (!t->title_render_size) g_scale = scale;
 	for (size_t i = 0; i < t->sites.size(); i++) {
 		text[t->sites[i] + 6] = 0;
 		if (!Common::VirtualMemory::FlushInstructionCache(base + t->sites[i], 7)) return false;
@@ -277,15 +283,27 @@ inline bool Install(Program* p) {
 			if (!Write(code, pt)) return false;
 		}
 	}
+	if (WritesScale(*t)) {
+		const auto bytes = ScaledCode(*t, h);
+		std::memcpy(text + t->scale_code.rva, bytes.data(), bytes.size());
+		if (!code.flush(t->scale_code.rva, static_cast<uint32_t>(bytes.size()))) return false;
+	}
 	if (!t->title_render_size) {
 		std::memcpy(text + t->scale_site, load.data(), load.size());
 		if (!Common::VirtualMemory::FlushInstructionCache(base + t->scale_site, load.size())) return false;
 	}
 	static Session session {};
-	session = {base, t, static_cast<uint32_t>(static_cast<float>(t->output_w) * scale), h,
+	session = {base, t, WritesScale(*t) ? h * t->output_w / t->output_h : static_cast<uint32_t>(static_cast<float>(t->output_w) * scale), h,
 	           Libs::LibKernel::Memory::KernelGetDirectMemorySize(), CheckStage, TakeBlocksStage,
 	           t->title_render_size ? MaxRenderNow : nullptr};
 	g_active.store(&session, std::memory_order_release);
+	if (WritesScale(*t)) {
+		std::fprintf(stderr, "[pssr-base] installed: %s %s, %zu patch(es), render size %ux%u (scale %.6f, KYTY_RENDER_RESOLUTION=%s) -> %ux%u, direct memory %llu MiB\n",
+		             t->title_id.c_str(), t->app_ver.c_str(), t->patches.size(), session.render_w, h, static_cast<double>(scale),
+		             std::getenv("KYTY_RENDER_RESOLUTION") != nullptr ? std::getenv("KYTY_RENDER_RESOLUTION") : "", t->output_w, t->output_h,
+		             static_cast<unsigned long long>(session.direct_total / kMiB));
+		return true;
+	}
 	if (t->title_render_size) {
 		std::fprintf(stderr,
 		             "[pssr-base] installed: %s %s, %zu patch(es), render size: the title's dynamic resolution (the Render "

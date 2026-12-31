@@ -346,6 +346,30 @@ void TestPssrFiles() {
 		if (good.contains("patches")) {
 			out = good, out["patches"][0]["to"] = "90";
 			Check(read(out).title == nullptr, "a patch longer than what it replaces");
+			// A render scale in the title's code
+			if (!good.contains("scale_code")) out = good, out["render_size"] = "scale_code", out["render_lines"] = {{"min", 720}, {"max", 2160}, {"default", 1440}, {"step", 72}, {"scale_of", 2160}};
+			else out = good;
+			out["scale_code"] = {{"at", "0x1000"}, {"from", "0102030405060708090a"}, {"to", "48b8000000000000000090"}, {"scale_at", {2, 6}}};
+			Check(read(out).title == nullptr, "the code that takes its place is longer");
+			out["scale_code"]["to"] = "48b80000000000000000";
+			const auto scaled = read(out);
+			Check(scaled.title != nullptr && U::WritesScale(*scaled.title) && scaled.title->title_render_size, scaled.problem.c_str());
+			for (const auto& [height, bytes]: {std::pair {1440u, 0x3f2aaaabu}, {1080u, 0x3f000000u}, {2160u, 0x3f800000u}}) {
+				const auto code = U::ScaledCode(*scaled.title, height);
+				uint32_t   a = 0, b = 0;
+				std::memcpy(&a, code.data() + 2, 4), std::memcpy(&b, code.data() + 6, 4);
+				Check(code.size() == 10 && code[0] == 0x48 && a == bytes && b == bytes, "the scale is in the code twice");
+			}
+			Check(U::RenderHeight(*scaled.title, nullptr, 0, 0) == 1440 && U::RenderHeight(*scaled.title, nullptr, 0, 67) == 1440 && U::RenderHeight(*scaled.title, nullptr, 0, 75) == 1656 &&
+			          U::RenderHeight(*scaled.title, nullptr, 0, 50) == 1080 && U::RenderHeight(*scaled.title, nullptr, 1296, 0) == 1296 && U::RenderHeight(*scaled.title, nullptr, 0, 10) == 720,
+			      "a percentage of the size it names, in steps, within the range");
+			auto bad = out;
+			bad["scale_code"]["to"] = "48b80000000000000100";
+			Check(read(bad).title == nullptr && read(bad).problem.find("scale_at") != std::string::npos, "something stands where the scale goes");
+			bad = out, bad["scale_code"]["scale_at"] = {7};
+			Check(read(bad).title == nullptr, "a scale past the end of the code");
+			bad = out, bad["render_lines"]["default"] = 1400;
+			Check(read(bad).title == nullptr && read(bad).problem.find("step") != std::string::npos, "a height between the steps");
 		} else {
 			out = good, out["compares"][3] = "62e5ef3";
 			Check(read(out).title == nullptr, "an address without 0x");
