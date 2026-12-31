@@ -115,12 +115,35 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 	for (const Json& span: f.List(root, "unchanged", 1, 64)) {
 		t.intact.push_back({f.Number(span, 0, code, "at"), f.Number(span, 1, 64, "bytes")});
 	}
+	if (root.contains("interface")) {
+		const std::string name = f.Text(root, "interface");
+		for (const auto i: {Interface::Mfsr2, Interface::Psml, Interface::PsmlLegacy}) {
+			if (name == Name(i)) t.form.source = i;
+		}
+		if (name != Name(t.form.source)) f.Bad("interface");
+	}
+	// What its packets have that others do not. Each of these is one word for one thing that was read in the title's code; another word is no file.
+	if (root.contains("inputs")) {
+		const Json& in   = f.Of(root, "inputs");
+		const auto  says = [&](const char* key, const char* yes) {
+			if (!in.is_object() || !in.contains(key)) return false;
+			if (f.Text(in, key) != yes) f.Bad(key);
+			return true;
+		};
+		if (!in.is_object()) f.Bad("inputs");
+		t.form.standard_depth          = says("depth", "standard");
+		t.form.jitter_in_motion        = says("motion_offset", "jitter_difference");
+		t.form.motion_gamma            = says("motion_curve", "gamma_1") ? 1.0f : 0.0f;
+		t.form.mask_left_out           = says("reactive_mask", "left_out");
+		t.form.previous_depth_left_out = says("previous_depth", "left_out");
+	}
 	const Json& blocks = f.Of(root, "blocks");
 	t.shared_blocks    = f.Number(blocks, 0, 1024, "shared");
 	t.context_blocks   = f.Number(blocks, 0, 1024, "context");
 	// A title that keeps them in a table of a fixed size writes past its end when it is asked for more, for it does not look itself.
 	if (blocks.is_object() && blocks.contains("table") && f.Number(blocks, 1, 4096, "table") < t.shared_blocks + t.context_blocks) f.Bad("table");
 	t.blocks_apart     = f.Flag(blocks, "apart");
+	if (blocks.is_object() && blocks.contains("memory_type")) t.memory_type = static_cast<int>(f.Number(blocks, 0, 15, "memory_type"));
 	f.Pair(root, "output", 1, 16384, &t.output_w, &t.output_h);
 	const Json& lines  = f.Of(root, "render_lines");
 	t.min_render_h     = f.Number(lines, 1, t.output_h, "min");

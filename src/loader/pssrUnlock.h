@@ -39,6 +39,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -49,8 +50,22 @@ namespace Loader::PssrUnlock {
 constexpr uint64_t kMiB   = 1ull << 20u;
 constexpr uint64_t kBlock = 2 * kMiB; // the PSSR library's memory block
 
+using Libs::Graphics::Pssr::PacketForm;
+// The library a title makes its packets with, by its dispatch (libs/libPsml.cpp): the newer one (mfsr2), or one of the two calls of the older (psml).
+using Interface = Libs::Graphics::Pssr::Source;
+inline const char* Name(Interface i) {
+	switch (i) {
+		case Interface::Psml: return "psml";
+		case Interface::PsmlLegacy: return "psml_legacy";
+		case Interface::Mfsr2: return "mfsr2";
+		case Interface::Unknown: break;
+	}
+	return "?";
+}
+
 struct Title {
 	std::string           title_id, app_ver;
+	PacketForm            form; // what its packets are; only the calls of form.source are answered on the route
 	uint64_t              text_filesz = 0; // the executable's first PT_LOAD (code), as shipped
 	uint64_t              min_mapped  = 0; // the mapped image covers every RVA below
 	uint32_t              soc         = 0; // the title's cached SoC byte (1: Pro)
@@ -64,6 +79,7 @@ struct Title {
 	// The PSSR library's memory as the title is asked for it: blocks of kBlock, one allocation each. Kyty's library reads none of them, so the numbers are the
 	// file's to choose: 0 for a title that has nothing to spare.
 	uint32_t shared_blocks = 0, context_blocks = 0;
+	int      memory_type   = 11; // the direct-memory type the title takes them with (blocks in one piece: compared with the kernel's record)
 	uint32_t output_w = 0, output_h = 0; // the PSSR context's output (the title's 4K)
 	// Renderer state read at each PSSR stage (RVAs of 32-bit values)
 	uint32_t support = 0, mode = 0, render_w = 0, render_h = 0, post_w = 0, post_h = 0, display_w = 0, display_h = 0, pool = 0;
@@ -216,6 +232,19 @@ inline bool              Deciding() {
 inline bool Check(Stage stage, uint64_t addr = 0, uint64_t bytes = 0) {
 	const auto* s = Active();
 	return s != nullptr && s->check(stage, addr, bytes);
+}
+// The route is open for the calls of this library. A title that asks the other one gets the base console's answer, and the log says why.
+inline bool OpenFor(Interface library) {
+	const auto* s = Active();
+	if (s == nullptr) return false;
+	if (s->title->form.source == library) return true;
+	std::fprintf(stderr, "[pssr-base] refused: the title called %s, its file opens %s\n", Name(library), Name(s->title->form.source));
+	return false;
+}
+// The same for the older library as a whole: its set-up is one for both of its dispatches.
+inline bool OpenForPsml() {
+	const auto* s = Active();
+	return (s != nullptr && s->title->form.source != Interface::Mfsr2) || OpenFor(Interface::Psml);
 }
 inline bool BlocksApart() {
 	const auto* s = Active();

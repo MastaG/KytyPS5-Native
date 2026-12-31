@@ -13,7 +13,11 @@
 #include <cstring>
 #include <limits>
 #include <tuple>
+#include <utility>
 #include <vector>
+
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace Libs::LibPsml {
 void InitPsml_1(Loader::SymbolDatabase *symbols);
@@ -193,6 +197,31 @@ protected:
                 not_initialized);
       EXPECT_EQ(Function<EnableFeature>("lcZD9tJraAw")(1), 0);
       EXPECT_EQ(Function<EnableFeature>("xNZM9Y5lf-M")(1), 0);
+    }
+    // On the base console the library starts for a title whose route opens this one, and for no other. (Each in a process of its own: it starts once.)
+    for (const auto &[source, state, expected] : {std::tuple{Pssr::Source::Mfsr2, true, ERROR_NOT_TRINITY},
+                                                  {Pssr::Source::Psml, false, ERROR_NOT_TRINITY},
+                                                  {Pssr::Source::Psml, true, 0},
+                                                  {Pssr::Source::PsmlLegacy, true, 0}}) {
+      const pid_t child = fork();
+      ASSERT_GE(child, 0);
+      if (child == 0) {
+        static Loader::PssrUnlock::Title title;
+        title.form.source = source;
+        static const Loader::PssrUnlock::Session session{
+            .base = 0,
+            .title = &title,
+            .render_w = 0,
+            .render_h = 0,
+            .direct_total = 1ull << 33u,
+            .check = state ? +[](Loader::PssrUnlock::Stage, uint64_t, uint64_t) { return true; }
+                           : +[](Loader::PssrUnlock::Stage, uint64_t, uint64_t) { return false; }};
+        Loader::PssrUnlock::g_active.store(&session);
+        _exit(Function<Initialize>("3WVD91e12ZQ")() == expected ? 0 : 1);
+      }
+      int status = -1;
+      ASSERT_EQ(waitpid(child, &status, 0), child);
+      EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << "source " << static_cast<uint32_t>(source) << ", state " << state;
     }
     g_trinity = true;
     ASSERT_EQ(Function<Initialize>("3WVD91e12ZQ")(), 0);
@@ -1304,6 +1333,143 @@ TEST_F(PsmlMfsr2BaseTest, OutputsBelow4K) {
   EXPECT_EQ(dispatch(context, Texture(3840, 2160, 0x10000), 1920, 1080, 0x800), 0);
   title.title_render_size = true;
   release(shared, context);
+}
+
+// The same route for the older library (its files say `interface`): what the newer one checks there, it checks too.
+class PsmlBaseTest : public testing::Test {
+protected:
+  static void SetUpTestSuite() { (void)Function<Initialize>("3WVD91e12ZQ")(); }
+  void SetUp() override {
+    title.title_render_size = true;
+    title.shared_blocks = title.context_blocks = 1;
+    title.output_w = 3840;
+    title.output_h = 2160;
+    title.form.source = Pssr::Source::PsmlLegacy;
+    asked.clear();
+    refuse_state = false;
+    for (size_t i = 0; i < blocks.size(); i++) blocks[i].offset = i * 0x200000;
+    session = {.base = 0,
+               .title = &title,
+               .render_w = 0,
+               .render_h = 0,
+               .direct_total = 1ull << 33u,
+               .check = [](Loader::PssrUnlock::Stage stage, uint64_t address, uint64_t bytes) {
+                 asked.push_back({static_cast<int>(stage), address, bytes});
+                 return !refuse_state;
+               }};
+    Loader::PssrUnlock::g_active.store(&session);
+  }
+  void TearDown() override {
+    if (context != nullptr) EXPECT_EQ(Function<Release>("JaLBe0P3jSU")(context), 0);
+    if (shared != nullptr) EXPECT_EQ(Function<Release>("jEevBXmagOQ")(shared), 0);
+    Loader::PssrUnlock::g_active.store(nullptr);
+  }
+  int MakeShared(const MemoryBlock *at, uint64_t count) {
+    SharedParameters params;
+    params.blocks = at;
+    params.block_count = count;
+    return Function<CreateShared>("eWoKNeB6V-k")(&shared, &params);
+  }
+  int MakeContext(const MemoryBlock *at, uint16_t width = 3840, uint16_t height = 2160, uint32_t profile = 0) {
+    ContextParameters params{.profile = profile, .blocks = at, .block_count = 1, .width = width, .height = height, .shared = shared};
+    void *made = nullptr;
+    const int error = Function<CreateContext>("fccGInHrj8A")(&made, &params);
+    if (made != nullptr) context = made;
+    return error;
+  }
+
+  using Asked = std::tuple<int, uint64_t, uint64_t>;
+  static inline std::vector<Asked> asked;
+  static inline bool refuse_state = false;
+  Loader::PssrUnlock::Title title;
+  Loader::PssrUnlock::Session session{};
+  std::array<MemoryBlock, 4> blocks;
+  void *shared = nullptr, *context = nullptr;
+};
+
+TEST_F(PsmlBaseTest, OneContextWithTheFilesBlocksAndOutput) {
+  using Stage = Loader::PssrUnlock::Stage;
+  Requirements requirements{};
+  const SharedParameters none;
+  ASSERT_EQ(Function<GetRequirements>("+2KpvixvL6E")(&requirements, &none), 0);
+  EXPECT_EQ(requirements.count, 1u); // (52 without the route)
+  EXPECT_EQ(MakeShared(blocks.data(), 2), ERROR_INVALID_SHARED); // more than its file says
+  const MemoryBlock outside{.offset = 1ull << 33u};
+  EXPECT_EQ(MakeShared(&outside, 1), ERROR_INVALID_SHARED);
+  refuse_state = true;
+  EXPECT_EQ(MakeShared(blocks.data(), 1), ERROR_INVALID_SHARED); // (the kernel knows no such allocation)
+  refuse_state = false;
+  asked.clear();
+  ASSERT_EQ(MakeShared(blocks.data(), 1), 0);
+  EXPECT_EQ(asked, std::vector<Asked>({{static_cast<int>(Stage::Shared), 0, 0x200000}}));
+
+  EXPECT_NE(MakeContext(&blocks[1], 1920, 1080 + 2), 0); // of another shape
+  EXPECT_NE(MakeContext(&blocks[1], 3840, 2160, 1), 0);  // another profile
+  EXPECT_NE(MakeContext(&blocks[0]), 0);                 // the block of the shared resources
+  void *private_context = nullptr;
+  ContextParameters params{.blocks = &blocks[1], .block_count = 1, .width = 3840, .height = 2160};
+  EXPECT_NE(Function<CreateContext>("gxv3i+MTEzU")(&private_context, &params), 0); // one without them
+  EXPECT_EQ(private_context, nullptr);
+  EXPECT_EQ(context, nullptr);
+  ASSERT_EQ(MakeContext(&blocks[1]), 0);
+  EXPECT_EQ(asked.back(), Asked(static_cast<int>(Stage::Context), 0x200000, 0x200000));
+  void *const first = std::exchange(context, nullptr);
+  EXPECT_EQ(MakeContext(&blocks[2]), ERROR_TOO_MANY_CONTEXTS);
+  EXPECT_EQ(context, nullptr);
+  context = first;
+}
+
+// What the older call has and only the route's packets carry: the mask, near and far, whose packet it is, and the jitter of the dispatch before.
+TEST_F(PsmlBaseTest, DispatchCarriesWhatTheOlderCallHas) {
+  ASSERT_EQ(MakeShared(blocks.data(), 1), 0);
+  ASSERT_EQ(MakeContext(&blocks[1]), 0);
+  const auto output = Texture(3840, 2160, 0x10000), input = Texture(3840, 2160, 0x20000), motion = Texture(3840, 2160, 0x30000), depth = Texture(3840, 2160, 0x40000),
+             exposure = Texture(1, 1, 0x50000), mask = Texture(3840, 2160, 0x60000);
+  // (its one block of memory: the older call's fields up to the render size are the later one's)
+  DispatchParameters full{.output = output.data(), .input = input.data(), .motion = motion.data(), .depth = depth.data(), .exposure = exposure.data(), .width = 2432, .height = 1368};
+  const uint32_t *mask_at = mask.data();
+  const float range[2] = {0.1f, 10000.0f};
+  auto *bytes = reinterpret_cast<uint8_t *>(&full);
+  std::memcpy(bytes + 0x30, &mask_at, sizeof(mask_at));
+  std::memcpy(bytes + 0xe8, range, sizeof(range));
+  LegacyDispatchParameters params;
+  std::memcpy(reinterpret_cast<uint8_t *>(&params), bytes, 0xf8);
+  params.jitter[0] = 0.25f, params.jitter[1] = -0.125f;
+  params.motion_scale[0] = -2432.0f, params.motion_scale[1] = -1368.0f;
+  params.motion_gamma = 1.0f;
+  std::vector<uint32_t> command(Pssr::PacketBodyV2 + 1);
+  Pssr::Extension ext{};
+  const auto dispatch = [&](const char *nid, const void *of, uint32_t dwords) {
+    const CommandSpace space{command.data(), dwords};
+    return Function<Dispatch>(nid)(context, &space, of);
+  };
+  const auto all = static_cast<uint32_t>(command.size());
+  EXPECT_NE(dispatch("94iBp3KvIuI", &full, all), 0); // the later call: not the one of its file
+  EXPECT_NE(dispatch("RUNLFro+qok", &params, Pssr::RequestDwords + 1), 0); // no space for all of it
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  auto request = ParseV2(command, &ext);
+  EXPECT_EQ(request.flags, Pssr::kReset); // a context's first
+  EXPECT_EQ(ext.source, static_cast<uint32_t>(Pssr::Source::PsmlLegacy));
+  EXPECT_EQ(ext.present, Pssr::kHasParticleMask | Pssr::kHasDepthRange);
+  EXPECT_EQ(std::to_array(ext.particle_mask), mask);
+  EXPECT_EQ(std::to_array(ext.depth_range), std::to_array(range));
+  EXPECT_EQ(ext.motion_gamma, 1.0f);
+  EXPECT_NE(ext.context_generation, 0u);
+  const auto id = ext.dispatch_id;
+  EXPECT_NE(id, 0u);
+
+  params.jitter[0] = -0.25f, params.jitter[1] = 0.375f;
+  params.motion_offset[0] = -0.5f, params.motion_offset[1] = 0.5f;
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  request = ParseV2(command, &ext);
+  EXPECT_EQ(request.flags, 0u); // (without the route an offset makes it spatial)
+  EXPECT_EQ(ext.dispatch_id, id + 1);
+  EXPECT_EQ(ext.present, Pssr::kHasParticleMask | Pssr::kHasDepthRange | Pssr::kHasMotionOffset | Pssr::kHasPreviousJitter);
+  EXPECT_EQ(std::to_array(ext.previous_jitter), std::to_array({0.25f, -0.125f}));
+  params.reset = 1;
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  EXPECT_EQ(ParseV2(command, &ext).flags, Pssr::kReset);
+  EXPECT_EQ(ext.title_reset, 1u);
 }
 
 } // namespace

@@ -74,7 +74,7 @@ inline bool CheckStage(Stage stage, uint64_t addr, uint64_t bytes) {
 		} block {};
 		ok = ok && Mem::KernelDirectMemoryQuery(static_cast<int64_t>(addr), 0, &block, sizeof(block)) == 0 &&
 		     block.start == static_cast<int64_t>(addr) && block.end == static_cast<int64_t>(addr + bytes) &&
-		     block.type == 11;
+		     block.type == s->title->memory_type;
 	}
 	if (stage == Stage::Shared || stage == Stage::Context || stage == Stage::Dispatch) {
 		ok = ok && Ready(*s->title, state, WantedRenderHeight());

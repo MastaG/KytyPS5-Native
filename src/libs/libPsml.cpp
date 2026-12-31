@@ -33,6 +33,7 @@ namespace {
 
 namespace Pm4  = Graphics::Pm4;
 namespace Pssr = Graphics::Pssr;
+namespace Base = Loader::PssrUnlock;
 
 constexpr int      NOT_INITIALIZED           = static_cast<int>(0x8a810001u);
 constexpr int      ALREADY_INITIALIZED       = static_cast<int>(0x8a810002u);
@@ -88,9 +89,11 @@ struct DispatchParameters {
 	const uint32_t* previous_depth;
 	const uint32_t* depth;
 	const uint32_t* exposure;
-	uint8_t         unused0[0x34];
+	const uint32_t* reactive_mask;
+	uint8_t         unused0[0x2c];
 	float           pre_exposure;
-	uint8_t         unused1[0x88];
+	uint8_t         unused1[0x80];
+	float           depth_range[2];
 	uint32_t        width;
 	uint32_t        height;
 	uint32_t        x;
@@ -103,7 +106,9 @@ struct DispatchParameters {
 	uint32_t        flags;
 	const void*     vr_lookup;
 };
+static_assert(offsetof(DispatchParameters, reactive_mask) == 0x30);
 static_assert(offsetof(DispatchParameters, pre_exposure) == 0x64);
+static_assert(offsetof(DispatchParameters, depth_range) == 0xe8);
 static_assert(offsetof(DispatchParameters, width) == 0xf0);
 static_assert(offsetof(DispatchParameters, vr_lookup) == 0x128);
 
@@ -127,6 +132,9 @@ struct Context {
 	uint32_t         width;
 	uint32_t         height;
 	SharedResources* shared;
+	uint32_t         generation         = 0; // (these three on the base console's route)
+	bool             dispatched         = false;
+	float            previous_jitter[2] = {};
 };
 
 struct CommandSpace {
@@ -139,7 +147,49 @@ bool                                                      g_initialized = false;
 std::unique_ptr<SharedResources>                          g_shared;
 std::unordered_map<const void*, std::unique_ptr<Context>> g_contexts;
 
+// The base console's route (loader/pssrUnlock.h), for both libraries: a title has one of them there. Under g_mutex.
+std::vector<uint64_t> g_base_shared;       // where the blocks of the shared resources lie, for a context's lie beside them
+uint32_t              g_base_dispatch = 0; // the last packet's number
+uint32_t              g_generation    = 0; // the last context's
+
+uint32_t NextOf(uint32_t& number) {
+	if (++number == 0) ++number;
+	return number;
+}
+
+// The blocks a title gives for its shared resources or its context, on the route: as many as its file says, where they may lie, and as the kernel knows them.
+bool TakeBaseBlocks(Base::Stage stage, const DirectMemoryBlock* blocks, uint64_t count) {
+	const bool            shared   = stage == Base::Stage::Shared;
+	const uint64_t        expected = shared ? Base::SharedBlocks() : Base::ContextBlocks();
+	const char*           what     = shared ? "shared resources" : "context";
+	std::vector<uint64_t> offsets;
+	const auto            refuse = [&](const char* why) {
+		std::fprintf(stderr, "[pssr-base] refused %s: %s\n", what, why);
+		return false;
+	};
+	if (count != expected) return refuse("not as many blocks as it was asked for");
+	if (expected == 0) { // (no block, so nothing of one to check)
+		if (!Base::Check(stage)) return refuse("the state above");
+	} else {
+		const bool apart = Base::BlocksApart();
+		if (apart ? !Base::Apart(blocks, count, expected, Base::DirectTotal(), g_base_shared.data(), shared ? 0 : g_base_shared.size())
+		          : !Base::Contiguous(blocks, count, expected, Base::DirectTotal())) {
+			return refuse("the blocks do not lie as its file says, or not in its memory");
+		}
+		for (uint64_t i = 0; i < count; ++i) offsets.push_back(blocks[i].offset);
+		if (!shared && std::ranges::find_first_of(offsets, g_base_shared) != offsets.end()) return refuse("a block is one of the shared resources'");
+		if (apart ? !Base::TakeBlocks(stage, offsets.data(), count) || !Base::Check(stage) : !Base::Check(stage, blocks[0].offset, count * MEMORY_BLOCK_SIZE)) {
+			return refuse("the state above");
+		}
+	}
+	if (shared) {
+		g_base_shared = std::move(offsets);
+	}
+	return true;
+}
+
 uint64_t SharedBlockCount(uint32_t profile) {
+	if (Base::Enabled()) return Base::SharedBlocks(); // (what the title's file gives: nothing of Kyty's reads them)
 	constexpr uint64_t bytes[] = {0x06200000, 0x18200000, 0x12200000};
 	return profile < 3 ? (bytes[profile] + 0x600000) / MEMORY_BLOCK_SIZE : 0;
 }
@@ -219,10 +269,11 @@ uint32_t CheckInputs(const Pssr::Request& request, Pssr::Extension& ext, uint32_
 	return flags;
 }
 
-// Both dispatch parameter structs name their common fields alike.
+// Both dispatch parameter structs name their common fields alike. `offset_known`: a motion offset is looked at by the reader of the packet (packetCheck.h), which
+// knows what the title's file says of it.
 template <typename Parameters>
 Pssr::Request MakeRequest(const void* context, const Parameters& params, uint32_t flags,
-                          float pre_exposure) {
+                          float pre_exposure, bool offset_known = false) {
 	Pssr::Request request {.width        = params.width,
 	                       .height       = params.height,
 	                       .context      = reinterpret_cast<uintptr_t>(context),
@@ -239,7 +290,7 @@ Pssr::Request MakeRequest(const void* context, const Parameters& params, uint32_
 	if (params.reset != 0) {
 		flags |= Pssr::kReset;
 	}
-	if (params.motion_offset[0] != 0.0f || params.motion_offset[1] != 0.0f) {
+	if (!offset_known && (params.motion_offset[0] != 0.0f || params.motion_offset[1] != 0.0f)) {
 		flags |= Pssr::kSpatialOnly;
 	}
 	request.flags = flags;
@@ -269,13 +320,67 @@ Pssr::Extension NewExtension(Pssr::Source source, uint32_t title_flags, uint32_t
 	return ext;
 }
 
+// On the route: a call with parameters that its file does not name. False, and the reason in the log.
+bool BaseProfile(uint32_t profile) {
+	if (!Base::Enabled() || profile == 0) return true;
+	std::fprintf(stderr, "[pssr-base] refused: profile %u of the older library; the route has profile 0\n", profile);
+	return false;
+}
+
+void NoteDepthRange(Pssr::Extension& ext, const float (&range)[2]) {
+	ext.depth_range[0] = range[0];
+	ext.depth_range[1] = range[1];
+	if (range[0] != 0.0f || range[1] != 0.0f) {
+		ext.present |= Pssr::kHasDepthRange;
+	}
+	if (!Pssr::Finite2(ext.depth_range)) {
+		ext.issues |= Pssr::kNonFiniteDepthRange;
+	}
+}
+
+// One line of the dispatches on the route: of the first, and of each with KYTY_PSSR_TRACE=1.
+void TraceDispatch(const char* event, const Pssr::Request& request, const Pssr::Extension& ext) {
+	static const bool trace_pssr = [] {
+		const auto* opt = std::getenv("KYTY_PSSR_TRACE");
+		return opt && std::strcmp(opt, "1") == 0;
+	}();
+	if (!trace_pssr && ext.dispatch_id != 1) return;
+	const auto shape = [](const uint32_t (&words)[8]) {
+		const auto t = Descriptor(words);
+		char b[128];
+		if (t.IsNull()) return std::string("null");
+		std::snprintf(b, sizeof(b), "[%u,%u,%u,%u,%u,%u]", t.Width5() + 1u, t.Height5() + 1u,
+		              unsigned(t.Format()), unsigned(t.TileMode()), unsigned(t.MetaCompress()), t.DstSelXYZW());
+		return std::string(b);
+	};
+	char older[160] = "";
+	if (ext.source != static_cast<uint32_t>(Pssr::Source::Mfsr2)) {
+		std::snprintf(older, sizeof(older), R"(,"gamma":%.9g,"previous_jitter":[%.9g,%.9g],"previous_depth":%s)", ext.motion_gamma,
+		              ext.previous_jitter[0], ext.previous_jitter[1], shape(ext.previous_depth).c_str());
+	}
+	std::fprintf(stderr, R"({"event":"%s","source":%u,"generation":%u,"rect":[%u,%u,%u,%u],)"
+	             R"("jitter":[%.9g,%.9g],"mv":[%.9g,%.9g],"offset":[%.9g,%.9g],"pre":%.9g,"range":[%.9g,%.9g],)"
+	             R"("reset":%u,"flags":%u,"space":%u,"issues":%u,"encoding":%u,"sharpness":%.9g,"bits":%u,)"
+	             R"("out":%s,"color":%s,"depth":%s,"motion":%s,"exposure":%s,"particle":%s%s})" "\n",
+	             event, ext.dispatch_id, ext.context_generation, request.x, request.y, request.width, request.height,
+	             request.jitter[0], request.jitter[1], request.motion_scale[0], request.motion_scale[1],
+	             ext.motion_offset[0], ext.motion_offset[1], request.pre_exposure, ext.depth_range[0], ext.depth_range[1],
+	             ext.title_reset, ext.title_flags, ext.color_space, ext.issues, ext.encoding, ext.sharpness, ext.particle_bits,
+	             shape(request.output).c_str(), shape(request.input).c_str(), shape(request.depth).c_str(),
+	             shape(request.motion).c_str(), shape(request.exposure).c_str(), shape(ext.particle_mask).c_str(), older);
+}
+
 int KYTY_SYSV_ABI Initialize() {
 	std::lock_guard lock(g_mutex);
-	if (!Loader::SystemContentIsTrinityMode()) {
+	const bool      base = !Loader::SystemContentIsTrinityMode();
+	if (base && !Base::OpenForPsml()) {
 		return NOT_TRINITY_MODE;
 	}
 	if (g_initialized) {
 		return ALREADY_INITIALIZED;
+	}
+	if (base && !Base::Check(Base::Stage::Initialize)) {
+		return NOT_TRINITY_MODE;
 	}
 	g_initialized = true;
 	return OK;
@@ -290,7 +395,7 @@ int KYTY_SYSV_ABI GetSharedRequirements(MemoryRequirements* out, const MemoryPar
 		return ARGUMENT_NULL;
 	}
 	const auto blocks = SharedBlockCount(params->profile);
-	if (blocks == 0) {
+	if (!BaseProfile(params->profile) || (blocks == 0 && !Base::Enabled())) {
 		return INVALID_PARAMETER;
 	}
 	*out = {MEMORY_BLOCK_SIZE, MEMORY_BLOCK_SIZE, blocks};
@@ -302,11 +407,11 @@ int KYTY_SYSV_ABI CreateSharedResources(void** out, const SharedParameters* para
 	if (!g_initialized) {
 		return NOT_INITIALIZED;
 	}
-	if (out == nullptr || params == nullptr || params->memory.blocks == nullptr) {
+	const auto required = params != nullptr ? SharedBlockCount(params->memory.profile) : 0;
+	if (out == nullptr || params == nullptr || (params->memory.blocks == nullptr && !(Base::Enabled() && required == 0))) {
 		return ARGUMENT_NULL;
 	}
-	const auto required = SharedBlockCount(params->memory.profile);
-	if (required == 0 || params->memory.flags != 0) {
+	if ((required == 0 && !Base::Enabled()) || params->memory.flags != 0 || !BaseProfile(params->memory.profile)) {
 		return INVALID_PARAMETER;
 	}
 	if (params->memory.block_count < required) {
@@ -314,6 +419,9 @@ int KYTY_SYSV_ABI CreateSharedResources(void** out, const SharedParameters* para
 	}
 	if (g_shared) {
 		return TOO_MANY_SHARED_RESOURCES;
+	}
+	if (Base::Enabled() && !TakeBaseBlocks(Base::Stage::Shared, params->memory.blocks, params->memory.block_count)) {
+		return INVALID_SHARED_RESOURCES;
 	}
 	g_shared = std::make_unique<SharedResources>();
 	*out     = g_shared.get();
@@ -331,7 +439,9 @@ int KYTY_SYSV_ABI ReleaseSharedResources(void* resources) {
 	if (g_shared->contexts != 0) {
 		return INVALID_CONTEXT;
 	}
+	if (Base::Enabled()) Base::Check(Base::Stage::ReleaseShared);
 	g_shared.reset();
+	g_base_shared.clear();
 	return OK;
 }
 
@@ -343,7 +453,7 @@ int KYTY_SYSV_ABI GetContextRequirements(MemoryRequirements* out, const void* pa
 	if (out == nullptr || params == nullptr) {
 		return ARGUMENT_NULL;
 	}
-	*out = {MEMORY_BLOCK_SIZE, MEMORY_BLOCK_SIZE, 1};
+	*out = {MEMORY_BLOCK_SIZE, MEMORY_BLOCK_SIZE, Base::Enabled() ? Base::ContextBlocks() : 1};
 	return OK;
 }
 
@@ -353,13 +463,14 @@ int CreateContext(void** out, const MemoryParameters* memory, uint32_t width, ui
 	if (!g_initialized) {
 		return NOT_INITIALIZED;
 	}
-	if (out == nullptr || memory == nullptr || memory->blocks == nullptr) {
+	const bool no_blocks = Base::Enabled() && Base::ContextBlocks() == 0;
+	if (out == nullptr || memory == nullptr || (memory->blocks == nullptr && !no_blocks)) {
 		return ARGUMENT_NULL;
 	}
-	if (memory->profile > 2) {
+	if (memory->profile > 2 || !BaseProfile(memory->profile)) {
 		return INVALID_PARAMETER;
 	}
-	if (memory->block_count == 0) {
+	if (memory->block_count == 0 && !no_blocks) {
 		return INSUFFICIENT_BUFFER;
 	}
 	if (width == 0 || height == 0 || width > 16384 || height > 16384) {
@@ -371,8 +482,28 @@ int CreateContext(void** out, const MemoryParameters* memory, uint32_t width, ui
 	if (g_contexts.size() == 4) {
 		return TOO_MANY_CONTEXTS;
 	}
+	uint32_t generation = 0;
+	if (Base::Enabled()) {
+		// (One context, of the file's output, with the shared resources that were checked: as for the newer library.)
+		if (!Base::AcceptsOutput(width, height)) {
+			std::fprintf(stderr, "[pssr-base] refused context: an output of %ux%u, which its file does not name\n", width, height);
+			return UNSUPPORTED_OUTPUT_SIZE;
+		}
+		if (!use_shared) {
+			std::fprintf(stderr, "[pssr-base] refused context: one without shared resources\n");
+			return INVALID_SHARED_RESOURCES;
+		}
+		if (!g_contexts.empty()) {
+			std::fprintf(stderr, "[pssr-base] refused context: there is one already\n");
+			return TOO_MANY_CONTEXTS;
+		}
+		if (!TakeBaseBlocks(Base::Stage::Context, memory->blocks, memory->block_count)) {
+			return INVALID_PARAMETER;
+		}
+		generation = NextOf(g_generation);
+	}
 	auto record =
-	    std::make_unique<Context>(Context {width, height, use_shared ? g_shared.get() : nullptr});
+	    std::make_unique<Context>(Context {width, height, use_shared ? g_shared.get() : nullptr, generation});
 	auto* handle = record.get();
 	g_contexts.emplace(handle, std::move(record));
 	if (handle->shared != nullptr) {
@@ -443,6 +574,7 @@ int KYTY_SYSV_ABI ReleaseContext(void* context) {
 	if (const int error = CheckContext(context); error != OK) {
 		return error;
 	}
+	if (Base::Enabled()) Base::Check(Base::Stage::ReleaseContext);
 	auto& record = g_contexts.at(context);
 	if (record->shared != nullptr) {
 		--record->shared->contexts;
@@ -463,16 +595,16 @@ int KYTY_SYSV_ABI GetPacketSize(const void* context, uint32_t* out_size) {
 	return OK;
 }
 
-int DispatchFrom(Pssr::Source source, const void* context, const CommandSpace* space,
-                 const DispatchParameters* params) {
-	std::lock_guard lock(g_mutex);
+int WriteDispatch(Pssr::Source source, const void* context, const CommandSpace* space,
+                  const DispatchParameters* params) {
 	if (const int error = CheckContext(context); error != OK) {
 		return error;
 	}
 	if (space == nullptr || params == nullptr || space->cmd == nullptr) {
 		return ARGUMENT_NULL;
 	}
-	if (space->dwords < PACKET_DWORDS) {
+	const bool base = Base::Enabled();
+	if (space->dwords < (base ? PACKET_DWORDS_V2 : PACKET_DWORDS)) { // (on the route nothing works without the Extension)
 		return COMMAND_BUFFER_FULL;
 	}
 	if (space->dwords > 0x4001) {
@@ -509,7 +641,7 @@ int DispatchFrom(Pssr::Source source, const void* context, const CommandSpace* s
 	    params->height > input_height) {
 		return UNSUPPORTED_RENDER_SIZE;
 	}
-	const auto& record = *g_contexts.at(context);
+	auto& record = *g_contexts.at(context);
 	if (uint32_t(output.Width5()) + 1 != record.width ||
 	    uint32_t(output.Height5()) + 1 != record.height) {
 		return INVALID_OUTPUT_TEXTURE;
@@ -541,10 +673,43 @@ int DispatchFrom(Pssr::Source source, const void* context, const CommandSpace* s
 		flags |= Pssr::kSpatialOnly;
 		pre_exposure = 1.0f;
 	}
-	auto request  = MakeRequest(context, *params, flags, pre_exposure);
+	if (base) {
+		if (g_base_dispatch == 0 && !Base::Check(Base::Stage::Dispatch)) {
+			return INVALID_CONTEXT;
+		}
+		CopyDescriptor(ext.particle_mask, params->reactive_mask);
+		NoteDepthRange(ext, params->depth_range);
+		ext.dispatch_id        = NextOf(g_base_dispatch);
+		ext.title_reset        = params->reset;
+		ext.context_generation = record.generation;
+		if (record.dispatched) {
+			ext.present |= Pssr::kHasPreviousJitter;
+			ext.previous_jitter[0] = record.previous_jitter[0];
+			ext.previous_jitter[1] = record.previous_jitter[1];
+		} else { // (a context's first dispatch starts its history)
+			flags |= Pssr::kReset;
+		}
+		record.dispatched         = true;
+		record.previous_jitter[0] = params->jitter[0];
+		record.previous_jitter[1] = params->jitter[1];
+	}
+	auto request  = MakeRequest(context, *params, flags, pre_exposure, base);
 	request.flags = CheckInputs(request, ext, request.flags);
+	if (base) TraceDispatch("psml_dispatch", request, ext);
 	WritePacket(*space, request, ext);
 	return OK;
+}
+
+int DispatchFrom(Pssr::Source source, const void* context, const CommandSpace* space,
+                 const DispatchParameters* params) {
+	std::lock_guard lock(g_mutex);
+	if (!Base::Enabled()) return WriteDispatch(source, context, space, params);
+	int error = INVALID_CONTEXT;
+	if (Base::OpenFor(source == Pssr::Source::Psml ? Base::Interface::Psml : Base::Interface::PsmlLegacy)) {
+		error = WriteDispatch(source, context, space, params);
+	}
+	if (error != OK) std::fprintf(stderr, "[pssr-base] dispatch rejected 0x%x\n", unsigned(error));
+	return error;
 }
 
 int KYTY_SYSV_ABI Dispatch(const void* context, const CommandSpace* space,
@@ -626,15 +791,9 @@ struct Context {
 	uint32_t generation;
 };
 
-namespace Base = Loader::PssrUnlock;
-uint32_t dispatch_serial = 0;
-uint64_t shared_start = 0;
-// blocks_apart entries: the shared blocks' offsets, so a context's blocks can be checked against them
-std::vector<uint64_t> g_shared_offsets;
 bool    g_initialized = false;
 bool    g_shared      = false;
 Context g_contexts[4] {};
-uint32_t g_generation = 0;
 
 bool Active(const Context* context) {
 	for (const auto& c: g_contexts) if (context == &c) return c.used;
@@ -748,7 +907,7 @@ int KYTY_SYSV_ABI Initialize() {
 	if (g_initialized) {
 		return ALREADY_INITIALIZED;
 	}
-	if (!Loader::SystemContentIsTrinityMode() && !Base::Check(Base::Stage::Initialize)) {
+	if (!Loader::SystemContentIsTrinityMode() && (!Base::OpenFor(Base::Interface::Mfsr2) || !Base::Check(Base::Stage::Initialize))) {
 		return NOT_AVAILABLE;
 	}
 	g_initialized = true;
@@ -781,29 +940,8 @@ int KYTY_SYSV_ABI CreateSharedResources(void** out, const SharedParameters* para
 	if (params->reserved != 0 || params->memory.block_count != SharedBlockCount()) {
 		return INVALID_PARAMETER;
 	}
-	if (Base::Enabled() && SharedBlockCount() == 0) { // (no block, so nothing of one to check)
-		if (!Base::Check(Base::Stage::Shared)) {
-			std::fprintf(stderr, "[pssr-base] refused shared resources\n");
-			return INVALID_SHARED_RESOURCES;
-		}
-	} else if (Base::Enabled() && Base::BlocksApart()) {
-		const auto&           mem   = params->memory;
-		const bool            apart = Base::Apart(mem.blocks, mem.block_count, Base::SharedBlocks(), Base::DirectTotal());
-		std::vector<uint64_t> offsets(apart ? mem.block_count : 0);
-		for (uint64_t i = 0; i < offsets.size(); ++i) offsets[i] = mem.blocks[i].offset;
-		if (!apart || !Base::TakeBlocks(Base::Stage::Shared, offsets.data(), offsets.size()) || !Base::Check(Base::Stage::Shared)) {
-			std::fprintf(stderr, "[pssr-base] refused shared allocation\n");
-			return INVALID_SHARED_RESOURCES;
-		}
-		g_shared_offsets = std::move(offsets);
-	} else if (Base::Enabled()) {
-		const auto& mem = params->memory;
-		if (!Base::Contiguous(mem.blocks, mem.block_count, Base::SharedBlocks(), Base::DirectTotal()) ||
-		    !Base::Check(Base::Stage::Shared, mem.blocks[0].offset, mem.block_count * MEMORY_BLOCK_SIZE)) {
-			std::fprintf(stderr, "[pssr-base] refused shared allocation\n");
-			return INVALID_SHARED_RESOURCES;
-		}
-		shared_start = mem.blocks[0].offset;
+	if (Base::Enabled() && !TakeBaseBlocks(Base::Stage::Shared, params->memory.blocks, params->memory.block_count)) {
+		return INVALID_SHARED_RESOURCES;
 	}
 	g_shared = true;
 	*out     = &g_shared;
@@ -820,7 +958,7 @@ int KYTY_SYSV_ABI ReleaseSharedResources(void* resources) {
 		Base::Check(Base::Stage::ReleaseShared);
 	}
 	g_shared = false;
-	g_shared_offsets.clear();
+	g_base_shared.clear();
 	return OK;
 }
 
@@ -851,27 +989,11 @@ int KYTY_SYSV_ABI CreateContext(Context** out, const ContextParameters* params) 
 	if (params->block_count != ContextBlockCount(*params)) {
 		return INVALID_PARAMETER;
 	}
-	if (Base::Enabled() && ContextBlockCount(*params) == 0) {
-		if (std::ranges::any_of(g_contexts, &Context::used) || !Base::Check(Base::Stage::Context)) return INVALID_PARAMETER;
-	} else if (Base::Enabled() && Base::BlocksApart()) {
-		if (!Base::Apart(params->blocks, params->block_count, Base::ContextBlocks(), Base::DirectTotal(), g_shared_offsets.data(),
-		                 g_shared_offsets.size()) ||
-		    std::ranges::any_of(g_contexts, &Context::used)) return INVALID_PARAMETER;
-		std::vector<uint64_t> offsets(params->block_count);
-		for (uint64_t i = 0; i < params->block_count; ++i) offsets[i] = params->blocks[i].offset;
-		if (!Base::TakeBlocks(Base::Stage::Context, offsets.data(), offsets.size()) || !Base::Check(Base::Stage::Context)) {
-			return INVALID_PARAMETER;
-		}
-	} else if (Base::Enabled()) {
-		if (!Base::Contiguous(params->blocks, params->block_count, Base::ContextBlocks(), Base::DirectTotal()) ||
-		    std::ranges::any_of(g_contexts, &Context::used)) return INVALID_PARAMETER;
-		const auto start = params->blocks[0].offset;
-		const auto bytes = params->block_count * MEMORY_BLOCK_SIZE;
-		if ((start < shared_start + Base::SharedBlocks() * MEMORY_BLOCK_SIZE && shared_start < start + bytes) ||
-		    !Base::Check(Base::Stage::Context, start, bytes)) return INVALID_PARAMETER;
+	if (Base::Enabled() && (std::ranges::any_of(g_contexts, &Context::used) ||
+	                        !TakeBaseBlocks(Base::Stage::Context, params->blocks, params->block_count))) {
+		return INVALID_PARAMETER;
 	}
-	if (++g_generation == 0) ++g_generation;
-	*slot = {true, params->width, params->height, false, params->color_space, g_generation};
+	*slot = {true, params->width, params->height, false, params->color_space, NextOf(g_generation)};
 	*out  = slot;
 	return OK;
 }
@@ -930,20 +1052,13 @@ int KYTY_SYSV_ABI GetDispatchPackets(Context* context, const CommandSpace* space
 	CopyDescriptor(ext.particle_mask, params->particle_mask);
 	ext.motion_offset[0] = params->motion_offset[0];
 	ext.motion_offset[1] = params->motion_offset[1];
-	ext.depth_range[0]   = params->depth_range[0];
-	ext.depth_range[1]   = params->depth_range[1];
+	NoteDepthRange(ext, params->depth_range);
 	ext.sharpness        = params->sharpness;
 	ext.particle_bits    = params->particle_bits;
 	ext.encoding         = params->encoding;
 	ext.color_space      = context->color_space;
 	ext.context_generation = context->generation;
 	ext.present |= Pssr::kHasColorSpace;
-	if (ext.depth_range[0] != 0.0f || ext.depth_range[1] != 0.0f) {
-		ext.present |= Pssr::kHasDepthRange;
-	}
-	if (!Pssr::Finite2(ext.depth_range)) {
-		ext.issues |= Pssr::kNonFiniteDepthRange;
-	}
 	if (ext.sharpness != 0.0f) {
 		ext.present |= Pssr::kHasSharpness;
 	}
@@ -962,34 +1077,10 @@ int KYTY_SYSV_ABI GetDispatchPackets(Context* context, const CommandSpace* space
 		// (PPSA38500 reserves just what GetDispatchDwords says. Any space that holds the packet will do, up to what one packet can fill.)
 		const bool fits = Base::DynamicInputs() ? space->dwords <= 0x4001 : space->dwords == DISPATCH_DWORDS; // (CheckDispatch: not too small)
 		if (!fits || !g_shared) return COMMAND_BUFFER_CORRUPTED;
-		if (!dispatch_serial && !Base::Check(Base::Stage::Dispatch)) return INVALID_CONTEXT;
-		if (++dispatch_serial == 0) ++dispatch_serial;
-		ext.dispatch_id = dispatch_serial;
+		if (g_base_dispatch == 0 && !Base::Check(Base::Stage::Dispatch)) return INVALID_CONTEXT;
+		ext.dispatch_id = NextOf(g_base_dispatch);
 		ext.title_reset = params->reset;
-		static const bool trace_pssr = [] {
-			const auto* opt = std::getenv("KYTY_PSSR_TRACE");
-			return opt && std::strcmp(opt, "1") == 0;
-		}();
-		if (trace_pssr || ext.dispatch_id == 1) {
-			const auto shape = [](const uint32_t (&words)[8]) {
-				const auto t = Descriptor(words);
-				char b[128];
-				if (t.IsNull()) return std::string("null");
-				std::snprintf(b, sizeof(b), "[%u,%u,%u,%u,%u,%u]", t.Width5() + 1u, t.Height5() + 1u,
-				              unsigned(t.Format()), unsigned(t.TileMode()), unsigned(t.MetaCompress()), t.DstSelXYZW());
-				return std::string(b);
-			};
-			std::fprintf(stderr, R"({"event":"mfsr2_dispatch","source":%u,"generation":%u,"rect":[%u,%u,%u,%u],)"
-			             R"("jitter":[%.9g,%.9g],"mv":[%.9g,%.9g],"offset":[%.9g,%.9g],"pre":%.9g,"range":[%.9g,%.9g],)"
-			             R"("reset":%u,"flags":%u,"space":%u,"issues":%u,"encoding":%u,"sharpness":%.9g,"bits":%u,)"
-			             R"("out":%s,"color":%s,"depth":%s,"motion":%s,"exposure":%s,"particle":%s})" "\n",
-			             ext.dispatch_id, ext.context_generation, request.x, request.y, request.width, request.height,
-			             request.jitter[0], request.jitter[1], request.motion_scale[0], request.motion_scale[1],
-			             ext.motion_offset[0], ext.motion_offset[1], request.pre_exposure, ext.depth_range[0], ext.depth_range[1],
-			             ext.title_reset, ext.title_flags, ext.color_space, ext.issues, ext.encoding, ext.sharpness, ext.particle_bits,
-			             shape(request.output).c_str(), shape(request.input).c_str(), shape(request.depth).c_str(),
-			             shape(request.motion).c_str(), shape(request.exposure).c_str(), shape(ext.particle_mask).c_str());
-		}
+		TraceDispatch("mfsr2_dispatch", request, ext);
 	}
 	WritePacket(*space, request, ext);
 	return OK;
