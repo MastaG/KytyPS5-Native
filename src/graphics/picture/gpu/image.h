@@ -51,6 +51,18 @@ inline bool Plain2D(const Texture& t) {
 }
 
 inline constexpr uint32_t kSelectXyzw = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u); // DST_SEL: every channel as it is stored
+// The DST_SEL of an image of `format`, as the games' own have it: 0 and 1 for the channels that the format does not hold. An image_store goes by it as well: with
+// kSelectXyzw a store into a 16_16 image leaves the second channel 0 (measured on the BC-250).
+inline constexpr uint32_t SelectOf(uint32_t format) {
+	constexpr uint32_t kOne = 1u << 9u;
+	switch (format) {
+		case 1:
+		case 13:
+		case kR32f: return 4u | kOne;
+		case kRg16f: return 4u | (5u << 3u) | kOne;
+		default: return kSelectXyzw;
+	}
+}
 
 // The V# of `p` when it begins at `base` (p.offset is not added): one record an element.
 inline std::array<uint32_t, 4> BufferWords(uint64_t base, const LinearPlane& p) {
@@ -63,7 +75,7 @@ inline Texture LinearTexture(uint64_t va, uint32_t w, uint32_t h, uint32_t forma
 	t.fields[0] = static_cast<uint32_t>(va >> 8u);
 	t.fields[1] = static_cast<uint32_t>(va >> 40u) | (format << 20u) | (((w - 1u) & 3u) << 30u);
 	t.fields[2] = ((w - 1u) >> 2u) | ((h - 1u) << 14u);
-	t.fields[3] = kSelectXyzw | (static_cast<uint32_t>(Libs::Graphics::Prospero::ImageType::kColor2D) << 28u);
+	t.fields[3] = SelectOf(format) | (static_cast<uint32_t>(Libs::Graphics::Prospero::ImageType::kColor2D) << 28u);
 	return t;
 }
 // An image of Kyty's own that programs write and sample, in the tiling of render targets: tiles of 64 KiB, as many as cover it, with no compression data.

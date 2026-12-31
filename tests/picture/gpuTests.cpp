@@ -202,6 +202,17 @@ PICTURE_TEST(GpuLinearTexture) {
 	CHECK(t.fields[2] == ((31u >> 2u) | (31u << 14u)) && t.fields[3] == (4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (9u << 28u)));
 }
 
+// The channels that a format does not hold are 0 and 1, as in the games' own images: a store goes by them too, and one into Kyty's 16_16 image lost the second.
+PICTURE_TEST(GpuImagesNameTheirChannels) {
+	constexpr uint32_t kZero = 0, kOne = 1, kX = 4, kY = 5, kZ = 6, kW = 7;
+	const auto select = [](uint32_t x, uint32_t y, uint32_t z, uint32_t w) { return x | (y << 3u) | (z << 6u) | (w << 9u); };
+	for (const auto& make: {+[](uint32_t format) { return LinearTexture(0x100000, 1920, 1080, format); }, +[](uint32_t format) { return TiledTexture(0x100000, {1920, 1080}, format); }}) {
+		CHECK(make(kRg16f).DstSelXYZW() == select(kX, kY, kZero, kOne));
+		for (const uint32_t one: {1u, 13u, kR32f}) CHECK(make(one).DstSelXYZW() == select(kX, kZero, kZero, kOne));
+		for (const uint32_t colours: {36u, 50u, kRgba16f}) CHECK(make(colours).DstSelXYZW() == select(kX, kY, kZ, kW));
+	}
+}
+
 PICTURE_TEST(GpuPlainImages) {
 	CHECK(Plain2D(LinearTexture(0x10000, 32, 18, 71)));
 	CHECK(!Plain2D(LinearTexture(0x10000, 31, 18, 71)) && !Plain2D(LinearTexture(0x10000, 32, 17, 71)));
