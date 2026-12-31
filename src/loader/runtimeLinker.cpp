@@ -2066,6 +2066,22 @@ void RuntimeLinker::SaveProgram(Program* program, const std::filesystem::path& e
 	}
 }
 
+// The zeros behind the title's code are what its patches use (codeRoom.h). With such a file Kyty's fixes get a block of their own, behind the executable and apart from
+// the pages next to it, which a patch may ask for (GamePatch, AllocateCave). KYTY_FIXES_OWN_ROOM=0, or no memory there: they share the title's, and come first.
+static void GiveFixesTheirRoom(Program* program) {
+	const char* const set = std::getenv("KYTY_FIXES_OWN_ROOM");
+	if (set != nullptr && std::strcmp(set, "0") == 0) return;
+	constexpr uint64_t kApart = 0x100000, kBytes = 0x4000;
+	const uint64_t     want = AlignUp(program->base_vaddr + program->mapped_size, kBytes) + kApart;
+	const uint64_t     got  = Libs::LibKernel::Memory::AllocateRuntimeMemory(want, kBytes, Common::VirtualMemory::Mode::ExecuteReadWrite, "kyty_fixes", true);
+	if (got != want) {
+		if (got != 0) Libs::LibKernel::Memory::FreeGuestMemory(got, kBytes);
+		::printf("Kyty's fixes: no memory behind the title, they use the room behind its code\n");
+		return;
+	}
+	program->code_room.GiveOwn(got - program->base_vaddr, got - program->base_vaddr + kBytes);
+}
+
 void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	KYTY_PROFILER_THREAD("Thread_Main");
 
@@ -2120,6 +2136,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		RenderFixedTier::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
 	}
 #endif
+	if (!game_patch.empty() && !m_programs.empty()) GiveFixesTheirRoom(m_programs.front());
 	TimeStep::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_REAL_TIME_STEP; before the player's patches, which may change the bytes it looks for
 	AddressProbe::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_PROBE / KYTY_POKE, diagnosis only
 

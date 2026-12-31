@@ -96,6 +96,31 @@ PICTURE_TEST(CodeRoomHasOneOwner) {
 	CHECK(!too_small.room.Take(too_small.title, 0x4000, 0) && std::strcmp(too_small.room.WhyNot(), "there is no room behind its code") == 0 && too_small.room.TakeForPlayer());
 }
 
+// A block of Kyty's own behind the executable: its changes are in there whatever the player's patches do with the room, which stays theirs, whoever comes first.
+PICTURE_TEST(CodeRoomOfKytysOwn) {
+	for (const bool player_first: {false, true}) {
+		Room r(100, 0x9000);
+		r.title.spare = 0x4000 - 100; // (the executable ends there)
+		r.room.GiveOwn(0x5000, 0x9000);
+		const auto player = [&] {
+			CHECK(r.room.TakeForPlayer() && r.room.Players() && r.room.TakeForPlayer(0x200));
+			std::fill(r.image.begin() + 100, r.image.begin() + 0x4000, uint8_t {0xcc});
+		};
+		if (player_first) player();
+		const auto one = r.room.Take(r.title, 100, 200), two = r.room.Take(r.title, 64, 0);
+		CHECK(one && one->code == 0x5000 && one->data == 0x9000 - 256 && two && two->code == 0x5000 + 128);
+		CHECK(!r.room.Kytys() && !r.room.KytysAt(0x200) && !r.room.KytysAt(0x5000));
+		if (!player_first) player();
+		CHECK(r.room.Take(r.title, 64, 64)->code == 0x5000 + 192);
+		CHECK(!r.room.Take(r.title, 0x4000, 0) && std::strcmp(r.room.WhyNot(), "there is no room behind its code") == 0);
+		r.room.GiveOwn(0x200, 0x300); // (too late: what is taken stays)
+		CHECK(r.room.Take(r.title, 64, 0)->code == 0x5000 + 256);
+	}
+	Room far(100, 0x4000);
+	far.room.GiveOwn(0x7fffc000, 0x80000000ull), far.room.GiveOwn(0x3000, 0x3000); // no jump goes there; nothing
+	CHECK(far.room.Take(far.title, 64, 0)->code == 128 && far.room.Kytys());
+}
+
 // Code from the front, data from the back, and no page has both.
 PICTURE_TEST(CodeRoomKeepsDataFromCode) {
 	const auto is = [](const std::optional<Pieces>& p, uint32_t code, uint32_t data) { return p && p->code == code && p->data == data; };
@@ -159,6 +184,15 @@ PICTURE_TEST(CodeRoomOfTheShippedTitles) {
 		CHECK(player.room.TakeForPlayer());
 		CHECK(TaaJitterOrder::Apply(taa.jitter_order, {}, player.Code()).outcome == TaaJitterOrder::Outcome::Own && FadePattern::Apply(taa.fade_pattern, true, player.Code()).outcome == FadePattern::Outcome::Own &&
 		      NoiseOrder::Apply(taa.noise_step, true, player.Code()).outcome == NoiseOrder::Outcome::Own && player.code_pages.empty());
+		// With a block of Kyty's own all three are there beside patches that have every byte of the room.
+		Title both(taa, bytes);
+		const auto end = static_cast<uint32_t>(both.Code().image / 0x4000 * 0x4000);
+		both.room.GiveOwn(end - 0x4000, end);
+		CHECK(both.room.TakeForPlayer());
+		std::memset(both.text + bytes, 0xcc, both.Behind().size());
+		const auto theirs = both.Behind();
+		CHECK(TaaJitterOrder::Apply(taa.jitter_order, {}, both.Code()).outcome == TaaJitterOrder::Outcome::Written && FadePattern::Apply(taa.fade_pattern, true, both.Code()).outcome == FadePattern::Outcome::Written &&
+		      NoiseOrder::Apply(taa.noise_step, true, both.Code()).outcome == NoiseOrder::Outcome::Written && both.pieces == 3 && both.Behind() == theirs && both.room.TakeForPlayer());
 	}
 	CHECK(versions == 24);
 }
