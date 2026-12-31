@@ -259,8 +259,8 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 		                         (xr.secondary ? PAD_BUTTON_TRIANGLE | PAD_BUTTON_CIRCLE : 0u) |
 		                         (options ? PAD_BUTTON_OPTIONS : 0u);
 		data->buttons          = buttons & HAND_BUTTONS[hand];
-		data->stick_x          = ToByte(xr.stick_x * 0.5f + 0.5f);
-		data->stick_y          = ToByte(0.5f - xr.stick_y * 0.5f);
+		data->stick_x          = ToByte(SenseStick(xr.stick_x) * 0.5f + 0.5f);
+		data->stick_y          = ToByte(0.5f - SenseStick(xr.stick_y) * 0.5f);
 		trigger                = ToByte(xr.trigger);
 		if (xr.pose.valid) {
 			std::memcpy(data->orientation, xr.pose.orientation, sizeof(data->orientation));

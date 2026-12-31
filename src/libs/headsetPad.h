@@ -50,6 +50,20 @@ inline std::atomic_bool g_vr_fingers {[] {
 	return v == nullptr || std::strcmp(v, "0") != 0;
 }()};
 
+// KYTY_VR_STICK_EDGE=0: a title gets a headset's stick as the exact circle that the headset tells.
+inline std::atomic_bool g_vr_stick_edge {[] {
+	const char* v = std::getenv("KYTY_VR_STICK_EDGE");
+	return v == nullptr || std::strcmp(v, "0") != 0;
+}()};
+
+// One axis of a headset's stick as a Sense controller has it, -1..1. A headset's rim is a circle, so that an axis is at its end stop only within
+// 5 degrees of straight; PPSA01556 turns the view at the end stop alone. A console's stick is at it before the rim: the circularity error of an
+// ordinary DualSense is 6 to 12 percent. 10 percent more, cut at the end stop, are 6 percent on average around the rim, and the end stop within
+// 24 degrees. That a Sense controller's stick is like a DualSense's is assumed.
+[[nodiscard]] inline float SenseStick(float way) {
+	return std::clamp(g_vr_stick_edge.load(std::memory_order_relaxed) ? way * 1.1f : way, -1.0f, 1.0f);
+}
+
 // One Sense controller made of what a headset's controller tells: its shoulder button, and where fingers are on it. A Sense controller knows a finger on
 // Square, Triangle, Cross, Circle, the stick, L2 / R2 and L1 / R1, where the middle finger is, and nothing of the others.
 class SenseHand {
