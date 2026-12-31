@@ -59,6 +59,9 @@ private:
 	void ApplyNow(const Control::Change& asked);
 	void ApplyPicking(Control::Change asked);
 	void PlayerChooses(Control::UpscalerKind upscaler);
+	// Takes what the start has asked for as his choice, before Kyty puts anything in its place, which would pass for it later. False: that is not known yet, and nothing
+	// can be picked.
+	[[nodiscard]] bool TakeStartsChoice();
 	[[nodiscard]] Control::UpscalerPick::Facts PickFacts(const Control::Settings& with) const;
 	[[nodiscard]] Control::UpscalerKind        Pick(const Control::Settings& with);
 	void TellPick();

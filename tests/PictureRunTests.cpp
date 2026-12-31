@@ -2015,6 +2015,15 @@ PICTURE_TEST(RunPicksAndThePlayerChanges) {
 	g.run.changes.Apply({.upscaler = UpscalerKind::Game}); // (none any more)
 	CHECK(g.Runs(UpscalerKind::Qssr) && g.Chosen() == UpscalerKind::Game && g.Row().empty());
 }
+// The first thing that he does is to change another row, before Kyty has looked at the start: what the start asked for is still his choice, not Kyty's pick for it.
+PICTURE_TEST(RunPicksAfterTheMenuWasFirst) {
+	for (const auto& [chosen, his]: {std::pair {"hlx_fsr4", UpscalerKind::Hlx}, {"fsr3", UpscalerKind::Fsr3}, {"", UpscalerKind::Game}}) {
+		PickGame g(chosen);
+		g.run.changes.Apply({.output_h = 1440});
+		CHECK(g.Chosen() == his);
+		CHECK(g.Runs(his == UpscalerKind::Fsr3 ? UpscalerKind::Fsr3 : UpscalerKind::Qssr) && g.Chosen() == his && g.run.choices.Now().output_h == 1440);
+	}
+}
 // There is no room for QSSR, which needs more than FSR 3.1.6 here: that one runs, and QSSR comes when there has been room for a while.
 PICTURE_TEST(RunPicksWithoutRoom) {
 	PickGame   g("qssr", Upscale::Qssr::Copy::Ready, {{"KYTY_UPSCALE_OUTPUT", "1080"}});

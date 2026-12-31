@@ -38,6 +38,7 @@ public:
 	// ---- The start ----
 	// What the menu file and the environment ask for, as far as it goes here; the first call does it. Not before the title's files are read.
 	void Load();
+	[[nodiscard]] bool Loaded() const { return start_.There() != nullptr; }
 	// Whether Kyty knows this game's way to be upscaled, or to have frames made between; from then on the choices are loaded.
 	bool                      Offered();
 	Control::AutomaticStart&  Automatic() { return automatic_; }
