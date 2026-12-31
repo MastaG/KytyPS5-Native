@@ -659,6 +659,27 @@ void TestPssrUnlockWithoutBlocks() {
 	Check(U::RenderSizeOk(*t, 3840, 2160) && U::RenderSizeOk(*t, 2304, 1296) && U::RenderSizeOk(*t, 1280, 720), "its sizes");
 }
 
+// PPSA01317: a render scale in its code, no VR headset.
+void TestPssrUnlockScaleCode() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA01317", "01.710.000");
+	Check(t != nullptr && U::Find("PPSA01317", "01.700.000") == nullptr, "PPSA01317 01.710.000 only");
+	Check(t->sites.empty() && t->patches.size() == 13 && t->jitter_order.empty() && t->title_render_size && U::WritesScale(*t) && t->not_with_vr && t->auto_exposure, "what it is");
+	Check(U::BlocksMiB(*t) == 0, "nothing for the library");
+	// The new code by its meaning: the scale twice for the scene (+0x110), 1.0 twice for the pair beside it (+0x12c).
+	const auto  code = U::ScaledCode(*t, 1440);
+	const float two_thirds = 1440.0f / 2160.0f;
+	float       first[2] {}, second[2] {};
+	Check(code.size() == 59 && code[0] == 0x48 && code[1] == 0xb8 && code[17] == 0x48 && code[18] == 0xb8, "they stand in instructions that take 8 bytes");
+	std::memcpy(first, code.data() + 2, 8), std::memcpy(second, code.data() + 19, 8);
+	Check(first[0] == two_thirds && first[1] == two_thirds && second[0] == 1.0f && second[1] == 1.0f, "the scales");
+	for (uint32_t h = 720; h <= 2160; h += 72) {
+		const double width = 3840.0 * static_cast<float>(static_cast<double>(h) / 2160.0);
+		Check(std::lround(width / 128.0) * 128 == static_cast<long>(h * 16 / 9) && U::RenderSizeOk(*t, h * 16 / 9, h), "the title's own rounding leaves the size as it is");
+	}
+	Check(U::RenderHeight(*t, "quality", 0, 0) == 1440 && U::RenderHeight(*t, nullptr, 0, 100) == 2160, "1440 without a choice");
+}
+
 // An output below the context's, which a title that sets its render size itself may ask for (a 2560x1440 one with a 3840x2160 context).
 void TestSmallerOutput() {
 	namespace U = Loader::PssrUnlock;
@@ -842,6 +863,7 @@ int main() {
 	TestPssrUnlockSaros();
 	TestPssrUnlockSteps();
 	TestPssrUnlockWithoutBlocks();
+	TestPssrUnlockScaleCode();
 	TestSmallerOutput();
 	TestBaseViews();
 	TestPackSwitches();
