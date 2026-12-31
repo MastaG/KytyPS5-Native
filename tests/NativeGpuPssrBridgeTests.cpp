@@ -115,6 +115,8 @@ void TestLinearRefusals() {
 	p = base;
 	p.r.output[6] |= 1u << 21u;
 	refused(p, kOutputCompressed, "DCC on the output");
+	p.r.output[6] |= 1u << 20u;
+	Check((Assess(true, p.r, &p.e, false, false, true).linear & kOutputCompressed) == 0, "DCC that a shader's writes keep right");
 	p = base;
 	p.r.output[3] = (p.r.output[3] & ~0xfffu) | 0xc6eu; // Z Y X W: BGR order
 	refused(p, kOutputSwizzle, "output channels not in order");

@@ -63,7 +63,7 @@ enum Linear : uint32_t {
 	kOutputNot2D      = 1u << 4,  // none, or more than one level or layer
 	kOutputFormat     = 1u << 5,  // not libPsml's 11_11_10 float
 	kOutputTiling     = 1u << 6,  // not libPsml's standard 256B
-	kOutputCompressed = 1u << 7,  // DCC: a shader's writes do not keep it right
+	kOutputCompressed = 1u << 7,  // DCC, and a view that does not keep it right when a shader writes
 	kOutputSwizzle    = 1u << 8,  // red, green and blue not stored in order
 	kColorNot2D       = 1u << 9,  // none, or a level other than 0 (the program scales by level 0's size)
 	kColorFormat      = 1u << 10,
@@ -169,7 +169,7 @@ inline uint32_t AssessLinear(const Request& r, const Extension* ext, const Place
 	                                  : out.Format() == Prospero::BufferFormat::k11_11_10Float;
 	refuse(!format_ok, kOutputFormat);
 	refuse(!session.on && out.TileMode() != Prospero::TileMode::kStandard256B, kOutputTiling);
-	refuse(out.MetaCompress(), kOutputCompressed);
+	refuse(out.MetaCompress() && !out.WriteCompress(), kOutputCompressed);
 	refuse(!RgbInOrder(out), kOutputSwizzle);
 	refuse(!Is2D(color) || color.BaseLevel() != 0, kColorNot2D);
 	refuse(!Packet::IsColorFormat(color.Format()), kColorFormat);
