@@ -3,6 +3,7 @@
 
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
+#include "graphics/presentation/link/dueTimes.h"
 #include "graphics/presentation/link/pictureCompute.h"
 #include "graphics/presentation/link/picturePass.h"
 #include "graphics/presentation/link/settings.h"
@@ -42,7 +43,7 @@ public:
 	// is submitted by. The same frame again does nothing.
 	// Without the graphics queue only a picture alone, and only while ByPass says so: another one is not taken.
 	void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over, Comes how);
-	void Shown(uint64_t serial);
+	void Shown(uint64_t serial, double at);
 	// GPU thread, while the title has the app's headset: a flip of the headset's port, `frame` null for a black one.
 	void Eyes(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat, const Vr::DrawnFor& drawn);
 	// The title has left the headset: the app is shown the TV's picture.
@@ -91,7 +92,7 @@ private:
 		uint64_t                        tick      = 0;
 		uint64_t                        ready_us  = 0; // recorded, or when the GPU had drawn it if the coder waited for that
 		bool                            hold      = false; // it waits for Shown
-		uint64_t                        serial    = 0;     // Frame::serial of a screen's
+		uint64_t                        serial    = 0;     // Frame::serial of a screen's; 0: a headset's
 		KytyLink::PictureWanted         wanted;
 		KytyLink::PictureFacts          facts;
 		std::vector<uint16_t>           tables;
@@ -155,6 +156,8 @@ private:
 	bool                                    m_effects = true; // false: there is no memory for it, and this app's pictures go without
 	Waiting<Coder::SLOTS>   m_waiting; // for the coder
 	std::atomic<bool>       m_holds = false; // one of them waits for Shown
+	std::atomic<bool>       m_tells_due = false; // the app asks when its pictures are due
+	DueTimes                m_due;
 	int                     m_held   = -1;
 	Kind                    m_made;      // the images
 	Kind                    m_need;      // others are wanted

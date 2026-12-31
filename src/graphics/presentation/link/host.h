@@ -72,6 +72,7 @@ private:
 
 	static void Told(void* self, KytyLink::HostNews what);
 	void        AppNews();
+	void        CoverNews(const KytyLink::HostStatus& status); // MenuPause::g_covered_there
 
 	// Why there is no link: a word or two for the menu, and all of it for the log.
 	struct Lack {

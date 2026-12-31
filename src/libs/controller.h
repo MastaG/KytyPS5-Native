@@ -110,7 +110,7 @@ void SetSensor(int id, Sensor sensor, const float* data, uint64_t time_us);
 void ToggleGyroEmulation(int id);
 void ResetInputState();
 // While on, every pad sample a title reads carries PAD_BUTTON_INTERCEPTED. Set by the Home menu when it opens and
-// closes, unless KYTY_MENU_PAUSE=0 (BC250 gaps.md G93); off otherwise.
+// closes, unless KYTY_MENU_PAUSE=0 (BC250 gaps.md G93); off otherwise. One pad alone carries it by FarPad::Intercepted.
 void SetPadIntercepted(bool on);
 int  GetActiveControllerId();
 // The active pad of the player a PS5 user id belongs to; player 1's for an id no player has (-1 when none).

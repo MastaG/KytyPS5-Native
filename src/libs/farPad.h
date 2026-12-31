@@ -31,6 +31,7 @@ struct FarPadState {
 	std::array<uint16_t, 2> triggers {};
 	std::array<Touch, 2>    touches {};
 	std::optional<Motion>   motion;
+	bool                    taken = false; // a menu of its player's own system has the pad: for Kyty it is at rest, whatever stands above (VirtualPad)
 };
 
 // A pad that is not plugged into this machine: one of an app's (graphics/presentation/link/appPad.h), or a headset's two controllers as one
@@ -72,6 +73,8 @@ public:
 		uint32_t number = 0;
 	};
 	[[nodiscard]] virtual Choice Chosen() const { return {}; }
+	// The title is to be told that the system has taken it, as it is told of every pad while Kyty's Home menu is open (PAD_BUTTON_INTERCEPTED).
+	[[nodiscard]] virtual bool Intercepted() const { return false; }
 	// Somebody else is player 2 by now, so it has no place.
 	virtual void NoPlace() {}
 	enum class Port { Vibration, Speaker };
