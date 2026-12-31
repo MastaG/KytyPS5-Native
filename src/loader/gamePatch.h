@@ -21,6 +21,7 @@ struct CheatInfo {
     bool applied = false;       // currently active in the running game
     bool live = false;          // verified one-byte reversible patch
     std::string refused;        // why it is not applied in this start though it was chosen, for the player; empty: it is, or was not chosen
+    bool replaces = false;      // of the player's own file, and Kyty's file has one of this name, which is not used or listed
     std::string note;           // what the patch file says it does; empty: nothing
 };
 struct CheatToggleResult {

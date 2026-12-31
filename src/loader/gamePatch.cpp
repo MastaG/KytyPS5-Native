@@ -63,6 +63,7 @@ struct CheatRecord {
     std::string note;        // XML, Note: what it does, for the player
     std::string switch_name; // XML, Switch: a variable of the environment; 0 leaves the patch out, whatever is chosen
     bool hidden = false;     // see LiveCheat
+    bool replaces = false;   // see CheatInfo
 };
 struct LiveCheat {
     CheatInfo info;
@@ -983,6 +984,7 @@ void PublishCheats(PatchFile* file, const Plan& plan, Program* program, uint64_t
         c.info.applied = entry.enabled && !entry.suppressed && program != nullptr;
         c.info.refused = entry.refused;
         c.info.note = entry.note;
+        c.info.replaces = entry.replaces;
         c.hidden = entry.hidden;
         if (program && !plan.restart_only && entry.writes.size() == 1) {
             const auto& w = entry.writes.front();
@@ -1114,6 +1116,27 @@ std::string CheatStatus() {
     return g_live_status;
 }
 
+namespace {
+
+// Whether a byte may be in an instruction with one of `size` bytes at `address`.
+bool OneInstruction(uint64_t byte, uint64_t address, size_t size) {
+	constexpr uint64_t kLongest = 15;
+	return address < byte + kLongest && byte < address + size + kLongest;
+}
+// A patch of one file in an instruction that another file's has changed is not one to switch in play.
+void KeepApart() {
+	std::scoped_lock lock(g_live_mutex);
+	for (const auto& file: g_files) {
+		for (auto& cheat: file->cheats) {
+			cheat.info.live = cheat.info.live && std::none_of(g_files.begin(), g_files.end(), [&](const auto& other) {
+				return other != file && std::any_of(other->written.begin(), other->written.end(), [&](const Written& w) { return OneInstruction(cheat.target, w.address, w.before.size()); });
+			});
+		}
+	}
+}
+
+} // namespace
+
 CheatToggleResult ToggleCheat(size_t index) {
     std::scoped_lock lock(g_live_mutex);
     PatchFile* file = nullptr;
@@ -1167,7 +1190,12 @@ CheatToggleResult ToggleCheat(size_t index) {
         return {false, false, file_changed ? "The patch file was changed. Restart the game, then try again." : "Could not save."};
     }
     c.info.enabled = next;
-    if (changed_live) c.info.applied = next;
+    if (changed_live) {
+        c.info.applied = next;
+        for (const auto& other : g_files) { // (as KeepApart: this one has changed the instruction now)
+            for (auto& near : other->cheats) near.info.live = near.info.live && (other.get() == file || !OneInstruction(near.target, c.target, 1));
+        }
+    }
     return {true, changed_live,
             c.info.name + (!changed_live ? ": saved." : next ? ": on now and at every start." : ": off now and at every start.")};
 }
@@ -1181,7 +1209,14 @@ bool ForVersion(const CheatRecord& cheat, const std::string& version) {
 
 bool ApplyPending(PatchFile* file, Program* program);
 
-bool ApplyFile(const std::filesystem::path& plan_path, const std::vector<std::string>& hidden, Program* main_program, const std::vector<Program*>& programs) {
+// A patch file as read, before anything of it is applied.
+struct Loaded {
+	Plan        plan;
+	std::string error; // why it is not usable for this title
+	bool        usable = false;
+};
+
+bool ApplyFile(const std::filesystem::path& plan_path, Loaded loaded, const std::vector<std::string>& hidden, Program* main_program, const std::vector<Program*>& programs) {
     PatchFile* file = nullptr;
     {
         std::scoped_lock lock(g_live_mutex);
@@ -1190,14 +1225,13 @@ bool ApplyFile(const std::filesystem::path& plan_path, const std::vector<std::st
         file->path = plan_path;
         g_live_status = "Reading the patches.";
     }
-	Plan        plan;
-	std::string error;
-	if (!LoadPlan(plan_path, &plan, &error) || !ValidateGame(plan, main_program, &error)) {
+	Plan& plan = loaded.plan;
+	if (!loaded.usable) {
         {
             std::scoped_lock lock(g_live_mutex);
             g_live_status = "The patches for this game could not be used.";
         }
-		::printf("Game cheat error: %s: %s\n", plan_path.filename().string().c_str(), error.c_str());
+		::printf("Game cheat error: %s: %s\n", plan_path.filename().string().c_str(), loaded.error.c_str());
 		if (!Common::EqualNoCase(plan_path.extension().string(), ".xml")) return false;
 		std::scoped_lock lock(g_live_mutex); // nothing of it is written: the title runs without the file, and the player is told
 		g_unread += (g_unread.empty() ? "" : ", ") + plan_path.filename().string();
@@ -1224,7 +1258,13 @@ bool ApplyFile(const std::filesystem::path& plan_path, const std::vector<std::st
 				if (cheat.enabled) ::printf("Game patch: '%s' of %s left out: the player's own file has it and decides\n", cheat.name.c_str(), plan_path.filename().string().c_str());
 				cheat.hidden = true;
 				LeaveOut(&cheat, {});
-			} else if (!ForVersion(cheat, version)) {
+				continue;
+			}
+			// (what the player reads on its row: Kyty's is not there, also where this one is off or does not fit)
+			cheat.replaces = std::any_of(g_files.begin(), g_files.end(), [&](const auto& other) {
+				return std::any_of(other->cheats.begin(), other->cheats.end(), [&](const LiveCheat& c) { return c.hidden && c.info.name == cheat.name; });
+			});
+			if (!ForVersion(cheat, version)) {
 				if (cheat.enabled) {
 					::printf("Game patch: '%s' is for version %s, the game is %s: left out\n", cheat.name.c_str(),
 					         cheat.app_ver.c_str(), version.c_str());
@@ -1301,18 +1341,6 @@ bool ApplyPending(PatchFile* file, Program* program) {
 	}
 
     PublishCheats(file, *file->pending, program, source_base);
-	{
-		// A byte of an earlier file's patch in an instruction that this one has changed is no longer one to change in play.
-		constexpr uint64_t kInstruction = 15;
-		std::scoped_lock   lock(g_live_mutex);
-		for (const auto& other: g_files) {
-			for (auto& cheat: other->cheats) {
-				if (other.get() == file || !cheat.info.live) continue;
-				if (std::any_of(file->written.begin(), file->written.end(),
-				                [&](const Written& w) { return w.address < cheat.target + kInstruction && cheat.target < w.address + w.before.size() + kInstruction; })) cheat.info.live = false;
-			}
-		}
-	}
 	for (const auto& name: file->pending->mod_names) {
 		::printf("Successfully applied cheat: %s\n", name.c_str());
 	}
@@ -1326,24 +1354,27 @@ bool ApplyPending(PatchFile* file, Program* program) {
 bool Apply(const std::vector<std::filesystem::path>& files, Program* main_program, const std::vector<Program*>& programs) {
 	std::string version;
 	(void)SystemContentParamSfoGetString("APP_VER", &version);
+	std::vector<Loaded> loaded(files.size());
+	for (size_t i = 0; i < files.size(); i++) loaded[i].usable = LoadPlan(files[i], &loaded[i].plan, &loaded[i].error) && ValidateGame(loaded[i].plan, main_program, &loaded[i].error);
 	for (size_t i = 0; i < files.size(); i++) {
 		// A patch that a later PS Patch System file has too is that file's: the player's own copy of what comes with Kyty.
 		std::vector<std::string> hidden;
 		for (size_t later = i + 1; later < files.size(); later++) {
-			Plan        plan;
-			std::string error;
-			if (!Common::EqualNoCase(files[later].extension().string(), ".xml") || !LoadPlan(files[later], &plan, &error) || !ValidateGame(plan, main_program, &error)) continue; // (its own turn says what is wrong)
-			for (const auto& cheat: plan.cheats) {
+			if (!loaded[later].usable || !loaded[later].plan.xml) continue; // (its own turn says what is wrong)
+			for (const auto& cheat: loaded[later].plan.cheats) {
 				if (ForVersion(cheat, version)) hidden.push_back(cheat.name);
 			}
 		}
-		if (!ApplyFile(files[i], hidden, main_program, programs)) return false;
+		if (!ApplyFile(files[i], std::move(loaded[i]), hidden, main_program, programs)) return false;
 	}
+	KeepApart();
 	return true;
 }
 
 bool ApplyPending(Program* program) {
-	return std::all_of(g_files.begin(), g_files.end(), [program](const auto& file) { return ApplyPending(file.get(), program); });
+	const bool done = std::all_of(g_files.begin(), g_files.end(), [program](const auto& file) { return ApplyPending(file.get(), program); });
+	KeepApart();
+	return done;
 }
 
 void Clear() {

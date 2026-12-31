@@ -113,6 +113,16 @@ class Patches(unittest.TestCase):
         self.assertEqual((self.on("kyty"), self.on("mine")), ({"Start & fix": True, "Any": True}, {}))
         self.write(os.path.join(self.mine, TID + ".xml"), KYTYS + "<!-- the player's -->")
         self.assertEqual((self.on("kyty"), self.on("mine")), ({}, {"Start & fix": True, "Any": True}))
+        self.assertEqual([m["hint"] for m in self.get()["mine"]], ["What it does " + main.PATCH_REPLACES, main.PATCH_REPLACES])
+        # or one before it, which the deploy kept beside it
+        shutil.copy(os.path.join(self.mine, TID + ".xml"), os.path.join(self.kyty, "x.xml.pre-one"))
+        self.assertEqual((self.on("kyty"), self.on("mine")), ({"Start & fix": True, "Any": True}, {}))
+        # the copy alone is gone: what was on counts, and a switch keeps it
+        os.remove(os.path.join(self.mine, TID + ".xml"))
+        self.write(os.path.join(self.mine, TID + ".xml.enabled"), "Any\n")
+        self.assertEqual(self.on("kyty"), {"Start & fix": False, "Any": True})
+        self.set("Start & fix", True, "kyty")
+        self.assertEqual(self.read(TID + ".xml.enabled"), ["Any", "Start & fix"])
 
     def test_switches_at_once_all_count(self):
         names = [f"P{i}" for i in range(8)]
@@ -130,6 +140,28 @@ class Patches(unittest.TestCase):
             self.assertEqual((self.on("kyty"), self.on("mine")), ({"Start & fix": True, "Any": False}, {}))
         self.write(os.path.join(self.mine, TID + ".xml"), KYTYS.replace(TID, "PPSA00003"))  # another game's
         self.assertEqual((self.on("kyty"), self.on("mine")), ({"Start & fix": True, "Any": False}, {}))
+
+    def own(self, line='<Line Type="bytes" Address="0x400000" Value="90"/>', more="", behind=""):
+        self.write(os.path.join(self.mine, TID + ".xml"), f'<ID>{TID}</ID><Metadata Name="Any" AppVer="mask"{more}><PatchList>{line}</PatchList></Metadata>{behind}')
+        return self.on("mine")
+
+    def test_a_file_that_kyty_refuses_hides_none(self):
+        self.assertEqual(self.own(), {"Any": False})
+        for more in ({"behind": "<Metadata><PatchList/></Metadata>"}, {"behind": '<Metadata Name="Cut"'}, {"behind": '<Metadata Name="Open">'},
+                     {"more": ' Switch="HOME"'}, {"more": ' CodeRoom="all"'}, {"line": '<Line Type="bytes" Address="0x1000" Value="90"/>'},
+                     {"line": '<Line Type="bytes" Address="here" Value="90"/>'}, {"line": '<Line Type="mask" Address="4g 8b" Value="90"/>'},
+                     {"line": '<Line Type="mask" Address="48 8b" Offset="x" Value="90"/>'}, {"line": '<Line Type="bytes" Address="0x400000" Value="9090" Expect="90"/>'}):
+            with self.subTest(more):
+                self.assertEqual((self.own(**more), self.on("kyty")), ({}, {"Start & fix": True, "Any": False}))
+
+    def test_every_form_that_kyty_reads(self):
+        for line in ("<Line Type='bytes' Address='0x0400000' Value='0x90 90' Expect='48 8b'/>", '<Line Type="mask" Address="48 ?? 8b" Offset="-0x10" Value="90"/>',
+                     '<Line Type="mask" Address="48??8b" Value="90"/>', '<Line type = "Bytes32" ADDRESS="4194304" Value="-1" Expect="00000000"/>',
+                     '<Line Type="float32" Address="0x400000" Value="1.5"/>', '<Line Type="utf8" Address="0x400000" Value=""/>'):
+            with self.subTest(line):
+                self.assertEqual(self.own(line, " Switch='KYTY_X' CodeRoom=''"), {"Any": False})
+        self.write(os.path.join(self.mine, TID + ".xml"), f"<ID>{TID.lower()}</ID><Metadata Name='A \"b\"' AppVer='mask'><Line Type='byte' Address='0x400000' Value='1'/></Metadata>")
+        self.assertEqual(self.on("mine"), {'A "b"': False})
 
     def test_the_collection_beside_them(self):
         doc = {"credits": [], "mods": [{"name": "Any", "hint": "", "memory": []}, {"name": "Other", "hint": "", "memory": []}]}

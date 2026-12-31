@@ -98,6 +98,27 @@ before
 mkdir -p "$kytys.enabled.new" # (what was on cannot be copied)
 run
 check "nothing is removed that could not be taken over" 'grep -qx Two "$mine.enabled" && [ -f "$mine" ] && all "$kytys" "$mine"'
+rm -r "$kytys.enabled.new"
+run
+check "and the next start takes it over" 'all "$kytys" && grep -qx Two "$kytys.enabled" && ! grep -qx One "$kytys.enabled" && [ ! -e "$mine" ]'
+before
+ship five
+cp "$T/bin/patches/$ID.xml" "$mine" # (by a deploy, and the next one came before a start)
+cp "$T/bin/patches/$ID.xml" "$T/bin/patches/$ID.xml.pre-six"
+ship six
+run
+check "nor is an earlier one of Kyty's that a deploy kept" 'all "$kytys" && grep -qx Two "$kytys.enabled" && [ ! -e "$mine" ]'
+launcher() {
+	rm -f "$T/emu-args"
+	( cd "$T/bin" && exec env -i HOME="$T/home" PATH="$T/stub:$PATH" XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/share" XDG_RUNTIME_DIR="$T" \
+		KYTYPS5_SCREEN=1920x1080 ./kytyps5-run.sh "$T/game" --launcher -- --game "$T/game" --game-patch "$T/cheats.json" < /dev/null > "$T/out" 2>&1 )
+}
+launcher
+check "the launcher's own file is given behind Kyty's" 'all "$kytys" "$T/cheats.json"'
+emulator
+launcher
+check "and alone to an emulator of before" 'all "$T/cheats.json"'
+emulator "More than once: applied in this order"
 before
 rm "$T/bin/patches/"*
 run

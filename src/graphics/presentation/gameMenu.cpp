@@ -3751,6 +3751,7 @@ void V2PatchRows(V2Page& p) {
 		r.next     = c.applied != c.enabled && !refused;
 		const std::string when = c.live ? "Turning it on or off works at once." : "Turning it on or off works from the next start.";
 		r.desc     = !message.empty() ? message : refused ? c.refused : c.note.empty() ? std::string("Patches marked live change at once. The others need a restart.") : r.next ? c.note : c.note + " " + when;
+		if (message.empty() && c.replaces) r.desc += " It is from your own patch file, and Kyty's patch of this name is not used.";
 		r.activate = [i] { SetCheatMessage(Loader::GamePatch::ToggleCheat(i).message); };
 		p.rows.push_back(std::move(r));
 	}

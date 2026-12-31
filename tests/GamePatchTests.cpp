@@ -114,9 +114,9 @@ public:
 		return Patch::Apply({File(name)}, &program_, {&program_});
 	}
 	// Several files at once, on the executable as it was shipped: {name, text}.
-	bool ApplyAll(const std::vector<std::pair<const char*, std::string>>& files) {
+	bool ApplyAll(const std::vector<std::pair<const char*, std::string>>& files, bool behind_fix = false) {
 		Patch::Clear();
-		std::copy(shipped_.begin(), shipped_.end(), image_);
+		if (!behind_fix) std::copy(shipped_.begin(), shipped_.end(), image_);
 		std::vector<std::filesystem::path> paths;
 		for (const auto& [name, text]: files) {
 			paths.push_back(File(name));
@@ -413,7 +413,7 @@ void TestSeveralFiles(Game& game) {
 	on("kyty.xml.enabled", "Kyty's\n"), on("own.xml.enabled", "");
 	const std::string two = xml("Kyty's", once), second = R"(<Metadata Name="Two" AppVer="01.000.000" AppElf="eboot.bin"><PatchList><Line Type="bytes" Address="0x400900" Value="0102"/></PatchList></Metadata></Patch>)";
 	CHECK(game.ApplyAll({{"kyty.xml", two.substr(0, two.size() - 8) + second}, {"own.xml", xml("Kyty's", once)}}) && game.Untouched());
-	CHECK(Patch::ListCheats().size() == 2 && Patch::ListCheats()[0].name == "Two" && !Patch::ListCheats()[1].enabled);
+	CHECK(Patch::ListCheats().size() == 2 && Patch::ListCheats()[0].name == "Two" && !Patch::ListCheats()[1].enabled && !Patch::ListCheats()[0].replaces && Patch::ListCheats()[1].replaces);
 	CHECK(Patch::ToggleCheat(0).ok && read("kyty.xml.enabled").find("Kyty's\nTwo\n") != std::string::npos);
 	// a file of the player's that is none, or another game's: the title runs with the others, and the player is told
 	on("kyty.xml.enabled", "Kyty's\n");
@@ -433,6 +433,22 @@ void TestSeveralFiles(Game& game) {
 	off.insert(off.find("\"memory\""), "\"enabled\": false, ");
 	CHECK(game.ApplyAll({{"a.json", off}, {"own.xml", xml("Own", R"(<Line Type="bytes" Address="0x400900" Value="0102"/>)")}}) && Patch::ListCheats()[0].live);
 	CHECK(game.ApplyAll({{"a.json", off}, {"own.xml", xml("Own", R"(<Line Type="bytes" Address="0x400501" Value="0102"/>)")}}) && applied(1) && !Patch::ListCheats()[0].live);
+	// nor the other way round, nor one beside a byte that was changed in play
+	std::ofstream(game.File("a.xml.enabled")) << "A\n";
+	CHECK(game.ApplyAll({{"a.xml", xml("A", R"(<Line Type="bytes" Address="0x400501" Value="0102"/>)")}, {"b.json", off}}) && applied(0) && !Patch::ListCheats()[1].live);
+	auto beside = File({{kOnce + 1, Bytes(kLoad.begin() + 1, kLoad.begin() + 2), other}}, R"("source_base": "0", )");
+	beside.insert(beside.find("\"memory\""), "\"enabled\": false, ");
+	CHECK(game.ApplyAll({{"a.json", off}, {"b.json", beside}}) && Patch::ListCheats()[0].live && Patch::ListCheats()[1].live);
+	CHECK(Patch::ToggleCheat(0).ok && game.Has(kOnce, other) && Patch::ListCheats()[0].live && !Patch::ListCheats()[1].live);
+	CHECK(Patch::ToggleCheat(1).ok && !applied(1) && game.Has(kOnce + 1, {kLoad[1]}));
+	// one of Kyty's fixes and two files: what needs its place is left out in both, the rest stays
+	const Bytes fix = {0xe9, 1, 2, 3, 4, 0x90};
+	on("kyty.xml.enabled", "Kyty's\n"), on("own.xml.enabled", "Own\n");
+	game.Fix(kOnce, kLoad, fix);
+	CHECK(game.ApplyAll({{"kyty.xml", xml("Kyty's", once)}, {"b.json", File({{kFirst, kTwice, kNew}}, R"("source_base": "0", )")}, {"own.xml", xml("Own", R"(<Line Type="bytes" Address="0x400505" Value="00" Expect="71"/>)")}}, true));
+	CHECK(!applied(0) && applied(1) && !applied(2) && why(0).find("Kyty's own fixes") != std::string::npos && why(2).find("Kyty's own fixes") != std::string::npos);
+	CHECK(game.Has(kOnce, fix) && game.Has(kFirst, kNew) && Patch::TakeNotice() == "Kyty's, Own");
+	game.Unfix();
 	Patch::Clear();
 	CHECK(Libs::LibKernel::Memory::g_caves.empty());
 }

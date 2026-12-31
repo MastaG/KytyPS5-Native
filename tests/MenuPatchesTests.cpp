@@ -296,9 +296,9 @@ static void OtherFiles(Title& title) {
 	CHECK(title.In() && Rows()[1].value == "Not applied" && Says(Rows()[1], "another patch") && Patch::TakeNotice() == "Mine");
 	patch(title.file.name, "0x400100"); // the player's file has the patch itself: one row, and that file decides
 	title.Start(0, {own});
-	CHECK(title.Untouched() && Row().value == "Off");
+	CHECK(title.Untouched() && Row().value == "Off" && Says(Row(), "Kyty's patch of this name is not used"));
 	title.Start();
-	CHECK(title.In() && Row().value == "On");
+	CHECK(title.In() && Row().value == "On" && !Says(Row(), "is not used"));
 }
 
 static void Pictures(Title& title, const char* folder) {

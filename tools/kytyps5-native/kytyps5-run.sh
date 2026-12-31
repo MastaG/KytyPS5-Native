@@ -262,7 +262,7 @@ PATCH_ARGS=()
 # (<title id>.xml.enabled). A shipped .enabled names those that are on from the start (a title that does not start without one); it is copied only
 # while there is none: the menu writes one at the first change, also when it turns the last patch off.
 # Until 2026-12-31 the copy was $CONFIG/patches/<title id>.xml, now the player's own file alone; .<title id>.xml.shipped has the checksum of such a copy,
-# and marks it also where a deploy has put a newer one there. What was on is taken over, and nothing is removed before its successor is in place.
+# and marks it also where a deploy has put a newer one there: the shipped file, or one before it that the deploy kept beside it (<file>.pre-*). What was on is taken over, and nothing is removed before its successor is in place.
 kytys=$CONFIG/patches/kyty/$TITLE.xml
 old=$CONFIG/patches/$TITLE.xml
 stamp=$CONFIG/patches/.$TITLE.xml.shipped
@@ -272,8 +272,15 @@ for f in "$HERE"/patches/*.xml /usr/share/kytyps5-native/patches/*.xml; do
 done
 put() { cp "$1" "$2.new" && cmp -s "$1" "$2.new" && mv "$2.new" "$2" || { rm -f "$2.new"; return 1; }; } # whole or not at all
 [ -z "$shipped" ] && [ ! -f "$stamp" ] || mkdir -p "$CONFIG/patches/kyty"
+kytys_copy() { # whether $old is one of Kyty's
+	local f
+	[ "$(sha256sum < "$old" | cut -d' ' -f1)" != "$(cat "$stamp")" ] || return 0
+	[ -n "$shipped" ] || return 1
+	for f in "$shipped" "$shipped".pre-*; do cmp -s "$old" "$f" && return 0; done
+	return 1
+}
 if [ -f "$stamp" ]; then
-	if [ ! -f "$old" ] || [ "$(sha256sum < "$old" | cut -d' ' -f1)" = "$(cat "$stamp")" ] || { [ -n "$shipped" ] && cmp -s "$old" "$shipped"; }; then
+	if [ ! -f "$old" ] || kytys_copy; then
 		{ [ ! -f "$old" ] || [ -f "$kytys" ] || put "$old" "$kytys"; } &&
 			{ [ ! -f "$old.enabled" ] || [ -f "$kytys.enabled" ] || put "$old.enabled" "$kytys.enabled"; } &&
 			rm -f "$old" "$old.enabled" "$stamp"
@@ -283,7 +290,8 @@ if [ -f "$stamp" ]; then
 fi
 if [ -n "$shipped" ]; then
 	cmp -s "$shipped" "$kytys" || put "$shipped" "$kytys"
-	[ ! -f "$shipped.enabled" ] || [ -e "$kytys.enabled" ] || put "$shipped.enabled" "$kytys.enabled"
+	# (not while what was on is still to be taken over: the next start would find these and drop it)
+	[ ! -f "$shipped.enabled" ] || [ -e "$kytys.enabled" ] || [ -f "$stamp" ] || put "$shipped.enabled" "$kytys.enabled"
 fi
 [ -f "$kytys" ] && PATCH_ARGS+=(--game-patch "$kytys")
 KYTYS_PATCH=("${PATCH_ARGS[@]}")
@@ -301,10 +309,11 @@ fi
 # Kyty leaves out patches for another version of the game itself (patches by pattern work on any version). One that Kyty comes
 # with too, by its name, is this file's.
 [ -f "$old" ] && PATCH_ARGS+=(--game-patch "$old")
+takes_several() { grep -qaF "More than once: applied in this order" "$EMU"; }
 PATCH_ONE= # the one file that an emulator from before 2026-12-31 gets, which refuses a second: as then, the collection's, else the player's, else Kyty's
-if [ ${#PATCH_ARGS[@]} -gt 2 ] && ! grep -qaF "More than once: applied in this order" "$EMU"; then
+if [ ${#PATCH_ARGS[@]} -gt 2 ] && ! takes_several; then
 	PATCH_ONE=${PATCH_ARGS[-1]}
-	[[ " ${PATCH_ARGS[*]} " != *" $PATCH "* ]] || PATCH_ONE=$PATCH
+	[[ " ${PATCH_ARGS[*]} " != *" "$PATCH" "* ]] || PATCH_ONE=$PATCH
 	PATCH_ARGS=(--game-patch "$PATCH_ONE")
 fi
 # The game's present mode, when its page in the Decky plugin sets one; Kyty's default otherwise.
@@ -2108,7 +2117,7 @@ oom_adj() {
 			# The title's patch files (with one that the launcher names, its cheats, only the file that comes with Kyty),
 			# the launcher's arguments and the title defaults' flags.
 			local patch=("${PATCH_ARGS[@]}") a
-			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && patch=("${KYTYS_PATCH[@]}"); done
+			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && { patch=("${KYTYS_PATCH[@]}") && takes_several || patch=(); }; done
 			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
 				KYTY_END_NOTICE="$END_NOTICE" "${RIGHT[@]}" "$EMU" \
 				"${patch[@]}" "${LAUNCHER_ARGS[@]}" "${EXTRA_ARGS[@]}"
