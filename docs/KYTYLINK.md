@@ -292,6 +292,7 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | --- | --- |
 | `KYTY_KYTYLINK=0`, `1` | off or on for this title, whatever the system's switch says |
 | `KYTY_KYTYLINK_SOUND=0` | the sound stays at the BC-250 |
+| `KYTY_KYTYLINK_SURROUND=1` | the sound in 5.1 or 7.1 for an app whose device has loudspeakers for it, also when the TV is stereo; the title is told of them while the app plays its sound, and a headset that says it has so many is no pair of headphones to it. Off, and for every other app: stereo |
 | `KYTY_KYTYLINK_MENU=0` | Kyty's menu and dialogs on the TV only, for the BC-250's own controllers |
 | `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
 | `KYTY_KYTYLINK_HDR=0` | an app gets SDR of an HDR title, also when its screen shows HDR |

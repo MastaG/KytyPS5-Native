@@ -575,8 +575,10 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	std::optional<Sound> sound;
 	const auto           heard = [this, head = app.head] { return !head || Vr::HeadsetWorn(m_headsets); };
 	if (status.agreed.sound) {
-		sound.emplace(heard, [this] { return Watches(); }, [this](std::span<const uint8_t> samples) { m_session.SendSound(samples); });
+		sound.emplace(heard, [this] { return Watches(); }, [this](std::span<const uint8_t> samples, int channels) { m_session.SendSound(samples, static_cast<uint8_t>(channels)); },
+		              [this] { return m_session.SoundChannels(); });
 	}
+	SoundIsFor is_for;
 	std::string why;
 	auto        served = PictureSource::Served::Nothing;
 	bool        sdr    = m_pictures.TitleIsSdr();
@@ -593,9 +595,17 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 		if (count != std::exchange(given, count)) { // the title has asked, and got other values than before
 			m_pictures.Say();
 		}
-		if (sound && app.head) { // (a title that asks is told headphones)
-			if (const bool on = heard() && !Watches(); on != Audio::Headphones::g_headset) {
-				Audio::Headphones::SetHeadset(on);
+		if (sound) {
+			const auto now = WhomTheSoundIsFor(m_settings.surround, m_session.SoundChannels(), heard(), Watches(), app.head);
+			if (app.head && now.headphones != Audio::Headphones::g_headset) {
+				Audio::Headphones::SetHeadset(now.headphones);
+			}
+			if (now != is_for) {
+				Audio::Surround::Set(now.app, now.told);
+				if (now.app != is_for.app) {
+					Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' gets the sound in {}\n", name, now.app == 8 ? "7.1" : now.app == 6 ? "5.1" : "stereo"));
+				}
+				is_for = now;
 			}
 		}
 		if (const auto now = KytyLink::NowUs(); now >= look) {
@@ -621,6 +631,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	// First what the threads that draw and play may still use, then its memory.
 	sound.reset();
 	Audio::Headphones::SetHeadset(false);
+	Audio::Surround::Set(0, 0);
 	std::shared_ptr<Vr::HeadsetOverlay> overlay;
 	std::unique_ptr<Pads>               pads;
 	{

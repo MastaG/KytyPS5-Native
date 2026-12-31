@@ -631,6 +631,10 @@ add_executable(audio_out_timing_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioO
 target_link_libraries(audio_out_timing_tests common fmt::fmt SDL3::SDL3-static)
 target_include_directories(audio_out_timing_tests PRIVATE ${inc_headers})
 
+add_executable(audio_surround_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioSurroundTests.cpp")
+target_link_libraries(audio_surround_tests common fmt::fmt SDL3::SDL3-static)
+target_include_directories(audio_surround_tests PRIVATE ${inc_headers})
+
 add_executable(ngs2_sampler_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/Ngs2SamplerTests.cpp"
 	"${KYTY_SOURCE_DIR}/loader/timer.cpp"
@@ -1118,6 +1122,7 @@ if(BUILD_TESTING)
 		set_tests_properties(audio_out2_port_spatial_${mode} PROPERTIES ENVIRONMENT "KYTY_AUDIO_SPATIAL=${mode}")
 	endforeach()
 	add_test(NAME audio_out_timing COMMAND $<TARGET_FILE:audio_out_timing_tests>)
+	add_test(NAME audio_surround COMMAND $<TARGET_FILE:audio_surround_tests>)
 	add_test(NAME ngs2_sampler COMMAND $<TARGET_FILE:ngs2_sampler_tests>)
 	add_test(NAME ajm_resample COMMAND $<TARGET_FILE:ajm_resample_tests>)
 	add_test(NAME ajm_decode COMMAND $<TARGET_FILE:ajm_decode_tests>)
@@ -1218,6 +1223,7 @@ if(BUILD_TESTING)
 		agc_builders_tests
 		audio_out2_port_tests
 		audio_out_timing_tests
+		audio_surround_tests
 		ngs2_sampler_tests
 		ajm_resample_tests
 		ajm_decode_tests
