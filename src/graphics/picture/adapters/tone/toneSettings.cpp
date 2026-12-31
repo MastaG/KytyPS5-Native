@@ -26,17 +26,28 @@ bool     ReadAt(uint64_t at, void* to, uint32_t bytes) { return at >= 0x10000 &&
 
 ScreenTone Settings::Screen() const { return {.peak = F(words[kPeak]), .reference = F(words[kReference]), .surround = F(words[kSurround])}; }
 
-const char* Settings::WhyNot() const {
+const char* TextOf(Refused why) {
+	switch (why) {
+		case Refused::No: return "";
+		case Refused::NotHdr: return "the picture is not HDR";
+		case Refused::OtherForm: return "the game uses another form of its curve";
+		case Refused::ColourBoost: return "the game boosts colours in the table";
+		case Refused::OutOfRange: return "its settings are out of range";
+	}
+	return "";
+}
+
+Refused Settings::WhyNot() const {
 	const auto in = [](double v, double least, double most) { return std::isfinite(v) && v >= least && v <= most; };
 	const auto s  = Screen();
-	if (words[kEncoding] != kNits) return "the picture is not HDR";
-	if (words[kNewer] != 1 || F(words[kByLuminance]) != 0.0f || words[kUsesSurround] != 0 || words[kLuminanceOnly] != 0) return "the game uses another form of its curve";
-	if (!(F(words[kChroma]) <= 0.0f)) return "the game boosts colours in the table"; // (at brightnesses that the shader knows in nits, before the scale)
+	if (words[kEncoding] != kNits) return Refused::NotHdr;
+	if (words[kNewer] != 1 || F(words[kByLuminance]) != 0.0f || words[kUsesSurround] != 0 || words[kLuminanceOnly] != 0) return Refused::OtherForm;
+	if (!(F(words[kChroma]) <= 0.0f)) return Refused::ColourBoost;
 	if (!in(s.peak, 100, 10000) || !in(s.reference, 1, 200) || !in(s.surround, 0.5, 2) || !in(F(words[kBlack]), 0, 1) || !in(F(words[kScale]), 1, 1) ||
 	    !in(F(words[kSaturation]), 0, 2)) {
-		return "its settings are out of range";
+		return Refused::OutOfRange;
 	}
-	return nullptr;
+	return Refused::No;
 }
 
 Settings Settings::With(const CurveNumbers& n) const {

@@ -12,12 +12,21 @@ namespace Picture::Adapters::Tone {
 
 inline constexpr uint32_t kSettingsBytes = 376, kLeastSettingsBytes = 368; // the structure's size; all that the shader reads of it
 
+enum class Refused : uint8_t {
+	No,
+	NotHdr,
+	OtherForm,   // the game uses another form of its curve
+	ColourBoost, // and boosts colours in the table, by brightnesses that the shader knows in nits, before the scale
+	OutOfRange,
+};
+const char* TextOf(Refused why); // for the log
+
 struct Settings {
 	std::array<uint32_t, kSettingsBytes / 4> words {};
 
 	[[nodiscard]] ScreenTone Screen() const;
-	// Why Kyty cannot give these a curve of its own; null: it can.
-	[[nodiscard]] const char* WhyNot() const;
+	// Why Kyty cannot give these a curve of its own.
+	[[nodiscard]] Refused WhyNot() const;
 	// The same with the numbers in it: the table that the pass then makes has the curve in place of the game's.
 	[[nodiscard]] Settings With(const CurveNumbers& numbers) const;
 	// Without the words that the shader does not read: the game leaves in them what was in its memory before.

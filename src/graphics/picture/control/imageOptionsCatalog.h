@@ -102,6 +102,10 @@ inline constexpr Option kOptions_despeckle[] = {
     {"specks", "1", "Specks", "Removes single stray dots.", ""},
     {"glints", "2", "Specks and glints", "Also calms sparkling highlights.", ""},
 };
+inline constexpr Option kOptions_tone_curve[] = {
+    {"game", "game", "Game", "As the game does it.", ""},
+    {"vanilla_plus", "vanilla_plus", "Vanilla+", "More contrast in the middle, darker shadows. By Musa Haji, for RenoDX.", ""},
+};
 inline constexpr Option kOptions_framegen[] = {
     {"off", "off", "Off", "Only the game's own frames.", ""},
     {"fsr3", "fsr3", "FSR 3.1.6 FG (2x)", "One added frame between two of the game's. AMD FSR 3.1.6.", ""},
@@ -162,6 +166,7 @@ inline constexpr Row kRows[] = {
     {"source", "Upscaling mode", nullptr, "graphics", "KYTY_IMAGE_SOURCE", "Graphics settings stay as on PS5.", kOptions_source, 2},
     {"sharpen", "Sharpening", nullptr, "graphics", "KYTY_SHARPEN", "Makes edges crisper.", kOptions_sharpen, 12},
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
+    {"tone_curve", "Tone curve", nullptr, "graphics", "KYTY_TONE_CURVE", "How bright and dark parts are spread over an HDR screen.", kOptions_tone_curve, 2},
     {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds frames between the game's own: smoother motion.", kOptions_framegen, 7},
     {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller: faster, less memory.", kOptions_output, 4},
     {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames a second. Above its own limit a game can run too fast.", kOptions_fps_cap, 6},

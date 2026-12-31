@@ -20,7 +20,7 @@ using namespace Adapters; // (the images by role: kColor ... kDilatedDepth)
 } // namespace
 
 // ---- Which draws and dispatches the functions of record.h act on (adapters/passFilter.h) ----
-PassRoles Frames::Roles() const { return PassRoles(title_.Profile(), title_.Switches().tone_curve != Control::ToneCurve::Game); }
+PassRoles Frames::Roles() const { return PassRoles(title_.Profile()); }
 uint32_t Frames::Hooks() {
 	uint32_t m = 0;
 	if (hooks_shaders_.Get([this] { return !Roles().Empty(); })) m |= kPtHookShader;
@@ -43,6 +43,7 @@ uint32_t Frames::HookOf(uint64_t shader) {
 		case Cut::OnceA: return kPtShaderOnce;
 		case Cut::OnceB: return kPtShaderOnceB;
 		case Cut::OnceEach: return kPtShaderHl;
+		case Cut::ForTone: return choices_.Now().tone_curve != Control::ToneCurve::Game ? kPtShaderCut : kPtShaderNone;
 	}
 	return kPtShaderNone;
 }

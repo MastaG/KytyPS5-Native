@@ -114,6 +114,7 @@ PICTURE_TEST(SettingsAreOneValue) {
 	all.sharpness = 10;
 	all.framegen  = FrameGenMode::MakoDynamic;
 	all.despeckle = 2;
+	all.tone_curve = ToneCurve::VanillaPlus;
 	all.row       = Kind::Fixed;
 	all.row_value = 2160;
 	PlayerChoices choices {Choices {}};

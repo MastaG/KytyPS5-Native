@@ -72,7 +72,7 @@ PICTURE_TEST(ToneCurveFitsTheGamesForm) {
 
 PICTURE_TEST(ToneSettingsGetTheCurve) {
 	const Settings from = MadeUp();
-	CHECK(from.WhyNot() == nullptr);
+	CHECK(from.WhyNot() == Refused::No);
 	const auto n = VanillaPlus(from.Screen());
 	CHECK(n);
 	const Settings to = from.With(*n);
@@ -89,12 +89,15 @@ PICTURE_TEST(ToneSettingsAreRefused) {
 	const auto refuses = [](size_t at, uint32_t word) {
 		Settings s  = MadeUp();
 		s.words[at] = word;
-		return s.WhyNot() != nullptr;
+		return s.WhyNot() != Refused::No;
 	};
 	const auto f = [](float v) { return std::bit_cast<uint32_t>(v); };
 	CHECK(refuses(75, 0) && refuses(70, 0) && refuses(70, 7) && refuses(71, f(0.5f)) && refuses(78, 1) && refuses(79, 1));
 	CHECK(refuses(83, f(0.3f)) && refuses(68, f(50.0f)) && refuses(68, 0x7fc00000u) && refuses(83, 0x7fc00000u) && refuses(90, 0) && refuses(72, 0) && refuses(69, f(2.0f)));
 	CHECK(!refuses(83, f(-1.0f)));
+	Settings sdr = MadeUp(), boosted = MadeUp(); // (the two that the player can change)
+	sdr.words[75] = 0, boosted.words[83] = f(0.3f);
+	CHECK(sdr.WhyNot() == Refused::NotHdr && boosted.WhyNot() == Refused::ColourBoost);
 }
 
 PICTURE_TEST(ToneInputsAreRead) {

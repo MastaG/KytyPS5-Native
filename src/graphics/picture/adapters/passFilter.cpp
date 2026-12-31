@@ -6,7 +6,7 @@
 namespace Picture::Adapters {
 namespace {
 const char* HowOften(Cut cut) {
-	return cut == Cut::Every ? "every" : cut == Cut::OnceEach ? "first, and first into each display" : "first";
+	return cut == Cut::Every ? "every" : cut == Cut::ForTone ? "every, with another tone curve" : cut == Cut::OnceEach ? "first, and first into each display" : "first";
 }
 } // namespace
 
@@ -17,7 +17,7 @@ void PassRoles::Add(const std::vector<uint64_t>& hashes, Cut cut, const char* na
 	for (const uint64_t hash: hashes) Add(hash, cut, name);
 }
 
-PassRoles::PassRoles(const Facts::TitleProfile& p, bool tone_curve) {
+PassRoles::PassRoles(const Facts::TitleProfile& p) {
 	// The passes whose images or whose picture change hands: each one of them.
 	if (p.taa) {
 		Add(p.taa->shader, Cut::Every, "taa");
@@ -31,7 +31,7 @@ PassRoles::PassRoles(const Facts::TitleProfile& p, bool tone_curve) {
 		Add(p.last_pass->effects.shader, Cut::Every, "effects");
 	}
 	Add(p.pssr.scene_pass.shader_hash, Cut::Every, "pssr scene");
-	if (p.tone && tone_curve) Add(p.tone->shader, Cut::Every, "tone table");
+	if (p.tone) Add(p.tone->shader, Cut::ForTone, "tone table");
 	// The passes that draw the scene before its UI: frame generation copies one picture a frame.
 	if (const auto& hud = p.framegen.without_hud) {
 		Add(hud->composite, Cut::OnceEach, "without hud");

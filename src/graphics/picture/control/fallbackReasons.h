@@ -116,6 +116,8 @@ enum class Because : uint8_t {
 	FlagOff,
 	NeedsGame,
 	NotThisGame,
+	ColourBoost,
+	ToneSettings,
 	Count
 };
 
@@ -236,6 +238,8 @@ inline constexpr FallbackReason kFallbackReasons[] = { // by Because
     {"flag_off", "off by a flag", "A flag switches it off: Decky, Flags"},
     {"needs_game", "Kyty upscaler on", "It works only with Upscaler: Game"},
     {"not_this_game", "not in this game", "It is not available for this game"},
+    {"colour_boost", "colour boost is on", "The game's own colour boost is on. It works only without that"},
+    {"tone_settings", "unknown settings", "Kyty can't use the game's brightness settings"},
 };
 } // namespace Catalog
 

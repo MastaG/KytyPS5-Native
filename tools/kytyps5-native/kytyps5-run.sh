@@ -850,6 +850,7 @@ dlss_asked, dlss_before = False, ''
 # the plugin's Render resolution rows, read by Kyty itself for a title with a backend for them (PPSA38500's live render
 # scale with its own TAA, Ghost of Yotei's mapped table); no line: the title default. KYTY_HLX_DESPECKLE (0 or 2):
 # the menu's and the plugin's Despeckle row (the composite route's scene clean-up; Kyty's menu changes it live); no line: 1.
+# KYTY_TONE_CURVE (game, vanilla_plus): their Tone curve row, of a title whose tone table is known (live too); no line: game.
 # KYTY_PAD_GLYPHS (0, auto, ps, xbox, steam, switch): the menu's Controller prompts row; no line: auto (the default).
 # The image pipeline's rows (beta/image-options.json): KYTY_SHARPEN (game, off, 1..10; Kyty moves the former
 # KYTY_UPSCALER_SHARPNESS / KYTY_POSTFX_SHARPEN lines to it at the first start), KYTY_IMAGE_SOURCE (standard, pssr: below),
@@ -868,7 +869,7 @@ menu_set = set()  # the keys taken from the menu file
 # test compares them) that are set. Names only.
 PINNED = {FORMER_NAMES.get(x.strip(), x.strip()) for x in E.get('KYTYPS5_PIN', '').split(',') if x.strip()}
 def pinned(k): return 'all' in PINNED or k in PINNED
-IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE',
+IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE', 'KYTY_TONE_CURVE',
                   'KYTY_FRAMEGEN', 'KYTY_UPSCALE_OUTPUT', 'KYTY_FLIP_RATE', 'KYTY_HLX_BACKEND',
                   'KYTY_HELIXSR_FG_SIZE', 'KYTY_MAKO_FG_VARIANT', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_FRAMEGEN_PACE_LEAD',
                   'KYTYPS5_TRINITY')
@@ -883,7 +884,7 @@ try:
             if k == 'KYTY_UPSCALER_BEFORE' and v in UPSCALER_LABEL: dlss_before = v
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
                      'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION',
-                     'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
+                     'KYTY_HLX_DESPECKLE', 'KYTY_TONE_CURVE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
                      'KYTY_MAKO_FG_VARIANT', 'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_MOTION', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK',
                      'KYTY_FRAMEGEN_PACE_LEAD', 'KYTY_HELIXSR_FG_SIZE', 'KYTY_QSSR_AGAIN')
                     or k.startswith('KYTY_POSTFX_')) \

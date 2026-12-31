@@ -43,6 +43,7 @@ struct TitleCaps {
 	bool        profile            = false;
 	bool        profile_untested   = false; // not checked on this title ID (another region's copy)
 	bool        despeckle_route    = false; // the clean-up of black specks applies (NativeUpscaler::DespeckleApplies)
+	bool        tone_table         = false; // the pass that makes the game's tone table is known (NativeUpscaler::ToneCurveOffered)
 	bool        own_fsr3           = false; // the game upscales with FSR 3 of its own, and tells it how much to sharpen (NativeUpscaler::GameSharpens)
 	bool        own_stretches      = false; // the game's own TAA does not upscale: its last pass stretches the picture (NativeUpscaler::GameStretches)
 	std::string own_upscaler;               // the name of the game's own: "TAA (game)" (NativeUpscaler::GameUpscalerLabel); empty: not known
@@ -113,6 +114,7 @@ struct ImageSettings {
 	Source   source     = Source::Standard;
 	int      sharpen    = -1; // a step (optionValues.h)
 	int      despeckle  = 1;  // 0 off, 1 specks, 2 specks and glints
+	int      tone_curve = 0;  // control/settings.h, ToneCurve
 	FrameGenMode framegen   = FrameGenMode::Off;
 	int      output     = 0;  // 0 the title's, 1800, 1440, 1080
 	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd, 3 (kCap40) 40 frames a second, 4 (kCapUnlocked) up to 120

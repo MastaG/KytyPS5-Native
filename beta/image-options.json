@@ -249,6 +249,28 @@
       ]
     },
     {
+      "key": "tone_curve",
+      "label": "Tone curve",
+      "group": "graphics",
+      "menu_key": "KYTY_TONE_CURVE",
+      "after_a_start": true,
+      "description": "How bright and dark parts are spread over an HDR screen.",
+      "options": [
+        {
+          "key": "game",
+          "value": "game",
+          "label": "Game",
+          "description": "As the game does it."
+        },
+        {
+          "key": "vanilla_plus",
+          "value": "vanilla_plus",
+          "label": "Vanilla+",
+          "description": "More contrast in the middle, darker shadows. By Musa Haji, for RenoDX."
+        }
+      ]
+    },
+    {
       "key": "framegen",
       "label": "Frame generation",
       "group": "graphics",
@@ -1249,6 +1271,16 @@
       "start": true,
       "short": "not in this game",
       "text": "It is not available for this game"
+    },
+    {
+      "code": "colour_boost",
+      "short": "colour boost is on",
+      "text": "The game's own colour boost is on. It works only without that"
+    },
+    {
+      "code": "tone_settings",
+      "short": "unknown settings",
+      "text": "Kyty can't use the game's brightness settings"
     }
   ],
   "when": [

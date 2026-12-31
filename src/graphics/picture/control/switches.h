@@ -124,12 +124,6 @@ struct Diagnostics {
 	std::optional<uint64_t>                      floats_at;              // KYTY_NATIVE_UPSCALER_EXPOSURE_PROBE: Titles::ProbeFloats
 };
 
-// KYTY_TONE_CURVE: the curve that brings the scene's light onto an HDR screen, where the title's profile knows the pass for it.
-enum class ToneCurve : uint8_t {
-	Game,
-	VanillaPlus, // vanilla_plus: adapters/tone/toneCurve.h
-};
-
 struct Switches {
 	std::string                log_file; // KYTY_NATIVE_UPSCALER_LOG: the log's lines go there too
 	Mode                       mode = Mode::Off;

@@ -545,6 +545,7 @@ IMAGE_ROWS = {
     "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
     "KYTY_SHARPEN": ("game", "off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"),
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
+    "KYTY_TONE_CURVE": ("game", "vanilla_plus"),
     "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic"),
     "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
     "KYTY_FLIP_RATE": ("title", "unlocked", "0", "40", "1", "2"),
@@ -763,7 +764,7 @@ def _title_rates(tid, env):
 
 # What Kyty starts a row with when nothing sets its key.
 IMAGE_KYTY_DEFAULTS = {
-    "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
+    "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_TONE_CURVE": "game", "KYTY_FRAMEGEN": "off",
     "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_HELIXSR_FG_SIZE": "half",
     "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_FRAMEGEN_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_FRAMEGEN_PACE_LEAD": "1",
 }

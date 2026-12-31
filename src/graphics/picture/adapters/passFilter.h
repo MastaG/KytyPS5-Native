@@ -20,13 +20,13 @@ enum class Cut : uint8_t { // how often a shader's passes are taken out
 	OnceA,    // the first one of a frame
 	OnceB,    // the same, counted apart from OnceA
 	OnceEach, // the first one of a frame, and the first one into each display buffer
+	ForTone,  // every time while the player wants another tone curve, else never
 };
 
 // The shaders that a title's profile names, with what each is for. A shader named twice counts as what stands first.
 class PassRoles {
 public:
-	// `tone_curve`: Kyty gives the pass with the tone table another curve. (Without that it is nobody's.)
-	explicit PassRoles(const Facts::TitleProfile& profile, bool tone_curve = false);
+	explicit PassRoles(const Facts::TitleProfile& profile);
 	struct Role {
 		uint64_t    hash = 0;
 		Cut         cut  = Cut::No;

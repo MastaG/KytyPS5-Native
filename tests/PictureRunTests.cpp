@@ -3895,6 +3895,7 @@ PICTURE_TEST(RunAllThreads) {
 		run.changes.SetFrameGen(n % 2 == 0 ? FrameGenMode::Fsr3 : FrameGenMode::Off);
 		run.changes.SetSharpen(static_cast<int>(n % 11));
 		run.changes.SetDespeckle(static_cast<int>(n % 3));
+		run.changes.SetToneCurve(n % 2 == 0 ? Control::ToneCurve::VanillaPlus : Control::ToneCurve::Game);
 	});
 	for (int i = 0; i < 2; i++) {
 		often([&](unsigned) {

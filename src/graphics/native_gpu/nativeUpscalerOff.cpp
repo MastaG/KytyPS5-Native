@@ -140,6 +140,9 @@ void SetSharpen(int step) { Libs::Graphics::PostFx::SetSharpenStep(step, false);
 int Despeckle() { return 0; }
 void SetDespeckle(int) {}
 bool DespeckleApplies(UpscalerKind) { return false; }
+Control::ToneCurve ToneCurveChosen() { return Control::ToneCurve::Game; }
+void SetToneCurve(Control::ToneCurve) {}
+bool ToneCurveOffered() { return false; }
 bool GameSharpens() { return false; }
 void SetFrameGen(FrameGenMode) {}
 int FrameGenCostMiB(FrameGenMode) { return -1; }

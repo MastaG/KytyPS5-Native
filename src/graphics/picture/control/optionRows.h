@@ -15,6 +15,7 @@ enum class RowKey : uint8_t {
 	Source,
 	Sharpen,
 	Despeckle,
+	ToneCurve,
 	FrameGen,
 	Output,
 	FpsCap,

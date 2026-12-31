@@ -279,6 +279,11 @@ void Changes::SetDespeckle(int mode) {
 	LogJson("{\"event\":\"settings\",\"despeckle\":%d}", despeckle);
 }
 
+void Changes::SetToneCurve(Control::ToneCurve curve) { // (the game makes its table anew in every frame, so the next one has it)
+	choices_.Change([&](Control::Choices& c) { c.tone_curve = curve; });
+	LogJson("{\"event\":\"settings\",\"tone_curve\":\"%s\"}", Control::OptionValue(Control::RowKey::ToneCurve, static_cast<int>(curve)));
+}
+
 // Once the title is slow. `frames` counts its frames (TAA route: those of the check; PSSR route: the packets handed to the upscaler). On a thread of its
 // own: it waits.
 void Changes::SetFrameGenWhenSlow(FrameGenMode mode, unsigned choices, const std::atomic<int>& frames) {

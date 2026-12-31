@@ -32,6 +32,7 @@ Control::Choices First(const Control::Switches& switches) {
 	namespace MF = Control::Mako;
 	Control::Choices c;
 	c.despeckle = switches.despeckle.value_or(c.despeckle);
+	c.tone_curve = switches.tone_curve;
 	if (MF::Selected()) c.framegen = MF::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako;
 	return c;
 }

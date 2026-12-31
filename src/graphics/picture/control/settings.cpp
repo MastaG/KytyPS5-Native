@@ -45,7 +45,7 @@ namespace {
 struct Packed {
 	uint64_t upscaler : 4, preset : 4, framegen : 4, despeckle : 4;
 	int64_t  level : 8, sharpness : 8;
-	uint64_t output_h : 13, row : 3, row_value : 13, unused : 3;
+	uint64_t output_h : 13, row : 3, row_value : 13, tone_curve : 3;
 };
 static_assert(sizeof(Packed) == sizeof(uint64_t));
 static_assert(static_cast<size_t>(UpscalerKind::Count) <= 16 && static_cast<size_t>(FrameGenMode::Count) <= 16); // (their four bits)
@@ -62,7 +62,7 @@ uint64_t PlayerChoices::Pack(const Choices& c) {
 	    .output_h  = static_cast<uint64_t>(c.output_h),
 	    .row       = static_cast<uint64_t>(c.row),
 	    .row_value = static_cast<uint64_t>(c.row_value),
-	    .unused    = 0,
+	    .tone_curve = static_cast<uint64_t>(c.tone_curve),
 	};
 	return std::bit_cast<uint64_t>(p);
 }
@@ -78,6 +78,7 @@ Choices PlayerChoices::Unpack(uint64_t bits) {
 	c.output_h  = static_cast<int>(p.output_h);
 	c.row       = static_cast<RR::Kind>(p.row);
 	c.row_value = static_cast<int>(p.row_value);
+	c.tone_curve = static_cast<ToneCurve>(p.tone_curve);
 	return c;
 }
 PlayerChoices::PlayerChoices(const Choices& first): packed_(Pack(first)) {}

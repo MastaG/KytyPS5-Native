@@ -98,7 +98,7 @@ it also asks that each field has its line below.
 | `pssr.scene_pass.shader_hash` | a compute pass before PSSR whose constants have the scene's projection; its field of view goes to FSR 3 frame generation | hash | the profile's camera |
 | `pssr.scene_pass.constants_pointer` | the pointer to those constants, in the table at registers 0 and 1 | bytes | as without the pass |
 | `pssr.scene_pass.projection` | the matrix, in the constants | bytes | as without the pass |
-| `tone_table.kind` | the compute pass that makes the table with the game's tone curve reads all its numbers from a block of settings for the ACES output transforms; with it the player can choose another curve (`KYTY_TONE_CURVE`) | `aces_settings_v1`: 368 bytes, their places in `src/graphics/picture/adapters/tone/toneSettings.cpp` | the game's curve alone |
+| `tone_table.kind` | the compute pass that makes the table with the game's tone curve reads all its numbers from a block of settings for the ACES output transforms; with it the player can choose another curve (the Tone curve row, `KYTY_TONE_CURVE`) | `aces_settings_v1`: 368 bytes, their places in `src/graphics/picture/adapters/tone/toneSettings.cpp` | the game's curve alone |
 | `tone_table.shader_hash` | that pass | hash | the same |
 | `tone_table.table_ud`, `tone_table.table_bytes` | the pair of registers with the address of its table, and all that it reads of that table | 0 to 14; bytes, 32 to 64 | the same |
 | `tone_table.settings_offset` | the descriptor of the block, in the table | bytes | the same |

@@ -199,7 +199,7 @@ void CatalogMatchesJson() {
 	CHECK(j["titles"].size() == std::size(C::kTitles));
 	CHECK(j["preset_heights"].size() == std::size(C::kPresetHeights));
 	// The resolver's rows are the catalog's, in its order; every option value of the upscaler row is one the engine reads.
-	const char* names[] = {"render", "render_value", "lowest", "upscaler", "source", "sharpen", "despeckle", "framegen",
+	const char* names[] = {"render", "render_value", "lowest", "upscaler", "source", "sharpen", "despeckle", "tone_curve", "framegen",
 	                       "output", "fps_cap", "hlx_backend", "helix_size", "mako_variant", "real_draw_ahead", "mako_hud_mask",
 	                       "real_pace_lead", "pro_mode"};
 	CHECK(std::size(names) == static_cast<size_t>(kRowCount));
@@ -221,6 +221,23 @@ void CatalogMatchesJson() {
 	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 5), "https://creativecommons.org/licenses/by-nc/4.0/") != nullptr);
 	CHECK(OptionCount(RowKey::Sharpen) == 12 && Eq(OptionLabel(RowKey::Sharpen, 0), "Game") && Eq(OptionLabel(RowKey::Sharpen, 1), "Off"));
 	CHECK(Eq(OptionLabel(RowKey::Despeckle, 2), "Specks and glints"));
+}
+
+// Tone curve: only with a profile that knows the pass, with every upscaler and the game's own, live, and Vanilla+ only in HDR. A choice of it stays in sight.
+void ToneCurveRow() {
+	ImageSettings s;
+	TitleCaps     c = Ppsa38500();
+	CHECK(!Shown(R(c, s, -1, true), RowKey::ToneCurve) && !Shown(R(Plain(), s, -1, true), RowKey::ToneCurve));
+	c.tone_table = true;
+	for (const auto up: {UpscalerKind::Game, UpscalerKind::Hlx}) {
+		s.upscaler   = up;
+		s.tone_curve = 1;
+		const Plan hdr = R(c, s, -1, true), sdr = R(c, s);
+		CHECK(Shown(hdr, RowKey::ToneCurve) && hdr.Row(RowKey::ToneCurve).selected == 1 && Ok(hdr, RowKey::ToneCurve, "vanilla_plus"));
+		CHECK(O(hdr, RowKey::ToneCurve, "vanilla_plus").when == When::Live);
+		CHECK(Shown(sdr, RowKey::ToneCurve) && sdr.Row(RowKey::ToneCurve).selected == 1 && Ok(sdr, RowKey::ToneCurve, "game") && Why(sdr, RowKey::ToneCurve, "vanilla_plus") == "hdr_only");
+	}
+	CHECK(Eq(OptionValue(RowKey::ToneCurve, 1), "vanilla_plus") && FallbackRow("tone_curve") == RowKey::ToneCurve);
 }
 
 void Ppsa38500Block() {
@@ -1387,6 +1404,7 @@ int main() {
 	PssrOnlyTitle();
 	GreyBeforehandBlock();
 	Ppsa38500Block();
+	ToneCurveRow();
 	DesBlock();
 	YoteiBlock();
 	WolverineBlock();

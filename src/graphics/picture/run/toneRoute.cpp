@@ -1,30 +1,54 @@
 #include "graphics/picture/run/toneRoute.h"
 
 #include "graphics/picture/adapters/tone/toneCurve.h"
+#include "graphics/picture/control/optionRows.h"
+#include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/gpu/controlLayout.h"
 
 namespace Picture::Run {
 using namespace Adapters;
 
-bool ToneRoute::Wanted() const { return title_.Switches().tone_curve != Control::ToneCurve::Game && title_.Profile().tone.has_value(); }
+namespace {
+Control::Because ForThePlayer(Tone::Refused why) {
+	switch (why) {
+		case Tone::Refused::No: return Control::Because::None;
+		case Tone::Refused::NotHdr: return Control::Because::OnlyHdr;
+		case Tone::Refused::ColourBoost: return Control::Because::ColourBoost;
+		case Tone::Refused::OtherForm:
+		case Tone::Refused::OutOfRange: break;
+	}
+	return Control::Because::ToneSettings;
+}
+} // namespace
 
-void ToneRoute::Prepare() {
-	if (title_.Switches().tone_curve == Control::ToneCurve::Game) return;
-	if (!Wanted()) {
+bool ToneRoute::Wanted() const { return title_.Profile().tone.has_value() && choices_.Now().tone_curve != Control::ToneCurve::Game; }
+
+void ToneRoute::Prepare() { // (whatever is chosen now: the choice may come during play)
+	const bool known = title_.Profile().tone.has_value();
+	if (!known && title_.Switches().tone_curve != Control::ToneCurve::Game) {
 		LogJson("{\"event\":\"tone_curve\",\"curve\":\"game\",\"why\":\"not known for this game\"}");
-	} else if (!page_.Open()) {
-		LogJson("{\"event\":\"tone_curve\",\"curve\":\"game\",\"why\":\"no memory\"}");
+	} else if (known && !page_.Open()) {
+		const QuietLock lock(mutex_);
+		Tell(Control::Because::NoMemory, "no memory", nullptr);
 	}
 }
 
-void ToneRoute::Tell(const char* why, const Tone::Settings* settings) {
-	const std::string text = why != nullptr ? why : "";
-	if ((text == told_ && why != nullptr) || !lines_()) return;
-	told_               = text;
+void ToneRoute::Tell(Control::Because why, const char* text, const Tone::Settings* settings) {
+	why_ = why;
+	if ((told_ == text && why != Control::Because::None) || !lines_()) return;
+	told_             = text;
 	const auto screen = settings != nullptr ? settings->Screen() : Tone::ScreenTone {};
-	LogJson("{\"event\":\"tone_curve\",\"curve\":\"%s\",\"why\":\"%s\",\"peak\":%.1f,\"reference\":%.1f,\"surround\":%.4f}", why != nullptr ? "game" : "vanilla_plus",
-	        text.c_str(), screen.peak, screen.reference, screen.surround);
+	LogJson("{\"event\":\"tone_curve\",\"curve\":\"%s\",\"why\":\"%s\",\"peak\":%.1f,\"reference\":%.1f,\"surround\":%.4f}", why != Control::Because::None ? "game" : "vanilla_plus", text,
+	        screen.peak, screen.reference, screen.surround);
+}
+
+std::optional<Control::Shortfall> ToneRoute::NotAsAsked() {
+	if (!Wanted()) return std::nullopt;
+	const QuietLock lock(mutex_);
+	if (why_ == Control::Because::None) return std::nullopt;
+	const auto name = [](Control::ToneCurve c) { return Control::OptionLabel(Control::RowKey::ToneCurve, static_cast<int>(c)); };
+	return Control::Shortfall {.asked = name(choices_.Now().tone_curve), .runs = {"game", name(Control::ToneCurve::Game)}, .why = {why_}, .state = Control::FallbackState::Paused};
 }
 
 bool ToneRoute::Take(uint64_t shader, const uint32_t* ud, uint32_t have, ToneDispatch* out) {
@@ -34,14 +58,16 @@ bool ToneRoute::Take(uint64_t shader, const uint32_t* ud, uint32_t have, ToneDis
 	const auto      in = Tone::ReadInputs(ud, have, pass);
 	const QuietLock lock(mutex_);
 	if (!in && !last_) {
-		Tell("its settings could not be read", nullptr);
+		Tell(Control::Because::ToneSettings, "its settings could not be read", nullptr);
 		return false;
 	}
 	// (Not readable just now: the last frame's go on, or this one frame would have the game's curve.)
 	if (in && (!last_ || !in->SaysTheSame(*last_, pass))) {
-		const char* why     = in->settings.WhyNot();
-		const auto  numbers = why == nullptr ? Tone::VanillaPlus(in->settings.Screen()) : std::nullopt;
-		if (why == nullptr && !numbers) why = "no curve for this screen";
+		const auto  refused = in->settings.WhyNot();
+		const auto  numbers = refused == Tone::Refused::No ? Tone::VanillaPlus(in->settings.Screen()) : std::nullopt;
+		auto        why     = ForThePlayer(refused);
+		const char* text    = Tone::TextOf(refused);
+		if (refused == Tone::Refused::No && !numbers) why = Control::Because::ToneSettings, text = "no curve for this screen";
 		last_ = in;
 		made_ = 0;
 		if (numbers) {
@@ -50,7 +76,7 @@ bool ToneRoute::Take(uint64_t shader, const uint32_t* ud, uint32_t have, ToneDis
 			slot_             = (slot_ + 1) % Gpu::Get(Gpu::SetId::Tone).count;
 			made_             = Tone::WriteInputs(page_.Page(), slot_, ours, pass);
 		}
-		Tell(why, &in->settings);
+		Tell(why, text, &in->settings);
 	}
 	if (made_ == 0) return false;
 	*out = {.user_data = pass.user_data, .table = made_};
