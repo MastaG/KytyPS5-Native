@@ -5,6 +5,8 @@
 #include "link_steam/capture.h"
 #include "link_steam/stillScreen.h"
 
+#include <sys/socket.h>
+
 using namespace Libs::LinkSteam;
 
 namespace {
@@ -228,6 +230,28 @@ void Unheard(World& world) {
 	End(gamescope);
 }
 
+// The connection to PipeWire breaks, by another error than when PipeWire goes: PipeWire lives, and has put this away. Nobody answers any more, and nobody is waited for.
+std::atomic_bool g_breaks {false};
+
+void Breaks(World& world) {
+	const pid_t gamescope = world.Gamescope("breaks");
+	Capture     capture;
+	std::string why;
+	CHECK(capture.Begin(why));
+	capture.Want(true);
+	world.Join();
+	Capture::Picture p;
+	CHECK(capture.Take(p, 3000));
+	capture.GiveBack(p.buffer);
+	g_breaks = true;
+	capture.Want(false); // (what PipeWire says to that is what cannot be read)
+	const bool rests = capture.Rest(3000000);
+	g_breaks         = false;
+	CHECK(rests && capture.Now() == Capture::State::Lost);
+	capture.End();
+	End(gamescope);
+}
+
 // The other one goes, and this does not hear of it before it goes as well: then it is the last one, and has to wait for gamescope.
 void TheOtherGoes(World& world) {
 	const auto            log       = world.folder / "goes";
@@ -255,6 +279,16 @@ void TheOtherGoes(World& world) {
 	End(gamescope);
 }
 
+// PipeWire's library reads by this one, the program's own.
+extern "C" __attribute__((used, visibility("default"))) ssize_t recvmsg(int from, msghdr* message, int flags) {
+	char name[16] = "";
+	if (g_breaks && pthread_getname_np(pthread_self(), name, sizeof(name)) == 0 && std::strcmp(name, "KytyLinkSteam") == 0) {
+		errno = ECONNRESET;
+		return -1;
+	}
+	return syscall(SYS_recvmsg, from, message, flags);
+}
+
 int main(int count, char** words) {
 	CanBeHeld();
 	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
@@ -272,7 +306,11 @@ int main(int count, char** words) {
 		world.End();
 		return 134;
 	}
-	const auto run = [](const char* what, auto&& test) {
+	const char* const only = count == 2 ? words[1] : nullptr;
+	const auto        run  = [only](const char* what, auto&& test) {
+		if (only != nullptr && std::strcmp(only, what) != 0) {
+			return;
+		}
 		const auto began = NowUs();
 		test();
 		std::printf("%s: %.1f s\n", what, static_cast<double>(NowUs() - began) / 1e6);
@@ -285,6 +323,7 @@ int main(int count, char** words) {
 	run("killed", [&] { Killed(world); });
 	run("hangs", [&] { Hangs(world, false); });
 	run("unheard", [&] { Unheard(world); });
+	run("breaks", [&] { Breaks(world); });
 	run("beside another", [&] { BesideAnother(world); });
 	run("the other goes", [&] { TheOtherGoes(world); });
 	run("hdr", [&] { Hdr(world); });

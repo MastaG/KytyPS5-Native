@@ -122,8 +122,11 @@ struct Capture::Inside {
 			return;
 		}
 		std::fprintf(stderr, "KytyLink: PipeWire: %s (%d)\n", text != nullptr ? text : "", error);
-		// Only with this one PipeWire itself has gone, and so has every link. With any other it may go on, and gamescope as well: then this begins anew, and goes by the usual way before, or not at all.
-		static_cast<Inside*>(data)->Is(error == -EPIPE ? State::Lost : State::Changed);
+		// PipeWire's library says it in these words when it has given the connection up, whatever the error was, and it has closed it by then (on_remote_data, module-protocol-native.c). PipeWire takes this
+		// node and its links away with it: there is nothing left that going could do to gamescope, and nobody who would ever answer. All else is said by PipeWire itself, which goes on, and gamescope as well:
+		// then this begins anew, and goes by the usual way before, or not at all.
+		const bool closed = error == -EPIPE || (text != nullptr && std::strcmp(text, "connection error") == 0);
+		static_cast<Inside*>(data)->Is(closed ? State::Lost : State::Changed);
 	}
 
 	// What there is
@@ -292,15 +295,29 @@ struct Capture::Inside {
 		}
 		return !node_runs && NowUs() >= std::max(paused_at, node_rested_at) + (buffers.empty() ? RESTS_US : CLOSES_US);
 	}
+	// A question that did not get out (no memory for it) is asked again: without an answer this could never go.
+	void AskAgain() {
+		pw->thread_loop_lock(loop);
+		{
+			const std::lock_guard lock(mutex);
+			if (asked && !wanted && !pause_known && pause_asked < 0) {
+				pause_asked = Sync();
+			}
+		}
+		pw->thread_loop_unlock(loop);
+	}
 	bool Rest(uint64_t wait_us) {
-		std::unique_lock lock(mutex);
-		for (const uint64_t began = NowUs(); !MayGo();) {
+		for (const uint64_t began = NowUs(); true;) {
+			AskAgain();
+			std::unique_lock lock(mutex);
+			if (MayGo()) {
+				return true;
+			}
 			if (NowUs() - began >= wait_us) {
 				return false;
 			}
 			(void)news.wait_for(lock, std::chrono::microseconds(LOOKS_US));
 		}
-		return true;
 	}
 	// With the loop's lock.
 	void Leave() {
@@ -314,6 +331,7 @@ struct Capture::Inside {
 	// what is decided by its answer is done in the same moment, with the loop's lock held all the time.
 	// **What is left**: he can still go between that answer and PipeWire's hearing that this one goes, some milliseconds at most. PipeWire has no order "go if somebody else stays".
 	bool Goes() {
+		AskAgain();
 		pw->thread_loop_lock(loop);
 		bool gone = false, asks = false;
 		{
@@ -324,7 +342,7 @@ struct Capture::Inside {
 		if (asks) {
 			const int             sequence = Sync();
 			const std::lock_guard lock(mutex);
-			leave_asked = sequence;
+			leave_asked = std::max(sequence, -1); // (it did not get out: the next step asks again)
 		}
 		pw->thread_loop_unlock(loop);
 		return gone;
