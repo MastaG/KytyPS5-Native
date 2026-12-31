@@ -99,7 +99,7 @@ Added AddedMiB(const Ask& a, UpscalerKind u, int output, FrameGenMode fg, Source
 	const int own = a.caps.framegen_mib[static_cast<size_t>(fg)];
 	m.framegen    = std::max(own, 0);
 	m.partial     = m.partial || own < 0;
-	m.source   = (src == Source::Pssr || a.pssr_only) && a.caps.pssr_path && u != UpscalerKind::Game ? Catalog::kPssrMiB : 0;
+	m.source   = (src == Source::Pssr || a.pssr_only) && a.caps.pssr_path && u != UpscalerKind::Game ? a.caps.pssr_mib : 0;
 	return m;
 }
 // Shows what the option adds. Nothing where a part is not measured.
@@ -126,6 +126,10 @@ void Totals(const Ask& a, const OptionRoom& room, Plan& p) {
 }
 
 // ---- the rows ----
+// Kyty holds a game's table of render sizes through the game's own FSR 3 (titles/resolutionTable.h), which does not run on its PSSR path: there the game chooses.
+bool TableLeftToGame(const Ask& a) {
+	return a.caps.backend == Backend::Table && a.on_pssr;
+}
 // Render resolution, its value, and Lowest.
 void RenderRows(const Ask& a, Plan& p) {
 	const auto& caps = a.caps;
@@ -144,7 +148,11 @@ void RenderRows(const Ask& a, Plan& p) {
 		Off(Option(p, {RowKey::Render, "scale"}), Needs(RowKey::Output, "game"));
 		Off(Option(p, {RowKey::Render, "fixed"}), Needs(RowKey::Output, "game"));
 	}
-	SetRow(p, RowKey::RenderValue, shown && !caps.backend_unavailable && sel != 0, when);
+	if (TableLeftToGame(a)) {
+		Off(Option(p, {RowKey::Render, "scale"}), NotWith(RowKey::Source, "pssr"));
+		Off(Option(p, {RowKey::Render, "fixed"}), NotWith(RowKey::Source, "pssr"));
+	}
+	SetRow(p, RowKey::RenderValue, shown && !caps.backend_unavailable && sel != 0 && !TableLeftToGame(a), when);
 	SetRow(p, RowKey::Lowest, shown && !caps.backend_unavailable && caps.backend == Backend::Bounds, when);
 }
 
@@ -426,9 +434,11 @@ int UpscalerAddsMiB(const TitleCaps& caps, UpscalerKind upscaler, int render_h, 
 	return images ? mib + LastPassImagesMiB(render_h > 0 ? render_h : Titles::kFullLines, output_h, caps.in_frame_last_pass) : mib;
 }
 
-Plan Resolve(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem) {
-	const Ask a = AskOf(caps, want, disp, mem);
-	Plan      p;
+Plan Resolve(const TitleCaps& caps, const ImageSettings& chosen, const DisplayState& disp, const MemBudget& mem) {
+	ImageSettings want = chosen;
+	const Ask     a    = AskOf(caps, want, disp, mem);
+	if (TableLeftToGame(a)) want.render_h = 0; // (a size that is chosen all the same is not the one it renders at)
+	Plan p;
 	for (int k = 0; k < kRowCount; k++) p.rows[static_cast<size_t>(k)].options.resize(static_cast<size_t>(OptionCount(static_cast<RowKey>(k))));
 	RenderRows(a, p);
 	const OptionRoom room(caps, want, mem, p.Row(RowKey::Render));

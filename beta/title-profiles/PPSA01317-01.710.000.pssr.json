@@ -1,0 +1,65 @@
+{
+ "schema": "kyty-pssr-route",
+ "schema_version": 1,
+ "game": {"title_id": "PPSA01317", "version": "01.710.000"},
+ "note": [
+  "eboot.bin sha256 3c8c1371... (code_bytes 0x3f10000), read on 2026-12-31; 58d0f81b... (0x3f0e72c) has the same bytes at every place, and no address of this file is in one of the 55 pages of code in which it differs. The title keeps whether the console is a PS5 Pro (0x6315a40) and asks for it in 53 places through 0x5f9b0. The nine that belong to PSSR become `mov eax, 1`: the size of the frame and its check (0x117490, 0x118161), the view's jitter and mip bias (0x172fa6, 0x173060), the pass itself (0x1afc21), its flag in the frame graph (0x24f7e1) and the scale of parts of the scene's targets (0x257f23, 0x258e46, 0x2f0a47e). The others keep the base console's answer: heaps, presets, display buffers, ray caster, post-processing.",
+  "0x94444f starts the PSSR library and makes its context. 0x944469: for 4K; the title's code there asks for 8K on a PS5 Pro.",
+  "0x11bb39, 0x11bb6b: the anti-aliasing mode is 3, PSSR, in every scene. The checkerboard of the performance modes is mode 1 and goes with it.",
+  "scale_code: the title copies the preset's scale of the scene (+0x110) and the pair of the mip bias beside it (+0x12c, 1 as on a PS5 Pro). The code there also cleared three bytes that choose among scales; every change of the scene sets them again (0x25ad80).",
+  "render_lines: 1440 as on a PS5 Pro. The title rounds the width to 128 pixels, so every size of 72 lines is exactly 16:9, which its PSSR pass asks for (0x2f10cb9).",
+  "No blocks for the library: the title gets as many as it is told and keeps them in lists that may be empty, and Kyty never reads them.",
+  "No exposure image, and a pre-exposure of 1.",
+  "vr: false. With a headset's picture on (0x6317150) none of the places changes what is drawn. The frame's size (0x117345), the view (0x172f71, 0x173035), the frame graph (0x24f7ce, and with it the pass) and the targets (0x257ee5, 0x258e1f, 0x2f0a466) ask that flag first; the scale of the scene is 1 then (0x1173ea, 0x1a11d1). Mode 3 in every scene leaves out the title's three frames of new histories at a change between modes 0 and 1 (0x256128, 0x26dc1a7), as on a PS5 Pro, whose presets have mode 3 in every scene."
+ ],
+ "without_profile": true,
+ "code_bytes": ["0x3f10000", "0x3f0e72c"],
+ "image_bytes": "0x7156ec8",
+ "patches": [
+  {"at": "0x117490", "from": "e81b85f4ff", "to": "b801000000"},
+  {"at": "0x118161", "from": "e84a78f4ff", "to": "b801000000"},
+  {"at": "0x172fa6", "from": "e805caeeff", "to": "b801000000"},
+  {"at": "0x173060", "from": "e84bc9eeff", "to": "b801000000"},
+  {"at": "0x1afc21", "from": "e88afdeaff", "to": "b801000000"},
+  {"at": "0x24f7e1", "from": "e8ca01e1ff", "to": "b801000000"},
+  {"at": "0x257f23", "from": "e8887ae0ff", "to": "b801000000"},
+  {"at": "0x258e46", "from": "e8656be0ff", "to": "b801000000"},
+  {"at": "0x2f0a47e", "from": "e82d5515fd", "to": "b801000000"},
+  {"at": "0x94444f", "from": "e8ac2acf00", "to": "b801000000"},
+  {"at": "0x944469", "from": "01", "to": "00"},
+  {"at": "0x11bb39", "from": "413b540e30", "to": "83fa036690"},
+  {"at": "0x11bb6b", "from": "418b440e30", "to": "b803000000"}
+ ],
+ "unchanged": [
+  {"at": "0x117490", "bytes": 5},
+  {"at": "0x118161", "bytes": 5},
+  {"at": "0x172fa6", "bytes": 5},
+  {"at": "0x173060", "bytes": 5},
+  {"at": "0x1afc21", "bytes": 5},
+  {"at": "0x24f7e1", "bytes": 5},
+  {"at": "0x257f23", "bytes": 5},
+  {"at": "0x258e46", "bytes": 5},
+  {"at": "0x2f0a47e", "bytes": 5},
+  {"at": "0x94444f", "bytes": 5},
+  {"at": "0x944469", "bytes": 1},
+  {"at": "0x11bb39", "bytes": 5},
+  {"at": "0x11bb6b", "bytes": 5},
+  {"at": "0xc7e34a", "bytes": 59}
+ ],
+ "blocks": {"shared": 0, "context": 0, "apart": true},
+ "output": [3840, 2160],
+ "render_lines": {"min": 720, "max": 2160, "default": 1440, "step": 72, "scale_of": 2160},
+ "render_size": "scale_code",
+ "scale_code": {
+  "at": "0xc7e34a",
+  "bytes": 59,
+  "sha256": "d5136e4f12043cbfde3eb0d43365e689028066fe8cd754efeb06cae1b4dedbfa",
+  "writes": [
+   {"at": 0, "to": "48b800000000000000004889871001000048b80000803f0000803f4889872c010000660f1f440000"},
+   {"at": 53, "to": "660f1f440000"}
+  ],
+  "scale_at": [2, 6]
+ },
+ "auto_exposure": true,
+ "vr": false
+}

@@ -108,6 +108,8 @@ inline std::atomic<uint64_t> g_headset_revision {0};
 void               SwitchHeadset(bool on);
 // The title has left the headset, which shows nothing until the next picture.
 void               HeadsetShowsNothing();
+// It has shown a picture in it since then.
+[[nodiscard]] bool TitleShowsInHeadset();
 [[nodiscard]] bool HeadsetSwitchedOn();
 // Set by LoadExec for the title's next program while the switch is off: it starts with the headset unplugged.
 inline constexpr const char* UnpluggedVariable = "KYTY_VR_UNPLUGGED";

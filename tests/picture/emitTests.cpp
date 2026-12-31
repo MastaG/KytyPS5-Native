@@ -195,7 +195,8 @@ PICTURE_TEST(EmitDispatchWords) {
 	                {ProgramId::Copy1Rz, 0x17100, 8},      {ProgramId::Despeckle4, 0x17200, 40}, {ProgramId::Despeckle4g, 0x17400, 44},
 	                {ProgramId::Despeckle4gs, 0x17800, 52}, {ProgramId::PssrPack, 0x21000, 28},  {ProgramId::PssrTmUnpackA0, 0x23800, 16},
 	                {ProgramId::MvUe4, 0x27000, 16},       {ProgramId::Stamp, 0x10900, 8},
-	                {ProgramId::Scale4ExposedA1, 0x11800, 64}};
+	                {ProgramId::Scale4ExposedA1, 0x11800, 64}, {ProgramId::Copy2Add, 0x10800, 8},
+	                {ProgramId::TimesExposure, 0x23E00, 12}};
 	for (size_t place = 0; place < std::size(kPlaces); place++) {
 		const ControlPage& page = Page(place);
 		for (const auto& p: programs) {

@@ -221,7 +221,7 @@ PICTURE_TEST(HudScene) {
 	std::memcpy(table + 16, scene.fields, 32);
 	Registers registers;
 	registers.Address(0, table);
-	const auto copy = [&](uint64_t hash) { return world.hudless.CopyScene(title, Shader(hash), registers.ud, registers.have, world.out); };
+	const auto copy = [&](uint64_t hash) { return world.hudless.CopyScene(title, Shader(hash), registers.ud, registers.have, title.framegen.mirrored, world.out); };
 	CHECK(!copy(kSomething) && world.out.empty() && copy(kMain));
 	const auto ran = Runs(world.out, world.page, ProgramId::FgHudless);
 	CHECK(ran.size() == 1 && ran[0].table == world.page.TableVa(SetId::Hudless, 0) && ran[0].w == 2560 && ran[0].h == 1440 && ran[0].s4 == 2560 && !ran[0].compute_ring);

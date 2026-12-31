@@ -3,6 +3,7 @@
 #include "common/shippedFile.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 
+#include <chrono>
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -37,6 +38,7 @@
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
+#include "graphics/presentation/vrInput.h"
 #include "kernel/memory.h"
 #include "loader/fadePattern.h"
 #include "loader/noiseOrder.h"
@@ -88,8 +90,17 @@ Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
 Adapters::Pssr::BaseSession PssrSessionNow() {
 	const auto* s = Loader::PssrUnlock::Active();
 	if (s == nullptr) return {};
-	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .output = {s->title->output_w, s->title->output_h},
-	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk};
+	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .auto_exposure = Loader::PssrUnlock::AutoExposure(), .output = {s->title->output_w, s->title->output_h},
+	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk, .form = s->title->form};
+}
+std::optional<bool> DisplayMirrored() {
+	uint64_t at = 0, to = 0;
+	uint32_t mirrored = 0, value = 0;
+	if (!Loader::PssrUnlock::MirrorAt(&at, &mirrored) || Picture::Gpu::TryRead(at, &to, sizeof(to)) != sizeof(to) || to == 0 ||
+	    Picture::Gpu::TryRead(to, &value, sizeof(value)) != sizeof(value)) {
+		return std::nullopt;
+	}
+	return value == mirrored;
 }
 std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 	const auto table = Loader::RenderModeTable::State();
@@ -117,6 +128,7 @@ constexpr Emulator kEmulator {
         },
     .pro_mode     = Loader::SystemContentIsTrinityMode,
     .mode_sizes   = ModeSizes,
+    .pssr_open    = Loader::PssrUnlock::Enabled,
     .pssr_session = PssrSessionNow,
     .pssr_largest_render =
         [] {
@@ -125,6 +137,18 @@ constexpr Emulator kEmulator {
 	        return largest;
         },
     .pssr_undecided     = Loader::PssrUnlock::Deciding,
+    .display_mirrored   = DisplayMirrored,
+    .pssr_not_in_headset =
+        [] {
+	        const auto* s = Loader::PssrUnlock::Active();
+	        return s != nullptr && s->title->headset_without_pssr && Libs::Vr::TitleShowsInHeadset();
+        },
+    .pssr_refused =
+        [] {
+	        const auto now = Loader::PssrUnlock::StandingRefusal();
+	        if (now.why == Loader::PssrUnlock::Refused::No) return Emulator::PssrRefusal {};
+	        return Emulator::PssrRefusal {Loader::PssrUnlock::Words(now.why), std::chrono::duration<double>(std::chrono::steady_clock::now() - now.since).count()};
+        },
     .want_upsampling    = Loader::RenderDrsBounds::WantUpsampling,
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },
     .own_jitter_round   = Loader::TaaJitterOrder::OwnRound,
@@ -332,7 +356,12 @@ std::pair<uint32_t, uint32_t> TargetSize() { return Pair(g_run.choices.Target())
 int PassLines() { return g_run.choices.PassLines(); }
 int MadeLines() { return g_run.upscaler.MadeLines(); }
 bool OutputUnused() { return g_run.choices.OutputUnused(); }
+PacketSize PacketRenderSize() {
+	const auto render = g_run.frames.Packets().Now().render;
+	return {.lines = static_cast<int>(render.Largest()), .goes_below = render.GoesBelow()};
+}
 bool RenderTableMapped() { return g_run.choices.TableMapped(); }
+bool RenderTableOutOfReach() { return g_run.title.PssrRoute() && g_run.title.Profile().render_sizes && !g_run.choices.TableMapped(); }
 RenderResolutionInfo RenderResolutionState() {
 	const auto now  = g_run.choices.Now();
 	const auto seen = g_run.title.Table().Seen();

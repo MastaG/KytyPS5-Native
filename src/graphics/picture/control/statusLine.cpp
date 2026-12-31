@@ -9,6 +9,10 @@
 
 namespace Picture::Control {
 
+int RenderHeight(const TitleCaps& caps, const ImageSettings& s) {
+	return s.render_h > 0 || caps.size_by_packets ? s.render_h : std::max(caps.ps5_h, 0);
+}
+
 std::string UpscalerNamed(std::string name, const TitleCaps& caps) {
 	return !caps.own_upscaler.empty() && name == UpscalerName(UpscalerKind::Game) ? caps.own_upscaler : std::move(name);
 }
@@ -16,14 +20,10 @@ std::string UpscalerNamed(std::string name, const TitleCaps& caps) {
 namespace {
 constexpr const char* kDot = " \xc2\xb7 ", *kArrow = " \xe2\x86\x92 ";
 
-int RenderHeight(const TitleCaps& caps, const ImageSettings& s) { // 0: not known
-	return s.render_h > 0 ? s.render_h : caps.ps5_h;
-}
 std::string RenderText(const TitleCaps& caps, const ImageSettings& s) {
 	const int h = RenderHeight(caps, s);
 	if (h > 0) {
-		const bool  drs  = caps.backend == Backend::Table || caps.backend == Backend::Step || caps.backend == Backend::Bounds;
-		std::string text = (drs ? "up to " : "") + std::to_string(h) + "p";
+		std::string text = (caps.RendersUpTo() ? "up to " : "") + std::to_string(h) + "p";
 		if (caps.ps5_h <= 0) return text;
 		if (h == caps.ps5_h) return text;
 		return text + " (" + std::to_string(static_cast<int>(std::lround(100.0 * h / caps.ps5_h))) + " %)";
@@ -51,7 +51,7 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 	const std::string output    = plan.output_h == 2160 ? "4K" : std::to_string(plan.output_h) + "p"; // (as the row names it)
 
 	std::string text;
-	if (offered && s.upscaler != UpscalerKind::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
+	if (offered && !games && s.upscaler != UpscalerKind::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
 		text += std::string(kDot) + "PSSR";
 	}
 	if (!games || !caps.own_stretches) {

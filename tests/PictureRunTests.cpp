@@ -89,7 +89,12 @@ std::atomic<int>      g_rounds {0};   // how often the run has changed it
 std::atomic<int>      g_by_kyty {-1}; // who makes the picture, as the run has told the loader; -1: not yet
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
+std::atomic<bool>     g_older {false}; // it is the older library's, with the camera's jitter in its motion
+constexpr Libs::Graphics::Pssr::PacketForm kOlderForm {.source = Libs::Graphics::Pssr::Source::PsmlLegacy, .jitter_in_motion = true};
+std::atomic<bool>     g_exposed {false}; // and the game takes its output for exposed
 std::atomic<Size>     g_largest {Size {}}; // where the game moves its render size by itself on that way: the largest it goes to now
+std::atomic<bool>     g_in_headset {false}; // the game shows its picture in a VR headset, for which it makes no PSSR
+std::atomic<double>   g_refused_seconds {0}; // since when Kyty's PSSR library has refused the game something; 0: it has not
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
 std::atomic<Run::GameRun*> g_shares {nullptr}; // what the frame generation of this one holds is missing in the system
 thread_local int      t_looks = 0;    // how often this thread has read what memory there is
@@ -141,9 +146,12 @@ constexpr Run::Emulator kEmulator {
     .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return g_mode_sizes; },
-    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_largest.load() != Size {}}; },
+    .pssr_open           = [] { return g_pssr.load(); },
+    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_largest.load() != Size {}, .output = {3840, 2160}, .form = g_older ? kOlderForm : Libs::Graphics::Pssr::PacketForm {.output_exposed = g_exposed.load()}}; },
     .pssr_largest_render = [] { return g_largest.load(); },
     .pssr_undecided      = [] { return false; },
+    .pssr_not_in_headset = [] { return g_in_headset.load(); },
+    .pssr_refused        = [] { return g_refused_seconds.load() > 0 ? Run::Emulator::PssrRefusal {"its pictures do not fit", g_refused_seconds} : Run::Emulator::PssrRefusal {}; },
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
     .own_jitter_round    = [] { return 8u; },
@@ -394,6 +402,24 @@ PICTURE_TEST(RunTellsWhatIsNotBuiltYet) {
 	};
 	g_pssr = true;
 	CHECK(told("hlx_dlss_e") == Control::UpscalerName(UpscalerKind::HlxDlss) && told("hlx_fsr4").empty());
+	g_pssr = false;
+}
+
+// A game that shows its picture in a VR headset and makes no packets for it: the upscaler rests, and the player reads why, for as long as that lasts.
+PICTURE_TEST(RunTellsOfPacketsInAHeadset) {
+	const auto why = [](Run::GameRun& run) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(510)); // (the notices look twice a second)
+		run.notices.Tick();
+		for (const auto& f: Control::RunningFallbacks().All()) {
+			if (f.row == "upscaler") return f.code;
+		}
+		return Control::Because::None;
+	};
+	g_pssr = g_in_headset = true;
+	auto& run = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_UPSCALER", "hlx_fsr4"}});
+	CHECK(why(run) == Control::Because::VrHeadset);
+	g_in_headset = false;
+	CHECK(why(run) == Control::Because::FirstScene);
 	g_pssr = false;
 }
 
@@ -656,6 +682,31 @@ PICTURE_TEST(RunTakesFramesBack) {
 	run.frames.TakeBack(*last);
 	run.upscaler.AskStop();
 	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && FakeBoard::g_images == 0); // (not the 30 s of a lost end mark)
+}
+
+// The route is open, and the game runs its own TAA instead, for longer than a moment: the row says so. Its TAA is not taken for an upscaling meanwhile.
+PICTURE_TEST(RunSaysWhenTheGameSkipsItsPssr) {
+	Run::RunsFor own;
+	CHECK(own.Seconds(10) == 0);
+	for (double t = 10; t < 13; t += 0.5) own.Seen(t);
+	CHECK(own.Seconds(13) == 2.5 && own.Seconds(14) == 0);
+	own.Seen(20);
+	CHECK(own.Seconds(20) == 0); // begun again
+
+	static std::atomic<double> later;
+	later = 0;
+	MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + later; });
+	const uint64_t taa = PictureTests::FakeShader(1, 0x95523d71c04a6522ull); // (the profile's)
+	g_pssr             = true;
+	auto& run          = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_UPSCALER", "fsr3"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}}, "PPSA01341", false);
+	for (int i = 0; i < 12; i++) later = later + 0.5, run.frames.PacketDispatch(taa, 0);
+	CHECK(run.frames.OwnTaaSeconds() > 5);
+	CHECK(RowOfUpscaler(run).find("Game: The game doesn't use PSSR") == 0);
+	g_pssr = false; // without the route nobody looks
+	later  = later + 60;
+	run.frames.PacketDispatch(taa, 0);
+	CHECK(run.frames.OwnTaaSeconds() == 0);
+	MonoSetSource(nullptr);
 }
 
 // The upscaler's server is up and the game goes on without giving it a frame: the player does not read that it runs, nor what it costs.
@@ -1455,6 +1506,61 @@ Env WithPackets(const char* upscaler, const char* guard = "1") {
 }
 } // namespace
 
+// The game's packets stop, and its pictures go on: they are its own from then on, whether anybody knows its TAA or not. A TAA that is a draw is known by the
+// dispatch that reads its picture. The next packet ends it.
+PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
+	static std::atomic<double> later;
+	later = 0;
+	MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + later; });
+	const uint64_t reader = PictureTests::FakeShader(1, 0xd337c34aa8db8ce1ull); // (the profile's, whose TAA is a draw)
+	g_pssr                = true;
+	Env env               = WithPackets("fsr3");
+	env.emplace_back("KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA21564-01.019.000-869427fee21b.json");
+	auto&             run     = NewRun(env, "PPSA21564", false);
+	Packets           game {.run = run};
+	const std::string nothing = "Game: " + Control::WhyText({Control::Because::NoScene}), own = "Game: " + Control::WhyText({Control::Because::PssrNotUsed});
+	const auto        plays   = [&](int half_seconds, bool scene) {
+		for (int i = 0; i < half_seconds; i++) {
+			later = later + 0.5;
+			if (scene) run.frames.PacketDispatch(reader, 0);
+			for (int flip = 0; flip < 30; flip++) run.frames.FlipPassed();
+		}
+	};
+	const auto differs = [&] { const auto row = RowOfUpscaler(run); return row != nothing && row != own; };
+	CHECK(run.title.Profile().TaaIsDraw());
+	FakeBoard::g_server.there = true;
+	MemoryIs(kPlenty);
+	run.frames.Prepare();
+	run.frames.StartWorker();
+	CHECK(game.Until([&] { return run.upscaler.Session().Running() && RowOfUpscaler(run).empty(); }, 14000));
+	plays(8, false);
+	CHECK(differs()); // (a moment)
+	plays(4, false);
+	CHECK(RowOfUpscaler(run) == nothing);
+	game.Send();
+	CHECK(RowOfUpscaler(run).empty());
+	for (int i = 0; i < 8; i++) { // (a pass that looks like its TAA while packets come is nothing to anybody, and is not looked at)
+		game.Send(), run.frames.FlipPassed();
+		later = later + 0.9;
+		run.frames.PacketDispatch(reader, 0);
+	}
+	CHECK(run.frames.OwnTaaSeconds() == 0);
+	run.frames.FlipPassed();
+	plays(12, true);
+	CHECK(run.frames.OwnTaaSeconds() > 5 && RowOfUpscaler(run) == own);
+	g_refused_seconds = 6; // (Kyty's library has refused it, and that is why)
+	CHECK(RowOfUpscaler(run) == "Game: Kyty refused the game its PSSR: its pictures do not fit");
+	g_refused_seconds = 0;
+	plays(12, true); // (it goes on: the row was waited for in real time)
+	CHECK(RowOfUpscaler(run) == own);
+	game.Send();
+	CHECK(RowOfUpscaler(run).empty());
+	later = later + 100; // the game stands still: nothing is known of its next picture
+	CHECK(differs());
+	g_pssr = false;
+	MonoSetSource(nullptr);
+}
+
 // A game's packets, and too little memory for the upscaler that the player picks: it waits, as on every other way, and frame generation, which has given way for its
 // start, comes back beside it. So it does when both have waited from the start, and when the room is gone again before a packet could use it. With room for both the
 // upscaler starts by itself, then frame generation. The translator reads no file for any of it.
@@ -1740,7 +1846,7 @@ PICTURE_TEST(RunInFrameMakesASmallerPicture) {
 		CHECK(asked.output == Size(3840, 2160) && asked.makes == Size(2560, 1440) && asked.format == 36 && asked.resizes_itself == itself);
 		const auto out = g.Take();
 		CHECK(out.call != nullptr && out.after.empty() && !out.call->instead.empty() && out.call->behind.empty() == itself);
-		CHECK(g.run.upscaler.MadeLines() == 1440);
+		CHECK(g.run.upscaler.MadeLines() == (itself ? 2160 : 1440)); // (the overlay's: what is written, not what its network makes)
 		CHECK(std::ranges::equal(g.upscaler.last.output, Gpu::LinearTexture(0x5000000000ull, 3840, 2160, 36).fields)); // (the game's, in both)
 		if (!itself) {
 			// The same program as plain scaling, with a table of its own in the frame's slot.
@@ -1764,6 +1870,141 @@ PICTURE_TEST(RunInFrameMakesASmallerPicture) {
 	}
 	InFrameGame unset({{"KYTY_UPSCALE_OUTPUT", "1080"}});
 	CHECK(unset.Runs() && unset.upscaler.asked.makes == Size(1920, 1080) && unset.upscaler.asked.resizes_itself);
+	// The game renders more lines than that from now on: it starts again and makes all of the output, and no picture is refused.
+	unset.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 2560, r.height = 1440; };
+	const int records = unset.upscaler.records;
+	unset.game.Send();
+	CHECK(unset.Reason() == "layout" && unset.upscaler.records == records);
+	CHECK(unset.game.Until([&] { return unset.upscaler.starts == 2 && unset.Session().Running(); }) && unset.upscaler.asked.makes == Size {});
+}
+
+// A game whose later passes take PSSR's output for exposed: whoever writes that, the exposure of the packet is applied behind him, once. An upscaler in the game's frame,
+// with and without a picture that Kyty stretches, the plain scaling that stands by for it, plain scaling, and an upscaler with images of its own.
+namespace {
+int TimesExposed(const std::vector<uint32_t>& words) { // how often; 0, too, if anything is written behind it
+	const auto of = [](Gpu::ProgramId id) { return static_cast<uint32_t>((PictureTests::FakeKfd::The().va + Gpu::Get(id).at) >> 8u); };
+	std::vector<uint32_t> programs;
+	for (size_t i = 0; i + 1 < words.size(); i++) {
+		if (words[i] == 0x20Cu) programs.push_back(words[i + 1]); // (COMPUTE_PGM_LO)
+	}
+	return programs.empty() || programs.back() != of(Gpu::ProgramId::TimesExposure) ? 0 : static_cast<int>(std::ranges::count(programs, of(Gpu::ProgramId::TimesExposure)));
+}
+void GivesExposure(Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) {
+	const auto t = Gpu::LinearTexture(0x4300000000ull, 1, 1, Gpu::kR32f);
+	std::memcpy(r.exposure, t.fields, sizeof(r.exposure));
+}
+} // namespace
+PICTURE_TEST(RunPacketsGetTheirExposure) {
+	for (const bool exposed: {false, true}) {
+		const int times = exposed ? 1 : 0;
+		g_exposed       = exposed;
+		for (const char* resize: {"", "own", "kyty"}) {
+			Env env;
+			if (*resize != 0) env = {{"KYTY_UPSCALE_OUTPUT", "1440"}, {"KYTY_QSSR_RESIZE", resize}};
+			InFrameGame g(env);
+			g.game.change    = GivesExposure;
+			const auto first = g.Take(); // (nothing runs yet)
+			CHECK(first.call == nullptr && TimesExposed(first.before) == times);
+			g.game.Passes(first);
+			CHECK(g.Runs());
+			const auto out = g.Take();
+			CHECK(out.call != nullptr && TimesExposed(out.call->instead) == times && TimesExposed(out.call->behind) == times && out.before.empty());
+			g.game.Passes(out);
+			if (!exposed || *resize != 0) continue;
+			g.game.change   = {}; // no exposure: no upscaler, and plain scaling as well as it can
+			const auto none = g.Take();
+			CHECK(none.call == nullptr && TimesExposed(none.before) == 0 && !none.before.empty() && g.Reason() == "contract");
+			g.game.Passes(none);
+		}
+		g_pssr     = true;
+		auto&   run = NewRun(WithPackets("fsr3", "0"), "PPSA38500", false);
+		Packets game {.run = run, .change = GivesExposure};
+		FakeBoard::g_server.there = true;
+		run.frames.Prepare();
+		run.frames.StartWorker();
+		CHECK(game.Until([&] { return run.upscaler.Session().Running() && run.frames.Packets().Upscaled() > 0; }));
+		std::shared_ptr<Run::Written> written;
+		const auto                    out = game.Take(&written);
+		CHECK(out.gate != 0 && TimesExposed(out.after) == times);
+		game.Passes(out);
+		run.changes.Apply({.upscaler = UpscalerKind::Game});
+		CHECK(Soon([&] { return !Upscale::IsUp(run.upscaler.Session().Now()); }));
+		g_pssr = false;
+	}
+	g_exposed = false;
+}
+
+// What it is told of the exposure is what the game gives its own PSSR, the image and the number; for a trial neither image nor a word of the game's.
+PICTURE_TEST(RunInFrameExposure) {
+	for (const bool meters: {false, true}) {
+		InFrameGame g(meters ? Env {{"KYTY_QSSR_AUTO_EXPOSURE", "1"}} : Env {});
+		CHECK(g.Runs());
+		std::array<uint32_t, 8> given {};
+		g.game.change = [&](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) {
+			const auto t = Gpu::LinearTexture(0x5100000000ull, 1, 1, 77);
+			std::memcpy(r.exposure, t.fields, sizeof(r.exposure));
+			std::copy(std::begin(r.exposure), std::end(r.exposure), given.begin());
+			r.pre_exposure = 10;
+		};
+		CHECK(g.Take().call != nullptr && g.upscaler.last.pre_exposure == 10 && g.upscaler.last.auto_exposure == meters);
+		CHECK(std::ranges::equal(g.upscaler.last.exposure, meters ? std::array<uint32_t, 8> {} : given));
+	}
+}
+
+// The same where the game says beforehand how large its render size can get.
+PICTURE_TEST(RunInFrameMakesNoLessThanTheGameRenders) {
+	for (const auto [largest, makes]: {std::pair {1296u, Size {}}, std::pair {1080u, Size {1920, 1080}}}) {
+		g_largest = Size {largest * 16 / 9, largest};
+		InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
+		g.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 1600, r.height = 900; };
+		CHECK(g.Runs() && g.upscaler.starts == 1 && g.upscaler.asked.makes == makes);
+	}
+	// It renders more than it said: that is no measure then, and it is ready for any size at once.
+	g_largest = Size {1280, 720};
+	InFrameGame more({{"KYTY_UPSCALE_OUTPUT", "1440"}});
+	more.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 1600, r.height = 900; };
+	CHECK(more.Runs() && more.upscaler.asked.makes == Size {});
+	g_largest = Size {};
+}
+
+// A game that sets its render size itself: another size with each picture goes on with the history. A smaller output for a while (2560x1440, with the context for 4K as
+// it was) is another picture to make: it starts again for that, plain scaling stands by meanwhile, and none of it counts as refused. The way back is the same.
+PICTURE_TEST(RunInFrameFollowsTheGamesSizes) {
+	g_largest = Size {3200, 1800};
+	InFrameGame g;
+	const auto  lines = [&](uint32_t h, uint32_t output) {
+        g.game.change = [h, output](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension& e) {
+            r.width = h * 16 / 9, r.height = h;
+            if (output == 2160) return;
+            const auto t = Gpu::LinearTexture(0x5000000000ull, output * 16 / 9, output, 36);
+            std::memcpy(r.output, t.fields, sizeof(r.output));
+            e.output_width = output * 16 / 9, e.output_height = output;
+        };
+	};
+	lines(1080, 2160);
+	CHECK(g.Runs());
+	g.game.Send(), g.game.Send(), g.game.Send();
+	for (const uint32_t h: {1008u, 936u, 1080u, 1440u}) {
+		lines(h, 2160);
+		const auto out = g.Take();
+		CHECK(out.call != nullptr && InFrameGame::First(out) == 3 && g.upscaler.last.render.h == h); // (3: neither the first nor the second of a history)
+		g.game.Passes(out);
+	}
+	CHECK(g.upscaler.starts == 1);
+	int starts = 1;
+	for (const uint32_t output: {1440u, 2160u, 1440u, 2160u}) {
+		lines(936, output);
+		const auto first = g.Take();
+		CHECK(first.call == nullptr && !first.before.empty() && g.Reason() == "layout");
+		g.game.Passes(first);
+		CHECK(g.game.Until([&] { return g.upscaler.starts > starts && g.Session().Running(); }) && g.upscaler.starts == ++starts);
+		CHECK(g.upscaler.asked.output == Size(output * 16 / 9, output) && g.upscaler.asked.makes == Size {});
+		g.game.Send(), g.game.Send(), g.game.Send(); // (more than eight in a row by the end, were they counted)
+		const auto out = g.Take();
+		CHECK(out.call != nullptr && RowOfUpscaler(g.run).empty());
+		g.game.Passes(out);
+	}
+	g_largest = Size {};
 }
 
 // Another render size alone: its context is for the output, and the next packet brings the size. A new history, and no start. Another output is another context.
@@ -1943,6 +2184,48 @@ PICTURE_TEST(RunInFrameTakesItsCommandsBack) {
 	CHECK(g.upscaler.Owed() == 1 && g.upscaler.never.back() == lost.retire_id);
 	g.game.Passes(next);
 	CHECK(g.upscaler.Owed() == 0);
+}
+
+// A game whose motion offset is the change of its jitter. One packet whose offset does not fit, with another camera, is a cut: its picture is made, without a past, and
+// the next one has it for its own. An offset that does not fit without that is refused; one here and one there goes on, and the player reads of it; eight end the run.
+PICTURE_TEST(RunInFrameBeginsAnewAtACut) {
+	namespace P = Libs::Graphics::Pssr;
+	InFrameGame g;
+	g_older           = true;
+	float      before = 0;
+	int        n      = 0;
+	float      far    = 1000;
+	const auto send   = [&](bool fits, bool scene = false) { // the commands of a history's first picture, its second, its third; 0: plain scaling
+		if (scene) far = far == 1000 ? 500.0f : 1000.0f;
+		g.game.change = [&, fits](P::Request& r, P::Extension& e) {
+			e.depth_range[1]     = far;
+			r.jitter[0]          = n++ % 2 == 0 ? 0.25f : -0.375f;
+			e.source             = static_cast<uint32_t>(P::Source::PsmlLegacy);
+			e.title_flags        = P::kReverseDepth << 15u;
+			e.present           |= P::kHasMotionOffset | P::kHasPreviousJitter;
+			e.previous_jitter[0] = before;
+			e.motion_offset[0]   = r.jitter[0] - before + (fits ? 0.0f : 0.125f);
+			before               = r.jitter[0];
+		};
+		const auto     out   = g.Take();
+		const uint32_t words = out.call != nullptr ? InFrameGame::First(out) : 0;
+		g.game.Passes(out);
+		return words;
+	};
+	(void)send(true);
+	CHECK(Soon([&] { return g.Session().Running(); }));
+	for (const uint32_t words: {1u, 2u, 3u}) CHECK(send(true) == words);
+	CHECK(send(false, true) == 1 && send(true) == 2 && send(true) == 3);
+	CHECK(send(false, true) == 1 && send(true) == 2); // (soon after it)
+	CHECK(send(false) == 0 && g.Reason() == "contract" && send(true) == 1);
+	CHECK(RowOfUpscaler(g.run).empty());
+	const std::string scene = "Plain scaling (softer): " + Control::WhyText({Control::Because::SceneUnusable});
+	for (int i = 0; i < 4; i++) CHECK(send(false) == 0 && send(true) == 1);
+	CHECK(RowOfUpscaler(g.run) == scene);
+	CHECK(send(false, true) == 0); // no cut any more
+	for (int i = 0; i < 7; i++) CHECK(send(false) == 0);
+	CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && RowOfUpscaler(g.run).find("is not the change of its jitter") != std::string::npos);
+	g_older = false;
 }
 
 // The translator lets none of a call's commands in: the next picture begins anew. Refused once it is only that, by the translator, the upscaler or the packet's own

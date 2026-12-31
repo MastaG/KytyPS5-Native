@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 namespace Libs::Graphics::Pssr {
 
@@ -49,10 +50,28 @@ static_assert(sizeof(Request) == 208);
 //
 // The names follow libPsml.cpp's parameter structs. The offsets are what both of this tree's sources agree on (those
 // structs' static asserts and tools/upscaler-scan's PSML_ABIS catalogue, checked against the stores in PPSA38500's and
-// other titles' executables); what previous_depth, particle_mask/particle_bits, encoding, depth_range, motion_gamma,
-// sharpness and color_space MEAN is not established by any vendor source available here. They are carried for
-// diagnostics and for a later backend that can prove them; nothing forwards them to an upscaler today.
+// other titles' executables); what previous_depth, particle_mask/particle_bits, encoding, sharpness and color_space MEAN is not
+// established by any vendor source available here. They are carried for diagnostics and for a later backend that can prove them.
+//
+// What the older library's dispatch has besides, as two titles compute it (PPSA01341 01.007.000 and PPSA21564 01.019.000, read in their code):
+// - depth_range: the near and the far plane of the camera that the projection matrix beside them was made from.
+// - motion_offset: added to motion * motion_scale, in pixels of the render size. PPSA21564 gives its jitter minus its jitter of the dispatch before: with that
+//   its vectors, which hold the camera's jitter, lose it. PPSA01341, whose vectors hold none, gives zero.
+// - motion_gamma: 1 in both, whose vectors are linear in pixels. No title is known with another one.
+// - particle_mask, previous_depth: made by shaders outside their executables; how a value counts is not known.
 enum class Source : uint32_t { Unknown = 0, Psml = 1, PsmlLegacy = 2, Mfsr2 = 3 };
+
+// What the route file of a title says of its packets (loader/pssrUnlockFile.h, "inputs"). Without a word of it a packet has to be of the plain form: the newer
+// library's, reversed depth, motion without the camera's jitter and without a curve, no image that Kyty cannot pass on.
+struct PacketForm {
+	Source source                  = Source::Mfsr2; // the call that makes them
+	bool   standard_depth          = false;         // 0 is near
+	bool   jitter_in_motion        = false;         // the vectors hold the camera's jitter, and motion_offset takes it out again
+	float  motion_gamma            = 0.0f;
+	bool   mask_left_out           = false; // it gives a reactive mask, and a previous depth: the upscalers do without them
+	bool   previous_depth_left_out = false;
+	bool   output_exposed          = false; // what comes after it takes the output for multiplied by the exposure that the packet gives, which no upscaler here does
+};
 
 // What the title gave (a non-null descriptor, a field away from its neutral value).
 enum Present : uint32_t {
@@ -66,6 +85,7 @@ enum Present : uint32_t {
 	kHasParticleBits  = 1u << 7,
 	kHasEncoding      = 1u << 8, // not 0 (0 is linear)
 	kHasColorSpace    = 1u << 9, // the context's color_space is known
+	kHasPreviousJitter = 1u << 10, // previous_jitter holds the jitter of the context's dispatch before this one
 };
 
 // What the library found wrong with an input or field. A flagged optional input is kept in the packet as passed (for
@@ -108,7 +128,9 @@ struct Extension {
 	uint32_t context_generation; // Kyty-owned serial, distinguishes a reused mfsr2 context slot (0 in older v2 packets)
 	uint32_t dispatch_id; // HLE sequence, distinct from the tracker id and video flip number
 	uint32_t title_reset; // before the first-dispatch reset is added
-	uint32_t reserved[4];
+	uint32_t output_width; // what this dispatch writes, where that is less than the context's output (OutputSize); 0: the context's
+	uint32_t output_height;
+	float    previous_jitter[2]; // Present::kHasPreviousJitter
 };
 constexpr uint32_t ExtensionDwords = sizeof(Extension) / sizeof(uint32_t);
 static_assert(sizeof(Extension) == 160);
@@ -135,6 +157,19 @@ inline bool ParsePacket(const uint32_t* body, uint32_t dwords, Request* request,
 		}
 	}
 	return true;
+}
+
+// Whether w x h is a smaller output of the same shape as `full`, and none below what the mfsr2 library makes shared resources for (960x540). A title that sets its
+// render size itself asks for such an output, too: PPSA03671 writes 2560x1440 with a 3840x2160 context, and can make a context of that size.
+inline bool SmallerOutput(uint32_t w, uint32_t h, uint32_t full_w, uint32_t full_h) {
+	return w >= 960 && h >= 540 && w < full_w && h < full_h && uint64_t {w} * full_h == uint64_t {h} * full_w;
+}
+// What a dispatch into an image of w x h writes: all of a smaller output's image, else the context's size (an image that is too small for it is refused then).
+inline std::pair<uint32_t, uint32_t> OutputSize(uint32_t context_w, uint32_t context_h, uint32_t w, uint32_t h) {
+	return SmallerOutput(w, h, context_w, context_h) ? std::pair {w, h} : std::pair {context_w, context_h};
+}
+inline std::pair<uint32_t, uint32_t> OutputOf(const Extension& e) {
+	return e.output_width != 0 ? std::pair {e.output_width, e.output_height} : std::pair {e.context_width, e.context_height};
 }
 
 inline bool IsColorFormat(Prospero::BufferFormat format) {

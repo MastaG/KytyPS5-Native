@@ -141,7 +141,8 @@ public:
 	[[nodiscard]] Size                          RefusedSize() const { return render_size_.RefusedSize(); } // Composite::RenderSizeFollower
 	void                                        EndRefusals() { render_size_.EndRefusals(); }
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
-	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler. Not on the way of the packets, which tell themselves (Packets)
+	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler; on the way of the packets: without one, whatever became of them
+	[[nodiscard]] double                        OwnTaaSeconds() const; // on a base console's PSSR route: for how long the game has run its own TAA all the same. 0: it does not
 	[[nodiscard]] bool                          JitterRefused() { return Taa().JitterRefused(); } // for so long that the player is told
 	[[nodiscard]] Adapters::Taa::UpscaledSizes  Upscaled(); // the last frame that the present run of the upscaler has taken from the game's TAA
 	void                                        JitterRoundBegins(Facts::JitterSteps steps) { Taa().JitterRoundBegins(steps); } // the game's jitters are about to come in these
@@ -212,6 +213,7 @@ private:
 	void                         NoteRun(Size render, bool captured, WrittenNow written);
 	// pssrRoute.cpp
 	bool                         LiveFovWanted();
+	bool                         KeepsHistoryOverSizes() const;
 	Adapters::Pssr::Reason       PacketsClosed() const;
 	FramePtr                     FrameOfPacket(const Adapters::Pssr::Arrival& p, uint64_t packet, uint64_t id);
 	Adapters::Pssr::Reason       UpscalePacket(const Adapters::Pssr::Arrival& p, const FramePtr& s, Boundary* out);
@@ -272,6 +274,8 @@ private:
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 	IdleTime                                idle_;
+	RunsFor                                 own_taa_; // on a base console's PSSR route (PacketDispatch)
+	std::atomic<bool>                       packet_since_flip_ {false}, packets_come_ {false}; // the second: the frame before the last flip had one, or this one has
 	Adapters::Taa::UpscaledSizes            upscaled_; // under mutex_
 	bool                                    history_ends_ = false; // frames that the upscaler was to get were thrown away for good
 	std::vector<uint64_t>                   withdrawn_;            // or may be: until the buffer is through
@@ -302,6 +306,7 @@ private:
 	Late<Adapters::PassFilter>            filter_;
 
 	std::once_flag         code_checked_, taa_seen_;
+	std::once_flag         meters_told_; // (KYTY_QSSR_AUTO_EXPOSURE)
 	Control::Turns         turns_; // under mutex_
 	DumpTurns              dumps_; // likewise
 	Titles::DrsDiagnostics drs_;   // the game's thread alone

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <vector>
 #include <limits>
+#include <utility>
 
 using namespace Picture;
 using namespace Picture::Adapters;
@@ -63,6 +64,45 @@ PICTURE_TEST(PssrFrame) {
 	CHECK(s.pssr_flags == (Upscale::kDynamic | Upscale::kInverted | Upscale::kInfinite) && s.pssr_pack == 3 && s.pssr_exposure.Base40() == 0x5000000);
 }
 
+// Of the older library: depth that is not reversed, and vectors that hold the camera's jitter.
+PICTURE_TEST(PssrFrameWithStandardDepthAndAnOffset) {
+	Arrival p     = Sent();
+	p.r.flags     = 0;
+	const auto at = FrameOf(p.r, p.e, kExtras);
+	CHECK(at.pssr_flags == (Upscale::kDynamic | Upscale::kHdr) && at.n.near_plane == 0.5f && at.n.far_plane == 500);
+	CHECK(at.pssr_range[0] == 0.125f && at.pssr_range[1] == 1024 && at.n.motion_bias[0] == 0 && at.n.motion_bias[1] == 0);
+	p.r.motion_scale[0] = -1920, p.r.motion_scale[1] = -1080;
+	p.e.motion_offset[0] = 0.375f, p.e.motion_offset[1] = -0.54f;
+	const auto s = FrameOf(p.r, p.e, kExtras);
+	// (vector * scale + offset, in render pixels, is (vector + bias) * scale)
+	CHECK(s.n.motion_bias[0] == 0.375f / -1920 && s.n.motion_bias[1] == -0.54f / -1080 && s.n.motion_scale[0] == -1920);
+	p.e.depth_range[1] = std::numeric_limits<float>::infinity();
+	const auto far     = FrameOf(p.r, p.e, kExtras);
+	CHECK(far.n.near_plane == 0.125f && far.n.far_plane == std::numeric_limits<float>::max() && far.pssr_flags == (Upscale::kDynamic | Upscale::kHdr | Upscale::kInfinite));
+}
+
+// What an upscaler without the game's exposure image is told, by the title's file. Compressed colours have the exposure in them already.
+PICTURE_TEST(PssrFrameMetersItself) {
+	const Arrival p      = Sent();
+	auto          extras = kExtras;
+	extras.auto_exposure = true;
+	CHECK(FrameOf(p.r, p.e, extras).pssr_flags == (Upscale::kDynamic | Upscale::kHdr | Upscale::kInverted | Upscale::kAutoExposure));
+	CHECK(FrameOf(p.r, p.e, extras).n.pre_exposure == 1.5f);
+	extras.compress = true;
+	CHECK((FrameOf(p.r, p.e, extras).pssr_flags & Upscale::kAutoExposure) == 0);
+}
+
+// A game may ask for less than its context's output for a while: the frame is that size, and what was made for the other one does not serve it.
+PICTURE_TEST(PssrFrameOfASmallerOutput) {
+	Arrival       p     = Sent();
+	const auto    whole = FrameOf(p.r, p.e, kExtras);
+	const MadeFor made {.render = whole.n.render, .output = whole.n.output, .flags = whole.pssr_flags};
+	Put(p.r.output, Image(2560, 1440, 36, 0x4000000));
+	p.e.output_width = 2560, p.e.output_height = 1440;
+	const auto s = FrameOf(p.r, p.e, kExtras);
+	CHECK(s.n.output == (Size {2560, 1440}) && Serves(made, whole) && !Serves(made, s));
+}
+
 PICTURE_TEST(PssrServes) {
 	const Arrival p = Sent();
 	const auto    s = FrameOf(p.r, p.e, kExtras);
@@ -83,6 +123,29 @@ PICTURE_TEST(PssrStatus) {
 	CHECK(r.Now().unwritten_ms == -1 && r.Now().plain_since_ms == 0);
 	Arrival    p;
 	const auto done = [&](Outcome o, Reason why, double now) { r.Done(p, o, why, Mode::HlxHdr, now); };
+	{ // the size that the menu and the overlay say
+		PacketRoute sizes;
+		const auto  packets = [&](uint32_t lines, int n, Outcome o = Outcome::Upscaled) {
+            auto one     = p;
+            one.r.height = lines;
+            for (int i = 0; i < n; i++) sizes.Done(one, o, Reason::None, Mode::HlxHdr, 1);
+            const auto render = sizes.Now().render;
+            return std::pair(render.Largest(), render.GoesBelow());
+		};
+		using Says = std::pair<uint32_t, bool>;
+		CHECK(packets(720, 3, Outcome::None) == Says(0, false)); // (nothing took them)
+		// PPSA21564 as it was played: its title screen, then play, with a few frames smaller now and then.
+		CHECK(packets(2160, 26) == Says(2160, false) && packets(1872, 17) == Says(2160, true));
+		CHECK(packets(1368, 119) == Says(2160, true) && packets(1368, 1) == Says(1368, false) && packets(1368, 3700) == Says(1368, false));
+		for (int i = 0; i < 200; i++) CHECK(packets(1080, 6 + i % 60) == Says(1368, true) && packets(1368, 6 + i % 130) == Says(1368, true)); // (no flicker)
+		CHECK(packets(1080, 119) == Says(1368, true) && packets(1080, 1) == Says(1080, false)); // it stays there
+		CHECK(packets(1368, 200) == Says(1368, false));
+		// One that takes another size each frame: the largest of the last while, which a size that comes no more is out of after 600.
+		CHECK(packets(2088, 1) == Says(2088, false));
+		for (int i = 0; i < 100; i++) CHECK(packets(1296, 1) == Says(2088, true) && packets(1224, 1) == Says(2088, true));
+		for (int i = 0; i < 200; i++) packets(1296, 1), packets(1224, 1);
+		CHECK(packets(1224, 1) == Says(1296, true));
+	}
 	r.Count(p);
 	CHECK(p.number == 1);
 	done(Outcome::None, Reason::Busy, 10);
@@ -139,6 +202,126 @@ PICTURE_TEST(PssrFollows) {
 	p.number  = 7;
 	p.r.flags |= Packet::kReset;
 	CHECK(next(p, 1.08).reset);
+}
+
+// For every upscaler, and for frame generation: a packet at a cut is a sound one that begins a history. What was thrown away is judged once more as it was.
+namespace {
+constexpr BaseSession kJittered {.on = true, .form = {.source = Packet::Source::PsmlLegacy, .jitter_in_motion = true}};
+struct Offsets { // a game whose motion offset is to be the change of its jitter, packet by packet
+	PacketRoute r;
+	uint64_t    number   = 0;
+	float       far      = 1000;
+	float       previous = 0.25f;
+
+	Arrival Next(float jitter, float offset, bool reset = false) {
+		Arrival p              = Sent(++number);
+		p.form                 = kJittered.form;
+		p.e.source             = static_cast<uint32_t>(Packet::Source::PsmlLegacy);
+		p.e.title_flags        = Packet::kReverseDepth << kOlderFlagsShift;
+		p.e.present           |= Packet::kHasPreviousJitter | (offset != 0 ? Packet::kHasMotionOffset : 0u);
+		p.e.depth_range[1]     = far;
+		p.r.jitter[0]          = jitter;
+		p.e.previous_jitter[0] = std::exchange(previous, jitter);
+		p.e.motion_offset[0]   = offset;
+		p.r.flags              = (p.r.flags & ~static_cast<uint32_t>(Packet::kReset)) | (reset ? Packet::kReset : 0u);
+		r.BeginsAtCut(p, kJittered);
+		return p;
+	}
+	// Whether one whose offset does not fit begins a history. `camera`: a new scene's.
+	bool Misfits(bool camera) {
+		if (camera) far = far == 1000 ? 500.0f : 1000.0f;
+		return Begins(Next(0.25f, 0.5f));
+	}
+	void Fits(int packets) {
+		for (int i = 0; i < packets; i++) CHECK(!Begins(Next(0.25f, 0.25f - previous)));
+	}
+	static bool Begins(const Arrival& p) { return (p.r.flags & Packet::kReset) != 0; }
+};
+} // namespace
+PICTURE_TEST(PssrBeginsAtACut) {
+	Offsets g;
+	g.Fits(3);
+	const auto kept = g.r.All();
+	CHECK(g.Misfits(true) && g.r.Cuts() == 1);
+	g.r.PutBack(kept); // (its commands were thrown away)
+	g.number--, g.far = 1000;
+	CHECK(g.r.Cuts() == 0 && g.Misfits(true) && g.r.Cuts() == 1);
+	CHECK(!g.Misfits(false)); // the same camera, and nothing else that goes with a cut
+	g.far *= 1.0000001f;
+	CHECK(!g.Misfits(false)); // (its far plane, worked out anew)
+	g.Fits(5);
+	// The packet after the game's own reset. (PPSA21564, job 1630: ten packets after the cut before.)
+	CHECK(Offsets::Begins(g.Next(0.25f, 0, true)) && g.Misfits(false) && !g.Misfits(false));
+	g.Fits(5);
+	// The other way about: the game's jitter ends, and its offset is 0, for which libPsml sets no bit.
+	const auto still = g.Next(0, 0);
+	CHECK(Offsets::Begins(still) && FormTrouble(still.r, still.e, still.form) == nullptr);
+	CHECK(!Offsets::Begins(g.Next(0, 0)));
+	CHECK(!Offsets::Begins(g.Next(0.25f, std::numeric_limits<float>::quiet_NaN())));
+	auto other                  = kJittered;
+	Arrival p                   = g.Next(0.25f, 0.25f);
+	p.e.motion_offset[0]        = 0.5f, p.e.depth_range[1] = 100;
+	other.form.jitter_in_motion = p.form.jitter_in_motion = false; // (an offset that the file does not name is no cut)
+	p.number++;
+	g.r.BeginsAtCut(p, other);
+	CHECK(!Offsets::Begins(p));
+}
+
+// Offsets that do not fit now and then, and go on so: upscaled pictures lie between them, so that nothing else would tell. With and without a new camera each time.
+PICTURE_TEST(PssrTellsOfOffsetsThatGoOnNotToFit) {
+	for (const bool camera: {false, true}) {
+		for (const int apart: {2, 15, 16, 90}) {
+			Offsets g;
+			g.Fits(3);
+			for (size_t i = 0; i < PacketRoute::kUnfitMost; i++) {
+				CHECK(g.Misfits(camera) == camera && !g.r.Now().unfit_often);
+				g.Fits(apart - 1);
+			}
+			for (int i = 0; i < 30; i++) {
+				CHECK(!g.Misfits(camera) && g.r.Now().unfit_often);
+				g.Fits(apart - 1);
+				CHECK(g.r.Now().unfit_often || apart == 90); // (there the oldest of them leaves the window in between)
+			}
+			CHECK(g.r.Cuts() == (camera ? PacketRoute::kUnfitMost : 0));
+			g.Fits(static_cast<int>(PacketRoute::kUnfitWindow));
+			CHECK(!g.r.Now().unfit_often && g.Misfits(true)); // it is over
+		}
+	}
+	// As close together as the scenes of a real run (three cuts in 164 packets), and all that such a run has: nothing to tell.
+	Offsets g;
+	for (const int apart: {14, 4048, 60, 7278, 153, 9, 3700}) {
+		g.Fits(apart);
+		CHECK(g.Misfits(true) && !g.r.Now().unfit_often);
+	}
+	CHECK(g.r.Cuts() == 7);
+}
+
+// A title with a dynamic resolution of its own changes the size every few frames, inside images that stay as they are.
+PICTURE_TEST(PssrKeepsItsHistoryOverSizes) {
+	using To = PacketRoute::To;
+	for (const To to: {To::Upscaler, To::FrameGen}) {
+		PacketRoute r;
+		const auto  next = [&](Arrival p, double now, bool any_size) {
+			const auto step = r.Follow(p, now, to, any_size);
+			r.HandedOver(step, to);
+			return step.reset;
+		};
+		Arrival p = Sent(1);
+		CHECK(next(p, 1, true)); // the first has none, whatever its size
+		p.number = 2, p.r.width = 2432, p.r.height = 1368;
+		CHECK(!next(p, 1.02, true));
+		p.number = 3, p.r.width = 2304, p.r.height = 1296;
+		CHECK(next(p, 1.04, false)); // for one who cannot follow
+		p.number = 4, p.r.width = 2432, p.r.height = 1368;
+		CHECK(!next(p, 1.06, true));
+		// The rest begins one as ever: a packet that is missing, another context, the game's own word.
+		p.number = 6, p.r.width = 2304;
+		CHECK(next(p, 1.08, true));
+		p.number = 7, p.e.context_generation = 2;
+		CHECK(next(p, 1.10, true));
+		p.number = 8, p.r.flags |= Packet::kReset;
+		CHECK(next(p, 1.12, true));
+	}
 }
 
 // Packets that are scaled plainly give frame generation their guides, one following the other. The upscaler has missed them.

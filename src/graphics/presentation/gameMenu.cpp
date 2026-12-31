@@ -476,7 +476,7 @@ RrBackend RrWhich() {
 	if (Loader::RenderModeTable::State().status != 0) return RrBackend::Mode;
 	if (Loader::RenderDrsBounds::State().status != 0) return RrBackend::Bounds;
 	if (Loader::RenderFixedTier::State().status != 0) return RrBackend::Tier;
-	return NativeUpscaler::RenderTableMapped() ? RrBackend::Table : RrBackend::None;
+	return NativeUpscaler::RenderTableMapped() || NativeUpscaler::RenderTableOutOfReach() ? RrBackend::Table : RrBackend::None;
 }
 
 bool TableAt4k() {
@@ -487,7 +487,7 @@ bool TableAt4k() {
 bool RrLive(RrBackend b) {
 	return (b == RrBackend::Live && Loader::LiveRenderScale::Changes()) || (b == RrBackend::Mode && Loader::RenderModeTable::State().live) || b == RrBackend::Step || b == RrBackend::Bounds ||
 	       (b == RrBackend::Tier && Loader::RenderFixedTier::State().plan_h == 0) ||
-	       (b == RrBackend::Table && TableAt4k());
+	       (b == RrBackend::Table && TableAt4k() && !NativeUpscaler::RenderTableOutOfReach());
 }
 
 // What a backend offers now, and what a choice comes to.
@@ -505,6 +505,7 @@ struct RrView {
 	int              now_h = 0;           // the render height now (0 unknown)
 	int              patched_h = 0;       // Astro Bot: tier 3 resized to this height at this start (0: not)
 	int              plan_h    = 0;       // Tier: the size this start's plan fixes (0: no plan)
+	bool             by_game   = false;   // Table: out of reach in this start, the game chooses its size (NativeUpscaler::RenderTableOutOfReach)
 };
 
 // PPSA38500's output height: the render height over the scale that made it (1440 / 0.6667 = 2160). Not
@@ -539,6 +540,7 @@ RrView RrViewNow() {
 	} else if (v.backend == RrBackend::Table) {
 		const auto s = NativeUpscaler::CurrentSettings();
 		v.drs        = true;
+		v.by_game    = NativeUpscaler::RenderTableOutOfReach();
 		v.hlx        = s.upscaler != NativeUpscaler::UpscalerKind::Game;
 		v.target_h   = v.hlx && RenderResolution::ReducedOutput(s.output_h) != 0 ? s.output_h : 2160;
 		v.top        = (2160 - v.target_h) / 72;
@@ -597,6 +599,7 @@ RrShown RrDefaultChoice(const RrView& v) {
 	RrShown s;
 	s.title_default = true;
 	s.c.kind        = RR::Kind::Game;
+	if (v.by_game) return s;
 	if (v.backend == RrBackend::Live) { // a Kyty upscaler's startup preset (title-defaults', or the player's own file's)
 		const char* patch  = std::getenv("KYTY_RENDER_PRESET_PATCH");
 		const char* preset = std::getenv("KYTY_UPSCALE_PRESET");
@@ -643,7 +646,10 @@ RrShown RrDisplayChoice(const RrView& v) {
 int RrHeight(const RrView& v, const RR::Choice& c) {
 	if (v.backend == RrBackend::Live) return RR::HeightOf(RR::ScaleFor(c, v.game, v.max, v.output_h), v.output_h);
 	if (v.backend == RrBackend::Step) return v.mode_known || c.kind == RR::Kind::Fixed ? RR::StepHeight(RR::StepFor(c, v.steps)) : 0;
-	if (v.backend == RrBackend::Mode) return RR::ModeTableHeight(c, v.ps5_h);
+	if (v.backend == RrBackend::Mode) {
+		const auto i = Loader::RenderModeTable::State();
+		return RR::ModeTableHeight(c, v.ps5_h, i.game_h, i.step);
+	}
 	if (v.backend == RrBackend::Tier) return c.kind == RR::Kind::Fixed ? c.value : 0;
 	if (v.backend == RrBackend::Bounds) {
 		const auto bi = Loader::RenderDrsBounds::State();
@@ -698,16 +704,16 @@ std::string RrValueText(const RrView& v, const RrShown& s) {
 }
 
 constexpr const char* kSizeNotKnown = "Size not known yet"; // (the game has yet to choose its settings)
-std::string RrStatus(const RrView& v) {
+// `now`: with the size that the backend takes for the one in use.
+std::string RrStatusOf(const RrView& v, bool now) {
 	namespace Live = Loader::LiveRenderScale;
-	if (v.unavailable) return ""; // (the row says it)
 	if (v.backend == RrBackend::Live) {
-		std::string st = RR::StatusLine("", v.ps5_h, false, 0, 0, static_cast<int>(Live::RenderSize().second));
+		std::string st = RR::StatusLine("", v.ps5_h, false, 0, 0, now ? static_cast<int>(Live::RenderSize().second) : 0);
 		return Live::Busy() ? st + " \xc2\xb7 changing" : st;
 	}
 	if (v.backend == RrBackend::Tier) {
 		if (!Loader::RenderFixedTier::State().ready) return kSizeNotKnown;
-		return RR::StatusLine("", v.ps5_h, true, 0, 0, v.now_h);
+		return RR::StatusLine("", v.ps5_h, true, 0, 0, now ? v.now_h : 0);
 	}
 	if (v.backend == RrBackend::Bounds) { // (the limits in use: the header and the Lowest row)
 		const auto i = Loader::RenderDrsBounds::State();
@@ -715,21 +721,31 @@ std::string RrStatus(const RrView& v) {
 		return RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * i.game_min / 100.0)), v.ps5_h, 0);
 	}
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
-		const auto i   = Loader::RenderModeTable::State();
-		const bool gt7 = i.game == Loader::RenderModeTable::Game::Gt7;
+		const auto i = Loader::RenderModeTable::State();
 		if (i.height == 0) {
-			return gt7 ? "Now 4K, as on a PS5" : "As on a PS5: 1440p Performance, 4K Cinematic";
+			return i.two_modes ? "As on a PS5: 1440p Performance, 4K Cinematic" : "Now 4K, as on a PS5";
 		}
-		return "Now " + std::to_string(i.height) + "p" + (gt7 ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
+		if (!now && !i.two_modes) return "";
+		return "Now " + std::to_string(i.height) + "p" + (!i.two_modes ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
 	}
 	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
 		if (!v.mode_known) return kSizeNotKnown;
-		return RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, v.now_h);
+		return RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, now ? v.now_h : 0);
 	}
 	const auto i  = NativeUpscaler::RenderResolutionState();
-	std::string st = RR::StatusLine("", i.mode_best_h, true, i.game_lo_h, i.game_hi_h, i.now_h);
+	std::string st = RR::StatusLine("", i.mode_best_h, true, i.game_lo_h, i.game_hi_h, now ? i.now_h : 0);
 	if (i.probing) st += std::string(st.empty() ? "" : " \xc2\xb7 ") + "measuring";
 	return st;
+}
+std::string RrStatus(const RrView& v) {
+	if (v.unavailable) return ""; // (the row says it)
+	if (!NativeUpscaler::PssrRoute()) return RrStatusOf(v, true);
+	// The game's PSSR runs, and its packets say what it renders at.
+	const auto  size = NativeUpscaler::PacketRenderSize();
+	std::string st   = RrStatusOf(v, false);
+	if (size.lines <= 0) return st;
+	const std::string at = "ow " + std::string(size.goes_below ? "up to " : "") + std::to_string(size.lines) + "p";
+	return st.empty() || st == kSizeNotKnown ? "N" + at : st + " \xc2\xb7 n" + at;
 }
 
 // Applies a choice now where the backend is live (Game: the game's own size; a table's Scale after a probe).
@@ -955,9 +971,11 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		auto& o = ScreenOf1080() ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
 	}
-	c.pssr_path           = Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(t.id.c_str()), t.version.c_str()) != nullptr; // (pssrUnlock.h)
+	const auto* route     = Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(t.id.c_str()), t.version.c_str()); // (pssrUnlock.h)
+	c.pssr_path           = route != nullptr;
+	c.pssr_mib            = route != nullptr ? Loader::PssrUnlock::BlocksMiB(*route) : 0;
 	c.pssr_runs           = PssrRoute() && UpscalerCanChange();
-	c.pssr_live           = Loader::LiveRenderScale::Pssr() || v.backend == RrBackend::Bounds; // (the bounds hold on either path)
+	c.pssr_live           = Loader::LiveRenderScale::Pssr() || v.backend == RrBackend::Bounds || v.backend == RrBackend::Step; // (these two hold on either path)
 	c.fg_guides           = c.profile; // (the menu offers FSR 3 on every title with a profile)
 	c.hudless             = FgHasHudless();
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = MakoPackage();
@@ -1077,7 +1095,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		if (v.now_h > 0) im.run.render_h = v.now_h; // (the upper limit in place: never above the output chosen)
 	} else if (v.backend == RrBackend::Table) {
 		const auto       i = RenderResolutionState();
-		const RR::Choice in_use {static_cast<RR::Kind>(i.kind), i.value};
+		const RR::Choice in_use = v.by_game ? RR::Choice {} : RR::Choice {static_cast<RR::Kind>(i.kind), i.value};
 		im.run.render   = in_use.kind != RR::Kind::Default ? in_use : RrDefaultChoice(v).c; // (no line at the start: the title default's)
 		im.run.render_h = RrHeight(v, im.run.render);
 	} else if (c.preset_rows) {
@@ -1086,6 +1104,12 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		const int   h      = patch != nullptr && patch[0] != '\0' && preset != nullptr ? PresetHeightOf(preset) : 0;
 		im.run.render      = h > 0 ? RR::Choice {RR::Kind::Fixed, h} : RR::Choice {RR::Kind::Game, 0};
 		im.run.render_h    = h;
+	}
+	if (im.run.source == IP::Source::Pssr) { // (a backend knows the size that was asked for, or that the game's own setting has: PPSA21564's stays at 1872)
+		const auto size   = NativeUpscaler::PacketRenderSize();
+		im.run.render_h   = size.lines;
+		c.size_by_packets = true;
+		c.size_moves      = size.goes_below;
 	}
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, room);
 	auto fallbacks        = FallbacksNow();
@@ -5956,8 +5980,8 @@ OverlayLive::PictureNow PictureOf(const V2Image& now) {
 	const auto asked    = offered ? now.run.upscaler : Picture::Upscale::Kind::Game;
 	const auto fallback = IP::FallbackOf(now.plan_run.fallbacks, IP::RowKey::Upscaler);
 	OverlayLive::PictureNow p;
-	p.render_h = now.run.render_h > 0 ? now.run.render_h : std::max(now.caps.ps5_h, 0);
-	p.up_to    = now.caps.backend == IP::Backend::Table || now.caps.backend == IP::Backend::Step || now.caps.backend == IP::Backend::Bounds;
+	p.render_h = IP::RenderHeight(now.caps, now.run);
+	p.up_to    = now.caps.RendersUpTo();
 	p.upscaler = OverlayRules::UpscalerThatRuns(asked, fallback);
 	p.output_h = now.plan_run.output_h;
 	p.feature  = OverlayRules::UpscalerFeature(asked, fallback);

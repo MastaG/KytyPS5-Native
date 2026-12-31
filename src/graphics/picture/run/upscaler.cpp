@@ -144,10 +144,12 @@ uint32_t Upscaler::CreateFlags(uint32_t packet_flags) {
 }
 // What the images for a PSSR packet are to hold: the packet's render size; on a base-console entry whose title sets its own render size
 // frame by frame (loader/pssrUnlock.h DynamicInputs, PPSA07631), at least the largest size its dynamic resolution allows
-// now, so the size can change without a new layout (as the TAA route lays out for dynamic resolution).
+// now, so the size can change without a new layout (as the TAA route lays out for dynamic resolution). Never more than the output, which can be a smaller one.
 Size Upscaler::PacketRender(const CapturedFrame& s) const {
 	const Size largest = emulator_.pssr_session().own_render_size ? emulator_.pssr_largest_render() : Size {};
-	return {std::max(s.n.render.w, largest.w), std::max(s.n.render.h, largest.h)};
+	// More than the game said that it would render: what it said is no measure, and to follow it size by size would start the upscaler again with each.
+	if (largest != Size {} && (s.n.render.w > largest.w || s.n.render.h > largest.h)) return s.n.output;
+	return {std::max(s.n.render.w, std::min(largest.w, s.n.output.w)), std::max(s.n.render.h, std::min(largest.h, s.n.output.h))};
 }
 // What the layout of the shared images depends on, for the invocation that starts the upscaler.
 Upscale::LayoutFacts Upscaler::FactsOf(const CapturedFrame& s) const {

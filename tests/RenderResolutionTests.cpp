@@ -1,6 +1,7 @@
 // The Home menu's and Decky's "Render resolution" choice (loader/renderResolution.h): parsing, steps, the mapping onto
 // Ghost of Yotei's level table and PPSA38500's continuous scale, labels.
 #include "loader/liveRenderScale.h"
+#include "loader/pssrUnlock.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderFixedTier.h"
 #include "loader/renderModeTable.h"
@@ -262,8 +263,34 @@ void TestTierCodeWithPlans() {
 }
 } // namespace
 
+// A PSSR route that has written its render scale: the rows are its, and nothing goes on top of it.
+void TestRouteSetsTheSize() {
+	namespace Route = Loader::PssrUnlock;
+	namespace Table = Loader::RenderModeTable;
+	Route::Title title;
+	title.title_render_size = true;
+	title.scale_code        = {.rva = 0, .bytes = 4, .sha256 = {}, .writes = {{0, std::vector<uint8_t>(4)}}, .scale_at = {0}};
+	title.scale_of = 2160, title.render_step = 72;
+	title.min_render_h = 720, title.max_render_h = 2160, title.default_render_h = 1440, title.output_w = 3840, title.output_h = 2160;
+	const Route::Session session {0, &title, 2944, 1656, 0, nullptr};
+	Route::g_active.store(&session);
+	uint32_t w = 0, h = 0;
+	Route::MaxRender(&w, &h);
+	CHECK(w == 2944 && h == 1656);
+	ModeTableGame game;
+	const auto    before = game.image;
+	game.Starts("scale:75");
+	const auto i = Table::State();
+	CHECK(game.image == before);
+	CHECK(i.status == 1 && i.decided && !i.live && i.every_mode && !i.two_modes && i.width == 2944 && i.height == 1656 && i.base_h == 2160 && i.game_h == 1440 && i.max_h == 2160 && i.max_scale == 100 && i.step == 72);
+	Route::g_active.store(nullptr);
+	game.Starts("");
+	CHECK(Table::State().game_h == 0 && Table::State().base_h == 1440 && Table::State().step == 8 && Table::State().two_modes);
+}
+
 int main() {
 	using namespace RenderResolution;
+	TestRouteSetsTheSize();
 	TestFrameCheck();
 	TestModeTableInPlay();
 	TestDirtyByteInPlay();
@@ -431,6 +458,8 @@ int main() {
 	CHECK(ModeTableWidth(864) == 1536 && ModeTableWidth(720) == 1280);
 	// GT7: Scale of its 2160 (its 8K path above 2160 is the backend's to refuse); widths to a multiple of 16.
 	CHECK((ModeTableHeight(Choice {Kind::Scale, 90}, 2160) == 1944) && Gt7Width(1944) == 3456);
+	CHECK((ModeTableHeight(Choice {Kind::Game, 0}, 2160, 1440, 72) == 1440) && (ModeTableHeight(Choice {Kind::Scale, 75}, 2160, 1440, 72) == 1656));
+	CHECK((ModeTableHeight(Choice {Kind::Scale, 67}, 2160, 1440, 72) == 1440) && (ModeTableHeight(Choice {Kind::Fixed, 1296}, 2160, 1440, 72) == 1296));
 	CHECK((ModeTableHeight(Choice {Kind::Scale, 67}, 2160) == 1448) && Gt7Width(1448) == 2576);
 	CHECK((ModeTableHeight(Choice {Kind::Scale, 75}, 2160) == 1624) && Gt7Width(1624) == 2880); // (1620 to a multiple of 8)
 	CHECK(Gt7Width(2160) == 3840 && Gt7Width(1440) == 2560 && Gt7Width(1656) == 2944 && Gt7Width(720) == 1280);

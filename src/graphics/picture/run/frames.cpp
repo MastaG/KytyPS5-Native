@@ -230,6 +230,7 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 		const OutputWay way = OutputOf(*s, fit);
 		EmitOutput(out->after, at, *s, upscaler_.ImagesForCommands(), way, plain);
 		if (packet) {
+			if (s->pssr_exposed) EmitTimesExposure(out->after, at, s->res[kOutput].t, s->pssr_exposure, {s->dims[kOutput][0], s->dims[kOutput][1]});
 			if (way == OutputWay::Expand) packet_outputs_.Compressed(s->id);
 			out->retire_id = s->id;
 		}
@@ -505,6 +506,8 @@ bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud
 
 // ---- Whether the upscaler has anything to do ----
 void Frames::FlipPassed() {
+	packets_come_.store(packet_since_flip_.exchange(false, std::memory_order_relaxed), std::memory_order_relaxed);
+	if (title_.PssrSession()) return idle_.Flip(MonoSec(), true); // (its packets tell: TakePacket)
 	const bool runs = upscaler_.Session().Running();
 	if (runs || (choices_.Upscales() && title_.Verified() && upscaler_.Session().Off())) {
 		idle_.Flip(MonoSec(), runs);

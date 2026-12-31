@@ -667,7 +667,11 @@ struct Pair {
 		settings.doors[0] = KytyLink::Address::Loopback(KytyLink::Family::V4, 0);
 		CHECK(host.Begin(settings, {.width = 640, .height = 360}, error));
 		app.Connect(host.Door(0), secret, {});
-		CHECK(Within(8000, [this] { return host.Status().connection != 0; }));
+		CHECK(Connected());
+	}
+	// At both ends: the host's is there first, and what is said to the app's before its own is, a pad for one, is not kept.
+	bool Connected() {
+		return Within(8000, [this] { return host.Status().connection != 0 && app.Status().connection != 0; });
 	}
 };
 
@@ -710,7 +714,7 @@ void Menu() {
 		return p.host.Status().connection == 0 && !end.Show(menu.data(), {160, 90}, true, bytes);
 	}));
 	p.app.Connect(p.host.Door(0), p.secret, {});
-	CHECK(Within(8000, [&] { return p.host.Status().connection != 0; }));
+	CHECK(p.Connected());
 	seen.clear();
 	CHECK(end.Show(menu.data(), SIZE, true, bytes) && Within(2000, look));
 }

@@ -289,6 +289,8 @@ PICTURE_TEST(GpuControlMap) {
 	         {ProgramId::PssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, 0x23800, 0x200},
 	         {ProgramId::MvUe4, k_upscaler_mv_ue4, 0x27000, 0x200},
 	         {ProgramId::Scale4ExposedA1, k_upscaler_scale4_exposed_a1, 0x11800, 0x800},
+	         {ProgramId::Copy2Add, k_upscaler_copy2_add, 0x10800, 0x100},
+	         {ProgramId::TimesExposure, k_upscaler_times_exposure, 0x23E00, 0x200},
 	     }) {
 		CHECK(Get(o.id).words.data() == o.words && Get(o.id).at == o.at && Get(o.id).room == o.room);
 	}

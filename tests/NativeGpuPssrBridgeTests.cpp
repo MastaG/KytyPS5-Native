@@ -73,7 +73,7 @@ BaseSession Session() {
 	const auto* u = Loader::PssrUnlock::Active();
 	if (u == nullptr) return {};
 	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .output = {u->title->output_w, u->title->output_h},
-	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk};
+	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk, .form = u->title->form};
 }
 Verdict Assess(bool parsed, const Request& r, const Extension* e, bool compute, bool cond, bool barrier, bool base = false) {
 	BaseSession session = Session();
@@ -115,6 +115,8 @@ void TestLinearRefusals() {
 	p = base;
 	p.r.output[6] |= 1u << 21u;
 	refused(p, kOutputCompressed, "DCC on the output");
+	p.r.output[6] |= 1u << 20u;
+	Check((Assess(true, p.r, &p.e, false, false, true).linear & kOutputCompressed) == 0, "DCC that a shader's writes keep right");
 	p = base;
 	p.r.output[3] = (p.r.output[3] & ~0xfffu) | 0xc6eu; // Z Y X W: BGR order
 	refused(p, kOutputSwizzle, "output channels not in order");
@@ -200,7 +202,7 @@ void TestTemporalReport() {
 	only(p, kOptionalUnused, "a previous depth nothing may take yet");
 	p = base;
 	SetTexture(p.r.output, 2560, 1440, kR11g11b10f, 0x100000000ull);
-	only(p, kOutputNot4K, "1440p output: not HLX's 4K layout");
+	only(p, kOutputSize, "a 1440p output: only for a title that sets its render size itself");
 }
 
 void TestUpscalerContract() {
@@ -300,7 +302,20 @@ void TestPssrFiles() {
 		};
 		Check(read(good).title != nullptr, "the same, written again");
 		for (const auto& [key, value]: good.items()) {
-			if (key == "note" || key == "jitter_order_note") continue;
+			if (key == "note" || key == "jitter_order_note" || key == "output_exposed") continue; // (the last: looked at below)
+			if (key == "interface" || key == "inputs" || key == "held_back_mib" || key == "display_mirror_x") { // (may be missing; not wrong)
+				Json without = good, other = good;
+				without.erase(key);
+				other[key] = true;
+				Check(read(without).title != nullptr && read(other).title == nullptr && !read(other).problem.empty(), key.c_str());
+				if (key == "inputs" || key == "display_mirror_x") {
+					for (const auto& [inner, _]: value.items()) {
+						other = good, other[key][inner] = "something else";
+						Check(read(other).title == nullptr && read(other).problem.find("\"" + inner + "\"") != std::string::npos, inner.c_str());
+					}
+				}
+				continue;
+			}
 			if (key == "jitter_order") { // (may be missing; not wrong)
 				Json without = good, other = good;
 				without.erase(key);
@@ -311,21 +326,124 @@ void TestPssrFiles() {
 			Json without = good, other = good;
 			without.erase(key);
 			other[key] = value.is_boolean() ? Json(1) : Json(true);
+			if (key == "auto_exposure" || key == "vr") without = other; // (may be missing)
 			for (const auto& bad: {read(without), read(other)}) Check(bad.title == nullptr && !bad.problem.empty(), key.c_str());
 			if (!value.is_object()) continue;
 			for (const auto& [inner, _]: value.items()) {
 				Json less = good;
 				less[key].erase(inner);
+				if (inner == "size_kib") continue; // (may be missing; looked at below)
+				if (inner == "memory_type") { // (another title's)
+					Check(read(less).title != nullptr && read(less).title->memory_type == 11, "the usual kind of memory");
+					less[key][inner] = 16;
+					Check(read(less).title == nullptr, "no kind of memory");
+					continue;
+				}
+				if (key == "blocks" && inner == "table") { // (may be missing)
+					Check(read(less).title != nullptr, "blocks without a table");
+					continue;
+				}
 				const auto bad = read(less);
 				Check(bad.title == nullptr && bad.problem.find("\"" + inner + "\"") != std::string::npos, inner.c_str());
 			}
 		}
 		Json out           = good; // an address outside the code, a patch of another length
-		out["unchanged"][0]["at"] = good["code_bytes"];
+		const Json size = good["code_bytes"].is_array() ? good["code_bytes"][0] : good["code_bytes"];
+		out["unchanged"][0]["at"] = size;
 		Check(read(out).title == nullptr, "outside the code");
+		// Several executables of one version: an address has to be in the code of each.
+		out = good, out["code_bytes"] = {size, 0xfffffff0u};
+		Check(read(out).title != nullptr && read(out).title->code_sizes.size() == 2 && read(out).title->code_sizes[1] == 0xfffffff0u, "another executable, with more code");
+		out["code_bytes"][1] = 0x1000;
+		Check(read(out).title == nullptr, "one that is too short for the places");
+		for (const Json& wrong: {Json::array(), Json {size, "x"}, Json(std::vector<Json>(9, size))}) {
+			out["code_bytes"] = wrong;
+			Check(read(out).title == nullptr && read(out).problem.find("\"code_bytes\"") != std::string::npos, "no list of sizes");
+		}
+		// Any number of blocks, none at all too; but not more than the title has places for, where its file says how many.
+		out = good, out["blocks"]["shared"] = out["blocks"]["context"] = 0;
+		Check(read(out).title != nullptr && read(out).title->shared_blocks == 0, "no blocks");
+		out["blocks"]["table"] = 67, out["blocks"]["shared"] = 66, out["blocks"]["context"] = 1;
+		Check(read(out).title != nullptr, "as many as the table holds");
+		out["blocks"]["context"] = 2;
+		Check(read(out).title == nullptr && read(out).problem.find("\"table\"") != std::string::npos, "one more than the table holds");
+		out["blocks"]["table"] = true;
+		Check(read(out).title == nullptr, "a table that is no number");
+		out = good, out["auto_exposure"] = true;
+		Check(read(out).title != nullptr && read(out).title->auto_exposure, "metering by itself");
+		out.erase("auto_exposure");
+		out["output_exposed"] = 1;
+		Check(read(out).title == nullptr, "an exposed output that is neither true nor false");
+		out["output_exposed"] = true;
+		Check(read(out).title != nullptr && read(out).title->form.output_exposed, "an exposed output");
+		out.erase("output_exposed");
+		Check(read(out).title != nullptr && !read(out).title->form.output_exposed, "which need not be there");
+		out["blocks"].erase("size_kib");
+		Check(read(out).title != nullptr && read(out).title->block_bytes == U::kBlock, "blocks of the console's size");
+		for (const int kib: {32, 96, 4096}) {
+			out["blocks"]["size_kib"] = kib;
+			Check(read(out).title == nullptr && read(out).problem.find("\"size_kib\"") != std::string::npos, "a size that no block can have");
+		}
+		out["blocks"]["size_kib"] = 128;
+		Check(read(out).title != nullptr && read(out).title->block_bytes == 128 * 1024, "smaller blocks");
+		out["blocks"] = good["blocks"];
+		Check(read(out).title != nullptr && !read(out).title->auto_exposure, "which need not be there");
+		out = good, out["vr"] = false;
+		Check(read(out).title != nullptr && read(out).title->headset_without_pssr, "no PSSR for a VR headset");
+		out["vr"] = true;
+		Check(read(out).title != nullptr && !read(out).title->headset_without_pssr, "for one as well");
 		if (good.contains("patches")) {
 			out = good, out["patches"][0]["to"] = "90";
 			Check(read(out).title == nullptr, "a patch longer than what it replaces");
+			// A render scale in the title's code
+			if (!good.contains("scale_code")) out = good, out["render_size"] = "scale_code", out["render_lines"] = {{"min", 720}, {"max", 2160}, {"default", 1440}, {"step", 72}, {"scale_of", 2160}};
+			else out = good;
+			const std::vector<uint8_t> shipped {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+			std::string                sum;
+			for (const uint8_t byte: Common::Sha256(shipped)) {
+				char two[3];
+				std::snprintf(two, sizeof(two), "%02x", byte);
+				sum += two;
+			}
+			using Json        = nlohmann::json;
+			out["scale_code"] = {{"at", "0x1000"}, {"bytes", 13}, {"sha256", sum}, {"scale_at", {2, 6}}};
+			out["scale_code"]["writes"] = Json::array({Json {{"at", 0}, {"to", "48b80000000000000000"}}, Json {{"at", 12}, {"to", "90"}}});
+			const auto scaled = read(out);
+			Check(scaled.title != nullptr && U::WritesScale(*scaled.title) && scaled.title->title_render_size, scaled.problem.c_str());
+			Check(U::ScaleCodeFits(*scaled.title, shipped.data()), "the code that it means");
+			auto other = shipped;
+			other[11] ^= 1; // (a byte that would stay)
+			Check(!U::ScaleCodeFits(*scaled.title, other.data()), "another code");
+			for (const auto& [height, bytes]: {std::pair {1440u, 0x3f2aaaabu}, {1080u, 0x3f000000u}, {2160u, 0x3f800000u}}) {
+				auto     code = shipped;
+				uint32_t a = 0, b = 0;
+				U::WriteScaleCode(*scaled.title, height, code.data());
+				std::memcpy(&a, code.data() + 2, 4), std::memcpy(&b, code.data() + 6, 4);
+				Check(code[0] == 0x48 && a == bytes && b == bytes && code[10] == 11 && code[11] == 12 && code[12] == 0x90, "the scale twice, and what lies between the pieces");
+			}
+			Check(U::RenderHeight(*scaled.title, nullptr, 0, 50) == 1080 && U::RenderHeight(*scaled.title, nullptr, 0, 75) == 1656 && U::RenderHeight(*scaled.title, nullptr, 1000, 0) == 1008 &&
+			          U::RenderHeight(*scaled.title, nullptr, 100, 0) == 720,
+			      "a percentage of the size it names, in steps, within the range");
+			const auto refused = [&](const char* key, const Json& value, const char* field, const char* what) {
+				auto bad = out;
+				bad["scale_code"][key] = value;
+				Check(read(bad).title == nullptr && read(bad).problem.find(field) != std::string::npos, what);
+			};
+			const auto pieces = [](uint32_t at, const char* to, uint32_t next, const char* then) { return Json::array({Json {{"at", at}, {"to", to}}, Json {{"at", next}, {"to", then}}}); };
+			refused("sha256", "0102", "sha256", "a sum that is none");
+			refused("bytes", 12, "\"at\"", "a piece past the code that is compared");
+			refused("writes", pieces(0, "48b80000000000000000", 12, "9090"), "\"to\"", "one that begins in it and ends past it");
+			refused("writes", pieces(0, "48b80000000000000000", 9, "90"), "\"at\"", "one over the other");
+			refused("writes", pieces(0, "48b80000000000000100", 12, "90"), "scale_at", "something stands where the scale goes");
+			for (const uint32_t at: {7u, 10u, 12u, 13u}) refused("scale_at", Json::array({at}), "scale_at", "a scale that no piece has whole");
+			for (const char* to: {"00", "0000", "000000"}) {
+				auto bad = out;
+				bad["scale_code"]["writes"] = pieces(0, to, 12, "90"), bad["scale_code"]["scale_at"] = Json::array({0});
+				Check(read(bad).title == nullptr && read(bad).problem.find("scale_at") != std::string::npos, "a piece that is shorter than a scale");
+			}
+			auto bad = out;
+			bad = out, bad["render_lines"]["default"] = 1400;
+			Check(read(bad).title == nullptr && read(bad).problem.find("step") != std::string::npos, "a height between the steps");
 		} else {
 			out = good, out["compares"][3] = "62e5ef3";
 			Check(read(out).title == nullptr, "an address without 0x");
@@ -336,7 +454,7 @@ void TestPssrFiles() {
 		Check(U::ReadEntry(path).problem == "it is not a JSON object", "a file cut short");
 		std::filesystem::remove(path);
 	}
-	Check(seen >= 3, "the shipped files");
+	Check(seen >= 5, "the shipped files");
 	std::string problem = "x";
 	Check(U::Find("PPSA00000", "01.000.000", &problem) == nullptr && problem.empty(), "no file is no problem");
 }
@@ -398,11 +516,11 @@ void TestPssrUnlock() {
 	          t3->scale_resume - t3->scale_site == t->scale_resume - t->scale_site && t3->pool_pages == t->pool_pages &&
 	          t3->support_bit == t->support_bit && t3->mode_value == t->mode_value && t3->render_h == t3->render_w + 4,
 	      "PPSA38500 01.003.001: the same shape at its own addresses");
-	Check(t->text_filesz == 0x8f692dc && t->soc == 0xe0e7650 && t->sites[0] == 0x62e5ef3 && t->sites[21] == 0x642b77a &&
+	Check(t->code_sizes == std::vector<uint32_t> {0x8f692dc} && t->soc == 0xe0e7650 && t->sites[0] == 0x62e5ef3 && t->sites[21] == 0x642b77a &&
 	          t->scale_site == 0x62e6bc5 && t->scale_resume == 0x62e6c07 && t->pool == 0xe3d1f20,
 	      "PPSA38500 01.002.001: the entry as before");
 	for (size_t i = 0; t3 != nullptr && i < t3->sites.size(); i++) {
-		Check(t3->sites[i] + 7 < t3->text_filesz && t3->soc < t3->min_mapped, "01.003.001: a site inside the code, the SoC byte inside the image");
+		Check(t3->sites[i] + 7 < t3->code_sizes[0] && t3->soc < t3->min_mapped, "01.003.001: a site inside the code, the SoC byte inside the image");
 	}
 	// cmp byte [rip+disp], 1 at an RVA whose operand is the SoC byte
 	uint8_t       cmp[7]  = {0x80, 0x3d, 0, 0, 0, 0, 1};
@@ -461,7 +579,11 @@ void TestPssrUnlock() {
 	blocks[1].offset = 12000 * U::kMiB;
 	Check(!U::Contiguous(blocks, 2, 2, 12000 * U::kMiB), "past the direct memory");
 	Check(U::Contiguous(blocks, 2, 2, 12800 * U::kMiB), "inside a larger direct memory");
-	Check(!U::Enabled() && U::SharedBlocks() == 0 && !U::OutputIs(3840, 2160), "nothing active without the installer");
+	constexpr uint64_t kSmall = 64 * 1024;
+	blocks[0] = {U::kBlock + kSmall, kSmall}, blocks[1] = {U::kBlock + 2 * kSmall, kSmall};
+	Check(U::Contiguous(blocks, 2, 2, 12000 * U::kMiB, kSmall) && !U::Contiguous(blocks, 2, 2, 12000 * U::kMiB), "smaller blocks, where the file says so");
+	Check(U::Apart(blocks, 2, 2, 12000 * U::kMiB, nullptr, 0, kSmall) && !U::Apart(blocks, 2, 2, 12000 * U::kMiB), "and one by one");
+	Check(!U::Enabled() && U::SharedBlocks() == 0 && !U::AcceptsOutput(3840, 2160), "nothing active without the installer");
 }
 
 // loader/pssrUnlock.h's second kind of entry (PPSA07631 01.005.002, 2026-12-20): one byte patch at the PSSR plugin's
@@ -577,6 +699,215 @@ void TestPssrUnlockSaros() {
 	Check(!InfiniteFar(q.e) && !UpscalerContract(q.r, q.e, qv), "a NaN far plane is no infinite one");
 	q.e.depth_range[1] = 10000.0f;
 	Check(!InfiniteFar(q.e), "a finite far plane");
+}
+
+// PPSA03671 01.001.005: patches, a render size the title steps, a profile beside the route.
+void TestPssrUnlockSteps() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA03671", "01.001.005");
+	Check(t != nullptr && U::Find("PPSA03671", "01.001.004") == nullptr, "PPSA03671 01.001.005 only");
+	Check(t->sites.empty() && t->jitter_order.empty() && t->patches.size() == 7 && t->title_render_size && t->auto_exposure, "patches, its own render size");
+	Check(U::BlocksMiB(*t) == 4 && t->blocks_apart, "a block each: 4 MiB, for the title has none to spare");
+	uint32_t bytes = 0;
+	for (const auto& p: t->patches) {
+		for (int i = 0; i < p.len; i++) bytes += p.from[i] != p.to[i];
+		const bool kept = std::any_of(t->intact.begin(), t->intact.end(), [&](const auto& s) { return s.rva <= p.rva && s.rva + s.bytes >= p.rva + p.len; });
+		Check(kept, "each place is compared with the file");
+	}
+	Check(bytes == 17, "what differs");
+	// Its Performance mode's output and its Fidelity mode's, on one context
+	static const U::Session session {0, t, 0, 0, 12000 * U::kMiB, nullptr};
+	U::g_active.store(&session);
+	Check(U::AcceptsOutput(3840, 2160) && U::AcceptsOutput(2560, 1440) && U::AutoExposure() && U::DynamicInputs(), "both of its outputs");
+	Check(U::RenderSizeOk(*t, 3328, 1872) && U::RenderSizeOk(*t, 2560, 1440) && U::RenderSizeOk(*t, 1280, 720), "the ends of its steps");
+	U::g_active.store(nullptr);
+}
+
+// PPSA26344 02.002.000: no blocks for the library, compressed images.
+void TestPssrUnlockWithoutBlocks() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA26344", "02.002.000");
+	Check(t != nullptr && U::Find("PPSA26344", "02.001.000") == nullptr, "PPSA26344 02.002.000 only");
+	Check(t->sites.empty() && t->patches.size() == 4 && t->title_render_size && t->auto_exposure && t->jitter_order.empty(), "patches, its own render size");
+	Check(U::BlocksMiB(*t) == 0, "nothing for the library");
+	Check(U::RenderSizeOk(*t, 3840, 2160) && U::RenderSizeOk(*t, 2304, 1296) && U::RenderSizeOk(*t, 1280, 720), "its sizes");
+}
+
+// PPSA01317: a render scale in its code, no PSSR for a VR headset.
+void TestPssrUnlockScaleCode() {
+	// (The sums of FIPS 180-4's examples: none, one block, two.)
+	const auto sum = [](std::string_view text) {
+		std::string out;
+		for (const uint8_t byte: Common::Sha256({reinterpret_cast<const uint8_t*>(text.data()), text.size()})) {
+			char two[3];
+			std::snprintf(two, sizeof(two), "%02x", byte);
+			out += two;
+		}
+		return out;
+	};
+	Check(sum("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "nothing");
+	Check(sum("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "one block");
+	Check(sum("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "two");
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA01317", "01.710.000");
+	Check(t != nullptr && U::Find("PPSA01317", "01.700.000") == nullptr, "PPSA01317 01.710.000 only");
+	Check(t->sites.empty() && t->patches.size() == 13 && t->jitter_order.empty() && t->title_render_size && U::WritesScale(*t) && t->headset_without_pssr && t->auto_exposure, "what it is");
+	Check(U::BlocksMiB(*t) == 0, "nothing for the library");
+	// The new code by its meaning: the scale twice for the scene (+0x110), 1.0 twice for the pair beside it (+0x12c).
+	std::vector<uint8_t> code(t->scale_code.bytes, 0xcc);
+	U::WriteScaleCode(*t, 1440, code.data());
+	const float two_thirds = 1440.0f / 2160.0f;
+	float       first[2] {}, second[2] {};
+	Check(code.size() == 59 && code[0] == 0x48 && code[1] == 0xb8 && code[17] == 0x48 && code[18] == 0xb8, "they stand in instructions that take 8 bytes");
+	Check(std::all_of(code.begin() + 40, code.begin() + 53, [](uint8_t byte) { return byte == 0xcc; }), "the copy of the pair behind them stays the title's");
+	std::memcpy(first, code.data() + 2, 8), std::memcpy(second, code.data() + 19, 8);
+	Check(first[0] == two_thirds && first[1] == two_thirds && second[0] == 1.0f && second[1] == 1.0f, "the scales");
+	for (uint32_t h = 720; h <= 2160; h += 72) {
+		const double width = 3840.0 * static_cast<float>(static_cast<double>(h) / 2160.0);
+		Check(std::lround(width / 128.0) * 128 == static_cast<long>(h * 16 / 9) && U::RenderSizeOk(*t, h * 16 / 9, h), "the title's own rounding leaves the size as it is");
+	}
+	Check(U::RenderHeight(*t, "quality", 0, 0) == 1440 && U::RenderHeight(*t, nullptr, 0, 100) == 2160, "1440 without a choice");
+}
+
+// An output below the context's, which a title that sets its render size itself may ask for (a 2560x1440 one with a 3840x2160 context).
+void TestSmallerOutput() {
+	namespace U = Loader::PssrUnlock;
+	static const U::Session dynamic {0, U::Find("PPSA07631", "01.005.002"), 0, 0, 12000 * U::kMiB, nullptr};
+	static const U::Session scaled {0, U::Find("PPSA38500", "01.002.001"), 1920, 1080, 12800 * U::kMiB, nullptr};
+	U::g_active.store(&dynamic);
+	Check(U::AcceptsOutput(3840, 2160) && U::AcceptsOutput(2560, 1440) && U::AcceptsOutput(960, 540), "the title's output and smaller ones");
+	Check(!U::AcceptsOutput(2560, 1600) && !U::AcceptsOutput(1920, 1440) && !U::AcceptsOutput(640, 360) && !U::AcceptsOutput(7680, 4320), "another shape, too small, too large");
+	Packet     p      = Ppsa38500At1080();
+	const auto assess = [&] { return Assess(true, p.r, &p.e, false, false, true, true); };
+	const auto usable = [&] { return UpscalerContract(p.r, p.e, assess()); };
+	Check(usable() && WrittenBy(p.e) == Picture::Size {3840, 2160}, "4K, and a packet without a size of its own");
+	SetTexture(p.r.output, 2560, 1440, kR11g11b10f, 0x100000000ull);
+	Check(assess().temporal == kOutputSize && !usable(), "the image is smaller than what the packet says it writes");
+	p.e.output_width = 2560, p.e.output_height = 1440;
+	Check(assess().TemporalReady() && usable() && WrittenBy(p.e) == Picture::Size {2560, 1440}, "it says so");
+	p.e.output_width = p.e.output_height = 0, p.e.context_width = 2560, p.e.context_height = 1440;
+	Check(usable(), "a context of that size");
+	SetTexture(p.r.output, 3840, 2160, kR11g11b10f, 0x100000000ull);
+	Check(!usable(), "a context smaller than the image");
+	SetTexture(p.r.output, 2560, 1600, kR11g11b10f, 0x100000000ull);
+	p.e.context_width = 2560, p.e.context_height = 1600;
+	Check(!usable(), "another shape");
+	U::g_active.store(&scaled);
+	Check(U::AcceptsOutput(3840, 2160) && !U::AcceptsOutput(2560, 1440), "a title whose render size Kyty sets: 4K alone");
+	p.e.context_height = 1440;
+	SetTexture(p.r.output, 2560, 1440, kR11g11b10f, 0x100000000ull);
+	Check(!usable(), "and so its packets");
+	U::g_active.store(nullptr);
+}
+
+// The two titles of the older library, as their files say it: PPSA01341 has the later call of it, PPSA21564 the earlier one.
+void TestPssrUnlockOlder() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title *a = U::Find("PPSA01341", "01.007.000"), *b = U::Find("PPSA21564", "01.019.000");
+	Check(a != nullptr && b != nullptr && U::Find("PPSA38500", "01.002.001")->form.source == Pssr::Source::Mfsr2, "two of the older library, the others of the newer");
+	Check(a->form.source == Pssr::Source::Psml && !a->form.standard_depth && !a->form.jitter_in_motion && a->form.motion_gamma == 1 && a->form.mask_left_out && !a->form.previous_depth_left_out,
+	      "PPSA01341: reversed depth, no jitter in its motion, a mask of its own");
+	Check(b->form.source == Pssr::Source::PsmlLegacy && b->form.standard_depth && b->form.jitter_in_motion && b->form.motion_gamma == 1 && b->form.mask_left_out && b->form.previous_depth_left_out,
+	      "PPSA21564: depth that is not reversed, jitter in its motion, a mask and a previous depth");
+	for (const auto* t: {a, b}) {
+		Check(t->shared_blocks == 1 && t->context_blocks == 1 && !t->blocks_apart && t->memory_type == 12 && t->title_render_size && t->output_w == 3840, "one block each, the title's own render size");
+	}
+	Check(a->form.output_exposed && !b->form.output_exposed, "PPSA01341 wants its picture exposed");
+	Check(a->block_bytes == U::kBlock && b->block_bytes == 64 * 1024, "PPSA21564 has no room for two whole blocks");
+	Check(U::BlocksMiB(*a) == 4 && U::BlocksMiB(*b) == 1, "what the menu counts for them");
+	const auto scene = std::ranges::find(b->patches, 0xc80db6u, &U::Title::Patch::rva);
+	Check(scene != b->patches.end() && scene->len == 8 && scene->from[4] == 0 && scene->to[4] == 1, "PPSA21564: a scene does not switch PSSR off");
+	Check(U::RenderSizeOk(*a, 2560, 1440) && U::RenderSizeOk(*a, 3840, 2160) && !U::RenderSizeOk(*a, 1920, 1078), "PPSA01341: 1080 lines and more");
+	Check(U::RenderSizeOk(*b, 2432, 1368) && U::RenderSizeOk(*b, 3328, 1872), "PPSA21564: the sizes it plays at");
+
+	static const U::Session older {0x10000000, a, 0, 0, 12000 * U::kMiB, nullptr}, other {0x10000000, b, 0, 0, 12000 * U::kMiB, nullptr};
+	uint64_t pointer = 0;
+	uint32_t value   = 0;
+	Check(!U::OpenForPsml() && !U::OpenFor(Pssr::Source::Psml) && !U::MirrorAt(&pointer, &value), "no route: nothing is open");
+	U::g_active.store(&older);
+	Check(U::OpenForPsml() && U::OpenFor(Pssr::Source::Psml) && !U::OpenFor(Pssr::Source::PsmlLegacy) && !U::OpenFor(Pssr::Source::Mfsr2), "one library, one of its calls");
+	Check(U::MirrorAt(&pointer, &value) && pointer == 0x10000000 + 0x2ee5588 && value == 1, "where PPSA01341 says that it mirrors its picture");
+	U::g_active.store(&other);
+	Check(U::OpenForPsml() && U::OpenFor(Pssr::Source::PsmlLegacy) && !U::MirrorAt(&pointer, &value), "PPSA21564's");
+	U::g_active.store(nullptr);
+
+	Check(a->held_back_mib == 8 && b->held_back_mib == 0, "memory held back for the library");
+	Check(U::WithoutHeldBack(100 * U::kMiB) == 100 * U::kMiB, "nothing is held back without a route");
+	U::g_held_back.store(8 * U::kMiB);
+	Check(U::WithoutHeldBack(100 * U::kMiB) == 92 * U::kMiB && U::WithoutHeldBack(6 * U::kMiB) == 0, "until the library has its blocks");
+	U::HeldBackIsTaken();
+	Check(U::WithoutHeldBack(6 * U::kMiB) == 6 * U::kMiB, "then all of it is the title's");
+}
+
+// A packet of theirs, as their code makes it.
+Packet Older(const Loader::PssrUnlock::Title& t, uint32_t w, uint32_t h) {
+	Packet p;
+	const bool standard = t.form.standard_depth;
+	SetTexture(p.r.output, 3840, 2160, kR11g11b10f, 0x100000000ull);
+	SetTexture(p.r.input, w, h, standard ? kRgba16f : kR11g11b10f, 0x200000000ull, 27);
+	SetTexture(p.r.depth, w, h, kR32f, 0x300000000ull, 24);
+	SetTexture(p.r.motion, w, h, standard ? kRgba16f : kRg16f, 0x400000000ull, 27);
+	SetTexture(p.r.exposure, 1, 1, kR32f, 0x500000000ull);
+	SetTexture(p.e.particle_mask, w, h, kR8, 0x600000000ull, 27);
+	p.r.width = w, p.r.height = h, p.r.context = 42, p.r.pre_exposure = 1;
+	p.r.jitter[0] = 0.25f, p.r.jitter[1] = -0.375f;
+	p.r.motion_scale[0] = -static_cast<float>(w), p.r.motion_scale[1] = -static_cast<float>(h);
+	p.r.flags         = standard ? 0 : Pssr::kReverseDepth;
+	p.e.title_flags   = p.r.flags << 15;
+	p.e.source        = static_cast<uint32_t>(t.form.source);
+	p.e.magic         = Pssr::ExtensionMagic;
+	p.e.dwords        = Pssr::ExtensionDwords;
+	p.e.context_width = 3840, p.e.context_height = 2160, p.e.context_generation = 1, p.e.dispatch_id = 2;
+	p.e.depth_range[0] = 0.1f, p.e.depth_range[1] = 10000;
+	p.e.motion_gamma       = 1;
+	p.e.previous_jitter[0] = -0.125f, p.e.previous_jitter[1] = 0.125f;
+	p.e.present            = Pssr::kHasDepthRange | Pssr::kHasParticleMask | Pssr::kHasPreviousJitter;
+	if (standard) {
+		SetTexture(p.e.previous_depth, w, h, kR32f, 0x700000000ull, 24);
+		p.e.motion_offset[0] = 0.375f, p.e.motion_offset[1] = -0.5f; // the jitter less the one before
+		p.e.present |= Pssr::kHasPreviousDepth | Pssr::kHasMotionOffset;
+	}
+	return p;
+}
+
+void TestOlderPackets() {
+	namespace U = Loader::PssrUnlock;
+	static const U::Session first {0, U::Find("PPSA01341", "01.007.000"), 0, 0, 12000 * U::kMiB, nullptr}, second {0, U::Find("PPSA21564", "01.019.000"), 0, 0, 12000 * U::kMiB, nullptr};
+	for (const auto* s: {&first, &second}) {
+		const bool   standard = s->title->form.standard_depth;
+		const Packet good     = standard ? Older(*s->title, 2432, 1368) : Older(*s->title, 2560, 1440);
+		U::g_active.store(s);
+		const auto trouble = [&](const Packet& p) {
+			const char* why = UpscalerTrouble(p.r, p.e, Assess(true, p.r, &p.e, false, false, true, true), Session());
+			return std::string(why != nullptr ? why : "");
+		};
+		const auto refused = [&](auto change, const char* what) {
+			Packet p = good;
+			change(p);
+			Check(!trouble(p).empty(), what);
+			return trouble(p);
+		};
+		Check(trouble(good).empty(), "the title's own packet");
+		Check(!UpscalerContract(good.r, good.e, AssessGpu(good)), "which nothing takes without the route");
+		Check(UpscalerFlags(good.r, false) == (Picture::Upscale::kDynamic | Picture::Upscale::kHdr | (standard ? 0u : static_cast<uint32_t>(Picture::Upscale::kInverted))), "depth as it runs");
+		Check(refused([](Packet& p) { p.e.source = static_cast<uint32_t>(Pssr::Source::Mfsr2); }, "another library").find("another PSSR") != std::string::npos, "in words");
+		refused([](Packet& p) { p.r.flags ^= Pssr::kReverseDepth, p.e.title_flags ^= Pssr::kReverseDepth << 15; }, "depth the other way round");
+		refused([](Packet& p) { p.e.motion_gamma = 0; }, "another curve");
+		refused([](Packet& p) { p.e.title_flags |= 1u << 14; }, "a flag that nobody knows");
+		refused([](Packet& p) { p.e.title_flags |= Pssr::kReverseDepth; }, "a flag in the newer library's place");
+		refused([](Packet& p) { p.e.present |= Pssr::kHasVrLookup; }, "a headset's table");
+		refused([](Packet& p) { p.r.pre_exposure = 0; }, "no pre-exposure");
+		refused([](Packet& p) { p.e.motion_offset[0] += 0.25f, p.e.present |= Pssr::kHasMotionOffset; }, "an offset that is not the jitter's");
+		if (standard) {
+			refused([](Packet& p) { p.e.present &= ~Pssr::kHasPreviousJitter; }, "an offset with no jitter to compare with");
+			Packet p = good; // the title's first picture, and each after a new size: no past, so no motion
+			p.r.flags |= Pssr::kReset, p.e.present &= ~Pssr::kHasPreviousJitter;
+			Check(trouble(p).empty(), "a reset");
+		} else {
+			refused([](Packet& p) { p.e.present |= Pssr::kHasPreviousDepth; }, "a previous depth that its file does not name");
+		}
+	}
+	U::g_active.store(nullptr);
 }
 
 // The base-console path's views (David's ff960df01 / 1c53e545a test, with the session's render range).
@@ -710,6 +1041,12 @@ void TestPerceptualBridge() {
 	Check(!HasExposureImage(q.r), "X not in place");
 	SetTexture(q.r.exposure, 1, 1, 77, 0x100000000ull);
 	Check(!HasExposureImage(q.r), "aliases the output the unpack writes");
+	Libs::Graphics::Pssr::PacketForm form;
+	Check(ExposureTrouble(q.r, form) == nullptr, "nobody asks for an exposed output");
+	form.output_exposed = true;
+	Check(ExposureTrouble(q.r, form) != nullptr, "an exposed output without an exposure");
+	SetTexture(q.r.exposure, 1, 1, kR32f, 0x500000000ull);
+	Check(ExposureTrouble(q.r, form) == nullptr, "and with one");
 
 	// The history reset: more than 6x either way between two valid exposures.
 	Check(!ExposureJump(1.0f, 1.0f) && !ExposureJump(1.0f, 5.9f) && !ExposureJump(5.9f, 1.0f), "small changes keep the history");
@@ -729,6 +1066,12 @@ int main() {
 	TestPssrFiles();
 	TestPssrUnlock();
 	TestPssrUnlockSaros();
+	TestPssrUnlockSteps();
+	TestPssrUnlockWithoutBlocks();
+	TestPssrUnlockScaleCode();
+	TestSmallerOutput();
+	TestPssrUnlockOlder();
+	TestOlderPackets();
 	TestBaseViews();
 	TestPackSwitches();
 	TestPerceptualBridge();

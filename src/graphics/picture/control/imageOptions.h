@@ -36,6 +36,8 @@ struct TitleCaps {
 	bool    backend_unavailable = false; // it was made for another version of the game
 	bool    preset_rows         = false; // without a backend: patches that set a render height at the next start
 	int     ps5_h               = 0;     // the render height as on a PS5, now (0: not known)
+	bool    size_by_packets     = false; // the game's PSSR runs: its packets say the render size, and neither a backend nor ps5_h is taken for it
+	bool    size_moves          = false; // with that: some packets are smaller
 	std::vector<int> render_heights;     // the heights that Fixed offers
 
 	bool        profile            = false;
@@ -67,6 +69,7 @@ struct TitleCaps {
 	bool             output_caps_render = false; // the engine keeps the render size at or below the output (loader/renderDrsBounds)
 
 	bool pssr_path = false; // the executable has a PSSR path that Kyty opens (loader/pssrUnlock.h)
+	int  pssr_mib  = 0;     // what the game allocates for the PSSR library on it (PssrUnlock::BlocksMiB)
 	bool pssr_live = false; // and the live render scale works on it
 	bool pssr_runs = false; // it is open in this start
 
@@ -90,6 +93,8 @@ struct TitleCaps {
 
 	bool pro_mode_ok = false; // PS5 Pro mode starts a game on the native path (none yet)
 
+	// The render height is the most that the game goes to, not the one it always has.
+	[[nodiscard]] bool RendersUpTo() const { return size_by_packets ? size_moves : backend == Backend::Table || backend == Backend::Step || backend == Backend::Bounds; }
 	// Without an upscaler profile Kyty's upscalers run on the game's PSSR path or not at all.
 	[[nodiscard]] bool PssrOnly() const { return pssr_path && !profile; }
 	// Another output counts for the upscaler that runs in this start, not only in the next one.

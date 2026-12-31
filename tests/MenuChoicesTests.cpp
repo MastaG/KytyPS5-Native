@@ -34,6 +34,8 @@ static struct Run {
 	Picture::Control::FrameGenMode framegen = Picture::Control::FrameGenMode::Off;
 	bool                           profile  = true;
 	bool                           on_pssr  = false;
+	Picture::Run::PacketSize       packets; // PacketRenderSize
+	Loader::RenderFixedTier::Info  tier;
 	bool                           picks    = false; // Kyty picks the upscaler that he has not chosen: `pick`
 	Picture::Control::UpscalerKind chosen   = Picture::Control::UpscalerKind::Game, pick = Picture::Control::UpscalerKind::Fsr3;
 	int                            tried    = 0; // TryUpscalerAgain
@@ -87,7 +89,9 @@ std::pair<uint32_t, uint32_t> OutputSize() { return {3840, 2160}; }
 int                           PassLines() { return 0; }
 int                           MadeLines() { return 0; }
 bool                          OutputUnused() { return false; }
+PacketSize                    PacketRenderSize() { return g_run.packets; }
 bool                          RenderTableMapped() { return false; }
+bool                          RenderTableOutOfReach() { return false; }
 RenderResolutionInfo          RenderResolutionState() { return {}; }
 int                           Sharpen() { return -1; }
 int                           Despeckle() { return 1; }
@@ -182,7 +186,7 @@ namespace RenderModeTable {
 Info State() { return {}; }
 } // namespace RenderModeTable
 namespace RenderFixedTier {
-Info State() { return {}; }
+Info State() { return g_run.tier; }
 } // namespace RenderFixedTier
 namespace RenderDrsBounds {
 Info State() { return g_run.bounds; }
@@ -738,6 +742,22 @@ static void KytysPick() {
 	setenv("KYTY_QSSR", "0", 1);
 }
 
+// The title's own setting has a size, its fourth tier's, and its PSSR packets another: the overlay, the status line and the line under the rows say the packets'.
+static void SizeOfThePackets() {
+	const auto image = [] { return V2ImageNow(false); };
+	const auto line  = [&] { const auto im = image(); return IP::PictureLine(im.plan_run, im.caps, im.run); };
+	Start({{"KYTY_UPSCALER", "fsr3"}, {"KYTY_IMAGE_SOURCE", "pssr"}});
+	g_run.tier = {.status = 1, .ready = true, .tier = 3};
+	CHECK(PictureOf(image()).render_h == 1872 && line().starts_with("1872p") && RrStatus(RrViewNow()).ends_with("now 1872p")); // (without the route)
+	g_run.on_pssr = true;
+	CHECK(PictureOf(image()).render_h == 0 && !PictureOf(image()).up_to && line().starts_with("The game's size") && RrStatus(RrViewNow()).find("now") == std::string::npos);
+	g_run.packets = {.lines = 1368};
+	CHECK(PictureOf(image()).render_h == 1368 && !PictureOf(image()).up_to && line().starts_with("1368p") && RrStatus(RrViewNow()).ends_with("now 1368p"));
+	g_run.packets.goes_below = true;
+	CHECK(PictureOf(image()).render_h == 1368 && PictureOf(image()).up_to && line().starts_with("Up to 1368p") && RrStatus(RrViewNow()).ends_with("now up to 1368p"));
+	g_run.on_pssr = false, g_run.packets = {}, g_run.tier = {};
+}
+
 // ---- HLX DLSS's one-time set-up, asked for from the running game (dlssSetup.h) ----
 static constexpr const char* kOffer = "about 5 minutes|about 25 minutes|auto";
 static V2Page Asked() { return V2Build(GetState()); }
@@ -1155,6 +1175,7 @@ int main(int argc, char** argv) {
 		Libs::Graphics::NoLineStaysNone();
 		Libs::Graphics::WhatCannotBeUsed();
 		Libs::Graphics::ImageSource();
+		Libs::Graphics::SizeOfThePackets();
 		Libs::Graphics::MakoProgram();
 		Libs::Graphics::SizeOfTheEngine();
 		Libs::Graphics::OneLineAKey();

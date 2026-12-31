@@ -108,7 +108,8 @@ std::string UpscalerThatRuns(Kind asked, const PC::Fallback* fallback) {
 }
 
 std::string GameUpscalerText(const std::string& label, bool pssr, const PC::Fallback* fallback) {
-	if (pssr || (fallback != nullptr && fallback->value == PC::kPlain)) {
+	const bool own = fallback != nullptr && fallback->value == PC::UpscalerKey(Kind::Game); // (it goes its own way with the PSSR route open)
+	if (!own && (pssr || (fallback != nullptr && fallback->value == PC::kPlain))) {
 		return "plain scaling";
 	}
 	return label.empty() ? "Game" : label;

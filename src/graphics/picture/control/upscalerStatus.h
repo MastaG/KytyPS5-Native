@@ -43,10 +43,16 @@ struct UpscalerFacts {
 	// PSSR: the upscaler takes the game's own packets, and a plain scaling pass writes those it does not take.
 	struct Packets {
 		bool        upscaled      = false;   // (else a diagnostic mode: no upscaler is meant to run)
+		bool        in_headset    = false;   // the game shows a VR headset its picture and makes no packets for it: its own upscaler does that
 		double      plain_seconds = -1;      // how long plain scaling has written every packet; < 0: it does not
 		const char* plain_reason  = nullptr; // the code of the last packet
 		int64_t     unwritten_ms  = -1;      // how long nothing has written them; < 0: none has come yet
 		int         taken         = 0;       // by the upscaler, so far
+		bool        unfit_often   = false;   // some of them, and too many, are not what the title's route file says: those are scaled plainly, one here and one there
+		std::string refused;                 // what Kyty's PSSR library has refused the game, and no packet has come since; empty: nothing
+		double      refused_seconds = 0;     // since when
+		double      idle_seconds    = 0;     // for how long the game has shown pictures without one (run/idleTime.h); 0: they come, or it stands still
+		double      own_taa_seconds = 0;     // how long the game has run its own TAA, which PSSR takes the place of; 0: it does not
 	};
 	bool    pssr = false;
 	Packets packets;
@@ -68,6 +74,11 @@ struct UpscalerFacts {
 	bool calibration_waits = false;  // for memory
 	bool calibrating       = false;  // the game's TAA is still being measured
 };
+// The route is open, and the game does not take it: no packet comes, and its own TAA makes the picture. (With neither it shows no scene, or one whose TAA the
+// profile does not name.) Nothing that Kyty has refused it: that would be the reason, and not the game's choice.
+inline bool GoesItsOwnWay(const UpscalerFacts::Packets& p) {
+	return p.refused.empty() && p.own_taa_seconds >= kLastsSeconds && (p.unwritten_ms < 0 || p.idle_seconds >= kLastsSeconds);
+}
 struct UpscalerAnswer: Shortfall {
 	bool               starting = false; // it has not run yet
 	bool               between  = false; // it can run, and there is nothing for it at the moment
@@ -82,7 +93,9 @@ struct Gone {
 std::optional<Gone> WhyGone(const UpscalerFacts& facts);
 
 // The row's report for `between`. It says what goes on now, and nothing about the run as a whole: the plan file, which is read after the game, leaves it out.
-inline bool BetweenScenes(const Fallback& f) { return f.state == FallbackState::Paused && f.row == "upscaler" && f.code == Because::NoScene; }
+inline bool BetweenScenes(const Fallback& f) {
+	return f.state == FallbackState::Paused && f.row == "upscaler" && (f.code == Because::NoScene || f.code == Because::VrHeadset);
+}
 
 // The upscaler a change of the settings did not take. Held until another one is taken or the player has been told.
 class Refusal { // any thread

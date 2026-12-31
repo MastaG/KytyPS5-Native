@@ -1,6 +1,7 @@
 #include "common/abi.h"
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/guest_gpu/pssr.h"
+#include "loader/pssrUnlock.h"
 #include "loader/symbolDatabase.h"
 
 #include <gtest/gtest.h>
@@ -12,7 +13,11 @@
 #include <cstring>
 #include <limits>
 #include <tuple>
+#include <utility>
 #include <vector>
+
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace Libs::LibPsml {
 void InitPsml_1(Loader::SymbolDatabase *symbols);
@@ -192,6 +197,31 @@ protected:
                 not_initialized);
       EXPECT_EQ(Function<EnableFeature>("lcZD9tJraAw")(1), 0);
       EXPECT_EQ(Function<EnableFeature>("xNZM9Y5lf-M")(1), 0);
+    }
+    // On the base console the library starts for a title whose route opens this one, and for no other. (Each in a process of its own: it starts once.)
+    for (const auto &[source, state, expected] : {std::tuple{Pssr::Source::Mfsr2, true, ERROR_NOT_TRINITY},
+                                                  {Pssr::Source::Psml, false, ERROR_NOT_TRINITY},
+                                                  {Pssr::Source::Psml, true, 0},
+                                                  {Pssr::Source::PsmlLegacy, true, 0}}) {
+      const pid_t child = fork();
+      ASSERT_GE(child, 0);
+      if (child == 0) {
+        static Loader::PssrUnlock::Title title;
+        title.form.source = source;
+        static const Loader::PssrUnlock::Session session{
+            .base = 0,
+            .title = &title,
+            .render_w = 0,
+            .render_h = 0,
+            .direct_total = 1ull << 33u,
+            .check = state ? +[](Loader::PssrUnlock::Stage, uint64_t, uint64_t) { return true; }
+                           : +[](Loader::PssrUnlock::Stage, uint64_t, uint64_t) { return false; }};
+        Loader::PssrUnlock::g_active.store(&session);
+        _exit(Function<Initialize>("3WVD91e12ZQ")() == expected ? 0 : 1);
+      }
+      int status = -1;
+      ASSERT_EQ(waitpid(child, &status, 0), child);
+      EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << "source " << static_cast<uint32_t>(source) << ", state " << state;
     }
     g_trinity = true;
     ASSERT_EQ(Function<Initialize>("3WVD91e12ZQ")(), 0);
@@ -1185,6 +1215,363 @@ TEST_F(PsmlMfsr2Test, PacketVersion2CarriesParticleMaskDepthRangeAndColorSpace) 
   EXPECT_EQ(ext.issues, Pssr::kNonFiniteJitter);
   EXPECT_EQ(Function<Release>("Kyy1baXgaVU")(context), 0);
 }
+
+// The base console's path (loader/pssrUnlock.h): the numbers of blocks are the title's file's.
+class PsmlMfsr2BaseTest : public PsmlMfsr2Test {
+protected:
+  static void SetUpTestSuite() { (void)Function<Initialize>("o+NM86gEwFE")(); }
+  void SetUp() override {
+    title.title_render_size = true;
+    title.blocks_apart = true;
+    title.output_w = 3840;
+    title.output_h = 2160;
+    Loader::PssrUnlock::g_refusal = {};
+    asked.clear();
+  }
+  void TearDown() override { Loader::PssrUnlock::g_active.store(nullptr); }
+
+  void Install(uint32_t shared, uint32_t context) {
+    title.shared_blocks = shared;
+    title.context_blocks = context;
+    session = {.base = 0,
+               .title = &title,
+               .render_w = 0,
+               .render_h = 0,
+               .direct_total = 1ull << 33u,
+               .check = [](Loader::PssrUnlock::Stage, uint64_t, uint64_t) { return true; },
+               .take_blocks =
+                   [](Loader::PssrUnlock::Stage, const uint64_t *offsets, uint64_t count) {
+                     asked.insert(asked.end(), offsets, offsets + count);
+                     return true;
+                   }};
+    Loader::PssrUnlock::g_active.store(&session);
+  }
+
+  static inline std::vector<uint64_t> asked;
+  Loader::PssrUnlock::Title title;
+  Loader::PssrUnlock::Session session{};
+};
+
+TEST_F(PsmlMfsr2BaseTest, BlockNumbersAreTheTitlesOwn) {
+  for (const uint32_t count : {0u, 1u}) {
+    Install(count, count);
+    asked.clear();
+    for (size_t i = 0; i < blocks.size(); i++) blocks[i].offset = i * 0x200000;
+    Mfsr2SharedParameters shared_params{.max_width = 3840, .max_height = 2160};
+    Requirements requirements;
+    ASSERT_EQ(Function<GetRequirements>("1ic5q-kdOsc")(&requirements, &shared_params), 0);
+    EXPECT_EQ(requirements.count, count);
+    void *shared = nullptr;
+    shared_params.blocks = count != 0 ? blocks.data() : nullptr;
+    shared_params.block_count = 123;
+    EXPECT_EQ(Function<Create>("gMduXCLYrNg")(&shared, &shared_params), MFSR2_INVALID_PARAMETER);
+    EXPECT_EQ(Loader::PssrUnlock::StandingRefusal().why, Loader::PssrUnlock::Refused::Memory);
+    shared_params.block_count = count;
+    ASSERT_EQ(Function<Create>("gMduXCLYrNg")(&shared, &shared_params), 0);
+    EXPECT_EQ(Loader::PssrUnlock::StandingRefusal().why, Loader::PssrUnlock::Refused::No);
+
+    Mfsr2ContextParameters context_params;
+    context_params.shared = shared;
+    ASSERT_EQ(Function<GetRequirements>("5z2gBlqxJ+0")(&requirements, &context_params), 0);
+    EXPECT_EQ(requirements.count, count);
+    void *context = nullptr;
+    context_params.block_count = count;
+    context_params.blocks = count != 0 ? blocks.data() : nullptr;
+    if (count != 0) { // (a block that the shared resources have)
+      EXPECT_EQ(Function<Create>("m9JLPc3wOQw")(&context, &context_params), MFSR2_INVALID_PARAMETER);
+      context_params.blocks = &blocks[1];
+    }
+    ASSERT_EQ(Function<Create>("m9JLPc3wOQw")(&context, &context_params), 0);
+    EXPECT_EQ(asked.size(), 2 * count);
+    // Shared resources cannot go before the context; then both, and all of it once more.
+    EXPECT_NE(Function<Release>("0GAw7SmkwII")(shared), 0);
+    ASSERT_EQ(Function<Release>("Kyy1baXgaVU")(context), 0);
+    ASSERT_EQ(Function<Release>("0GAw7SmkwII")(shared), 0);
+  }
+}
+
+// A title that sets its render size itself: resources and a context for less than 4K, and less than the context's size from a dispatch.
+TEST_F(PsmlMfsr2BaseTest, OutputsBelow4K) {
+  Install(0, 0);
+  const auto make = [](uint16_t w, uint16_t h, void **shared, void **context) {
+    const Mfsr2SharedParameters shared_params{.max_width = w, .max_height = h};
+    if (const int error = Function<Create>("gMduXCLYrNg")(shared, &shared_params); error != 0) return error;
+    const Mfsr2ContextParameters context_params{.shared = *shared, .width = w, .height = h};
+    return Function<Create>("m9JLPc3wOQw")(context, &context_params);
+  };
+  const auto release = [](void *shared, void *context) {
+    ASSERT_EQ(Function<Release>("Kyy1baXgaVU")(context), 0);
+    ASSERT_EQ(Function<Release>("0GAw7SmkwII")(shared), 0);
+  };
+  const auto color = Texture(3840, 2160, 0x20000);
+  std::vector<uint32_t> command(0x900);
+  Pssr::Extension ext{};
+  const auto dispatch = [&](void *context, const auto &output, uint32_t w, uint32_t h, uint32_t dwords = 0x900) {
+    const Mfsr2DispatchParameters params{.output = output.data(), .color = color.data(), .width = w, .height = h, .flags = 1};
+    const CommandSpace space{command.data(), dwords};
+    const int error = Function<Dispatch>("lrJwpLjKXRc")(context, &space, &params);
+    if (error == 0) (void)ParseV2(command, &ext);
+    return error;
+  };
+  void *shared = nullptr, *context = nullptr;
+  EXPECT_EQ(make(1920, 1440, &shared, &context), MFSR2_INVALID_PARAMETER);
+  ASSERT_EQ(make(2560, 1440, &shared, &context), 0);
+  ASSERT_EQ(dispatch(context, Texture(2560, 1440, 0x10000), 1920, 1080), 0);
+  EXPECT_EQ(Pssr::OutputOf(ext), std::pair(2560u, 1440u));
+  release(shared, context);
+
+  ASSERT_EQ(make(3840, 2160, &shared, &context), 0);
+  ASSERT_EQ(dispatch(context, Texture(3840, 2160, 0x10000), 2560, 1440), 0);
+  EXPECT_EQ(Pssr::OutputOf(ext), std::pair(3840u, 2160u));
+  EXPECT_EQ(ext.output_width, 0u);
+  ASSERT_EQ(dispatch(context, Texture(2560, 1440, 0x10000), 2560, 1440), 0);
+  EXPECT_EQ(Pssr::OutputOf(ext), std::pair(2560u, 1440u));
+  EXPECT_EQ(ext.context_width, 3840u);
+  EXPECT_EQ(dispatch(context, Texture(2560, 1440, 0x10000), 2688, 1512), MFSR2_RENDER_SIZE); // (more than it writes)
+  EXPECT_EQ(Loader::PssrUnlock::StandingRefusal().why, Loader::PssrUnlock::Refused::Frame);
+  EXPECT_EQ(dispatch(context, Texture(2560, 1600, 0x10000), 1920, 1080), MFSR2_INVALID_TEXTURE);
+  // A title whose render size Kyty sets: the context's output, and just the space that GetDispatchDwords says.
+  title.title_render_size = false;
+  EXPECT_EQ(dispatch(context, Texture(2560, 1440, 0x10000), 1920, 1080), MFSR2_INVALID_TEXTURE);
+  EXPECT_NE(dispatch(context, Texture(3840, 2160, 0x10000), 1920, 1080), 0);
+  EXPECT_EQ(dispatch(context, Texture(3840, 2160, 0x10000), 1920, 1080, 0x800), 0);
+  title.title_render_size = true;
+  release(shared, context);
+}
+
+// The same route for the older library (its files say `interface`): what the newer one checks there, it checks too.
+class PsmlBaseTest : public testing::Test {
+protected:
+  static void SetUpTestSuite() { (void)Function<Initialize>("3WVD91e12ZQ")(); }
+  void SetUp() override {
+    title.title_render_size = true;
+    title.shared_blocks = title.context_blocks = 1;
+    title.output_w = 3840;
+    title.output_h = 2160;
+    Loader::PssrUnlock::g_refusal = {};
+    title.form.source = Pssr::Source::PsmlLegacy;
+    asked.clear();
+    refuse_state = false;
+    for (size_t i = 0; i < blocks.size(); i++) blocks[i].offset = i * 0x200000;
+    session = {.base = 0,
+               .title = &title,
+               .render_w = 0,
+               .render_h = 0,
+               .direct_total = 1ull << 33u,
+               .check = [](Loader::PssrUnlock::Stage stage, uint64_t address, uint64_t bytes) {
+                 asked.push_back({static_cast<int>(stage), address, bytes});
+                 return !refuse_state;
+               }};
+    Loader::PssrUnlock::g_active.store(&session);
+  }
+  void TearDown() override {
+    if (context != nullptr) EXPECT_EQ(Function<Release>("JaLBe0P3jSU")(context), 0);
+    if (shared != nullptr) EXPECT_EQ(Function<Release>("jEevBXmagOQ")(shared), 0);
+    Loader::PssrUnlock::g_active.store(nullptr);
+    Loader::PssrUnlock::g_held_back.store(0);
+  }
+  int MakeShared(const MemoryBlock *at, uint64_t count) {
+    SharedParameters params;
+    params.blocks = at;
+    params.block_count = count;
+    return Function<CreateShared>("eWoKNeB6V-k")(&shared, &params);
+  }
+  int MakeContext(const MemoryBlock *at, uint16_t width = 3840, uint16_t height = 2160, uint32_t profile = 0) {
+    ContextParameters params{.profile = profile, .blocks = at, .block_count = 1, .width = width, .height = height, .shared = shared};
+    void *made = nullptr;
+    const int error = Function<CreateContext>("fccGInHrj8A")(&made, &params);
+    if (made != nullptr) context = made;
+    return error;
+  }
+
+  using Asked = std::tuple<int, uint64_t, uint64_t>;
+  static inline std::vector<Asked> asked;
+  static inline bool refuse_state = false;
+  Loader::PssrUnlock::Title title;
+  Loader::PssrUnlock::Session session{};
+  std::array<MemoryBlock, 4> blocks;
+  void *shared = nullptr, *context = nullptr;
+};
+
+TEST_F(PsmlBaseTest, OneContextWithTheFilesBlocksAndOutput) {
+  using Stage = Loader::PssrUnlock::Stage;
+  Loader::PssrUnlock::g_held_back.store(8ull << 20u);
+  Requirements requirements{};
+  const SharedParameters none;
+  ASSERT_EQ(Function<GetRequirements>("+2KpvixvL6E")(&requirements, &none), 0);
+  EXPECT_EQ(requirements.count, 1u); // (52 without the route)
+  EXPECT_EQ(MakeShared(blocks.data(), 2), ERROR_INVALID_SHARED); // more than its file says
+  const MemoryBlock outside{.offset = 1ull << 33u};
+  EXPECT_EQ(MakeShared(&outside, 1), ERROR_INVALID_SHARED);
+  refuse_state = true;
+  EXPECT_EQ(MakeShared(blocks.data(), 1), ERROR_INVALID_SHARED); // (the kernel knows no such allocation)
+  refuse_state = false;
+  asked.clear();
+  ASSERT_EQ(MakeShared(blocks.data(), 1), 0);
+  EXPECT_EQ(asked, std::vector<Asked>({{static_cast<int>(Stage::Shared), 0, 0x200000}}));
+
+  EXPECT_NE(MakeContext(&blocks[1], 1920, 1080 + 2), 0); // of another shape
+  EXPECT_NE(MakeContext(&blocks[1], 3840, 2160, 1), 0);  // another profile
+  EXPECT_NE(MakeContext(&blocks[0]), 0);                 // the block of the shared resources
+  void *private_context = nullptr;
+  ContextParameters params{.blocks = &blocks[1], .block_count = 1, .width = 3840, .height = 2160};
+  EXPECT_NE(Function<CreateContext>("gxv3i+MTEzU")(&private_context, &params), 0); // one without them
+  EXPECT_EQ(private_context, nullptr);
+  EXPECT_EQ(context, nullptr);
+  EXPECT_EQ(Loader::PssrUnlock::WithoutHeldBack(100ull << 20u), 92ull << 20u);
+  EXPECT_EQ(Loader::PssrUnlock::WithoutHeldBack(8ull << 20u), 0u); // what is left is the library's
+  ASSERT_EQ(MakeContext(&blocks[1]), 0);
+  EXPECT_EQ(asked.back(), Asked(static_cast<int>(Stage::Context), 0x200000, 0x200000));
+  EXPECT_EQ(Loader::PssrUnlock::WithoutHeldBack(8ull << 20u), 8ull << 20u); // it has its memory
+  void *const first = std::exchange(context, nullptr);
+  EXPECT_EQ(MakeContext(&blocks[2]), ERROR_TOO_MANY_CONTEXTS);
+  EXPECT_EQ(context, nullptr);
+  context = first;
+}
+
+// What Kyty refuses a title is kept for the menu: the first of what follows from it, until the title gets that far once more.
+TEST_F(PsmlBaseTest, RefusalsAreKeptUntilTheTitleGetsFurther) {
+  using Loader::PssrUnlock::Refused;
+  using Loader::PssrUnlock::Stage;
+  const auto standing = [] { return Loader::PssrUnlock::StandingRefusal().why; };
+  const auto dispatch = [&](const char *nid) {
+    uint32_t command[4]{};
+    const CommandSpace space{command, 4}; // (no space for a packet)
+    const DispatchParameters none{};
+    return Function<Dispatch>(nid)(context, &space, &none);
+  };
+  Loader::PssrUnlock::g_refusal = {};
+  EXPECT_NE(MakeShared(blocks.data(), 2), 0);
+  EXPECT_EQ(standing(), Refused::Memory);
+  EXPECT_NE(MakeContext(&blocks[1]), 0); // (it goes on without them: still the first)
+  EXPECT_NE(dispatch("RUNLFro+qok"), 0);
+  EXPECT_EQ(standing(), Refused::Memory);
+  ASSERT_EQ(MakeShared(blocks.data(), 1), 0);
+  EXPECT_EQ(standing(), Refused::No);
+  EXPECT_NE(MakeContext(&blocks[1], 1920, 1080 + 2), 0);
+  EXPECT_EQ(standing(), Refused::Output);
+  EXPECT_NE(MakeShared(blocks.data(), 1), 0); // (there are some)
+  EXPECT_EQ(standing(), Refused::Output);
+  Loader::PssrUnlock::Accept(Stage::Shared); // resources made anew do not help the context
+  EXPECT_EQ(standing(), Refused::Output);
+  Loader::PssrUnlock::g_refusal = {};
+  EXPECT_NE(MakeContext(&blocks[1], 3840, 2160, 1), 0);
+  EXPECT_EQ(standing(), Refused::Library);
+  Loader::PssrUnlock::g_refusal = {};
+  refuse_state = true;
+  EXPECT_NE(MakeContext(&blocks[1]), 0);
+  EXPECT_EQ(standing(), Refused::State);
+  refuse_state = false;
+  ASSERT_EQ(MakeContext(&blocks[1]), 0);
+  EXPECT_EQ(standing(), Refused::No);
+  EXPECT_NE(dispatch("RUNLFro+qok"), 0);
+  EXPECT_EQ(standing(), Refused::Frame);
+  Loader::PssrUnlock::g_refusal = {};
+  EXPECT_NE(dispatch("94iBp3KvIuI"), 0); // the later call: not the one of its file
+  EXPECT_EQ(standing(), Refused::Library);
+  for (const auto why : {Refused::Library, Refused::Output, Refused::Memory, Refused::State, Refused::Frame}) EXPECT_STRNE(Loader::PssrUnlock::Words(why), "");
+  Loader::PssrUnlock::Accept(Stage::Dispatch);
+  EXPECT_EQ(standing(), Refused::No);
+  Loader::PssrUnlock::g_active.store(nullptr); // without the route there is nothing to tell
+  Loader::PssrUnlock::Refuse(Stage::Dispatch, Refused::Frame);
+  EXPECT_EQ(standing(), Refused::No);
+  Loader::PssrUnlock::g_active.store(&session);
+}
+
+// A title with less than its blocks of 2 MiB left: it is told of the size that its file says, takes that much, and both checks go by it.
+TEST_F(PsmlBaseTest, BlocksOfTheSizeThatTheFileSays) {
+  constexpr uint64_t kSmall = 0x10000;
+  title.block_bytes = kSmall;
+  for (size_t i = 0; i < blocks.size(); i++) blocks[i] = {.offset = 0x200000 + i * kSmall, .size = kSmall};
+  Requirements requirements{};
+  const SharedParameters none;
+  ASSERT_EQ(Function<GetRequirements>("+2KpvixvL6E")(&requirements, &none), 0);
+  EXPECT_TRUE(requirements.size == kSmall && requirements.alignment == kSmall && requirements.count == 1);
+  const MemoryBlock whole{.offset = 0x200000};
+  EXPECT_EQ(MakeShared(&whole, 1), ERROR_INVALID_SHARED);
+  ASSERT_EQ(MakeShared(&blocks[0], 1), 0);
+  EXPECT_EQ(asked.back(), Asked(static_cast<int>(Loader::PssrUnlock::Stage::Shared), 0x200000, kSmall));
+  ASSERT_EQ(MakeContext(&blocks[1]), 0);
+  EXPECT_EQ(asked.back(), Asked(static_cast<int>(Loader::PssrUnlock::Stage::Context), 0x200000 + kSmall, kSmall));
+}
+
+// What the older call has and only the route's packets carry: the mask, near and far, whose packet it is, and the jitter of the dispatch before.
+TEST_F(PsmlBaseTest, DispatchCarriesWhatTheOlderCallHas) {
+  title.form.mask_left_out = true;
+  ASSERT_EQ(MakeShared(blocks.data(), 1), 0);
+  ASSERT_EQ(MakeContext(&blocks[1]), 0);
+  const auto output = Texture(3840, 2160, 0x10000), input = Texture(3840, 2160, 0x20000), motion = Texture(3840, 2160, 0x30000), depth = Texture(3840, 2160, 0x40000),
+             exposure = Texture(1, 1, 0x50000), mask = Texture(3840, 2160, 0x60000);
+  // (its one block of memory: the older call's fields up to the render size are the later one's)
+  DispatchParameters full{.output = output.data(), .input = input.data(), .motion = motion.data(), .depth = depth.data(), .exposure = exposure.data(), .width = 2432, .height = 1368};
+  const uint32_t *mask_at = mask.data();
+  const float range[2] = {0.1f, 10000.0f};
+  auto *bytes = reinterpret_cast<uint8_t *>(&full);
+  std::memcpy(bytes + 0x30, &mask_at, sizeof(mask_at));
+  std::memcpy(bytes + 0xe8, range, sizeof(range));
+  LegacyDispatchParameters params;
+  std::memcpy(reinterpret_cast<uint8_t *>(&params), bytes, 0xf8);
+  params.jitter[0] = 0.25f, params.jitter[1] = -0.125f;
+  params.motion_scale[0] = -2432.0f, params.motion_scale[1] = -1368.0f;
+  params.motion_gamma = 1.0f;
+  std::vector<uint32_t> command(Pssr::PacketBodyV2 + 1);
+  Pssr::Extension ext{};
+  const auto dispatch = [&](const char *nid, const void *of, uint32_t dwords) {
+    const CommandSpace space{command.data(), dwords};
+    return Function<Dispatch>(nid)(context, &space, of);
+  };
+  const auto all = static_cast<uint32_t>(command.size());
+  EXPECT_NE(dispatch("94iBp3KvIuI", &full, all), 0); // the later call: not the one of its file
+  EXPECT_NE(dispatch("RUNLFro+qok", &params, Pssr::RequestDwords + 1), 0); // no space for all of it
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  auto request = ParseV2(command, &ext);
+  EXPECT_EQ(request.flags, Pssr::kReset); // a context's first
+  EXPECT_EQ(ext.source, static_cast<uint32_t>(Pssr::Source::PsmlLegacy));
+  EXPECT_EQ(ext.present, Pssr::kHasParticleMask | Pssr::kHasDepthRange);
+  EXPECT_EQ(std::to_array(ext.particle_mask), mask);
+  EXPECT_EQ(std::to_array(ext.depth_range), std::to_array(range));
+  EXPECT_EQ(ext.motion_gamma, 1.0f);
+  EXPECT_NE(ext.context_generation, 0u);
+  const auto id = ext.dispatch_id;
+  EXPECT_NE(id, 0u);
+
+  // A title whose file does not say that it gives a mask: what stands there need not be an address, and is not read.
+  title.form.mask_left_out = false;
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  (void)ParseV2(command, &ext);
+  EXPECT_EQ(ext.present & Pssr::kHasParticleMask, 0u);
+  EXPECT_EQ(ext.particle_mask[0], 0u);
+  title.form.mask_left_out = true;
+
+  params.jitter[0] = -0.25f, params.jitter[1] = 0.375f;
+  params.motion_offset[0] = -0.5f, params.motion_offset[1] = 0.5f;
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  request = ParseV2(command, &ext);
+  EXPECT_EQ(request.flags, 0u); // (without the route an offset makes it spatial)
+  EXPECT_EQ(ext.dispatch_id, id + 2);
+  EXPECT_EQ(ext.present, Pssr::kHasParticleMask | Pssr::kHasDepthRange | Pssr::kHasMotionOffset | Pssr::kHasPreviousJitter);
+  EXPECT_EQ(std::to_array(ext.previous_jitter), std::to_array({0.25f, -0.125f}));
+  params.reset = 1;
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  EXPECT_EQ(ParseV2(command, &ext).flags, Pssr::kReset);
+  EXPECT_EQ(ext.title_reset, 1u);
+  Loader::PssrUnlock::Refuse(Loader::PssrUnlock::Stage::Dispatch, Loader::PssrUnlock::Refused::Frame);
+  ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+  EXPECT_EQ(Loader::PssrUnlock::StandingRefusal().why, Loader::PssrUnlock::Refused::No); // a packet ends it
+
+  // An exposure of one pixel in a 1D image: the same as a 2D one. A longer 1D image is none.
+  for (const uint32_t width : {1u, 4u}) {
+    auto line = Texture(width, 1, 0x50000);
+    line[3] = (line[3] & 0x0fffffffu) | (8u << 28);
+    const uint32_t *line_at = line.data();
+    std::memcpy(reinterpret_cast<uint8_t *>(&params) + offsetof(DispatchParameters, exposure), &line_at, sizeof(line_at));
+    ASSERT_EQ(dispatch("RUNLFro+qok", &params, all), 0);
+    request = ParseV2(command, &ext);
+    EXPECT_EQ(ext.issues, width == 1 ? 0u : static_cast<uint32_t>(Pssr::kExposureInvalid));
+    EXPECT_EQ(std::to_array(request.exposure), width == 1 ? exposure : line);
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

@@ -255,8 +255,6 @@ inline constexpr CountsAs kUpscalerMiBAs[] = {
     {"hlx_fsr4_full", "hlx_fsr4"},
 };
 inline constexpr const char* kUpscalerMiBSource = "fsr3, hlx_*: measured, upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell). qssr: the library's own answer for the output plus a constant for its commands (journal 2026-12-29); at 2160 lines measured in PPSA07631 (1536x864 to 4K, 2026-12-31): 196 asked for, 195.1 in the frame. 1080 and 1440 lines: not measured";
-inline constexpr int         kPssrMiB           = 310;
-inline constexpr const char* kPssrSource        = "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB";
 inline constexpr Title kTitles[] = {
     {"PPSA38500", "PPSA38500", ""},
     {"PPSA01547", "PPSA38500", "PPSA38500"},

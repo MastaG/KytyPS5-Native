@@ -7,6 +7,7 @@
 #include "common/shippedFile.h"
 #include "loader/pssrUnlock.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -85,6 +86,12 @@ public:
 		if (n == 0) Bad(key);
 		return n;
 	}
+	// The same for a longer piece of code.
+	std::vector<uint8_t> Code(const Json& object, const char* key, size_t most) {
+		auto bytes = HexBytes(Text(object, key), most);
+		if (bytes.empty()) Bad(key);
+		return bytes;
+	}
 	void Bad(const char* what) {
 		if (problem.empty()) problem = std::string("the field \"") + what + "\" is missing or not as it has to be";
 	}
@@ -108,25 +115,102 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 
 	// Every address lies in the image, what is changed or compared in the code.
 	constexpr uint64_t kMost = 0xffffffffu;
-	t.text_filesz            = f.Number(root, 0x1000, kMost, "code_bytes");
-	t.min_mapped             = f.Number(root, t.text_filesz, kMost, "image_bytes");
-	const uint64_t code      = t.text_filesz > 64 ? t.text_filesz - 64 : 0; // (nothing here is longer)
+	if (const Json& sizes = f.Of(root, "code_bytes"); sizes.is_array()) {
+		for (const Json& size: f.List(root, "code_bytes", 1, 8)) t.code_sizes.push_back(f.Number(size, "code_bytes", 0x1000, kMost));
+	} else {
+		t.code_sizes = {f.Number(sizes, "code_bytes", 0x1000, kMost)};
+	}
+	const uint32_t shortest = t.code_sizes.empty() ? 0 : *std::min_element(t.code_sizes.begin(), t.code_sizes.end());
+	t.min_mapped            = f.Number(root, shortest, kMost, "image_bytes");
+	const uint64_t code     = shortest > 64 ? shortest - 64 : 0; // (nothing here is longer)
 	const uint64_t image     = t.min_mapped > 4 ? t.min_mapped - 4 : 0;
 	for (const Json& span: f.List(root, "unchanged", 1, 64)) {
 		t.intact.push_back({f.Number(span, 0, code, "at"), f.Number(span, 1, 64, "bytes")});
 	}
+	if (root.contains("interface")) {
+		const std::string name = f.Text(root, "interface");
+		for (const auto i: {Interface::Mfsr2, Interface::Psml, Interface::PsmlLegacy}) {
+			if (name == Name(i)) t.form.source = i;
+		}
+		if (name != Name(t.form.source)) f.Bad("interface");
+	}
+	// What its packets have that others do not. Each of these is one word for one thing that was read in the title's code; another word is no file.
+	if (root.contains("inputs")) {
+		const Json& in   = f.Of(root, "inputs");
+		const auto  says = [&](const char* key, const char* yes) {
+			if (!in.is_object() || !in.contains(key)) return false;
+			if (f.Text(in, key) != yes) f.Bad(key);
+			return true;
+		};
+		if (!in.is_object()) f.Bad("inputs");
+		t.form.standard_depth          = says("depth", "standard");
+		t.form.jitter_in_motion        = says("motion_offset", "jitter_difference");
+		t.form.motion_gamma            = says("motion_curve", "gamma_1") ? 1.0f : 0.0f;
+		t.form.mask_left_out           = says("reactive_mask", "left_out");
+		t.form.previous_depth_left_out = says("previous_depth", "left_out");
+	}
+	if (root.contains("output_exposed")) t.form.output_exposed = f.Flag(root, "output_exposed");
 	const Json& blocks = f.Of(root, "blocks");
-	t.shared_blocks    = f.Number(blocks, 1, 1024, "shared");
-	t.context_blocks   = f.Number(blocks, 1, 1024, "context");
+	t.shared_blocks    = f.Number(blocks, 0, 1024, "shared");
+	t.context_blocks   = f.Number(blocks, 0, 1024, "context");
+	// A title that keeps them in a table of a fixed size writes past its end when it is asked for more, for it does not look itself.
+	if (blocks.is_object() && blocks.contains("table") && f.Number(blocks, 1, 4096, "table") < t.shared_blocks + t.context_blocks) f.Bad("table");
 	t.blocks_apart     = f.Flag(blocks, "apart");
+	if (blocks.is_object() && blocks.contains("size_kib")) { // (the kernel's allocations are aligned to a power of two, and the GPU's pages have 64 KiB)
+		const uint32_t kib = f.Number(blocks, 64, kBlock / 1024, "size_kib");
+		if (!std::has_single_bit(kib)) f.Bad("size_kib");
+		t.block_bytes = uint64_t {kib} * 1024;
+	}
+	if (blocks.is_object() && blocks.contains("memory_type")) t.memory_type = static_cast<int>(f.Number(blocks, 0, 15, "memory_type"));
+	if (root.contains("held_back_mib")) t.held_back_mib = f.Number(root, 1, 1024, "held_back_mib");
 	f.Pair(root, "output", 1, 16384, &t.output_w, &t.output_h);
 	const Json& lines  = f.Of(root, "render_lines");
 	t.min_render_h     = f.Number(lines, 1, t.output_h, "min");
 	t.max_render_h     = f.Number(lines, t.min_render_h, t.output_h, "max");
 	t.default_render_h = f.Number(lines, t.min_render_h, t.max_render_h, "default");
 
+	if (root.contains("vr")) t.headset_without_pssr = !f.Flag(root, "vr");
+	if (root.contains("auto_exposure")) t.auto_exposure = f.Flag(root, "auto_exposure");
+
+	if (root.contains("display_mirror_x")) {
+		const Json& mirror = f.Of(root, "display_mirror_x");
+		t.mirror_pointer   = f.Number(mirror, 1, image, "pointer");
+		t.mirror_value     = f.Number(mirror, 0, kMost, "value");
+	}
+
 	const std::string size = f.Text(root, "render_size");
-	t.title_render_size    = size == "game";
+	t.title_render_size    = size == "game" || size == "scale_code";
+	if (size == "scale_code") {
+		const Json& scale = f.Of(root, "scale_code");
+		auto&       c     = t.scale_code;
+		c.rva             = f.Number(scale, 0, code, "at");
+		c.bytes           = f.Number(scale, 1, 64, "bytes");
+		const auto sum    = f.Code(scale, "sha256", c.sha256.size());
+		if (sum.size() != c.sha256.size()) f.Bad("sha256");
+		std::copy(sum.begin(), sum.end(), c.sha256.begin());
+		uint32_t next = 0; // (one after the other, and none past the code that was compared)
+		for (const Json& write: f.List(scale, "writes", 1, 8)) {
+			Title::ScaleCode::Piece piece {f.Number(write, next, c.bytes - std::min(c.bytes, 1u), "at"), f.Code(write, "to", 64)};
+			if (piece.at + piece.to.size() > c.bytes) f.Bad("to");
+			next = piece.at + static_cast<uint32_t>(piece.to.size());
+			c.writes.push_back(std::move(piece));
+		}
+		for (const Json& value: f.List(scale, "scale_at", 1, 8)) {
+			const uint32_t at    = f.Number(value, "scale_at", 0, c.bytes);
+			const bool     empty = std::any_of(c.writes.begin(), c.writes.end(), [at](const auto& piece) { // (whole, in one of the pieces, and zeros there for Kyty's number)
+				if (at < piece.at || at - piece.at + sizeof(float) > piece.to.size()) return false;
+				const auto first = piece.to.begin() + (at - piece.at);
+				return std::all_of(first, first + sizeof(float), [](uint8_t byte) { return byte == 0; });
+			});
+			if (!empty) f.Bad("scale_at");
+			c.scale_at.push_back(at);
+		}
+		t.render_step = f.Number(lines, 2, t.output_h, "step");
+		t.scale_of    = f.Number(lines, 1, t.output_h, "scale_of");
+		for (const uint32_t h: {t.min_render_h, t.max_render_h, t.default_render_h}) {
+			if (t.render_step == 0 || h % t.render_step != 0) f.Bad("step");
+		}
+	}
 	if (!t.title_render_size) {
 		if (size != "scale_load") f.Bad("render_size");
 		const Json& load = f.Of(root, "scale_load");

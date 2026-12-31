@@ -149,6 +149,20 @@ PICTURE_TEST(StatusLinePictureOfTheOverlay) { // the sizes and what upscales, as
 	now.fallbacks = {Paused("upscaler", UpscalerName(UpscalerKind::Hlx), kGame, {Because::NoScene})};
 	now.output_h  = 2160;
 	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + "game's upscaler" + to + "4K");
+	// The same with the PSSR route open: "PSSR" only while the game calls it.
+	c.pssr_path        = true;
+	ImageSettings pssr = s;
+	pssr.source        = Source::Pssr;
+	CHECK(PictureLine(now, c, pssr) == "1080p (75 %)" + to + "game's upscaler" + to + "4K");
+	now.fallbacks.clear();
+	CHECK(PictureLine(now, c, pssr) == "1080p (75 %) \xc2\xb7 PSSR" + to + UpscalerName(UpscalerKind::Hlx) + to + "4K");
 	c.backend = Backend::Step;
 	CHECK(PictureLine(now, c, s).starts_with("Up to 1080p"));
+	// The packets say the size: before the first one there is none, whatever the backend or the PS5's size is.
+	c.size_by_packets = true;
+	CHECK(PictureLine(now, c, pssr).starts_with("1080p (75 %)"));
+	c.size_moves = true;
+	CHECK(PictureLine(now, c, pssr).starts_with("Up to 1080p (75 %)"));
+	pssr.render_h = 0;
+	CHECK(RenderHeight(c, pssr) == 0 && PictureLine(now, c, pssr).starts_with("The game's size \xc2\xb7 PSSR"));
 }

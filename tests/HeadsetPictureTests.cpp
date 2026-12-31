@@ -13,6 +13,7 @@
 #include "graphics/presentation/vrInput.h"
 #include "libs/hmd2Picture.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -745,6 +746,177 @@ void Mix() {
 	CHECK(out.size() == 3 && out[2].size() == 2 && near(out[2][0], 1.0f) && near(out[2][1], 1.0f)); // held at full scale
 }
 
+// An output as SDL has one: it asks its streams in rounds, one that was opened later first. Each stream says which round it is, in a digit of its own.
+struct Output {
+	static constexpr uint64_t PERIOD = 10000; // us
+	static constexpr int      BASE   = 32;
+	Libs::Audio::StreamMixer  mixer;
+	static constexpr float    WHOLE  = 1048576; // BASE to the power of four: a float has them all
+	const float               streams[4] = {};
+	std::vector<int>          order; // the streams, by their number
+	uint64_t                  at = 1000000;
+	int                       round = 0;
+	std::vector<std::array<int, 4>> out; // the round of each stream in each period that came, -1: it is not in it
+
+	void Say(int which) {
+		const std::vector<float> in(480, static_cast<float>((round % (BASE - 1) + 1) * std::pow(BASE, which) / WHOLE));
+		mixer.Add(&streams[which], in.data(), 480, 1, 48000, at, [this](std::span<const float> s, int) {
+			int all = static_cast<int>(std::lround(s[0] * WHOLE));
+			auto& one = out.emplace_back();
+			for (int& digit: one) {
+				digit = all % BASE - 1;
+				all /= BASE;
+			}
+		});
+	}
+	// `held`: the thread stops for so long before the stream at that place of the order; `waits`: until the next round.
+	void Round(size_t place = 0, uint64_t held = 0, uint64_t waits = PERIOD) {
+		for (size_t n = 0; n < order.size(); n++) {
+			at += (n == place ? held : 0) + 20;
+			Say(order[n]);
+		}
+		round++;
+		at += waits;
+	}
+	// From the period `from` on each is one round of all the streams that there are, and none is left out.
+	[[nodiscard]] bool Whole(size_t from = 0) const {
+		for (size_t n = from; n < out.size(); n++) {
+			for (const int which: order) {
+				if (out[n][static_cast<size_t>(which)] != out[n][static_cast<size_t>(order[0])] || (n > from && out[n][static_cast<size_t>(which)] != (out[n - 1][static_cast<size_t>(which)] + 1) % (BASE - 1))) {
+					return false;
+				}
+			}
+		}
+		return out.size() > from;
+	}
+};
+
+// The output's thread is held up now and then, and it says nothing about which streams belong together (G619).
+void MixHeldUp() {
+	for (const size_t place: {1u, 2u}) {
+		for (const uint64_t held: {4000u, 6000u, 14000u, 40000u, 550000u}) {
+			for (const uint64_t waits: {Output::PERIOD, uint64_t {100}}) { // afterwards the output waits as ever, or is behind and asks again at once
+				Output o;
+				o.order = {2, 1, 0};
+				for (int n = 0; n < 20; n++) {
+					n % 5 == 3 ? o.Round(place, held, waits) : o.Round();
+				}
+				const bool whole = o.Whole() && o.out.size() == 19;
+				if (!whole) {
+					std::printf("held up for %d us before stream %zu, then %d us to the next round: %zu periods of 19\n", static_cast<int>(held), place, static_cast<int>(waits), o.out.size());
+				}
+				CHECK(whole);
+			}
+		}
+	}
+	uint32_t   seed = 1;
+	const auto next = [&seed](uint32_t below) { return (seed = seed * 1664525u + 1013904223u) / 65536u % below; };
+	Output     any; // held up at any place, for any time, and behind now and then
+	any.order = {2, 1, 0};
+	any.Round();
+	any.Round();
+	for (int n = 0; n < 20000; n++) {
+		any.Round(next(3), next(4) == 0 ? next(60000) : 0, next(4) == 0 ? 0 : Output::PERIOD);
+	}
+	CHECK(any.Whole() && any.out.size() == 20001);
+}
+
+// The streams change, or it is not known yet which one is asked first.
+void MixOrder() {
+	Output o;
+	o.order = {0};
+	o.Round();
+	o.Round();
+	o.order = {1, 0};
+	o.Round();
+	o.order = {2, 1, 0};
+	o.Round();
+	o.Round();
+	CHECK(o.out.size() == 4 && o.out[1] == (std::array {1, -1, -1, -1}) && o.out[2] == (std::array {2, 2, -1, -1}) && o.out[3] == (std::array {3, 3, 3, -1})); // each is there from its first round on
+	// Several are opened between two rounds, while the output waits or while it is behind; and the thread is held up before one of them.
+	const auto at_once = [](const std::vector<int>& all, uint64_t waits, size_t place, uint64_t held) {
+		Output p;
+		p.order = {0};
+		p.Round();
+		p.Round();
+		p.Round(0, 0, waits);
+		p.order = all;
+		p.Round(place, held);
+		for (int n = 0; n < 7; n++) {
+			p.Round();
+		}
+		return p;
+	};
+	for (const auto& all: {std::vector {1, 0}, std::vector {2, 1, 0}, std::vector {3, 2, 1, 0}}) {
+		for (const uint64_t waits: {Output::PERIOD, uint64_t {100}}) {
+			const auto p = at_once(all, waits, 0, 0);
+			CHECK(p.Whole(3) && p.out.size() == 10 && p.out[2] == (std::array {2, -1, -1, -1}));
+		}
+		for (size_t place = 1; place < all.size(); place++) { // (an extra period may come, but then it is right)
+			CHECK(at_once(all, Output::PERIOD, place, 14000).Whole(6));
+		}
+	}
+	const auto closes = [](std::vector<int> left, int gone, int again) { // one goes; and another one may get its address so many rounds later
+		Output p;
+		p.order = {2, 1, 0};
+		for (int n = 0; n < 4; n++) {
+			p.Round();
+		}
+		p.order = left;
+		for (int n = 0; n < 6; n++) {
+			if (n == again) {
+				p.mixer.Forget(&p.streams[gone]);
+				p.order.insert(p.order.begin(), gone);
+			}
+			p.Round();
+		}
+		p.order = left;
+		return p.Whole() && p.out.size() == 9 && (again < 0 || p.out.back()[static_cast<size_t>(gone)] == p.out.back()[static_cast<size_t>(left[0])]);
+	};
+	for (const int again: {-1, 0, 1, 3}) {
+		CHECK(closes({1, 0}, 2, again) && closes({2, 0}, 1, again) && closes({2, 1}, 0, again));
+	}
+
+	Output late; // it begins to listen in the middle of a round
+	late.order = {2, 1, 0};
+	late.Say(1);
+	late.Say(0);
+	late.round++;
+	late.at += Output::PERIOD;
+	for (int n = 0; n < 5; n++) {
+		late.Round();
+	}
+	CHECK(late.Whole(1) && late.out.size() == 5);
+	Output held; // and is held up at once: an extra period may come, but then it is right
+	held.order = {2, 1, 0};
+	held.Round(1, 14000);
+	for (int n = 0; n < 8; n++) {
+		held.Round();
+	}
+	CHECK(held.Whole(3));
+	Output two; // two are opened at once, and the one that is asked second begins to play later
+	two.order = {0};
+	two.Round();
+	two.Round();
+	two.order = {2, 0};
+	two.Round();
+	two.order = {2, 1, 0};
+	for (int n = 0; n < 8; n++) {
+		two.Round();
+	}
+	CHECK(two.Whole(5));
+	Output turned; // the output becomes another one, and SDL turns the order round
+	turned.order = {2, 1, 0};
+	for (int n = 0; n < 5; n++) {
+		turned.Round();
+	}
+	turned.order = {0, 1, 2};
+	for (int n = 0; n < 20; n++) {
+		turned.Round();
+	}
+	CHECK(turned.Whole(14));
+}
+
 // Kyty's overlay for a headset app (overlayChange.h): its size, what changed, the messages and when they go.
 void OverlaySizes() {
 	using Libs::Vr::OverlaySizeFor;
@@ -1077,6 +1249,8 @@ int main() {
 	Spread();
 	SpreadSideBySide();
 	Mix();
+	MixHeldUp();
+	MixOrder();
 	DrawnFieldOfView();
 	Layers();
 	HapticShape();

@@ -1,5 +1,6 @@
 #include "loader/renderModeTable.h"
 
+#include "loader/pssrUnlock.h"
 #include "loader/renderResolution.h"
 
 #include <algorithm>
@@ -468,6 +469,25 @@ void Setup(uint64_t base, uint64_t size) {
 		g_info = {}, g_live = {};
 		g_live_waits.store(false);
 	}
+	if (const auto* route = PssrUnlock::Active(); route != nullptr && PssrUnlock::WritesScale(*route->title)) {
+		const auto&      t = *route->title;
+		const auto       c = RR::Parse(std::getenv("KYTY_RENDER_RESOLUTION"));
+		std::scoped_lock lock(g_mutex);
+		g_info.status     = 1;
+		g_info.base_h     = static_cast<int>(t.scale_of);
+		g_info.game_h     = static_cast<int>(t.default_render_h);
+		g_info.max_h      = static_cast<int>(t.max_render_h);
+		g_info.max_scale  = static_cast<int>(100 * t.max_render_h / t.scale_of);
+		g_info.width      = static_cast<int>(route->render_w);
+		g_info.height     = static_cast<int>(route->render_h);
+		g_info.step       = static_cast<int>(t.render_step);
+		g_info.every_mode = true;
+		g_info.kind       = static_cast<int>(c.kind);
+		g_info.value      = c.value;
+		::printf("render mode table: the PSSR route sets the render size, %dx%d: nothing is written here\n", g_info.width, g_info.height);
+		std::fflush(stdout);
+		return;
+	}
 	const char* off = std::getenv("KYTY_RENDER_MODE_TABLE");
 	if (base == 0 || (off != nullptr && std::strcmp(off, "0") == 0)) return;
 	const std::string title = TitleOfMenu();
@@ -494,6 +514,7 @@ void Setup(uint64_t base, uint64_t size) {
 	g_info.base_h    = des ? RR::kModeTableHeight : 2160;
 	g_info.max_h     = 2160;
 	g_info.max_scale = des ? 150 : 100;
+	g_info.two_modes = des;
 	g_info.kind      = static_cast<int>(c.kind);
 	g_info.value     = c.value;
 	if (des && ChangesInPlay(base, size, kLiveCode, kWants4KGame + 4) && DesCinematicStubsFit(base, size)) {

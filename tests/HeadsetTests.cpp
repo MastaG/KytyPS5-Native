@@ -112,9 +112,11 @@ void SideBySide() {
 	Say(true, 2);
 	CHECK(Vr::HeadsetNow() == Worn && Vr::HeadsetWorn(app) && Vr::ReadHead().pose.position[0] == 2 && Vr::ReadController(0).connected && !Vr::ReadController(1).connected);
 	Vr::PictureHead(Vr::ReadHead(), std::nullopt, std::shared_ptr<const Hmd2::SpreadTables>(reinterpret_cast<const Hmd2::SpreadTables*>(uintptr_t {16}), [](auto*) {}));
+	CHECK(!Vr::TitleShowsInHeadset());
 	Vr::ShowInHeadset(command, &frame, false);
-	CHECK(app.pictures == 1 && app.tables);
+	CHECK(app.pictures == 1 && app.tables && Vr::TitleShowsInHeadset());
 	Vr::ShowInHeadset(command, nullptr, true); // (the next one has its own tables, or none)
+	CHECK(Vr::TitleShowsInHeadset()); // (black between two scenes)
 	CHECK(app.pictures == 2 && app.black == 1 && app.flat == 1 && !app.tables);
 	Vr::VibrateHand(0, 1.0f);
 	Vr::VibrateSound({0.5f, 100.0f}, {});

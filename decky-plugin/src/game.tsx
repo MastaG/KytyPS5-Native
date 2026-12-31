@@ -16,7 +16,7 @@ import {
   useParams,
 } from "@decky/ui";
 import { Dispatch, SetStateAction, useEffect, useRef, useState } from "react";
-import { ImagePipelineSection, isKytyUpscaler } from "./imagepipeline";
+import { ImagePipelineSection, isKytyUpscaler, reasonText } from "./imagepipeline";
 import {
   GameInfo,
   Patches,
@@ -584,7 +584,7 @@ function SettingsTab(props: {
       game.rr_backend === "live"
         ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100)}p`
         : mode
-        ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100 / 8) * 8}p`
+        ? `${p} % · ${Math.round((game.rr_ps5 * p) / 100 / game.rr_step) * game.rr_step}p`
         : bounds
         ? `${p} % · up to ${Math.round((game.rr_ps5 * p) / 100)}p`
         : `${p} % of the PS5 size${step && p > 100 ? " · the most this mode allows" : ""}`;
@@ -624,8 +624,11 @@ function SettingsTab(props: {
         <DropdownItem
           label="Render resolution"
           description={
+            (game.rr_by_game ? `${reasonText("not_with:source=pssr")}. ` : "") +
             "The size the game draws at. " +
-            (mode && !game.rr_second_mode
+            (mode && game.rr_game !== game.rr_ps5
+              ? `Game: ${game.rr_game}p with Upscaling mode PS5 Pro.`
+              : mode && !game.rr_second_mode
               ? "Up to the PS5's size."
               : mode
               ? "Scale: Performance only. Fixed: both modes."
@@ -646,13 +649,13 @@ function SettingsTab(props: {
             { data: "fixed", label: "Fixed" },
           ]}
           selectedOption={shown}
-          disabled={pinned}
+          disabled={pinned || game.rr_by_game}
           onChange={(option) => {
             if (option.data === shown) return;
-            write(option.data === "game" ? "game" : option.data === "scale" ? "scale:100" : `fixed:${firstHeight(defHeight || game.rr_ps5 || 1440)}`);
+            write(option.data === "game" ? "game" : option.data === "scale" ? "scale:100" : `fixed:${firstHeight(defHeight || game.rr_game || game.rr_ps5 || 1440)}`);
           }}
         />
-        {shown !== "game" && (
+        {shown !== "game" && !game.rr_by_game && (
           <DropdownItem
             label={shown === "scale" ? "Scale" : "Height"}
             description="Smaller: faster, softer"
@@ -762,7 +765,7 @@ function SettingsTab(props: {
         renderRows={renderRow()}
         toast={toast}
         written={async (key) => {
-          if (key !== "KYTY_UPSCALER" && key !== "KYTY_UPSCALE_OUTPUT") return;
+          if (key !== "KYTY_UPSCALER" && key !== "KYTY_UPSCALE_OUTPUT" && key !== "KYTY_IMAGE_SOURCE") return;
           const g = await getGame(game.title_id);
           if (g) setGame(g);
         }}

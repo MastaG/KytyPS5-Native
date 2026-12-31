@@ -64,7 +64,9 @@ public:
 	// ---- PSSR ----
 	[[nodiscard]] Adapters::Pssr::Mode PssrMode() const { return switches_.pssr.mode; }
 	[[nodiscard]] bool                 PssrSession() const; // the game's packets are its way to the upscaler
-	[[nodiscard]] bool                 PssrRoute() const { return emulator_.pssr_session().on || PssrSession(); }
+	// On the PSSR route of a game that has the mirroring of its picture as a setting: what that is now. None: the profile says it (framegen.mirrored).
+	[[nodiscard]] std::optional<bool>  DisplayMirrored() const { return emulator_.display_mirrored != nullptr ? emulator_.display_mirrored() : std::nullopt; }
+	[[nodiscard]] bool                 PssrRoute() const { return emulator_.pssr_open() || PssrSession(); }
 
 	// ---- HDR and the last pass ----
 	void               ToldHdr(bool hdr) { told_hdr_.store(hdr, std::memory_order_relaxed); } // that its display is HDR, or not

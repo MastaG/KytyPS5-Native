@@ -266,6 +266,19 @@ PICTURE_TEST(StatusOfPackets) {
 	f.packets.unwritten_ms = 5000;
 	CHECK(Is(f, "Off", "can't use this game's PSSR picture"));
 
+	// A game that makes no packets for a VR headset: its own upscaler makes that picture, before the first packet and after some, until it is back on the TV.
+	for (const int64_t unwritten: {int64_t {-1}, int64_t {0}, int64_t {60000}}) {
+		f                      = RunsWithPssr();
+		f.packets.unwritten_ms = unwritten;
+		f.packets.in_headset   = true;
+		CHECK(Is(f, "Game", "in VR", Lasts::Waits) && BetweenScenes(Told(UpscalerState(f))));
+	}
+	f.packets.unwritten_ms    = -1; // (its own TAA is what makes that picture: "in VR" says why, "doesn't use PSSR" would not)
+	f.packets.own_taa_seconds = 5;
+	CHECK(GoesItsOwnWay(f.packets) && Is(f, "Game", "in VR", Lasts::Waits));
+	f.files_missing = f.start_failed = true; // (what lasts is said first)
+	CHECK(Is(f, plain, "files are missing"));
+
 	CHECK(Is(Plain("starting", 0), plain, "", Lasts::Starts) && Is(Plain("starting", 60), plain, "", Lasts::Starts));
 	f               = Plain("starting", 0); // the first start: the picture is there, and plain scaling makes it
 	f.packets.taken = 0;
@@ -276,6 +289,49 @@ PICTURE_TEST(StatusOfPackets) {
 	CHECK(Is(Plain("memory", 5), plain, "free memory", Lasts::Waits) && Is(Plain("settings", 5), plain, "Frame generation"));
 	CHECK(Is(Plain("contract", 5), plain, "can't use this game's PSSR picture"));
 	CHECK(Is(Plain("layout", 5), plain, "restarting", Lasts::Waits) && Is(Plain("unavailable", 5), plain, "restarting", Lasts::Waits));
+
+	// Some of the packets, again and again, are not what the title's file says. The last one was upscaled.
+	f                     = RunsWithPssr();
+	f.packets.unfit_often = true;
+	CHECK(Is(f, plain, Because::SceneUnusable, Lasts::Waits));
+	f.packets.idle_seconds = 5; // (they have stopped)
+	CHECK(Is(f, "Game", Because::NoScene, Lasts::Waits));
+
+	// The game goes its own way with the route open: at a setting or in a scene of its own its TAA runs, and no packet comes.
+	f                         = RunsWithPssr();
+	f.packets.unwritten_ms    = -1;
+	f.packets.own_taa_seconds = 5;
+	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits) && GoesItsOwnWay(f.packets));
+	f.no_place = {Because::QssrUnknown}; // (what an upscaler lacks is not the reason)
+	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits));
+	// It is not the game's choice when Kyty has refused it something: for a moment nothing is said of that, and never the wrong thing.
+	f.packets.refused         = "the memory it gives does not fit";
+	f.packets.refused_seconds = 4.9;
+	CHECK(!Is(f, "Game", "doesn't use PSSR", Lasts::Waits) && !GoesItsOwnWay(f.packets));
+	f.packets.refused_seconds = 5;
+	CHECK(Is(f, "Game", "Kyty refused the game its PSSR: the memory it gives does not fit"));
+	f.packets.in_headset = true;
+	CHECK(!Is(f, "Game", "Kyty refused"));
+	f.packets.in_headset = false;
+	f.packets.refused.clear();
+	f                         = RunsWithPssr();
+	f.packets.own_taa_seconds = 60;
+	f.packets.idle_seconds    = 4.9;
+	CHECK(UpscalerState(f).AsAsked()); // both: a TAA of another picture beside it
+	f.packets.idle_seconds = 5;
+	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits));
+	// Neither is seen, in a menu, a movie, or a scene whose TAA the profile does not name: the picture is the game's all the same. The next packet's is Kyty's.
+	f.packets.own_taa_seconds = 0;
+	CHECK(Is(f, "Game", Because::NoScene, Lasts::Waits) && UpscalerState(f).between && !GoesItsOwnWay(f.packets) && BetweenScenes(Told(UpscalerState(f))));
+	f.packets.unwritten_ms = 60000; // (what the last packets were like is over)
+	CHECK(Is(f, "Game", Because::NoScene, Lasts::Waits));
+	f.packets.unwritten_ms = 0;
+	f.packets.idle_seconds = 4.9;
+	CHECK(UpscalerState(f).AsAsked());
+	f.packets.idle_seconds = 5;
+	f.packets.own_taa_seconds = 60;
+	f.upscaler                = UpscalerKind::Game;
+	CHECK(UpscalerState(f).AsAsked());
 
 	f          = Plain("own", 5);
 	f.upscaler = UpscalerKind::Game; // no upscaler at all: that lasts until one is chosen

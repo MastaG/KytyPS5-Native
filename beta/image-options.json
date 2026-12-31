@@ -771,6 +771,16 @@
       "text": "Kyty doesn't know this game's PSSR picture"
     },
     {
+      "code": "pssr_not_used",
+      "short": "game skips PSSR",
+      "text": "The game doesn't use PSSR here. It makes the picture its own way"
+    },
+    {
+      "code": "pssr_refused",
+      "short": "PSSR refused",
+      "text": "Kyty refused the game its PSSR: {x}"
+    },
+    {
       "code": "only_pssr",
       "short": "only with PS5 Pro",
       "text": "It works only with Upscaling mode PS5 Pro"
@@ -1108,6 +1118,11 @@
       "text": "Pro console mode is on"
     },
     {
+      "code": "vr_headset",
+      "short": "not in VR",
+      "text": "This game doesn't use it in VR. It goes on when VR ends"
+    },
+    {
       "code": "file_damaged",
       "short": "file damaged",
       "text": "Kyty's file for this game is damaged. Update all of Kyty"
@@ -1430,9 +1445,7 @@
         "option": "hlx_fsr4_full",
         "as": "hlx_fsr4"
       }
-    ],
-    "pssr": 310,
-    "pssr_source": "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB"
+    ]
   },
   "titles": [
     {

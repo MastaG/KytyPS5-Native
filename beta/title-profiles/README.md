@@ -244,19 +244,86 @@ A frame's picture without its HUD, so that the HUD does not move with the scene.
 this file is there. Addresses count from the executable's start, as `"0x..."`. All fields are needed but where it says so; a file with one missing or
 wrong is not used, and the log names the field (`[pssr-base]`). Before anything is written every byte is compared, and what differs refuses the route.
 
+For a game that calls the older PSSR library (`interface` `psml` or `psml_legacy`):
+
+- It says more in a packet than the newer one, and in other places. `inputs` is written from the code that fills the packet in, never from what a run looks like: each word there
+  says how a value is made. A thing whose meaning is not known is `left_out`, not guessed.
+- Its flags are the newer library's 15 bits higher. `title_flags` in the log are the game's, `flags` Kyty's.
+- It has no count of 0 in `blocks`: the games seen so far treat that as an error.
+- With `KYTY_PSSR_TRACE=1` the line of a dispatch is `psml_dispatch`. `trouble` in `pssr_packet` says in words what keeps Kyty's upscalers from it, `mask_left_out` that there was a mask.
+- `pssr_not_used` in the log: the route is open and the game runs its own TAA instead, for a setting or a scene of its own. The Upscaler row says so. With neither PSSR nor that TAA for 5 s of pictures it says that no 3D scene is there.
+
 | Field | What it says |
 |---|---|
 | `game` | `title_id` and `version`, as in the name. Another region's title id is looked up by the one that `beta/image-options.json` names for it |
 | `note` | for people, where the numbers come from. Not needed |
 | `without_profile` | no upscaler profile is shipped for the executable: a Kyty upscaler runs on this route or not at all |
-| `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least |
+| `interface` | the PSSR library that the game calls: `mfsr2`, the newer one, or `psml` or `psml_legacy`, the older one with its later or its earlier dispatch. A call of another one gets the base console's answer, and the log says so. Not needed; without it `mfsr2` |
+| `inputs` | what the older library's packets have that others do not, a word for each thing that was read in the game's code. What the file does not name is refused for Kyty's upscalers, with the reason in the log. Not needed |
+| `inputs.depth` | `standard`: near is 0 and far is 1. Not needed; without it depth is reversed |
+| `inputs.motion_offset` | `jitter_difference`: the motion offset is this picture's jitter less the one before, for the game's vectors hold the camera's jitter. Kyty compares the two in each packet. One that does not fit is a cut, and begins a new history (`pssr_cut` in the log), if it has a sign of one: the packet before was the game's own reset, the near or far plane is another, or the scene has no jitter after one that had. Any other is refused, and so are all while more than 6 in 600 packets do not fit (`pssr_offsets_unfit`), which the Upscaler row then says. Not needed; without it any offset but 0 is refused |
+| `inputs.motion_curve` | `gamma_1`: the packets' motion gamma is 1, which bends nothing. Not needed; without it only 0 is taken |
+| `inputs.reactive_mask` | `left_out`: the game gives a mask whose values' meaning is not known, and no upscaler gets it. Not needed; without it the mask's place in the older library's dispatch is not read, for only the game's code tells whether an address stands there. The log says when there is something in it |
+| `inputs.previous_depth` | `left_out`: the game gives the depth of the picture before, which no upscaler of Kyty's takes. Not needed; without it a packet with one is refused |
+| `held_back_mib` | for a game that takes all free direct memory at its start and the library's blocks after that: how much less it is told of until it has given the library its context's blocks. Not needed |
+| `display_mirror_x` | for a game with a setting that mirrors the picture in its last pass: `pointer`, where the program keeps the address of that setting, and `value`, what it is when the picture is mirrored. PSSR's output is before that pass; frame generation, which works on the picture after it, goes by this setting and not by the profile's. Not needed |
+| `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least. Copies of one version can differ in the first: then a list, with the size of each copy in which the places were read. Another size refuses the route, and the log has it |
 | `compares`, `soc` | the `cmp byte [soc], 1` that choose PSSR, and the byte they read; Kyty changes the 1 to 0. Not needed with `patches` |
 | `patches` | `at`, and the bytes there `from` and `to`, at most 8, as many as there were. Not needed with `compares` |
 | `jitter_order` | patches like those above that give the game's jitters another order on this route (`KYTY_PSSR_JITTER_ORDER=0` leaves the game's own); where the bytes differ the game's order stays and the log says so. Not needed |
 | `unchanged` | `at` and `bytes`: code around them that has to be as in the file, or another patch is in the way |
-| `render_size` | `"scale_load"`: Kyty sets the render size; `"game"`: the game's dynamic resolution does |
+| `render_size` | `"scale_load"`: Kyty sets the render size, for each PSSR call; `"scale_code"`: Kyty sets it once, before the game runs; `"game"`: the game's dynamic resolution does |
 | `scale_load` | with `"scale_load"`: where the PSSR path loads its render scale (`at`), and where Kyty's own load goes on (`resume`) |
+| `scale_code` | with `"scale_code"`: the game's code that notes its render scale. `at` and `bytes`: where, and how much of it (at most 64); `sha256`: the sum of those bytes, for the file holds none of the game's code. `writes`: Kyty's own code over parts of it, each `to` at `at`, counted from the start of that code, one after the other; the bytes between them stay the game's. `scale_at`: where in `writes` the scale goes as a 32-bit float; the file has zeros there. The rows of the Render resolution then choose the size on this route, and no other size is written |
 | `renderer` | with `"scale_load"`: what the renderer says of itself at each PSSR call. `support` with the bit `support_bit`, `mode` with `mode_value`; width and height of `render`, `post` and `display`; `pool` with `pool_pages` |
-| `render_lines` | `min`, `max` and `default` height of the render sizes on this route |
+| `output_exposed` | `true`: what the game does after PSSR takes the output as already multiplied by the exposure that it gave PSSR, as its own TAA leaves it. No upscaler here does that, nor plain scaling, so Kyty multiplies the output by the exposure image's value on the GPU, whoever wrote it. A packet without such an image goes to no upscaler, and the log says why. Found in the game's code: its TAA applies the exposure and nothing after it does. Without it the picture is far too dark, or too bright. Not needed |
+| `auto_exposure` | `true`: Kyty's upscalers that are not given the game's exposure image (all but QSSR) meter the picture themselves, for the pre-exposure in the packets does not tell them how bright it is. Not needed; without it they go by the pre-exposure |
+| `vr` | `false`: the game never uses its PSSR for a VR headset, and nothing on the route changes the headset's picture. The route is open all the same; while the game shows its picture in a headset the Upscaler row says that the upscaler rests. Not needed; without it the game's PSSR is taken to serve a headset too |
+| `render_lines` | `min`, `max` and `default` height of the render sizes on this route; `default` is the size without a choice. With `"scale_code"` also `step`, of which every height is a multiple, and `scale_of`, the lines that the choice "Scale" is a percentage of: the same as without the route |
 | `output` | width and height of the PSSR context's output |
-| `blocks` | how many blocks of 2 MiB the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece |
+| `blocks` | how many blocks the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |
+| `blocks.size_kib` | how large such a block is and how it is aligned, 64 to 2048, a power of two: for a game that has less than its blocks of 2 MiB left and takes a count of 0 for an error. Not needed; without it 2048, as on the console |
+| `blocks.memory_type` | the kind of direct memory that the game takes them with. Not needed; without it 11 |
+| `blocks.table` | how many blocks the game's own table of them holds; a file that asks for more is not used. Not needed |
+
+### A new title's PSSR route, step by step
+
+A route is title data of the upscalers: one file as above, no C++ for the title, nothing in `beta/patches` or the Patches menu. The player sees it as
+"Upscaling mode: PS5 Pro".
+
+1. **Find the console's answer.** `sceKernelIsTrinityMode`, `sceKernelGetOperationMode` (3) and `sceAgcGetIsTrinityMode` say PS5 Pro. Find where the title
+   keeps the answer and list every place that reads it.
+2. **Open only the readers that belong to PSSR:** the start of the library (`sceSysmoduleLoadModule(0x137)`) and its context, the choice of the
+   anti-aliasing or upscaler, the pass, the jitter and mip bias that go with it, and the release. Memory budgets, presets, display modes and ray tracing keep the
+   base console's answer. Never change the kept answer or what Kyty reports: that switches all of them.
+3. **`compares` or `patches`.** A `cmp byte [answer], 1` goes into `compares`. A call or another test becomes a patch of the same length, on whole
+   instructions. Check that nothing jumps into the middle of one and that the flags and registers after it are what the code goes on with.
+4. **`unchanged`** covers each of these places and the code that they rest on, so that another patch there refuses the route.
+5. **Order.** What the title decides before its library is up has to hold when the library does not come up: its own picture has to remain then.
+6. **`blocks`.** Read what the title does with the number the library asks for. A table of a fixed size needs `blocks.table`; one that takes none gets 0 and 0,
+   and keeps that memory.
+7. **`output` and render size.** `output` is the largest context the title makes; it may write a smaller picture of the same shape. For the render size: `"game"` where the
+   title has a dynamic resolution, `"scale_load"` or `"scale_code"` where it has a fixed scale. A scale is never written as a patch: the menu, the log and the
+   upscaler would not know the size. The range in `render_lines` is what the title's own checks and rounding allow.
+8. **Jitter.** The offset in the packet has to be the one that the scene, and every pass at another size, was drawn with. Where the title changes it in between,
+   `jitter_order` puts that right.
+9. **Exposure.** Is an exposure image given, and is the pre-exposure the scene's or a constant? With a constant alone the file says `auto_exposure`.
+10. **VR.** Does the title use PSSR for a headset? If not, `vr` is `false`. The route is open with a headset as well, so follow every place into a VR frame then:
+   it is not reached there, or gives what the title's own code gives. One that would change the headset's picture has to ask the title's own VR flag.
+11. **`note`** says which executable was read (the start of its sha256), what each place does, and whose finding it is.
+
+Tests to extend: `tests/NativeGpuPssrBridgeTests.cpp` (what the file says; every file there is also read and broken field by field), the lists of titles in
+`tools/kytyps5-native/tests/kyty-upscaler-test.sh` and `decky-plugin/tests/test_settings.py`.
+
+One run with `KYTY_PSSR_TRACE=1` proves a route or not. In its log:
+
+| Line | What it has to show |
+|---|---|
+| `[pssr-base] installed` | the title, the number of patches, the render size. `not installed` gives the reason |
+| `[pssr-base] shared`, `context` | the library was started and the context made. `refused` gives the size and the blocks that the title asked for |
+| `mfsr2_dispatch` | one for each picture; `rect` is the render size, `out` the output, `issues` 0, `reset` at cuts only, `jitter` below one pixel and changing |
+| `pssr_packet` | `temporal_refusals` 0 and `hlx_contract` 1: an upscaler can take it, whichever is chosen; `action` is `hlx` when one did. `linear`: the picture is only scaled, and `reason` says why |
+| `dispatch rejected`, `in_frame_refused` | none |
+
+Then look at the picture: standing still, edges must not shake (jitter's sign or order); in motion nothing trails (motion's sign or scale); at a cut nothing of
+the scene before remains.
