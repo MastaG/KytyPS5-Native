@@ -98,7 +98,8 @@ public:
 		return there != nullptr ? *there : nullptr;
 	}
 	[[nodiscard]] bool ReadsSceneInPlace() const { return Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame; } // it has no colour image of Kyty's
-	[[nodiscard]] bool MadeInFrame(const Adapters::CapturedFrame& s) const { return PacketOutput() == s.n.output && color_space_.load() == s.pssr_color_space; }
+	// Whether what runs was made for such packets; the frames' lock held, after Ask has let the frame in (a stop waits for that lock).
+	[[nodiscard]] bool MadeInFrame(const Adapters::CapturedFrame& s) const;
 	void               CalledInFrame(Size picture) { made_lines_ = static_cast<int>(picture.h); } // one that it made is in the game's commands
 	void               GameWillEnd(); // run/start.h, as the next two
 	void               GameEnds();

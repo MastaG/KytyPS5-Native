@@ -1759,6 +1759,23 @@ PICTURE_TEST(RunInFrameMakesASmallerPicture) {
 	}
 	InFrameGame unset({{"KYTY_UPSCALE_OUTPUT", "1080"}});
 	CHECK(unset.Runs() && unset.upscaler.asked.makes == Size(1920, 1080) && unset.upscaler.asked.resizes_itself);
+	// The game renders more lines than that from now on: it starts again and makes all of the output, and no picture is refused.
+	unset.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 2560, r.height = 1440; };
+	const int records = unset.upscaler.records;
+	unset.game.Send();
+	CHECK(unset.Reason() == "layout" && unset.upscaler.records == records);
+	CHECK(unset.game.Until([&] { return unset.upscaler.starts == 2 && unset.Session().Running(); }) && unset.upscaler.asked.makes == Size {});
+}
+
+// The same where the game says beforehand how large its render size can get.
+PICTURE_TEST(RunInFrameMakesNoLessThanTheGameRenders) {
+	for (const auto [largest, makes]: {std::pair {1296u, Size {}}, std::pair {1080u, Size {1920, 1080}}}) {
+		g_own_sizes = true, g_largest_lines = largest;
+		InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
+		g.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 1600, r.height = 900; };
+		CHECK(g.Runs() && g.upscaler.starts == 1 && g.upscaler.asked.makes == makes);
+	}
+	g_own_sizes = false, g_largest_lines = 0;
 }
 
 // A game that sets its render size itself: another size with each picture goes on with the history. A smaller output for a while (2560x1440, with the context for 4K as

@@ -310,6 +310,10 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	        static_cast<unsigned long long>(bytes));
 	return true;
 }
+bool Upscaler::MadeInFrame(const CapturedFrame& s) const {
+	const Size makes = InFrame()->Leaves().size;
+	return PacketOutput() == s.n.output && color_space_.load() == s.pssr_color_space && s.n.render.w <= makes.w && s.n.render.h <= makes.h;
+}
 // One without a server of its own. It says itself how much memory it takes, so there is room to be made only once it is asked.
 bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 	if (game_ends_) return false;
@@ -324,11 +328,16 @@ bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 		return game_ends_ ? "the game ends" : there ? "" : "there is too little memory for it";
 	};
 	const int  full = static_cast<int>(s.n.output.h), lines = Control::TargetLines(choices_.Now(), full); // ("Upscale to")
+	const int  largest = static_cast<int>(PacketRender(s).h);
+	const bool less    = lines < full && largest <= lines; // (an upscaler makes no picture smaller: Upscale::OutputNote::KeptForRender)
+	if (lines < full && !less) {
+		LogJson("{\"event\":\"in_frame_output_kept\",\"why\":\"render above output\",\"render_max_h\":%d,\"output_h\":%d}", largest, lines);
+	}
 	const auto& qssr = title_.Switches().qssr;
 	if (!session_.StartInFrame({.output         = s.n.output,
 	                            .color_space    = s.pssr_color_space,
 	                            .although       = choices_.Although(),
-	                            .makes          = lines < full ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {},
+	                            .makes          = less ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {},
 	                            .format         = Gpu::FormatOf(s.res[kOutput].t),
 	                            .resizes_itself = qssr.resize == Control::QssrResize::Own},
 	                           room)) {
