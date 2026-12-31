@@ -65,29 +65,29 @@ std::map<std::string, Order> Shipped(int* without = nullptr) {
 	}
 	return out;
 }
-// PPSA38500's instruction with what stands round it, as code that can be run: what it stores for a round of `length`. The entry's last three bytes begin that store.
-// It lies on the page as it does in the title's memory, so that its number is as aligned.
-class Stored {
+// PPSA38500's instruction with what stands round it, as code that can be run: what a frame's count is divided by, where the title has stored `stored` when it set its TAA
+// up. It lies on the page as it does in the title's memory, so that its number is as aligned.
+class Divisor {
 public:
-	Stored(const uint8_t (&code)[BytePatch::kMost], uint32_t rva): page_(::mmap(nullptr, 8192, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) {
+	explicit Divisor(const uint8_t (&code)[BytePatch::kMost], uint32_t len, uint32_t rva)
+	    : page_(::mmap(nullptr, 8192, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) {
 		CHECK(page_ != MAP_FAILED);
 		std::vector<uint8_t> all = {0x41, 0x56, 0x49, 0x89, 0xfe}; // push r14; mov r14, rdi
 		const size_t         in  = all.size();
-		all.insert(all.end(), code, code + BytePatch::kMost);
-		for (const uint8_t b: {0x08, 0, 0, 0, 0x41, 0x5e, 0xc3}) all.push_back(b); // ... [r14 + 8], eax; pop r14; ret
+		all.insert(all.end(), code, code + len);
+		for (const uint8_t b: {0x89, 0xf8, 0x41, 0x5e, 0xc3}) all.push_back(b); // mov eax, edi; pop r14; ret
 		at_    = static_cast<uint8_t*>(page_) + rva % 4096 + (rva % 4096 < in ? 4096 : 0);
 		begin_ = at_ - in;
 		std::memcpy(begin_, all.data(), all.size());
 	}
-	~Stored() { ::munmap(page_, 8192); }
-	Stored(const Stored&)            = delete;
-	Stored& operator=(const Stored&) = delete;
+	~Divisor() { ::munmap(page_, 8192); }
+	Divisor(const Divisor&)            = delete;
+	Divisor& operator=(const Divisor&) = delete;
 
-	uint32_t operator()(float length) const {
-		uint32_t object[4] {};
-		reinterpret_cast<void (*)(void*, float)>(begin_)(object, length);
-		CHECK(object[0] == 0 && object[1] == 0 && object[3] == 0);
-		return object[2];
+	uint32_t operator()(uint32_t stored) const {
+		uint32_t object[0x1c0 / 4 + 1] {};
+		object[0x1c0 / 4] = stored;
+		return reinterpret_cast<uint32_t (*)(void*)>(begin_)(object);
 	}
 	[[nodiscard]] uint8_t* Code() const { return at_; }
 
@@ -190,25 +190,26 @@ PICTURE_TEST(JitterOrderThatCannotBeFlushed) {
 	CHECK(t.Run(SomeOrder()).outcome == Outcome::Failed);
 }
 
-// PPSA38500, both versions: its code gives a round as long as the ratio of the sizes says, 8 on this route; the changed code gives 8 with the game's own TAA, as
-// that does, and what it is told with one of Kyty's.
+// PPSA38500, both versions: its code divides each frame's count by the length that it stored when its TAA was set up, 8 on this route. The changed code divides by what
+// it is told, from the next frame on, whatever is stored: the title does not set its TAA up again when an upscaler starts.
 PICTURE_TEST(ShippedJitterOrders) {
 	int        without = 0;
 	const auto shipped = Shipped(&without);
 	CHECK(shipped.size() == 2 && shipped.contains("PPSA38500-01.002.001-4a8b2d1dc72d.json") && shipped.contains("PPSA38500-01.003.001-a8a89fac5b24.json"));
 	CHECK(without >= 6); // the other titles stay as they are
-	CHECK(shipped.begin()->second.code.rva == 0x62e809f && shipped.rbegin()->second.code.rva == 0x61f6bbf);
+	CHECK(shipped.begin()->second.code.rva == 0x62ecf31 && shipped.rbegin()->second.code.rva == 0x61fb671);
 	for (const auto& [name, order]: shipped) {
-		CHECK(order.code.len == BytePatch::kMost && order.own == 8);
-		const Stored own(order.code.from, order.code.rva);
-		CHECK(own(8.0f) == 8 && own(32.5f) == 32);
+		CHECK(order.code.len == 7 && order.own == 8);
+		const Divisor own(order.code.from, order.code.len, order.code.rva);
+		CHECK(own(8) == 8 && own(32) == 32);
 		auto changed = order.code;
 		std::memcpy(changed.to + order.number_at, &order.own, sizeof(order.own));
-		const Stored now(changed.to, order.code.rva);
-		Round        round(now.Code() + order.number_at, order.own);
+		const Divisor now(changed.to, order.code.len, order.code.rva);
+		CHECK(now(8) == 8);
+		Round round(now.Code() + order.number_at, order.own);
 		for (const uint32_t told: {8u, 33u, 8u, 73u, 9u}) {
 			(void)round.Set(told, "");
-			for (const float length: {8.0f, 18.0f, 32.0f, 72.0f}) CHECK(now(length) == told);
+			for (const uint32_t stored: {8u, 18u, 32u, 72u}) CHECK(now(stored) == told);
 		}
 	}
 }
@@ -218,7 +219,7 @@ PICTURE_TEST(JitterOrderChangesUnderTheRunningTitle) {
 	const auto order   = Shipped().begin()->second;
 	auto       changed = order.code;
 	std::memcpy(changed.to + order.number_at, &order.own, sizeof(order.own));
-	const Stored          code(changed.to, order.code.rva);
+	const Divisor         code(changed.to, order.code.len, order.code.rva);
 	constexpr uint32_t    kUpscaled = 33;
 	Round                 round(code.Code() + order.number_at, order.own);
 	std::atomic<bool>     ends {false};
@@ -226,9 +227,9 @@ PICTURE_TEST(JitterOrderChangesUnderTheRunningTitle) {
 	std::atomic<uint64_t> runs {0};
 	std::thread           title([&] {
         while (!ends) {
-            const uint32_t stored = code(8.0f);
-            if (stored != order.own && stored != kUpscaled) others++;
-            last = stored;
+            const uint32_t length = code(order.own);
+            if (length != order.own && length != kUpscaled) others++;
+            last = length;
             runs++;
         }
     });
