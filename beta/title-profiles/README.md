@@ -244,11 +244,29 @@ A frame's picture without its HUD, so that the HUD does not move with the scene.
 this file is there. Addresses count from the executable's start, as `"0x..."`. All fields are needed but where it says so; a file with one missing or
 wrong is not used, and the log names the field (`[pssr-base]`). Before anything is written every byte is compared, and what differs refuses the route.
 
+For a game that calls the older PSSR library (`interface` `psml` or `psml_legacy`):
+
+- It says more in a packet than the newer one, and in other places. `inputs` is written from the code that fills the packet in, never from what a run looks like: each word there
+  says how a value is made. A thing whose meaning is not known is `left_out`, not guessed.
+- Its flags are the newer library's 15 bits higher. `title_flags` in the log are the game's, `flags` Kyty's.
+- It has no count of 0 in `blocks`: the games seen so far treat that as an error.
+- With `KYTY_PSSR_TRACE=1` the line of a dispatch is `psml_dispatch`. `trouble` in `pssr_packet` says in words what keeps Kyty's upscalers from it, `mask_left_out` that there was a mask.
+- `pssr_not_used` in the log: the route is open and the game runs its own TAA instead, for a setting or a scene of its own. The Upscaler row says so.
+
 | Field | What it says |
 |---|---|
 | `game` | `title_id` and `version`, as in the name. Another region's title id is looked up by the one that `beta/image-options.json` names for it |
 | `note` | for people, where the numbers come from. Not needed |
 | `without_profile` | no upscaler profile is shipped for the executable: a Kyty upscaler runs on this route or not at all |
+| `interface` | the PSSR library that the game calls: `mfsr2`, the newer one, or `psml` or `psml_legacy`, the older one with its later or its earlier dispatch. A call of another one gets the base console's answer, and the log says so. Not needed; without it `mfsr2` |
+| `inputs` | what the older library's packets have that others do not, a word for each thing that was read in the game's code. What the file does not name is refused for Kyty's upscalers, with the reason in the log. Not needed |
+| `inputs.depth` | `standard`: near is 0 and far is 1. Not needed; without it depth is reversed |
+| `inputs.motion_offset` | `jitter_difference`: the motion offset is this picture's jitter less the one before, for the game's vectors hold the camera's jitter. Kyty compares the two in each packet. Not needed; without it any offset but 0 is refused |
+| `inputs.motion_curve` | `gamma_1`: the packets' motion gamma is 1, which bends nothing. Not needed; without it only 0 is taken |
+| `inputs.reactive_mask` | `left_out`: the game gives a mask whose values' meaning is not known, and no upscaler gets it. Not needed; without it a packet with a mask is refused |
+| `inputs.previous_depth` | `left_out`: the game gives the depth of the picture before, which no upscaler of Kyty's takes. Not needed; without it a packet with one is refused |
+| `held_back_mib` | for a game that takes all free direct memory at its start and the library's blocks after that: how much less it is told of until it has given the library its context's blocks. Not needed |
+| `display_mirror_x` | for a game with a setting that mirrors the picture in its last pass: `pointer`, where the program keeps the address of that setting, and `value`, what it is when the picture is mirrored. PSSR's output is before that pass; frame generation, which works on the picture after it, goes by this setting and not by the profile's. Not needed |
 | `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least |
 | `compares`, `soc` | the `cmp byte [soc], 1` that choose PSSR, and the byte they read; Kyty changes the 1 to 0. Not needed with `patches` |
 | `patches` | `at`, and the bytes there `from` and `to`, at most 8, as many as there were. Not needed with `compares` |
@@ -261,4 +279,5 @@ wrong is not used, and the log names the field (`[pssr-base]`). Before anything 
 | `render_lines` | `min`, `max` and `default` height of the render sizes on this route |
 | `output` | width and height of the PSSR context's output |
 | `blocks` | how many blocks of 2 MiB the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |
+| `blocks.memory_type` | the kind of direct memory that the game takes them with. Not needed; without it 11 |
 | `blocks.table` | how many blocks the game's own table of them holds; a file that asks for more is not used. Not needed |
