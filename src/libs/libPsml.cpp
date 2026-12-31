@@ -641,6 +641,16 @@ bool Active(const Context* context) {
 	return false;
 }
 
+// Why the base console's path did not take what the title asked for. A title that does not look at the result would else run without PSSR and nobody knew why.
+void SayRefused(const char* what, uint32_t width, uint32_t height, uint64_t blocks) {
+	static uint32_t said = 0;
+	if (!Base::Enabled() || said >= 8) return;
+	++said;
+	const auto* s = Base::Active();
+	std::fprintf(stderr, "[pssr-base] refused %s: %ux%u with %llu blocks of memory; this route has outputs up to %ux%u of that shape, %u shared blocks and %u for a context\n",
+	             what, width, height, static_cast<unsigned long long>(blocks), s->title->output_w, s->title->output_h, Base::SharedBlocks(), Base::ContextBlocks());
+}
+
 int CheckSharedParameters(const void* out, const SharedParameters* params) {
 	if (out == nullptr || params == nullptr) {
 		return ARGUMENT_NULL;
@@ -648,7 +658,10 @@ int CheckSharedParameters(const void* out, const SharedParameters* params) {
 	if (params->memory.profile != 0) {
 		return INVALID_PROFILE;
 	}
-	if (Base::Enabled() && !Base::AcceptsOutput(params->max_width, params->max_height)) return INVALID_PARAMETER;
+	if (Base::Enabled() && !Base::AcceptsOutput(params->max_width, params->max_height)) {
+		SayRefused("shared resources", params->max_width, params->max_height, params->memory.block_count);
+		return INVALID_PARAMETER;
+	}
 	return params->max_width < 960 || params->max_width > 7680 || params->max_height < 540 ||
 	               params->max_height > 4320
 	           ? INVALID_PARAMETER
@@ -662,7 +675,10 @@ int CheckContextParameters(const void* out, const ContextParameters* params) {
 	if (params->profile != 0) {
 		return INVALID_PROFILE;
 	}
-	if (Base::Enabled() && !Base::AcceptsOutput(params->width, params->height)) return INVALID_PARAMETER;
+	if (Base::Enabled() && !Base::AcceptsOutput(params->width, params->height)) {
+		SayRefused("a context", params->width, params->height, params->block_count);
+		return INVALID_PARAMETER;
+	}
 	if (params->shared == nullptr || (Base::Enabled() && (!g_shared || params->shared != &g_shared))) {
 		return INVALID_SHARED_RESOURCES;
 	}
@@ -779,6 +795,7 @@ int KYTY_SYSV_ABI CreateSharedResources(void** out, const SharedParameters* para
 		return error;
 	}
 	if (params->reserved != 0 || params->memory.block_count != SharedBlockCount()) {
+		SayRefused("shared resources", params->max_width, params->max_height, params->memory.block_count);
 		return INVALID_PARAMETER;
 	}
 	if (Base::Enabled() && SharedBlockCount() == 0) { // (no block, so nothing of one to check)
@@ -849,6 +866,7 @@ int KYTY_SYSV_ABI CreateContext(Context** out, const ContextParameters* params) 
 		return error;
 	}
 	if (params->block_count != ContextBlockCount(*params)) {
+		SayRefused("a context", params->width, params->height, params->block_count);
 		return INVALID_PARAMETER;
 	}
 	if (Base::Enabled() && ContextBlockCount(*params) == 0) {
