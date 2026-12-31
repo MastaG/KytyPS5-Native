@@ -100,7 +100,7 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 | `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the controllers of the BC-250 |
 | `KYTY_VR_FINGERS=0` | a title with Sense controllers does not learn where fingers rest on them |
 | `KYTY_VR_HAND_POSE=0` | such a title gets the hands as they are held. Without it: turned to where the controllers point, and the setting Angle on top. `<up>,<left>,<over>,<x>,<y>,<z>` (test): turned and moved by that |
-| `KYTY_VR_STICK_EDGE=0` | such a title gets a stick as the exact circle that the headset tells. PPSA01556 then turns only when it is pushed straight to the side |
+| `KYTY_VR_STICK_EDGE=0` | such a title gets a stick exactly as the headset tells it. Without it: a circular rim is drawn towards a square, and a stick is at its end from 95 percent of the way. PPSA01556 then turns only when it is pushed straight to the side |
 | `KYTY_VR_TRIGGER_STATE=0` | a title that asks the Sense controllers how far a trigger is in its effect hears "no effect". PPSA01556 may not fire then |
 | `KYTY_VR_RESET_HOLD=0` | Options held for a second does not ask the title to reset the view |
 | `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |

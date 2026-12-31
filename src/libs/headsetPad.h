@@ -6,6 +6,7 @@
 #include "libs/padShaping.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -50,18 +51,30 @@ inline std::atomic_bool g_vr_fingers {[] {
 	return v == nullptr || std::strcmp(v, "0") != 0;
 }()};
 
-// KYTY_VR_STICK_EDGE=0: a title gets a headset's stick as the exact circle that the headset tells.
+// KYTY_VR_STICK_EDGE=0: a title gets a headset's stick as the headset tells it.
 inline std::atomic_bool g_vr_stick_edge {[] {
 	const char* v = std::getenv("KYTY_VR_STICK_EDGE");
 	return v == nullptr || std::strcmp(v, "0") != 0;
 }()};
 
-// One axis of a headset's stick as a Sense controller has it, -1..1. A headset's rim is a circle, so that an axis is at its end stop only within
-// 5 degrees of straight; PPSA01556 turns the view at the end stop alone. A console's stick is at it before the rim: the circularity error of an
-// ordinary DualSense is 6 to 12 percent. 10 percent more, cut at the end stop, are 6 percent on average around the rim, and the end stop within
-// 24 degrees. That a Sense controller's stick is like a DualSense's is assumed.
-[[nodiscard]] inline float SenseStick(float way) {
-	return std::clamp(g_vr_stick_edge.load(std::memory_order_relaxed) ? way * 1.1f : way, -1.0f, 1.0f);
+// A headset's stick as a Sense controller has it, both axes -1..1. PPSA01556 turns the view only when an axis is at its end stop. Where a headset's rim
+// is a circle, that is within 5 degrees of straight; here it is within 24, with the rim drawn towards a square as RPCS3 does it for its pads ("squircle",
+// see thatsmaths.com/2016/07/14/squircles). Straight pushes stay as they are. That a Sense controller's own rim is more than a circle, as a DualSense's
+// is (6 to 12 percent), is assumed.
+// Headsets' controllers differ, and nothing says how each one's rim is. So it does not matter here: one that goes beyond the circle keeps what it has,
+// as no axis ever gets less than the headset tells, and one that ends up to 5 percent before it gets to the end stop, too.
+[[nodiscard]] inline std::array<float, 2> SenseStick(float x, float y) {
+	constexpr float SQUARE = 1.0f / 6.0f; // so much longer is the way to a corner
+	constexpr float EVEN   = 0.8f;        // up to here a push is what it is,
+	constexpr float FULL   = 0.95f;       // and from here on it is a whole one
+	const float     way    = std::hypot(x, y);
+	if (!g_vr_stick_edge.load(std::memory_order_relaxed) || !(way > 0.0f)) {
+		return {std::clamp(x, -1.0f, 1.0f), std::clamp(y, -1.0f, 1.0f)};
+	}
+	const float pushed = way <= EVEN ? way : std::min(EVEN + (way - EVEN) * (1.0f - EVEN) / (FULL - EVEN), 1.0f);
+	const float aside  = 2.0f * (x / way) * (y / way); // 0: straight, 1: to a corner
+	const float longer = std::max(pushed * (1.0f + aside * aside * SQUARE) / way, 1.0f);
+	return {std::clamp(x * longer, -1.0f, 1.0f), std::clamp(y * longer, -1.0f, 1.0f)};
 }
 
 // One Sense controller made of what a headset's controller tells: its shoulder button, and where fingers are on it. A Sense controller knows a finger on
