@@ -185,7 +185,7 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 		c.rva             = f.Number(scale, 0, code, "at");
 		c.from            = f.Code(scale, "from", 64);
 		c.to              = f.Code(scale, "to", 64);
-		if (c.to.size() != c.from.size()) f.Bad("to");
+		if (c.to.size() != c.from.size() || c.to.size() < sizeof(float)) f.Bad("to"); // (shorter code has no room for a scale)
 		for (const Json& at: f.List(scale, "scale_at", 1, 8)) {
 			c.scale_at.push_back(f.Number(at, "scale_at", 0, c.to.size() < 4 ? 0 : c.to.size() - 4));
 			for (size_t i = c.scale_at.back(); i < c.scale_at.back() + 4 && i < c.to.size(); i++) {

@@ -417,6 +417,12 @@ void TestPssrFiles() {
 			Check(read(bad).title == nullptr && read(bad).problem.find("scale_at") != std::string::npos, "something stands where the scale goes");
 			bad = out, bad["scale_code"]["scale_at"] = {7};
 			Check(read(bad).title == nullptr, "a scale past the end of the code");
+			for (const auto& [from, to]: {std::pair {"01", "00"}, {"0102", "0000"}, {"010203", "000000"}}) {
+				bad["scale_code"]["from"] = from, bad["scale_code"]["to"] = to, bad["scale_code"]["scale_at"] = {0};
+				Check(read(bad).title == nullptr && read(bad).problem.find("\"to\"") != std::string::npos, "code that is shorter than a scale");
+			}
+			bad["scale_code"]["from"] = "01020304", bad["scale_code"]["to"] = "00000000";
+			Check(read(bad).title != nullptr && U::ScaledCode(*read(bad).title, 2160) == std::vector<uint8_t> {0, 0, 0x80, 0x3f}, "code that is just a scale");
 			bad = out, bad["render_lines"]["default"] = 1400;
 			Check(read(bad).title == nullptr && read(bad).problem.find("step") != std::string::npos, "a height between the steps");
 		} else {
