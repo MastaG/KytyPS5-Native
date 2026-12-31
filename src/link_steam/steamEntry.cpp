@@ -288,7 +288,11 @@ void SteamEntry::Look(uint64_t now_us) {
 	m_looks   = true;
 	m_capture.Want(true);
 	m_still.Begin(m_settings.gamescope);
-	{
+	const auto no_pads = [this] {
+		const std::lock_guard lock(m_mutex);
+		return m_no_pads;
+	};
+	if (!no_pads()) { // (so that none is made, not even for a moment)
 		auto                  pads = std::make_unique<AppPads>(m_session.Pads(), m_settings.pads);
 		const std::lock_guard lock(m_mutex);
 		if (!m_no_pads) {
