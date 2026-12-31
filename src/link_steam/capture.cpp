@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -115,10 +116,13 @@ struct Capture::Inside {
 		}
 		in.news.notify_all();
 	}
-	static void OnError(void* data, uint32_t id, int, int, const char*) {
-		if (id == PW_ID_CORE) {
-			static_cast<Inside*>(data)->Is(State::Lost);
+	static void OnError(void* data, uint32_t id, int, int error, const char* text) {
+		if (id != PW_ID_CORE) {
+			return;
 		}
+		std::fprintf(stderr, "KytyLink: PipeWire: %s (%d)\n", text != nullptr ? text : "", error);
+		// Only with this one PipeWire itself has gone, and so has every link. With any other it may go on, and gamescope as well: then this begins anew, and goes by the usual way before, or not at all.
+		static_cast<Inside*>(data)->Is(error == -EPIPE ? State::Lost : State::Changed);
 	}
 
 	// What there is
