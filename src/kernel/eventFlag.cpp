@@ -465,7 +465,11 @@ KernelEventFlagObject::Result KernelEventFlagObject::Clear(uint32_t life, uint64
 	if (Life() != life) {
 		return Result::Gone;
 	}
-	ReleaseMet(0, &wakes, nullptr, bits);
+	if (m_waiters.empty()) {
+		m_word.bits.fetch_and(bits);
+	} else {
+		ReleaseMet(0, &wakes, nullptr, bits);
+	}
 	return Result::Ok;
 }
 
