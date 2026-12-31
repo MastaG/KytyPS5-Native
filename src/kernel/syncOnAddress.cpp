@@ -11,7 +11,11 @@
 #include <cstdint>
 #include <mutex>
 
+#ifdef KYTY_ADDRESS_INTERLEAVING
+namespace Libs::LibKernel::SyncOnAddress::Interleaving {
+#else
 namespace Libs::LibKernel::SyncOnAddress {
+#endif
 
 namespace {
 
@@ -64,7 +68,7 @@ struct Waiter {
 	Waiter*  next     = nullptr;
 	bool     queued   = false;
 	uint64_t number   = 0; // of all that ever waited in this queue
-	uint64_t last     = 0; // released: the number of the last one that had come by then
+	uint64_t last     = 0; // last eligible registration at the original wake
 	// The thread's own, for LeaveWaits: a wait it was in when a guest signal's handler began this one.
 	Waiter* outer = nullptr;
 };
@@ -145,7 +149,7 @@ int Release(uintptr_t first, uintptr_t end, int32_t count, uint64_t last = UINT6
 	for (Waiter* waiter = queue.first; waiter != nullptr && woken < count;) {
 		Waiter* const next = waiter->next;
 		if (waiter->address >= first && waiter->address < end && waiter->number <= last) {
-			waiter->last = queue.number;
+			waiter->last = std::min(last, queue.number);
 			queue.Remove(waiter);
 			woken++;
 			wakes.Release(&waiter->slot); // (its thread may be gone after this)
@@ -191,6 +195,9 @@ int WaitQueued(volatile T* address, T expected, const WaitDeadline& deadline, si
 		queue.Append(&waiter);
 	}
 
+#ifdef KYTY_ADDRESS_INTERLEAVING
+	Registered(waiter.slot);
+#endif
 	const bool differs = ReadValue(address) != expected;
 	if (!differs && SleepUntil(&waiter.slot, deadline, signal_poll)) {
 		t_waiting = waiter.outer;
