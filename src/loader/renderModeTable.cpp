@@ -514,6 +514,7 @@ void Setup(uint64_t base, uint64_t size) {
 	g_info.base_h    = des ? RR::kModeTableHeight : 2160;
 	g_info.max_h     = 2160;
 	g_info.max_scale = des ? 150 : 100;
+	g_info.two_modes = des;
 	g_info.kind      = static_cast<int>(c.kind);
 	g_info.value     = c.value;
 	if (des && ChangesInPlay(base, size, kLiveCode, kWants4KGame + 4) && DesCinematicStubsFit(base, size)) {

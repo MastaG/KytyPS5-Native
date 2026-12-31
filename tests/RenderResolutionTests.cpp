@@ -282,10 +282,10 @@ void TestRouteSetsTheSize() {
 	game.Starts("scale:75");
 	const auto i = Table::State();
 	CHECK(game.image == before);
-	CHECK(i.status == 1 && i.decided && !i.live && i.every_mode && i.width == 2944 && i.height == 1656 && i.base_h == 2160 && i.game_h == 1440 && i.max_h == 2160 && i.max_scale == 100 && i.step == 72);
+	CHECK(i.status == 1 && i.decided && !i.live && i.every_mode && !i.two_modes && i.width == 2944 && i.height == 1656 && i.base_h == 2160 && i.game_h == 1440 && i.max_h == 2160 && i.max_scale == 100 && i.step == 72);
 	Route::g_active.store(nullptr);
 	game.Starts("");
-	CHECK(Table::State().game_h == 0 && Table::State().base_h == 1440 && Table::State().step == 8);
+	CHECK(Table::State().game_h == 0 && Table::State().base_h == 1440 && Table::State().step == 8 && Table::State().two_modes);
 }
 
 int main() {

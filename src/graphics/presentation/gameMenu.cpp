@@ -721,12 +721,11 @@ std::string RrStatus(const RrView& v) {
 		return RR::StatusLine("", v.ps5_h, true, static_cast<int>(std::lround(2160.0 * i.game_min / 100.0)), v.ps5_h, 0);
 	}
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
-		const auto i   = Loader::RenderModeTable::State();
-		const bool gt7 = i.game != Loader::RenderModeTable::Game::DemonsSouls; // (or one with a PSSR route: one size, whatever the mode)
+		const auto i = Loader::RenderModeTable::State();
 		if (i.height == 0) {
-			return gt7 ? "Now 4K, as on a PS5" : "As on a PS5: 1440p Performance, 4K Cinematic";
+			return i.two_modes ? "As on a PS5: 1440p Performance, 4K Cinematic" : "Now 4K, as on a PS5";
 		}
-		return "Now " + std::to_string(i.height) + "p" + (gt7 ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
+		return "Now " + std::to_string(i.height) + "p" + (!i.two_modes ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
 	}
 	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
 		if (!v.mode_known) return kSizeNotKnown;
