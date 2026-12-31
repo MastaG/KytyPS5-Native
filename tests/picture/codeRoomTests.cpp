@@ -82,6 +82,12 @@ PICTURE_TEST(CodeRoomHasOneOwner) {
 	CHECK(players.room.TakeForPlayer() && players.room.TakeForPlayer() && players.room.Players());
 	CHECK(!players.room.Take(players.title, 64, 0) && std::strcmp(players.room.WhyNot(), "a patch of the player's uses the room behind its code") == 0);
 
+	Room says(100, 0x4000); // a patch that uses only what it writes: from its page on, and code and data of Kyty's come before that
+	CHECK(says.room.TakeForPlayer(0x3e00) && !says.room.Players() && says.room.TakeForPlayer(0x3f00));
+	const auto before = says.room.Take(says.title, 64, 64);
+	CHECK(before && before->code == 128 && before->data == 0x3000 - 64 && !says.room.TakeForPlayer(0x3e00));
+	CHECK(!says.room.Take(says.title, 0x3000, 0) && std::strcmp(says.room.WhyNot(), "a patch of the player's uses the room behind its code") == 0);
+
 	Room kytys(100, 0x4000);
 	CHECK(kytys.room.Take(kytys.title, 64, 0) && !kytys.room.TakeForPlayer() && !kytys.room.Players() && kytys.room.Take(kytys.title, 64, 64));
 
@@ -117,8 +123,14 @@ PICTURE_TEST(CodeRoomOfTheShippedTitles) {
 		CHECK(profile.taa && profile.taa->jitter_order && profile.taa->jitter_order->places && profile.taa->fade_pattern && profile.taa->noise_step);
 		const auto& taa = *profile.taa;
 		int         turn[] = {0, 1, 2};
-		do {
+		const std::vector<uint8_t> players(170, 0xcc); // as beta/patches/own/PPSA38500.xml has it there: in the last page, at 0xe00
+		const uint32_t             players_at = (bytes / 0x4000 + 1) * 0x4000 - 0x200;
+		for (const bool beside: {false, true}) do {
 			Title                    title(taa, bytes);
+			if (beside) {
+				CHECK(title.room.TakeForPlayer(players_at));
+				std::copy(players.begin(), players.end(), title.text + players_at);
+			}
 			TaaJitterOrder::Round    round;
 			FadePattern::Follower    fade;
 			NoiseOrder::Follower     noise;
@@ -138,6 +150,7 @@ PICTURE_TEST(CodeRoomOfTheShippedTitles) {
 				CHECK(!title.code_pages.contains(static_cast<uint32_t>((title.Bytes() + i) / kPage)) && (title.Bytes() + i) / kPage != title.Bytes() / kPage);
 			}
 			CHECK(written >= 3);
+			CHECK(!beside || (std::equal(players.begin(), players.end(), title.text + players_at) && *title.code_pages.rbegin() < players_at / kPage));
 			versions++;
 		} while (std::next_permutation(turn, turn + 3));
 
@@ -146,5 +159,5 @@ PICTURE_TEST(CodeRoomOfTheShippedTitles) {
 		CHECK(TaaJitterOrder::Apply(taa.jitter_order, {}, player.Code()).outcome == TaaJitterOrder::Outcome::Own && FadePattern::Apply(taa.fade_pattern, true, player.Code()).outcome == FadePattern::Outcome::Own &&
 		      NoiseOrder::Apply(taa.noise_step, true, player.Code()).outcome == NoiseOrder::Outcome::Own && player.code_pages.empty());
 	}
-	CHECK(versions == 12);
+	CHECK(versions == 24);
 }

@@ -9,7 +9,7 @@
     <ID>PPSA01547</ID>
     <ID>PPSA29660</ID>
   </TitleID>
-  <Metadata Title="PPSA38500" Name="District logo on every entry" Note="Shows a district's logo each time you enter a different district, not only the first time. Nothing more is marked or saved. After an idea by clemtho." Author="erewego" PatchVer="1.0" AppVer="01.003.001" AppElf="eboot.bin">
+  <Metadata Title="PPSA38500" Name="District logo on every entry" Note="Shows a district's logo each time you enter a different district, not only the first time. Nothing more is marked or saved. After an idea by clemtho." Author="erewego" PatchVer="1.0" AppVer="01.003.001" AppElf="eboot.bin" CodeRoom="written">
     <PatchList>
       <!-- Once a frame the title looks whether the player is in another location, and whether that is a district. An undiscovered one gets the speed
            check (40 m/s), is marked, and only a mark that is new shows the logo, for 4 seconds. A discovered one shows its name.
@@ -54,7 +54,7 @@
       <Line Type="bytes" Address="0x05e1e927" Expect="770d8b008b1587e38906" Value="e934d54a039090909090" />
     </PatchList>
   </Metadata>
-  <Metadata Title="PPSA38500" Name="District logo on every entry" Note="Shows a district's logo each time you enter a different district, not only the first time. Nothing more is marked or saved. After an idea by clemtho." Author="erewego" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+  <Metadata Title="PPSA38500" Name="District logo on every entry" Note="Shows a district's logo each time you enter a different district, not only the first time. Nothing more is marked or saved. After an idea by clemtho." Author="erewego" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin" CodeRoom="written">
     <PatchList>
       <!-- The same for this version. -->
       <!-- The code, in a free part of the last code page. -->
