@@ -87,7 +87,9 @@ std::pair<uint32_t, uint32_t> OutputSize() { return {3840, 2160}; }
 int                           PassLines() { return 0; }
 int                           MadeLines() { return 0; }
 bool                          OutputUnused() { return false; }
+std::pair<int, int>           PacketRenderLines() { return {}; }
 bool                          RenderTableMapped() { return false; }
+bool                          RenderTableOutOfReach() { return false; }
 RenderResolutionInfo          RenderResolutionState() { return {}; }
 int                           Sharpen() { return -1; }
 int                           Despeckle() { return 1; }

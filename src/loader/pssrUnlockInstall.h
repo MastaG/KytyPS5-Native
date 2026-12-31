@@ -6,6 +6,7 @@
 // cache flush after the writes began stops it. Method and PPSA38500 data: David (dmorazasanchez), beta d1deec7bd,
 // 1c53e545a, e3c55e44e, bf81e0d2a (his PSSR install header).
 
+#include "common/emulatorConfig.h"
 #include "common/virtualMemory.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
@@ -20,6 +21,7 @@
 #include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
 #include "loader/renderResolution.h"
+#include "loader/renderStepTable.h"
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 
@@ -130,18 +132,22 @@ inline bool TakeBlocksStage(Stage stage, const uint64_t* offsets, uint64_t count
 	return ok;
 }
 
-// title_render_size entries (PPSA07631): the largest render size the title's dynamic resolution allows now, from its
-// bounds as the Render resolution rows' backend last read them (percent of the 3840x2160 output per axis); the entry's
-// default height at 16:9 until they are read.
+// title_render_size entries: the largest render size the title's dynamic resolution allows now, as the backend of the Render resolution rows
+// knows it: from its bounds (PPSA07631: percent of the 3840x2160 output per axis), its table of modes (PPSA01341), or the best step of the graphics mode it is in (PPSA03671);
+// the entry's default height at 16:9 until that is read, and where nothing reads it.
 inline void MaxRenderNow(uint32_t* w, uint32_t* h) {
 	const auto* s = Active();
 	const auto  d = RenderDrsBounds::State();
+	const auto  t = RenderStepTable::State();
 	if (d.status == 1 && d.max > 0) {
 		*w = static_cast<uint32_t>(std::ceil(3840.0 * d.max / 100.0));
 		*h = static_cast<uint32_t>(std::ceil(2160.0 * d.max / 100.0));
 	} else if (const auto m = RenderModeTable::State(); m.decided && m.width > 0 && m.height > 0) { // (the size written for this start, or in play)
 		*w = static_cast<uint32_t>(m.width);
 		*h = static_cast<uint32_t>(m.height);
+	} else if (t.status == 1 && t.ready) {
+		*w = static_cast<uint32_t>(RenderResolution::StepWidth(t.base));
+		*h = static_cast<uint32_t>(RenderResolution::StepHeight(t.base));
 	} else if (s != nullptr) {
 		*h = s->title->default_render_h;
 		*w = (s->title->default_render_h * s->title->output_w + s->title->output_h - 1) / s->title->output_h;
@@ -209,8 +215,11 @@ inline bool Install(Program* p) {
 	}
 	if (p->mapped_size < t->min_mapped) return refuse("the image is smaller than expected");
 	const auto* ph = p->elf->GetPhdr();
-	if (ph == nullptr || ph->p_type != PT_LOAD || ph->p_vaddr != 0 || (ph->p_flags & PF_X) == 0 || ph->p_filesz != t->text_filesz) {
-		return refuse("the code segment differs from the listed executable");
+	if (ph == nullptr || ph->p_type != PT_LOAD || ph->p_vaddr != 0 || (ph->p_flags & PF_X) == 0) return refuse("no code segment at the start of the image");
+	if (std::find(t->code_sizes.begin(), t->code_sizes.end(), ph->p_filesz) == t->code_sizes.end()) {
+		char size[32];
+		std::snprintf(size, sizeof(size), "0x%llx", static_cast<unsigned long long>(ph->p_filesz));
+		return refuse("its file knows no executable of this version with a code segment of ", size);
 	}
 	const uintptr_t  base = p->base_vaddr;
 	const LoadedCode code = CodeOf(p);
@@ -240,6 +249,12 @@ inline bool Install(Program* p) {
 		if (place == PatchPlace::OtherCode) return refuse("the PSSR plugin's start differs at ", at);
 		if (place != PatchPlace::Fits) return refuse("another patch changed the code at ", at, Because::PatchOn);
 	}
+	if (const auto& c = t->scale_code; WritesScale(*t)) {
+		const auto n = static_cast<uint32_t>(c.from.size());
+		std::snprintf(at, sizeof(at), "0x%x", c.rva);
+		if (!code.AsInFile(c.rva, n)) return refuse("another patch changed the code at ", at, Because::PatchOn);
+		if (std::memcmp(text + c.rva, c.from.data(), n) != 0) return refuse("the code of the render scale differs at ", at);
+	}
 	// The render size: the player's Render resolution choice, else the HLX preset's ratio, else the title's default.
 	uint32_t rr_fixed = 0, rr_percent = 0;
 	if (const char* rr = std::getenv("KYTY_RENDER_RESOLUTION"); rr != nullptr && *rr != '\0') {
@@ -247,9 +262,9 @@ inline bool Install(Program* p) {
 		if (c.kind == RenderResolution::Kind::Fixed) rr_fixed = static_cast<uint32_t>(c.value);
 		if (c.kind == RenderResolution::Kind::Scale) rr_percent = static_cast<uint32_t>(c.value);
 	}
-	// (title_render_size: the title's dynamic resolution, bounded by the Render resolution rows' backend; nothing here)
-	const uint32_t h     = t->title_render_size ? 0 : RenderHeight(*t, std::getenv("KYTY_UPSCALE_PRESET"), rr_fixed, rr_percent);
-	const float    scale = t->title_render_size ? 0.0f : ScaleFor(*t, h);
+	// (title_render_size without a scale_code: the title's dynamic resolution, bounded by the Render resolution rows' backend; nothing here)
+	const uint32_t h     = t->title_render_size && !WritesScale(*t) ? 0 : RenderHeight(*t, std::getenv("KYTY_UPSCALE_PRESET"), rr_fixed, rr_percent);
+	const float    scale = h == 0 ? 0.0f : ScaleFor(*t, h);
 	std::array<uint8_t, 16> load {};
 	if (!t->title_render_size && !ScaleLoad(reinterpret_cast<uint64_t>(&g_scale), t->scale_site, t->scale_resume, &load)) {
 		return refuse("the scale load cannot reach its resume point");
@@ -265,7 +280,7 @@ inline bool Install(Program* p) {
 		             new_order ? "" : why);
 	}
 	// Writes: none above this line.
-	g_scale = scale;
+	if (!t->title_render_size) g_scale = scale;
 	for (size_t i = 0; i < t->sites.size(); i++) {
 		text[t->sites[i] + 6] = 0;
 		if (!Common::VirtualMemory::FlushInstructionCache(base + t->sites[i], 7)) return false;
@@ -276,16 +291,28 @@ inline bool Install(Program* p) {
 			if (!Write(code, pt)) return false;
 		}
 	}
+	if (WritesScale(*t)) {
+		const auto bytes = ScaledCode(*t, h);
+		std::memcpy(text + t->scale_code.rva, bytes.data(), bytes.size());
+		if (!code.flush(t->scale_code.rva, static_cast<uint32_t>(bytes.size()))) return false;
+	}
 	if (!t->title_render_size) {
 		std::memcpy(text + t->scale_site, load.data(), load.size());
 		if (!Common::VirtualMemory::FlushInstructionCache(base + t->scale_site, load.size())) return false;
 	}
 	static Session session {};
-	session = {base, t, static_cast<uint32_t>(static_cast<float>(t->output_w) * scale), h,
+	session = {base, t, WritesScale(*t) ? h * t->output_w / t->output_h : static_cast<uint32_t>(static_cast<float>(t->output_w) * scale), h,
 	           Libs::LibKernel::Memory::KernelGetDirectMemorySize(), CheckStage, TakeBlocksStage,
 	           t->title_render_size ? MaxRenderNow : nullptr};
 	g_held_back.store(uint64_t {t->held_back_mib} * kMiB, std::memory_order_release);
 	g_active.store(&session, std::memory_order_release);
+	if (WritesScale(*t)) {
+		std::fprintf(stderr, "[pssr-base] installed: %s %s, %zu patch(es), render size %ux%u (scale %.6f, KYTY_RENDER_RESOLUTION=%s) -> %ux%u, direct memory %llu MiB\n",
+		             t->title_id.c_str(), t->app_ver.c_str(), t->patches.size(), session.render_w, h, static_cast<double>(scale),
+		             std::getenv("KYTY_RENDER_RESOLUTION") != nullptr ? std::getenv("KYTY_RENDER_RESOLUTION") : "", t->output_w, t->output_h,
+		             static_cast<unsigned long long>(session.direct_total / kMiB));
+		return true;
+	}
 	if (t->title_render_size) {
 		std::fprintf(stderr,
 		             "[pssr-base] installed: %s %s, %zu patch(es), render size: the title's dynamic resolution (the Render "

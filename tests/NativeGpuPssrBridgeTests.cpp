@@ -115,6 +115,8 @@ void TestLinearRefusals() {
 	p = base;
 	p.r.output[6] |= 1u << 21u;
 	refused(p, kOutputCompressed, "DCC on the output");
+	p.r.output[6] |= 1u << 20u;
+	Check((Assess(true, p.r, &p.e, false, false, true).linear & kOutputCompressed) == 0, "DCC that a shader's writes keep right");
 	p = base;
 	p.r.output[3] = (p.r.output[3] & ~0xfffu) | 0xc6eu; // Z Y X W: BGR order
 	refused(p, kOutputSwizzle, "output channels not in order");
@@ -324,6 +326,7 @@ void TestPssrFiles() {
 			Json without = good, other = good;
 			without.erase(key);
 			other[key] = value.is_boolean() ? Json(1) : Json(true);
+			if (key == "auto_exposure" || key == "vr") without = other; // (may be missing)
 			for (const auto& bad: {read(without), read(other)}) Check(bad.title == nullptr && !bad.problem.empty(), key.c_str());
 			if (!value.is_object()) continue;
 			for (const auto& [inner, _]: value.items()) {
@@ -336,13 +339,27 @@ void TestPssrFiles() {
 					Check(read(less).title == nullptr, "no kind of memory");
 					continue;
 				}
+				if (key == "blocks" && inner == "table") { // (may be missing)
+					Check(read(less).title != nullptr, "blocks without a table");
+					continue;
+				}
 				const auto bad = read(less);
 				Check(bad.title == nullptr && bad.problem.find("\"" + inner + "\"") != std::string::npos, inner.c_str());
 			}
 		}
 		Json out           = good; // an address outside the code, a patch of another length
-		out["unchanged"][0]["at"] = good["code_bytes"];
+		const Json size = good["code_bytes"].is_array() ? good["code_bytes"][0] : good["code_bytes"];
+		out["unchanged"][0]["at"] = size;
 		Check(read(out).title == nullptr, "outside the code");
+		// Several executables of one version: an address has to be in the code of each.
+		out = good, out["code_bytes"] = {size, 0xfffffff0u};
+		Check(read(out).title != nullptr && read(out).title->code_sizes.size() == 2 && read(out).title->code_sizes[1] == 0xfffffff0u, "another executable, with more code");
+		out["code_bytes"][1] = 0x1000;
+		Check(read(out).title == nullptr, "one that is too short for the places");
+		for (const Json& wrong: {Json::array(), Json {size, "x"}, Json(std::vector<Json>(9, size))}) {
+			out["code_bytes"] = wrong;
+			Check(read(out).title == nullptr && read(out).problem.find("\"code_bytes\"") != std::string::npos, "no list of sizes");
+		}
 		// Any number of blocks, none at all too; but not more than the title has places for, where its file says how many.
 		out = good, out["blocks"]["shared"] = out["blocks"]["context"] = 0;
 		Check(read(out).title != nullptr && read(out).title->shared_blocks == 0, "no blocks");
@@ -371,9 +388,37 @@ void TestPssrFiles() {
 		Check(read(out).title != nullptr && read(out).title->block_bytes == 128 * 1024, "smaller blocks");
 		out["blocks"] = good["blocks"];
 		Check(read(out).title != nullptr && !read(out).title->auto_exposure, "which need not be there");
+		out = good, out["vr"] = false;
+		Check(read(out).title != nullptr && read(out).title->headset_without_pssr, "no PSSR for a VR headset");
+		out["vr"] = true;
+		Check(read(out).title != nullptr && !read(out).title->headset_without_pssr, "for one as well");
 		if (good.contains("patches")) {
 			out = good, out["patches"][0]["to"] = "90";
 			Check(read(out).title == nullptr, "a patch longer than what it replaces");
+			// A render scale in the title's code
+			if (!good.contains("scale_code")) out = good, out["render_size"] = "scale_code", out["render_lines"] = {{"min", 720}, {"max", 2160}, {"default", 1440}, {"step", 72}, {"scale_of", 2160}};
+			else out = good;
+			out["scale_code"] = {{"at", "0x1000"}, {"from", "0102030405060708090a"}, {"to", "48b8000000000000000090"}, {"scale_at", {2, 6}}};
+			Check(read(out).title == nullptr, "the code that takes its place is longer");
+			out["scale_code"]["to"] = "48b80000000000000000";
+			const auto scaled = read(out);
+			Check(scaled.title != nullptr && U::WritesScale(*scaled.title) && scaled.title->title_render_size, scaled.problem.c_str());
+			for (const auto& [height, bytes]: {std::pair {1440u, 0x3f2aaaabu}, {1080u, 0x3f000000u}, {2160u, 0x3f800000u}}) {
+				const auto code = U::ScaledCode(*scaled.title, height);
+				uint32_t   a = 0, b = 0;
+				std::memcpy(&a, code.data() + 2, 4), std::memcpy(&b, code.data() + 6, 4);
+				Check(code.size() == 10 && code[0] == 0x48 && a == bytes && b == bytes, "the scale is in the code twice");
+			}
+			Check(U::RenderHeight(*scaled.title, nullptr, 0, 0) == 1440 && U::RenderHeight(*scaled.title, nullptr, 0, 67) == 1440 && U::RenderHeight(*scaled.title, nullptr, 0, 75) == 1656 &&
+			          U::RenderHeight(*scaled.title, nullptr, 0, 50) == 1080 && U::RenderHeight(*scaled.title, nullptr, 1296, 0) == 1296 && U::RenderHeight(*scaled.title, nullptr, 0, 10) == 720,
+			      "a percentage of the size it names, in steps, within the range");
+			auto bad = out;
+			bad["scale_code"]["to"] = "48b80000000000000100";
+			Check(read(bad).title == nullptr && read(bad).problem.find("scale_at") != std::string::npos, "something stands where the scale goes");
+			bad = out, bad["scale_code"]["scale_at"] = {7};
+			Check(read(bad).title == nullptr, "a scale past the end of the code");
+			bad = out, bad["render_lines"]["default"] = 1400;
+			Check(read(bad).title == nullptr && read(bad).problem.find("step") != std::string::npos, "a height between the steps");
 		} else {
 			out = good, out["compares"][3] = "62e5ef3";
 			Check(read(out).title == nullptr, "an address without 0x");
@@ -446,11 +491,11 @@ void TestPssrUnlock() {
 	          t3->scale_resume - t3->scale_site == t->scale_resume - t->scale_site && t3->pool_pages == t->pool_pages &&
 	          t3->support_bit == t->support_bit && t3->mode_value == t->mode_value && t3->render_h == t3->render_w + 4,
 	      "PPSA38500 01.003.001: the same shape at its own addresses");
-	Check(t->text_filesz == 0x8f692dc && t->soc == 0xe0e7650 && t->sites[0] == 0x62e5ef3 && t->sites[21] == 0x642b77a &&
+	Check(t->code_sizes == std::vector<uint32_t> {0x8f692dc} && t->soc == 0xe0e7650 && t->sites[0] == 0x62e5ef3 && t->sites[21] == 0x642b77a &&
 	          t->scale_site == 0x62e6bc5 && t->scale_resume == 0x62e6c07 && t->pool == 0xe3d1f20,
 	      "PPSA38500 01.002.001: the entry as before");
 	for (size_t i = 0; t3 != nullptr && i < t3->sites.size(); i++) {
-		Check(t3->sites[i] + 7 < t3->text_filesz && t3->soc < t3->min_mapped, "01.003.001: a site inside the code, the SoC byte inside the image");
+		Check(t3->sites[i] + 7 < t3->code_sizes[0] && t3->soc < t3->min_mapped, "01.003.001: a site inside the code, the SoC byte inside the image");
 	}
 	// cmp byte [rip+disp], 1 at an RVA whose operand is the SoC byte
 	uint8_t       cmp[7]  = {0x80, 0x3d, 0, 0, 0, 0, 1};
@@ -631,6 +676,59 @@ void TestPssrUnlockSaros() {
 	Check(!InfiniteFar(q.e), "a finite far plane");
 }
 
+// PPSA03671 01.001.005: patches, a render size the title steps, a profile beside the route.
+void TestPssrUnlockSteps() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA03671", "01.001.005");
+	Check(t != nullptr && U::Find("PPSA03671", "01.001.004") == nullptr, "PPSA03671 01.001.005 only");
+	Check(t->sites.empty() && t->jitter_order.empty() && t->patches.size() == 7 && t->title_render_size && t->auto_exposure, "patches, its own render size");
+	Check(U::BlocksMiB(*t) == 4 && t->blocks_apart, "a block each: 4 MiB, for the title has none to spare");
+	uint32_t bytes = 0;
+	for (const auto& p: t->patches) {
+		for (int i = 0; i < p.len; i++) bytes += p.from[i] != p.to[i];
+		const bool kept = std::any_of(t->intact.begin(), t->intact.end(), [&](const auto& s) { return s.rva <= p.rva && s.rva + s.bytes >= p.rva + p.len; });
+		Check(kept, "each place is compared with the file");
+	}
+	Check(bytes == 17, "what differs");
+	// Its Performance mode's output and its Fidelity mode's, on one context
+	static const U::Session session {0, t, 0, 0, 12000 * U::kMiB, nullptr};
+	U::g_active.store(&session);
+	Check(U::AcceptsOutput(3840, 2160) && U::AcceptsOutput(2560, 1440) && U::AutoExposure() && U::DynamicInputs(), "both of its outputs");
+	Check(U::RenderSizeOk(*t, 3328, 1872) && U::RenderSizeOk(*t, 2560, 1440) && U::RenderSizeOk(*t, 1280, 720), "the ends of its steps");
+	U::g_active.store(nullptr);
+}
+
+// PPSA26344 02.002.000: no blocks for the library, compressed images.
+void TestPssrUnlockWithoutBlocks() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA26344", "02.002.000");
+	Check(t != nullptr && U::Find("PPSA26344", "02.001.000") == nullptr, "PPSA26344 02.002.000 only");
+	Check(t->sites.empty() && t->patches.size() == 4 && t->title_render_size && t->auto_exposure && t->jitter_order.empty(), "patches, its own render size");
+	Check(U::BlocksMiB(*t) == 0, "nothing for the library");
+	Check(U::RenderSizeOk(*t, 3840, 2160) && U::RenderSizeOk(*t, 2304, 1296) && U::RenderSizeOk(*t, 1280, 720), "its sizes");
+}
+
+// PPSA01317: a render scale in its code, no PSSR for a VR headset.
+void TestPssrUnlockScaleCode() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title* t = U::Find("PPSA01317", "01.710.000");
+	Check(t != nullptr && U::Find("PPSA01317", "01.700.000") == nullptr, "PPSA01317 01.710.000 only");
+	Check(t->sites.empty() && t->patches.size() == 13 && t->jitter_order.empty() && t->title_render_size && U::WritesScale(*t) && t->headset_without_pssr && t->auto_exposure, "what it is");
+	Check(U::BlocksMiB(*t) == 0, "nothing for the library");
+	// The new code by its meaning: the scale twice for the scene (+0x110), 1.0 twice for the pair beside it (+0x12c).
+	const auto  code = U::ScaledCode(*t, 1440);
+	const float two_thirds = 1440.0f / 2160.0f;
+	float       first[2] {}, second[2] {};
+	Check(code.size() == 59 && code[0] == 0x48 && code[1] == 0xb8 && code[17] == 0x48 && code[18] == 0xb8, "they stand in instructions that take 8 bytes");
+	std::memcpy(first, code.data() + 2, 8), std::memcpy(second, code.data() + 19, 8);
+	Check(first[0] == two_thirds && first[1] == two_thirds && second[0] == 1.0f && second[1] == 1.0f, "the scales");
+	for (uint32_t h = 720; h <= 2160; h += 72) {
+		const double width = 3840.0 * static_cast<float>(static_cast<double>(h) / 2160.0);
+		Check(std::lround(width / 128.0) * 128 == static_cast<long>(h * 16 / 9) && U::RenderSizeOk(*t, h * 16 / 9, h), "the title's own rounding leaves the size as it is");
+	}
+	Check(U::RenderHeight(*t, "quality", 0, 0) == 1440 && U::RenderHeight(*t, nullptr, 0, 100) == 2160, "1440 without a choice");
+}
+
 // An output below the context's, which a title that sets its render size itself may ask for (a 2560x1440 one with a 3840x2160 context).
 void TestSmallerOutput() {
 	namespace U = Loader::PssrUnlock;
@@ -676,6 +774,7 @@ void TestPssrUnlockOlder() {
 	}
 	Check(a->form.output_exposed && !b->form.output_exposed, "PPSA01341 wants its picture exposed");
 	Check(a->block_bytes == U::kBlock && b->block_bytes == 64 * 1024, "PPSA21564 has no room for two whole blocks");
+	Check(U::BlocksMiB(*a) == 4 && U::BlocksMiB(*b) == 1, "what the menu counts for them");
 	const auto scene = std::ranges::find(b->patches, 0xc80db6u, &U::Title::Patch::rva);
 	Check(scene != b->patches.end() && scene->len == 8 && scene->from[4] == 0 && scene->to[4] == 1, "PPSA21564: a scene does not switch PSSR off");
 	Check(U::RenderSizeOk(*a, 2560, 1440) && U::RenderSizeOk(*a, 3840, 2160) && !U::RenderSizeOk(*a, 1920, 1078), "PPSA01341: 1080 lines and more");
@@ -927,6 +1026,9 @@ int main() {
 	TestPssrFiles();
 	TestPssrUnlock();
 	TestPssrUnlockSaros();
+	TestPssrUnlockSteps();
+	TestPssrUnlockWithoutBlocks();
+	TestPssrUnlockScaleCode();
 	TestSmallerOutput();
 	TestPssrUnlockOlder();
 	TestOlderPackets();

@@ -3,11 +3,13 @@
 // A change of a title's code that a file of the title's names (beta/title-profiles): the bytes that stand at a place, and those that take theirs.
 // Every address there is of one executable, so nothing is written before the bytes at each place have been compared with the file's and the entry's.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace Loader {
 class CodeRoom;
@@ -20,12 +22,19 @@ struct BytePatch {
 	uint8_t  from[kMost] {}, to[kMost] {};
 };
 
-// 1 to 8 bytes as hex digits, small letters. 0: `text` is not that.
+// 1 to `most` bytes as hex digits, small letters. Empty: `text` is not that.
+inline std::vector<uint8_t> HexBytes(const std::string& text, size_t most) {
+	if (text.size() % 2 != 0 || text.size() > 2 * most || text.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+	const auto           digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+	std::vector<uint8_t> out(text.size() / 2);
+	for (size_t i = 0; i < out.size(); i++) out[i] = static_cast<uint8_t>(digit(text[2 * i]) * 16 + digit(text[2 * i + 1]));
+	return out;
+}
+// The same for a patch, 1 to 8. 0: `text` is not that.
 inline uint8_t PatchBytes(const std::string& text, uint8_t (&out)[BytePatch::kMost]) {
-	if (text.empty() || text.size() % 2 != 0 || text.size() > 2 * sizeof(out) || text.find_first_not_of("0123456789abcdef") != std::string::npos) return 0;
-	const auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
-	for (size_t i = 0; i < text.size() / 2; i++) out[i] = static_cast<uint8_t>(digit(text[2 * i]) * 16 + digit(text[2 * i + 1]));
-	return static_cast<uint8_t>(text.size() / 2);
+	const auto bytes = HexBytes(text, sizeof(out));
+	std::copy(bytes.begin(), bytes.end(), out);
+	return static_cast<uint8_t>(bytes.size());
 }
 
 // `from` at p (the loaded code, or the file's bytes).

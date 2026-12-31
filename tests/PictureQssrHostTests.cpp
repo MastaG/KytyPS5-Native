@@ -751,6 +751,8 @@ TEST(QssrInputs, EachTroubleHasItsWords) {
 	EXPECT_EQ(why([](Inputs& in) { in.output = Image(1, {1912, 1080}, 71); }), "the output image is too small");
 	EXPECT_EQ(why([](Inputs& in) { in.output = Image(1, kOutput, 22); }), "the output image has a format that it cannot write");
 	EXPECT_EQ(why([](Inputs& in) { in.output[6] |= 1u << 21u; }), "the output image is compressed");
+	EXPECT_EQ(why([](Inputs& in) { in.output[6] |= 3u << 20u; }), ""); // (a shader's writes through it keep that right)
+	EXPECT_EQ(why([](Inputs& in) { in.color[6] |= 1u << 21u, in.depth[6] |= 1u << 21u, in.motion[6] |= 1u << 21u; }), ""); // (reading undoes it)
 	EXPECT_EQ(why([](Inputs& in) { in.motion[3] |= 1u << 16u; }), "the motion image has more than one level or layer");
 	EXPECT_EQ(why([](Inputs& in) { in.color = Image(1, {1280, 720}, 71); }), "the colour image is the output as well");
 	EXPECT_EQ(why([](Inputs& in) { in.x = 1; }), "the colour image is smaller than the picture");

@@ -366,9 +366,11 @@ inline int Gt7Width(int h) {
 	return static_cast<int>(std::lround(h * 16.0 / 9.0 / 16.0)) * 16;
 }
 // The render height a choice writes (0: none, the game's own sizes). Scale: N % of `base`, to a multiple of 8.
-inline int ModeTableHeight(const Choice& c, int base) {
+// `game`: what it is without a choice, where that is known; `step`: what a Scale choice comes to a multiple of.
+inline int ModeTableHeight(const Choice& c, int base, int game = 0, int step = 8) {
+	if (c.kind == Kind::Game || c.kind == Kind::Default) return game;
 	if (c.kind == Kind::Fixed) return InList(kFixedHeights, std::size(kFixedHeights), c.value) ? c.value : 0;
-	if (c.kind == Kind::Scale && c.value > 0) return static_cast<int>(std::lround(base * c.value / 100.0 / 8.0)) * 8;
+	if (c.kind == Kind::Scale && c.value > 0) return static_cast<int>(std::lround(base * c.value / 100.0 / step)) * step;
 	return 0;
 }
 

@@ -770,6 +770,16 @@ class Launch(unittest.TestCase):
         self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_heights"][0], s["rr_ps5"], s["rr_drs"], s["rr_default"]),
                          ("table", True, 2160, 0, True, ""))
         self.assertEqual(main._launch_settings("PPSA26344", "02.001.000")["rr_backend"], "")
+        # On its PSSR route nothing holds that table: the page says so instead of a size that the start does not take.
+        route = "PPSA26344-02.002.000.pssr.json"
+        self.put("menu/PPSA26344", "KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALER=hlx_fsr4\nKYTY_RENDER_RESOLUTION=fixed:1080\n")
+        by_game = lambda: (lambda s: (s["rr_backend"], s["rr"], s["rr_by_game"]))(main._launch_settings("PPSA26344", "02.002.000"))
+        self.assertEqual(by_game(), ("table", "fixed:1080", False))  # (a Kyty without the route)
+        shutil.copy(os.path.join(REPO, "beta", "title-profiles", route), os.path.join(self.root, "kyty/title-profiles"))
+        self.assertEqual(by_game(), ("table", "fixed:1080", True))
+        self.put("menu/PPSA26344", "KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALER=game\nKYTY_RENDER_RESOLUTION=fixed:1080\n")
+        self.assertEqual(by_game(), ("table", "fixed:1080", False))  # (nothing takes the packets: the route stays closed)
+        os.remove(os.path.join(self.root, "kyty/title-profiles", route))
         # Written to the menu file in the Home menu's key, other lines kept; refused while a game runs.
         self.put("menu/PPSA26344", "KYTY_UPSCALER=hlx_fsr4\n")
         p = main.Plugin()
@@ -828,6 +838,14 @@ class Launch(unittest.TestCase):
         # GT7 01.710.000: the same backend; scale up to 100, its own 2160.
         s = main._launch_settings("PPSA01317", "01.710.000")
         self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_scales"][0], s["rr_ps5"], s["rr_drs"]), ("mode", True, 100, 2160, False))
+        # Its PSSR route renders at another size without a choice, and in steps of its own.
+        sizes = lambda: (lambda s: (s["rr_ps5"], s["rr_game"], s["rr_step"], s["rr_by_game"]))(main._launch_settings("PPSA01317", "01.710.000"))
+        shutil.copy(os.path.join(REPO, "beta", "title-profiles", "PPSA01317-01.710.000.pssr.json"), os.path.join(self.root, "kyty/title-profiles"))
+        self.assertEqual(sizes(), (2160, 2160, 8, False))
+        self.put("menu/PPSA01317", "KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALER=fsr3\n")
+        self.assertEqual(sizes(), (2160, 1440, 72, False))
+        self.put("menu/PPSA01317", "KYTY_IMAGE_SOURCE=pssr\n")  # (no upscaler: Kyty picks one where it may)
+        self.assertEqual(sizes(), (2160, 1440, 72, False) if main.SWITCHES["KYTY_QSSR"] else (2160, 2160, 8, False))
         # Saros 01.005.002: "bounds", live, upper limits; only with a Kyty that has it.
         s = main._launch_settings("PPSA07631", "01.005.002")
         self.assertEqual((s["rr_backend"], s["rr_supported"]), ("bounds", False))
@@ -954,7 +972,8 @@ class Launch(unittest.TestCase):
         everyone = main._flags("")
         gates = main._flag_titles()
         self.assertEqual(set(gates["pssr_base"]), {n.split("-")[0] for n in pssr})
-        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]), (("PPSA38500",), ("PPSA01341", "PPSA07631", "PPSA21564", "PPSA38500")))
+        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]),
+                         (("PPSA38500",), ("PPSA01317", "PPSA01341", "PPSA03671", "PPSA07631", "PPSA21564", "PPSA26344", "PPSA38500")))
         for key, titles in gates.items():
             for t in titles:
                 for tid in regions(t):

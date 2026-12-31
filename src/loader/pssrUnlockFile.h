@@ -85,6 +85,12 @@ public:
 		if (n == 0) Bad(key);
 		return n;
 	}
+	// The same for a longer piece of code.
+	std::vector<uint8_t> Code(const Json& object, const char* key, size_t most) {
+		auto bytes = HexBytes(Text(object, key), most);
+		if (bytes.empty()) Bad(key);
+		return bytes;
+	}
 	void Bad(const char* what) {
 		if (problem.empty()) problem = std::string("the field \"") + what + "\" is missing or not as it has to be";
 	}
@@ -108,9 +114,14 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 
 	// Every address lies in the image, what is changed or compared in the code.
 	constexpr uint64_t kMost = 0xffffffffu;
-	t.text_filesz            = f.Number(root, 0x1000, kMost, "code_bytes");
-	t.min_mapped             = f.Number(root, t.text_filesz, kMost, "image_bytes");
-	const uint64_t code      = t.text_filesz > 64 ? t.text_filesz - 64 : 0; // (nothing here is longer)
+	if (const Json& sizes = f.Of(root, "code_bytes"); sizes.is_array()) {
+		for (const Json& size: f.List(root, "code_bytes", 1, 8)) t.code_sizes.push_back(f.Number(size, "code_bytes", 0x1000, kMost));
+	} else {
+		t.code_sizes = {f.Number(sizes, "code_bytes", 0x1000, kMost)};
+	}
+	const uint32_t shortest = t.code_sizes.empty() ? 0 : *std::min_element(t.code_sizes.begin(), t.code_sizes.end());
+	t.min_mapped            = f.Number(root, shortest, kMost, "image_bytes");
+	const uint64_t code     = shortest > 64 ? shortest - 64 : 0; // (nothing here is longer)
 	const uint64_t image     = t.min_mapped > 4 ? t.min_mapped - 4 : 0;
 	for (const Json& span: f.List(root, "unchanged", 1, 64)) {
 		t.intact.push_back({f.Number(span, 0, code, "at"), f.Number(span, 1, 64, "bytes")});
@@ -157,6 +168,7 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 	t.max_render_h     = f.Number(lines, t.min_render_h, t.output_h, "max");
 	t.default_render_h = f.Number(lines, t.min_render_h, t.max_render_h, "default");
 
+	if (root.contains("vr")) t.headset_without_pssr = !f.Flag(root, "vr");
 	if (root.contains("auto_exposure")) t.auto_exposure = f.Flag(root, "auto_exposure");
 
 	if (root.contains("display_mirror_x")) {
@@ -166,7 +178,26 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 	}
 
 	const std::string size = f.Text(root, "render_size");
-	t.title_render_size    = size == "game";
+	t.title_render_size    = size == "game" || size == "scale_code";
+	if (size == "scale_code") {
+		const Json& scale = f.Of(root, "scale_code");
+		auto&       c     = t.scale_code;
+		c.rva             = f.Number(scale, 0, code, "at");
+		c.from            = f.Code(scale, "from", 64);
+		c.to              = f.Code(scale, "to", 64);
+		if (c.to.size() != c.from.size()) f.Bad("to");
+		for (const Json& at: f.List(scale, "scale_at", 1, 8)) {
+			c.scale_at.push_back(f.Number(at, "scale_at", 0, c.to.size() < 4 ? 0 : c.to.size() - 4));
+			for (size_t i = c.scale_at.back(); i < c.scale_at.back() + 4 && i < c.to.size(); i++) {
+				if (c.to[i] != 0) f.Bad("scale_at"); // (the place is left empty for Kyty's number)
+			}
+		}
+		t.render_step = f.Number(lines, 2, t.output_h, "step");
+		t.scale_of    = f.Number(lines, 1, t.output_h, "scale_of");
+		for (const uint32_t h: {t.min_render_h, t.max_render_h, t.default_render_h}) {
+			if (t.render_step == 0 || h % t.render_step != 0) f.Bad("step");
+		}
+	}
 	if (!t.title_render_size) {
 		if (size != "scale_load") f.Bad("render_size");
 		const Json& load = f.Of(root, "scale_load");

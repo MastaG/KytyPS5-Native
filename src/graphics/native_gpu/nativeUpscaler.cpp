@@ -37,6 +37,7 @@
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
+#include "graphics/presentation/vrInput.h"
 #include "kernel/memory.h"
 #include "loader/fadePattern.h"
 #include "loader/noiseOrder.h"
@@ -135,6 +136,11 @@ constexpr Emulator kEmulator {
         },
     .pssr_undecided     = Loader::PssrUnlock::Deciding,
     .display_mirrored   = DisplayMirrored,
+    .pssr_not_in_headset =
+        [] {
+	        const auto* s = Loader::PssrUnlock::Active();
+	        return s != nullptr && s->title->headset_without_pssr && Libs::Vr::TitleShowsInHeadset();
+        },
     .want_upsampling    = Loader::RenderDrsBounds::WantUpsampling,
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },
     .own_jitter_round   = Loader::TaaJitterOrder::OwnRound,
@@ -342,7 +348,12 @@ std::pair<uint32_t, uint32_t> TargetSize() { return Pair(g_run.choices.Target())
 int PassLines() { return g_run.choices.PassLines(); }
 int MadeLines() { return g_run.upscaler.MadeLines(); }
 bool OutputUnused() { return g_run.choices.OutputUnused(); }
+std::pair<int, int> PacketRenderLines() {
+	const auto render = g_run.frames.Packets().Now().render;
+	return {static_cast<int>(render.Lowest()), static_cast<int>(render.Highest())};
+}
 bool RenderTableMapped() { return g_run.choices.TableMapped(); }
+bool RenderTableOutOfReach() { return g_run.title.PssrRoute() && g_run.title.Profile().render_sizes && !g_run.choices.TableMapped(); }
 RenderResolutionInfo RenderResolutionState() {
 	const auto now  = g_run.choices.Now();
 	const auto seen = g_run.title.Table().Seen();

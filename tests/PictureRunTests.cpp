@@ -93,6 +93,7 @@ std::atomic<bool>     g_older {false}; // it is the older library's, with the ca
 constexpr Libs::Graphics::Pssr::PacketForm kOlderForm {.source = Libs::Graphics::Pssr::Source::PsmlLegacy, .jitter_in_motion = true};
 std::atomic<bool>     g_exposed {false}; // and the game takes its output for exposed
 std::atomic<Size>     g_largest {Size {}}; // where the game moves its render size by itself on that way: the largest it goes to now
+std::atomic<bool>     g_in_headset {false}; // the game shows its picture in a VR headset, for which it makes no PSSR
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
 std::atomic<Run::GameRun*> g_shares {nullptr}; // what the frame generation of this one holds is missing in the system
 thread_local int      t_looks = 0;    // how often this thread has read what memory there is
@@ -147,6 +148,7 @@ constexpr Run::Emulator kEmulator {
     .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_largest.load() != Size {}, .output = {3840, 2160}, .form = g_older ? kOlderForm : Libs::Graphics::Pssr::PacketForm {.output_exposed = g_exposed.load()}}; },
     .pssr_largest_render = [] { return g_largest.load(); },
     .pssr_undecided      = [] { return false; },
+    .pssr_not_in_headset = [] { return g_in_headset.load(); },
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
     .own_jitter_round    = [] { return 8u; },
@@ -397,6 +399,24 @@ PICTURE_TEST(RunTellsWhatIsNotBuiltYet) {
 	};
 	g_pssr = true;
 	CHECK(told("hlx_dlss_e") == Control::UpscalerName(UpscalerKind::HlxDlss) && told("hlx_fsr4").empty());
+	g_pssr = false;
+}
+
+// A game that shows its picture in a VR headset and makes no packets for it: the upscaler rests, and the player reads why, for as long as that lasts.
+PICTURE_TEST(RunTellsOfPacketsInAHeadset) {
+	const auto why = [](Run::GameRun& run) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(510)); // (the notices look twice a second)
+		run.notices.Tick();
+		for (const auto& f: Control::RunningFallbacks().All()) {
+			if (f.row == "upscaler") return f.code;
+		}
+		return Control::Because::None;
+	};
+	g_pssr = g_in_headset = true;
+	auto& run = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_UPSCALER", "hlx_fsr4"}});
+	CHECK(why(run) == Control::Because::VrHeadset);
+	g_in_headset = false;
+	CHECK(why(run) == Control::Because::FirstScene);
 	g_pssr = false;
 }
 
@@ -1899,6 +1919,23 @@ PICTURE_TEST(RunPacketsGetTheirExposure) {
 	g_exposed = false;
 }
 
+// What it is told of the exposure is what the game gives its own PSSR, the image and the number; for a trial neither image nor a word of the game's.
+PICTURE_TEST(RunInFrameExposure) {
+	for (const bool meters: {false, true}) {
+		InFrameGame g(meters ? Env {{"KYTY_QSSR_AUTO_EXPOSURE", "1"}} : Env {});
+		CHECK(g.Runs());
+		std::array<uint32_t, 8> given {};
+		g.game.change = [&](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) {
+			const auto t = Gpu::LinearTexture(0x5100000000ull, 1, 1, 77);
+			std::memcpy(r.exposure, t.fields, sizeof(r.exposure));
+			std::copy(std::begin(r.exposure), std::end(r.exposure), given.begin());
+			r.pre_exposure = 10;
+		};
+		CHECK(g.Take().call != nullptr && g.upscaler.last.pre_exposure == 10 && g.upscaler.last.auto_exposure == meters);
+		CHECK(std::ranges::equal(g.upscaler.last.exposure, meters ? std::array<uint32_t, 8> {} : given));
+	}
+}
+
 // The same where the game says beforehand how large its render size can get.
 PICTURE_TEST(RunInFrameMakesNoLessThanTheGameRenders) {
 	for (const auto [largest, makes]: {std::pair {1296u, Size {}}, std::pair {1080u, Size {1920, 1080}}}) {
@@ -1907,6 +1944,11 @@ PICTURE_TEST(RunInFrameMakesNoLessThanTheGameRenders) {
 		g.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 1600, r.height = 900; };
 		CHECK(g.Runs() && g.upscaler.starts == 1 && g.upscaler.asked.makes == makes);
 	}
+	// It renders more than it said: that is no measure then, and it is ready for any size at once.
+	g_largest = Size {1280, 720};
+	InFrameGame more({{"KYTY_UPSCALE_OUTPUT", "1440"}});
+	more.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 1600, r.height = 900; };
+	CHECK(more.Runs() && more.upscaler.asked.makes == Size {});
 	g_largest = Size {};
 }
 

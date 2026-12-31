@@ -1,5 +1,6 @@
 // The way of a game's PSSR packets through Kyty: what is remembered from one to the next, what became of each, and what is said about it.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -85,11 +86,25 @@ public:
 	Step Follow(const Arrival& packet, double now, To to = To::Upscaler, bool any_size = false) const;
 	void HandedOver(const Step& step, To to = To::Upscaler); // it has got it: the next one follows it
 
+	// The heights that the packets of the last while were rendered at: of 300 to 600 of them.
+	class RenderLines {
+	public:
+		void                   See(uint32_t lines);
+		[[nodiscard]] uint32_t Lowest() const { return before_.lowest != 0 ? std::min(before_.lowest, now_.lowest) : now_.lowest; } // 0: none yet
+		[[nodiscard]] uint32_t Highest() const { return std::max(before_.highest, now_.highest); }
+
+	private:
+		struct Range {
+			uint32_t lowest = 0, highest = 0;
+		};
+		Range now_, before_;
+		int   count_ = 0; // in now_
+	};
 	struct Status {
 		int64_t     plain_since_ms = 0; // plain scaling has written every frame since then; 0: the last was upscaled
 		const char* plain_reason   = nullptr;
 		int64_t     unwritten_ms   = -1; // for how long nothing has written the output; -1: no packet has come yet
-		int64_t     last_ms        = 0;       // when the last packet came; 0: none has
+		RenderLines render;
 	};
 	struct Last { // the last packet handed over
 		History  packet;

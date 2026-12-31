@@ -67,13 +67,14 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 	const Answer answer(f);
 	const auto&  p = f.packets;
 	if (!p.upscaled) return answer.AsAsked();
-	if (f.upscaler != UpscalerKind::Game && GoesItsOwnWay(p)) return answer.GamesOwn(Because::PssrNotUsed); // (before what an upscaler lacks: none would run)
+	if (f.upscaler != UpscalerKind::Game && !p.in_headset && GoesItsOwnWay(p)) return answer.GamesOwn(Because::PssrNotUsed); // (before what an upscaler lacks: none would run)
 	const bool plain = p.plain_seconds >= 0 && p.plain_reason != nullptr, lasts = plain && p.plain_seconds >= kLastsSeconds;
 	if (f.upscaler == UpscalerKind::Game) {
 		return lasts ? answer.Instead(Because::PssrWithoutUpscaler) : answer.AsAsked();
 	}
 	if (f.no_place.code != Because::None) return answer.NoPlace();
 	if (const auto gone = answer.IsGone()) return *gone;
+	if (p.in_headset) return answer.GamesOwn(Because::VrHeadset);
 	if (p.unwritten_ms < 0) return answer.NotYet(Because::FirstScene);
 	if (p.idle_seconds >= kLastsSeconds) return answer.GamesOwn(Because::NoScene, Lasts::Between); // (before what the last packets were like: that is over)
 	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing(Because::PssrUnusable);

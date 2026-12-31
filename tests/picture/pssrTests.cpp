@@ -122,6 +122,19 @@ PICTURE_TEST(PssrStatus) {
 	CHECK(r.Now().unwritten_ms == -1 && r.Now().plain_since_ms == 0);
 	Arrival    p;
 	const auto done = [&](Outcome o, Reason why, double now) { r.Done(p, o, why, Mode::HlxHdr, now); };
+	{ // the sizes of the last while, for the menu and the overlay
+		PacketRoute sizes;
+		const auto  packets = [&](uint32_t lines, int n, Outcome o = Outcome::Upscaled) {
+            auto one     = p;
+            one.r.height = lines;
+            for (int i = 0; i < n; i++) sizes.Done(one, o, Reason::None, Mode::HlxHdr, 1);
+            const auto render = sizes.Now().render;
+            return std::pair(render.Lowest(), render.Highest());
+		};
+		CHECK(packets(720, 3, Outcome::None) == std::pair(0u, 0u)); // (nothing took them)
+		CHECK(packets(2160, 17) == std::pair(2160u, 2160u) && packets(1800, 283) == std::pair(1800u, 2160u));
+		CHECK(packets(1872, 300) == std::pair(1800u, 2160u) && packets(1800, 1) == std::pair(1800u, 1872u)); // (the first 300 are forgotten)
+	}
 	r.Count(p);
 	CHECK(p.number == 1);
 	done(Outcome::None, Reason::Busy, 10);

@@ -68,6 +68,7 @@ Control::UpscalerFacts Notices::Facts() {
 	if (f.pssr) {
 		const auto now         = frames_.Packets().Now();
 		f.packets.upscaled     = title_.PssrSession();
+		f.packets.in_headset   = emulator_.pssr_not_in_headset();
 		f.packets.plain_reason = now.plain_reason;
 		if (now.plain_since_ms != 0) f.packets.plain_seconds = std::max(0.0, MonoSec() - static_cast<double>(now.plain_since_ms) / 1e3);
 		f.packets.unwritten_ms = now.unwritten_ms;

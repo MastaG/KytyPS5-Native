@@ -266,6 +266,16 @@ PICTURE_TEST(StatusOfPackets) {
 	f.packets.unwritten_ms = 5000;
 	CHECK(Is(f, "Off", "can't use this game's PSSR picture"));
 
+	// A game that makes no packets for a VR headset: its own upscaler makes that picture, before the first packet and after some, until it is back on the TV.
+	for (const int64_t unwritten: {int64_t {-1}, int64_t {0}, int64_t {60000}}) {
+		f                      = RunsWithPssr();
+		f.packets.unwritten_ms = unwritten;
+		f.packets.in_headset   = true;
+		CHECK(Is(f, "Game", "in VR", Lasts::Waits) && BetweenScenes(Told(UpscalerState(f))));
+	}
+	f.files_missing = f.start_failed = true; // (what lasts is said first)
+	CHECK(Is(f, plain, "files are missing"));
+
 	CHECK(Is(Plain("starting", 0), plain, "", Lasts::Starts) && Is(Plain("starting", 60), plain, "", Lasts::Starts));
 	f               = Plain("starting", 0); // the first start: the picture is there, and plain scaling makes it
 	f.packets.taken = 0;

@@ -305,6 +305,7 @@ private:
 	Late<Adapters::PassFilter>            filter_;
 
 	std::once_flag         code_checked_, taa_seen_;
+	std::once_flag         meters_told_; // (KYTY_QSSR_AUTO_EXPOSURE)
 	Control::Turns         turns_; // under mutex_
 	DumpTurns              dumps_; // likewise
 	Titles::DrsDiagnostics drs_;   // the game's thread alone

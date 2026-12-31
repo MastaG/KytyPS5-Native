@@ -32,6 +32,7 @@ HeadsetShared               g;
 std::atomic<HeadsetSource*> g_source {nullptr}; // that has the title. Changed under g.input_mutex, as the next
 HeadsetFacts                g_facts;            // what its headset can do; stays when it is gone, but for the name: the pictures under way are still made for it
 std::atomic_bool            g_switched_on {true};
+std::atomic_bool            g_title_shows {false}; // TitleShowsInHeadset
 
 uint64_t NowMs() {
 	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -248,15 +249,23 @@ void PictureHead(const std::optional<HeadReading>& head, const std::optional<Fie
 
 void ShowInHeadset(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat) {
 	const auto drawn = TakeDrawnFor(); // (whatever becomes of the picture: the next one has its own)
+	if (frame != nullptr && g_switched_on) {
+		g_title_shows = true;
+	}
 	if (auto* source = g_source.load(); source != nullptr && g_switched_on) {
 		source->Picture(command, frame, flat, drawn);
 	}
 }
 
 void HeadsetShowsNothing() {
+	g_title_shows = false;
 	if (auto* source = g_source.load(); source != nullptr) {
 		source->NoPictures();
 	}
+}
+
+bool TitleShowsInHeadset() {
+	return g_title_shows;
 }
 
 std::shared_ptr<HeadsetOverlay> OverlayElsewhere() {

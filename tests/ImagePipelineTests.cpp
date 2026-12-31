@@ -72,7 +72,9 @@ TitleCaps Ppsa38500() {
 	c.profile         = true;
 	c.despeckle_route = true;
 	c.outputs_kyty    = {1800, 1440, 1080};
-	c.pssr_path       = Loader::PssrUnlock::Find("PPSA38500", "01.002.001") != nullptr;
+	const auto* route = Loader::PssrUnlock::Find("PPSA38500", "01.002.001");
+	c.pssr_path       = route != nullptr;
+	c.pssr_mib        = route != nullptr ? Loader::PssrUnlock::BlocksMiB(*route) : 0;
 	c.fg_guides       = true;
 	c.hudless         = true;
 	c.hlx_backend_row = true;
@@ -193,7 +195,6 @@ void CatalogMatchesJson() {
 	for (int u = 1; u < static_cast<int>(Picture::Upscale::kInTheRow); u++) { // whether it fits can be asked of every one, at every size
 		for (const int out: {1080, 1440, 1800, 2160}) CHECK(UpscalerNeedMiB(static_cast<UpscalerKind>(u), 1080, out, true) > 0);
 	}
-	CHECK(C::kPssrMiB == j["memory"]["pssr"].get<int>());
 	CHECK(j["costs"].size() == std::size(C::kCosts));
 	CHECK(j["titles"].size() == std::size(C::kTitles));
 	CHECK(j["preset_heights"].size() == std::size(C::kPresetHeights));
@@ -289,7 +290,7 @@ void Ppsa38500Block() {
 		live.pssr_live = true;
 		CHECK(R(live, s).Row(RowKey::Render).when == When::Apply);
 	}
-	CHECK(p.source_mib == Catalog::kPssrMiB);
+	CHECK(p.source_mib == 310); // (its file's blocks: 123 + 32 of 2 MiB)
 	// MAKO FG with Kyty's runtime goes with PSSR (pssrUnlockInstall.h); with the program it does not.
 	s.framegen     = FrameGenMode::Mako;
 	TitleCaps cm   = c;
@@ -1052,6 +1053,7 @@ void PssrOnlyTitle() {
 	c.title_id     = "PPSA07631";
 	c.profile      = false;
 	c.pssr_path    = Loader::PssrUnlock::Find("PPSA07631", "01.005.002") != nullptr;
+	c.pssr_mib     = 4; // (a title that was asked for one block each)
 	c.outputs_kyty = {1800, 1440}; // (the run script's KYTY_MENU_OUTPUT_HLX for a title with a route)
 	CHECK(c.pssr_path);
 	ImageSettings s;
@@ -1071,7 +1073,7 @@ void PssrOnlyTitle() {
 	CHECK(runs.Row(RowKey::Upscaler).when == When::Apply && options[static_cast<size_t>(UpscalerKind::Fsr3)].when == When::Apply);
 	CHECK(options[static_cast<size_t>(UpscalerKind::Game)].when == When::NextStart && runs.Row(RowKey::Output).when == When::Apply);
 	CHECK(runs.Row(RowKey::Source).when == When::NextStart);
-	CHECK(Ok(p, RowKey::Output, "1440") && p.source_mib == Catalog::kPssrMiB);
+	CHECK(Ok(p, RowKey::Output, "1440") && p.source_mib == 4);
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR") != std::string::npos);
 	// MAKO FG's own program is not on the route, and Kyty's variants need a profile: only the game's own upscaler lets it run.
 	MakoPackage(c) = c.mako_program = true;
@@ -1135,6 +1137,34 @@ void GreyBeforehandBlock() {
 	t.output_h = 2160;
 	p          = Resolve(t, ImageSettings {}, DisplayState {}, MemBudget {});
 	CHECK(p.Row(RowKey::Render).options[1].ok && p.Row(RowKey::Render).options[2].ok);
+	// On the title's PSSR path nothing holds the table: a size that is chosen all the same is shown with the reason, and counts for nothing.
+	t.pssr_path = t.profile = true;
+	s           = {};
+	s.source    = Source::Pssr;
+	s.upscaler  = UpscalerKind::Hlx;
+	s.render    = {RenderResolution::Kind::Fixed, 1080};
+	s.render_h  = 1080;
+	p           = Resolve(t, s, DisplayState {}, MemBudget {});
+	auto unsaid = s;
+	unsaid.render = {}, unsaid.render_h = 0;
+	const auto& render = p.Row(RowKey::Render);
+	CHECK(render.visible && render.selected == 2 && render.options[0].ok && !render.options[1].ok && !render.options[2].ok && !p.Row(RowKey::RenderValue).visible);
+	CHECK(ReasonText(render.options[2].reason) == "Not with Upscaling mode: PS5 Pro");
+	CHECK(p.upscaler_mib == Resolve(t, unsaid, DisplayState {}, MemBudget {}).upscaler_mib);
+	s.source = Source::Standard;
+	p        = Resolve(t, s, DisplayState {}, MemBudget {});
+	CHECK(p.Row(RowKey::Render).options[2].ok && p.Row(RowKey::RenderValue).visible);
+	// What the title's packets say of the size, without a backend: one size, or the most of several.
+	TitleCaps packets;
+	packets.pssr_path = true;
+	auto runs         = unsaid;
+	runs.render_h     = 1440;
+	CHECK(PictureLine(Resolve(packets, runs, DisplayState {}, MemBudget {}), packets, runs).starts_with("1440p \xc2\xb7 PSSR"));
+	packets.size_moves = true;
+	CHECK(PictureLine(Resolve(packets, runs, DisplayState {}, MemBudget {}), packets, runs).starts_with("Up to 1440p \xc2\xb7 PSSR"));
+	t.backend = Backend::Mode; // (one that Kyty's PSSR route sets itself)
+	s.source  = Source::Pssr;
+	CHECK(Resolve(t, s, DisplayState {}, MemBudget {}).Row(RowKey::Render).options[2].ok);
 }
 
 // G37: dynamic 60 is its own option; a dynamic-only profile greys 2x; the PSSR route takes fixed 2x only (until G32).

@@ -15,7 +15,7 @@
 // direct-memory size instead of requiring exactly 12800 MiB; the sites are checked by their bytes against the file
 // instead of a SHA-256 of the whole file (the convention of the other render patches here).
 //
-// Two kinds of entry (2026-12-20, Saros PPSA07631 01.005.002 added; the PPSA38500 01.002.001 entry is unchanged;
+// Three kinds of entry (2026-12-20, Saros PPSA07631 01.005.002 added; the PPSA38500 01.002.001 entry is unchanged;
 // 2026-12-22: PPSA38500 01.003.001 added as an entry of its own):
 // - compare sites + a render-scale load + renderer state (PPSA38500, David's): the title's renderer picks the PSSR path
 //   by its cached SoC byte, and Kyty sets the render size through the replaced scale load;
@@ -25,7 +25,9 @@
 //   engine's own dynamic resolution, changing from frame to frame (its bounds are the Render resolution rows' backend,
 //   loader/renderDrsBounds.h): the route lays its upscaler out for the largest size the bounds allow (MaxRender) and
 //   passes each frame's size, as the TAA route does for dynamic resolution. The engine allocates the library's blocks one at a time (blocks_apart), so they are checked one by
-//   one instead of as one range.
+//   one instead of as one range;
+// - byte patches + a scale in the title's code (scale_code, 2026-12-31): a title whose render size is a fixed scale of its output, noted in one place. Kyty
+//   writes the player's size there at the start, and the Render resolution rows are this route's (loader/renderModeTable.h).
 //
 // Header-only and pure apart from the session pointer; the parts without guest memory are unit-tested in
 // tests/NativeGpuPssrBridgeTests.cpp (TestPssrUnlock, TestPssrUnlockSaros, TestBaseViews).
@@ -66,7 +68,7 @@ inline const char* Name(Interface i) {
 struct Title {
 	std::string           title_id, app_ver;
 	PacketForm            form; // what its packets are; only the calls of form.source are answered on the route
-	uint64_t              text_filesz = 0; // the executable's first PT_LOAD (code), as shipped
+	std::vector<uint32_t> code_sizes; // the first PT_LOAD (code) in the file, of each executable that the places were read in: copies of one version differ in it
 	uint64_t              min_mapped  = 0; // the mapped image covers every RVA below
 	uint32_t              soc         = 0; // the title's cached SoC byte (1: Pro)
 	std::vector<uint32_t> sites;           // "cmp byte [soc], 1" that select the PSSR path: the immediate becomes 0
@@ -100,12 +102,23 @@ struct Title {
 	std::vector<Patch> patches;
 	// Another order of the title's jitters (not with KYTY_PSSR_JITTER_ORDER=0), written with the rest or not at all; may be empty.
 	std::vector<Patch> jitter_order;
+	// Code of the title's that notes its render scale, and what takes its place: the same with the scale as a number in it, at each of scale_at, where Kyty writes
+	// the player's size before the title runs. Empty: the route has none. The frames say their size themselves, so title_render_size is set with it.
+	struct ScaleCode {
+		uint32_t              rva = 0;
+		std::vector<uint8_t>  from, to;
+		std::vector<uint32_t> scale_at;
+	} scale_code;
+	uint32_t render_step = 2;    // the render heights are multiples of it
+	uint32_t scale_of    = 1440; // the lines that a Scale choice is a percentage of
 	// The title's own dynamic resolution sets the render size, frame by frame (no scale load, no renderer state read; the
 	// inputs may be larger images than the frame's size).
 	bool title_render_size = false;
 	// The upscalers that get no exposure image from Kyty (all but QSSR) are to meter the picture themselves: the packet's pre-exposure alone does not tell them how
 	// bright it is.
 	bool auto_exposure = false;
+	// The title never goes to PSSR for a VR headset, and the places of its route change nothing of the picture there: while it shows one, the upscaler rests.
+	bool headset_without_pssr = false;
 	// The library's blocks come one allocation each, anywhere in the title's direct memory (not one contiguous range):
 	// checked block by block (Apart), and the kernel's record is queried per block.
 	bool blocks_apart = false;
@@ -127,15 +140,19 @@ inline bool ScaleLoad(uint64_t scale_address, uint32_t site, uint32_t resume, st
 	return true;
 }
 
-// The render height for the player's choice: a Render resolution height or percent (of the 1440p a base PS5 renders,
-// the same meaning as on the TAA route), else the HLX preset's ratio, else the title's default; kept within the path's
-// range. preset: KYTY_UPSCALE_PRESET's value or nullptr; rr_fixed / rr_percent: 0 when not chosen.
+// Kyty sets the render size of this route through the title's own code (scale_code).
+inline bool WritesScale(const Title& t) {
+	return !t.scale_code.to.empty();
+}
+// The render height for the player's choice: a Render resolution height or percent (of scale_of lines: the same meaning
+// as without the route), else the HLX preset's ratio, else the title's default; kept within the path's range and to its
+// steps. preset: KYTY_UPSCALE_PRESET's value or nullptr; rr_fixed / rr_percent: 0 when not chosen.
 inline uint32_t RenderHeight(const Title& t, const char* preset, uint32_t rr_fixed, uint32_t rr_percent) {
 	double h = t.default_render_h;
 	if (rr_fixed != 0) {
 		h = rr_fixed;
 	} else if (rr_percent != 0) {
-		h = 1440.0 * rr_percent / 100.0;
+		h = static_cast<double>(t.scale_of) * rr_percent / 100.0;
 	} else if (preset != nullptr) {
 		static constexpr struct {
 			const char* name;
@@ -149,11 +166,18 @@ inline uint32_t RenderHeight(const Title& t, const char* preset, uint32_t rr_fix
 	auto v = static_cast<uint32_t>(h + 0.5);
 	if (v < t.min_render_h) v = t.min_render_h;
 	if (v > t.max_render_h) v = t.max_render_h;
-	return v & ~1u;
+	return WritesScale(t) ? (v + t.render_step / 2) / t.render_step * t.render_step : v & ~1u; // (both ends of the range are steps: pssrUnlockFile.h)
 }
 // The scale the title multiplies its output by (exact for the heights above: h / output_h).
 inline float ScaleFor(const Title& t, uint32_t height) {
 	return static_cast<float>(height) / static_cast<float>(t.output_h);
+}
+// The code that notes the scale for a render height.
+inline std::vector<uint8_t> ScaledCode(const Title& t, uint32_t height) {
+	auto        code  = t.scale_code.to;
+	const float scale = ScaleFor(t, height);
+	for (const uint32_t at: t.scale_code.scale_at) std::memcpy(code.data() + at, &scale, sizeof(scale));
+	return code;
 }
 // Within the path's heights, at the output's aspect (the title truncates output * scale: one pixel of slack).
 inline bool RenderSizeOk(const Title& t, uint32_t w, uint32_t h) {
@@ -279,6 +303,10 @@ inline bool BlocksApart() {
 	const auto* s = Active();
 	return s != nullptr && s->title->blocks_apart;
 }
+// What the title allocates for the PSSR library on this route, a part of a MiB as one.
+inline int BlocksMiB(const Title& t) {
+	return static_cast<int>(((uint64_t {t.shared_blocks} + t.context_blocks) * t.block_bytes + kMiB - 1) / kMiB);
+}
 inline bool AutoExposure() {
 	const auto* s = Active();
 	return s != nullptr && s->title->auto_exposure;
@@ -297,8 +325,12 @@ inline bool DynamicInputs() {
 inline void MaxRender(uint32_t* w, uint32_t* h) {
 	*w = *h = 0;
 	const auto* s = Active();
-	if (s == nullptr || s->max_render == nullptr) return;
-	s->max_render(w, h);
+	if (s == nullptr) return;
+	if (WritesScale(*s->title)) {
+		*w = s->render_w, *h = s->render_h;
+	} else if (s->max_render != nullptr) {
+		s->max_render(w, h);
+	}
 	*w = std::min(*w, s->title->output_w);
 	*h = std::min(*h, s->title->output_h);
 }

@@ -34,7 +34,7 @@ std::string ImageTrouble(const Inputs& in, Size output) {
 	if (!Given(in.output)) return of("output", "is missing");
 	if (!Single(out)) return of("output", "has more than one level or layer");
 	if (std::ranges::find(kOutputFormats, Gpu::FormatOf(out)) == std::end(kOutputFormats)) return of("output", "has a format that it cannot write");
-	if (out.MetaCompress()) return of("output", "is compressed"); // (writes from a shader do not keep it right)
+	if (out.MetaCompress() && !out.WriteCompress()) return of("output", "is compressed"); // (writes from a shader through such a view do not keep it right)
 	if (const Size size = Gpu::SizeOf(out); size.w < output.w || size.h < output.h) return of("output", "is too small");
 
 	const struct {
