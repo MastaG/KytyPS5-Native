@@ -211,6 +211,11 @@ PICTURE_TEST(GpuImagesNameTheirChannels) {
 		for (const uint32_t one: {1u, 13u, kR32f}) CHECK(make(one).DstSelXYZW() == select(kX, kZero, kZero, kOne));
 		for (const uint32_t colours: {36u, 50u, kRgba16f}) CHECK(make(colours).DstSelXYZW() == select(kX, kY, kZ, kW));
 	}
+	// A format that Kyty learns to copy needs its place in SelectOf: with X, Y, Z, W by default one of two channels would lose the second.
+	for (uint32_t format = 0; format < 512; format++) {
+		const bool known = format == 1 || format == 13 || format == kR32f || format == kRg16f || format == 36 || format == 50 || format == kRgba16f;
+		CHECK((BytesPerElement(format) != 0) == known);
+	}
 }
 
 PICTURE_TEST(GpuPlainImages) {
