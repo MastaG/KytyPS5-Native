@@ -60,7 +60,8 @@ struct Title {
 	std::vector<Span> intact;           // compared with the file before any write: another patch there is a conflict
 	uint32_t          scale_site   = 0; // the PSSR path's render-scale load (replaced, ScaleLoad)
 	uint32_t          scale_resume = 0; // where the title's own multiply, truncate and stores continue
-	// The PSSR library's memory as the title allocates it: blocks of kBlock, one allocation each.
+	// The PSSR library's memory as the title is asked for it: blocks of kBlock, one allocation each. Kyty's library reads none of them, so the numbers are the
+	// file's to choose: 0 for a title that has nothing to spare.
 	uint32_t shared_blocks = 0, context_blocks = 0;
 	uint32_t output_w = 0, output_h = 0; // the PSSR context's output (the title's 4K)
 	// Renderer state read at each PSSR stage (RVAs of 32-bit values)
@@ -158,7 +159,7 @@ bool Contiguous(const Block* blocks, uint64_t count, uint64_t expected, uint64_t
 }
 
 // The library's blocks one by one (blocks_apart): `expected` blocks of kBlock, each aligned and inside the title's direct
-// memory, none twice and none in `avoid` (the shared blocks, when checking a context's). O(n^2): n <= 123.
+// memory, none twice and none in `avoid` (the shared blocks, when checking a context's). O(n^2): n <= 1024 (the file's limit).
 template <class Block>
 bool Apart(const Block* blocks, uint64_t count, uint64_t expected, uint64_t direct_total, const uint64_t* avoid = nullptr,
            uint64_t avoid_count = 0) {

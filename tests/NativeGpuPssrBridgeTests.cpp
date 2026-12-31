@@ -323,6 +323,15 @@ void TestPssrFiles() {
 		Json out           = good; // an address outside the code, a patch of another length
 		out["unchanged"][0]["at"] = good["code_bytes"];
 		Check(read(out).title == nullptr, "outside the code");
+		// Any number of blocks, none at all too; but not more than the title has places for, where its file says how many.
+		out = good, out["blocks"]["shared"] = out["blocks"]["context"] = 0;
+		Check(read(out).title != nullptr && read(out).title->shared_blocks == 0, "no blocks");
+		out["blocks"]["table"] = 67, out["blocks"]["shared"] = 66, out["blocks"]["context"] = 1;
+		Check(read(out).title != nullptr, "as many as the table holds");
+		out["blocks"]["context"] = 2;
+		Check(read(out).title == nullptr && read(out).problem.find("\"table\"") != std::string::npos, "one more than the table holds");
+		out["blocks"]["table"] = true;
+		Check(read(out).title == nullptr, "a table that is no number");
 		if (good.contains("patches")) {
 			out = good, out["patches"][0]["to"] = "90";
 			Check(read(out).title == nullptr, "a patch longer than what it replaces");

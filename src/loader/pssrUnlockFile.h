@@ -116,8 +116,10 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 		t.intact.push_back({f.Number(span, 0, code, "at"), f.Number(span, 1, 64, "bytes")});
 	}
 	const Json& blocks = f.Of(root, "blocks");
-	t.shared_blocks    = f.Number(blocks, 1, 1024, "shared");
-	t.context_blocks   = f.Number(blocks, 1, 1024, "context");
+	t.shared_blocks    = f.Number(blocks, 0, 1024, "shared");
+	t.context_blocks   = f.Number(blocks, 0, 1024, "context");
+	// A title that keeps them in a table of a fixed size writes past its end when it is asked for more, for it does not look itself.
+	if (blocks.is_object() && blocks.contains("table") && f.Number(blocks, 1, 4096, "table") < t.shared_blocks + t.context_blocks) f.Bad("table");
 	t.blocks_apart     = f.Flag(blocks, "apart");
 	f.Pair(root, "output", 1, 16384, &t.output_w, &t.output_h);
 	const Json& lines  = f.Of(root, "render_lines");

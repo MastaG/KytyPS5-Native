@@ -54,7 +54,7 @@ inline bool FreeWanted() {
 	return on;
 }
 
-// libPsml's calls on this path: the renderer is on its PSSR mode at the chosen size, and (shared, context) the blocks
+// libPsml's calls on this path: the renderer is on its PSSR mode at the chosen size, and (shared, context) the blocks, if any,
 // are one direct-memory allocation of the type the title uses, inside its direct memory. The title ignores allocation
 // errors, so the kernel's own record is checked. One log line per stage call (they are few: init, two allocations, the
 // first dispatch, releases).
@@ -66,7 +66,8 @@ inline bool CheckStage(Stage stage, uint64_t addr, uint64_t bytes) {
 	const auto stats = Mem::GetDebugStats();
 	const auto used  = stats.direct_allocated + stats.automatic_allocated + stats.pooled_allocated;
 	bool       ok    = state.soc == 0 && used <= stats.direct_total;
-	if ((stage == Stage::Shared || stage == Stage::Context) && !s->title->blocks_apart) { // (apart: TakeBlocksStage)
+	const bool one_piece = (stage == Stage::Shared || stage == Stage::Context) && bytes != 0 && !s->title->blocks_apart; // (apart: TakeBlocksStage; 0: no blocks)
+	if (one_piece) {
 		struct {
 			int64_t start, end;
 			int     type;
@@ -81,11 +82,11 @@ inline bool CheckStage(Stage stage, uint64_t addr, uint64_t bytes) {
 	// KYTY_PSSR_BASE_FREE (on by default): the library's blocks are the title's direct memory, resident from their allocation, and
 	// Kyty's PSSR library never reads or writes them (the packets go to the native upscaler): their host pages go back.
 	uint64_t released = 0;
-	if (ok && (stage == Stage::Shared || stage == Stage::Context) && FreeWanted() && !s->title->blocks_apart) {
+	if (ok && one_piece && FreeWanted()) {
 		released = Mem::ReleaseUnusedDirectBacking(addr, bytes);
 	}
 	char freed[40] = "";
-	if (FreeWanted() && (stage == Stage::Shared || stage == Stage::Context) && !s->title->blocks_apart) {
+	if (one_piece && FreeWanted()) {
 		std::snprintf(freed, sizeof(freed), " released_MiB=%llu", static_cast<unsigned long long>(released / kMiB));
 	}
 	static constexpr const char* kNames[] = {"init", "shared", "context", "dispatch", "release_context", "release_shared"};

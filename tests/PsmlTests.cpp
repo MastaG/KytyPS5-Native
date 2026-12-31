@@ -1,6 +1,7 @@
 #include "common/abi.h"
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/guest_gpu/pssr.h"
+#include "loader/pssrUnlock.h"
 #include "loader/symbolDatabase.h"
 
 #include <gtest/gtest.h>
@@ -1185,6 +1186,78 @@ TEST_F(PsmlMfsr2Test, PacketVersion2CarriesParticleMaskDepthRangeAndColorSpace) 
   EXPECT_EQ(ext.issues, Pssr::kNonFiniteJitter);
   EXPECT_EQ(Function<Release>("Kyy1baXgaVU")(context), 0);
 }
+
+// The base console's path (loader/pssrUnlock.h): the numbers of blocks are the title's file's.
+class PsmlMfsr2BaseTest : public PsmlMfsr2Test {
+protected:
+  static void SetUpTestSuite() { (void)Function<Initialize>("o+NM86gEwFE")(); }
+  void SetUp() override {
+    title.title_render_size = true;
+    title.blocks_apart = true;
+    title.output_w = 3840;
+    title.output_h = 2160;
+    asked.clear();
+  }
+  void TearDown() override { Loader::PssrUnlock::g_active.store(nullptr); }
+
+  void Install(uint32_t shared, uint32_t context) {
+    title.shared_blocks = shared;
+    title.context_blocks = context;
+    session = {.base = 0,
+               .title = &title,
+               .render_w = 0,
+               .render_h = 0,
+               .direct_total = 1ull << 33u,
+               .check = [](Loader::PssrUnlock::Stage, uint64_t, uint64_t) { return true; },
+               .take_blocks =
+                   [](Loader::PssrUnlock::Stage, const uint64_t *offsets, uint64_t count) {
+                     asked.insert(asked.end(), offsets, offsets + count);
+                     return true;
+                   }};
+    Loader::PssrUnlock::g_active.store(&session);
+  }
+
+  static inline std::vector<uint64_t> asked;
+  Loader::PssrUnlock::Title title;
+  Loader::PssrUnlock::Session session{};
+};
+
+TEST_F(PsmlMfsr2BaseTest, BlockNumbersAreTheTitlesOwn) {
+  for (const uint32_t count : {0u, 1u}) {
+    Install(count, count);
+    asked.clear();
+    for (size_t i = 0; i < blocks.size(); i++) blocks[i].offset = i * 0x200000;
+    Mfsr2SharedParameters shared_params{.max_width = 3840, .max_height = 2160};
+    Requirements requirements;
+    ASSERT_EQ(Function<GetRequirements>("1ic5q-kdOsc")(&requirements, &shared_params), 0);
+    EXPECT_EQ(requirements.count, count);
+    void *shared = nullptr;
+    shared_params.blocks = count != 0 ? blocks.data() : nullptr;
+    shared_params.block_count = 123;
+    EXPECT_EQ(Function<Create>("gMduXCLYrNg")(&shared, &shared_params), MFSR2_INVALID_PARAMETER);
+    shared_params.block_count = count;
+    ASSERT_EQ(Function<Create>("gMduXCLYrNg")(&shared, &shared_params), 0);
+
+    Mfsr2ContextParameters context_params;
+    context_params.shared = shared;
+    ASSERT_EQ(Function<GetRequirements>("5z2gBlqxJ+0")(&requirements, &context_params), 0);
+    EXPECT_EQ(requirements.count, count);
+    void *context = nullptr;
+    context_params.block_count = count;
+    context_params.blocks = count != 0 ? blocks.data() : nullptr;
+    if (count != 0) { // (a block that the shared resources have)
+      EXPECT_EQ(Function<Create>("m9JLPc3wOQw")(&context, &context_params), MFSR2_INVALID_PARAMETER);
+      context_params.blocks = &blocks[1];
+    }
+    ASSERT_EQ(Function<Create>("m9JLPc3wOQw")(&context, &context_params), 0);
+    EXPECT_EQ(asked.size(), 2 * count);
+    // Shared resources cannot go before the context; then both, and all of it once more.
+    EXPECT_NE(Function<Release>("0GAw7SmkwII")(shared), 0);
+    ASSERT_EQ(Function<Release>("Kyy1baXgaVU")(context), 0);
+    ASSERT_EQ(Function<Release>("0GAw7SmkwII")(shared), 0);
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
