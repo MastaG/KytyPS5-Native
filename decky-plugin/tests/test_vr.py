@@ -277,8 +277,30 @@ grep -q headset "$f" && echo yes || echo no
                 f.write(text)
             self.assertIs(main._binary_has(path, main.KYTYLINK_MARK), there)
         with open(os.path.join(HERE, "..", "src", "index.tsx"), encoding="utf-8") as f:
-            row = f.read().split('label="KytyLink"')[1].split("/>")[0]
+            row = f.read().split('label="KytyLink"')[1].split("onChange=")[0]
         self.assertIn("state.kytylink_built && state.kytylink_library", row[row.index("disabled="):])
+
+    def test_the_version_of_kytylink(self):
+        """Out of the program's file, so that no title has to run; nothing is said where it has none."""
+        with open(os.path.join(HERE, "..", "..", "src", "graphics", "presentation", "link", "link.cpp"), "rb") as f:
+            self.assertIn(b'"' + main.KYTYLINK_VERSION_MARK + b'" KYTYLINK_VERSION', f.read())
+        path = os.path.join(self.dir, "kyty")
+        mark = main.KYTYLINK_VERSION_MARK
+        self.assertEqual(main._kytylink_version(path), "")  # no Kyty
+        at = 4 << 20  # so much is read at once
+        for text, version in ((b"\0" + mark + b"0.1.1\0", "0.1.1"), (b"\0" + main.KYTYLINK_MARK + b"{}\n\0", ""),
+                              (mark + b"\0" + mark + b"12.0.34\0", "12.0.34"), (mark + b"soon\0", ""), (mark + b"1.2", ""),
+                              *((b"x" * (at - cut) + mark + b"0.10.2\0", "0.10.2") for cut in (1, len(mark), len(mark) + 3, len(mark) + 6)),
+                              (b"x" * (2 * at - 5) + mark + b"3.2.1\0", "3.2.1")):
+            with open(path, "wb") as f:
+                f.write(text)
+            main._has_cache.clear()  # (they may come within one tick of the file's time)
+            self.assertEqual(main._kytylink_version(path), version)
+            self.assertEqual(main._kytylink_version(path), version)  # (kept)
+            self.assertIs(main._binary_has(path, main.KYTYLINK_MARK), main.KYTYLINK_MARK in text)
+        with open(os.path.join(HERE, "..", "src", "index.tsx"), encoding="utf-8") as f:
+            row = f.read().split('label="KytyLink"')[1].split("checked=")[0]
+        self.assertIn("{state.kytylink_version && <div>", row)
 
     def test_the_row_says_nothing_of_kytylink(self):
         with open(os.path.join(HERE, "..", "src", "game.tsx"), encoding="utf-8") as f:

@@ -347,6 +347,7 @@ KYTYLINK = os.path.join(CONFIG_DIR, "kytylink")
 STEAM_FRAME_LIMIT = os.path.join(CONFIG_DIR, "steam-frame-limit")
 KYTYLINK_LIBRARY = "libpyrowave-shared.so.1"  # the codec of its pictures, not in every Kyty (docs/VR.md)
 KYTYLINK_MARK = b"KytyLink: ready at "  # in the log of a Kyty that is built with it (link/host.cpp)
+KYTYLINK_VERSION_MARK = b"KytyLink library "  # and there the version of KytyLink's library that it is built with (link/link.cpp)
 # Who is paired (Kyty's graphics/presentation/link/pairing.h). Kyty makes the folder. Whoever writes in it holds a lock on it (flock), for as long as
 # a game runs that is Kyty, which then answers at the socket "control" (link/control.h); else it is this plugin, for a moment.
 LINK_DIR = os.path.join(CONFIG_DIR, "kytylink.d")
@@ -1323,26 +1324,38 @@ _has_cache = {}
 
 
 def _binary_has(path, needle):
-    """Whether the program at `path` holds the bytes `needle` (a log format only a newer Kyty has); read once per
-    size and time of the file, at most 64 entries kept."""
+    """Whether the program at `path` holds the bytes `needle` (a log format only a newer Kyty has)."""
+    return _binary_find(path, needle, re.escape(needle), len(needle)) is not None
+
+
+def _kytylink_version(path):
+    """The version of KytyLink's library in the program at `path`, as "0.1.1"; "" in one from before it said so."""
+    found = _binary_find(path, "kytylink version", re.escape(KYTYLINK_VERSION_MARK) + rb"(\d{1,5}(?:\.\d{1,5}){1,3})\0", 64)
+    return found.decode() if found else ""
+
+
+def _binary_find(path, name, what, most):
+    """What the expression `what`, of at most `most` bytes, finds first in the program at `path`: its last group, or all of it;
+    None: nothing. Read once per size and time of the file, at most 64 entries kept, by `name`."""
     try:
         st = os.stat(path)
     except OSError:
-        return False
-    key = (path, st.st_size, st.st_mtime_ns, needle)
+        return None
+    key = (path, st.st_size, st.st_mtime_ns, name)
     if key not in _has_cache:
-        found = False
+        found = None
         try:
             with open(path, "rb") as f:
                 tail = b""
-                while not found:
+                while found is None:
                     chunk = f.read(4 << 20)
                     if not chunk:
                         break
-                    found = needle in tail + chunk
-                    tail = chunk[-len(needle):]
+                    at = re.search(what, tail + chunk)
+                    found = at.group(at.lastindex or 0) if at else None
+                    tail = chunk[-most:]
         except OSError:
-            return False
+            return None
         if len(_has_cache) >= 64:  # (there are some 45 needles; with 8 kept each page read the program again for each of them)
             _has_cache.clear()
         _has_cache[key] = found
@@ -4452,6 +4465,7 @@ class Plugin:
             "kytylink": _kytylink_on(),
             "kytylink_supported": _wrapper_has('network) export KYTY_KYTYLINK='),
             "kytylink_built": await asyncio.to_thread(_binary_has, _emulator(), KYTYLINK_MARK),
+            "kytylink_version": await asyncio.to_thread(_kytylink_version, _emulator()),
             "kytylink_library": await asyncio.to_thread(_kytylink_library),
             # Whether its service answers; None: this Kyty has none.
             "kytylink_running": await asyncio.to_thread(_link_answers) if _link_script() else None,

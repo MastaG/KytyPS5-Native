@@ -235,6 +235,9 @@ list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativ
 if(KYTY_KYTYLINK)
 	list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/link_service/serviceOff.cpp")
 	list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp")
+	# Which version of the library it is, as that says itself: it goes with the pin.
+	get_directory_property(kytylink_version DIRECTORY "${KYTY_THIRD_PARTY_DIR}/kytylink" DEFINITION KytyLink_VERSION)
+	set_source_files_properties("${KYTY_SOURCE_DIR}/graphics/presentation/link/link.cpp" PROPERTIES COMPILE_DEFINITIONS "KYTYLINK_VERSION=\"${kytylink_version}\"")
 else()
 	list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/presentation/link/")
 	list(FILTER kyty_emulator_src EXCLUDE REGEX "/link_service/.*\\.cpp$")

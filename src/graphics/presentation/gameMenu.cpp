@@ -3987,6 +3987,9 @@ void V2KytyLinkRow(V2Page& p) {
 		k.enabled = link.kind != Vr::LinkStatus::Kind::NotRunning;
 		k.value   = !k.enabled ? "Not running" : link.kind != Vr::LinkStatus::Kind::Connected ? "Ready" : link.text.empty() ? "Connected" : "Connected: " + link.text;
 		k.desc    = link.kind == Vr::LinkStatus::Kind::Connected ? "" : k.enabled ? "Waiting for the app." : link.text;
+		if (!link.version.empty()) {
+			k.desc += (k.desc.empty() ? "" : k.desc.ends_with('.') ? " " : ". ") + ("Version " + link.version);
+		}
 		if (const char* on = std::getenv("KYTY_KYTYLINK"); k.enabled && on != nullptr && std::strcmp(on, "1") == 0) { // (the link before it has no devices)
 			k.submenu  = true;
 			k.activate = [] {

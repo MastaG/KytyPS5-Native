@@ -18,6 +18,10 @@ namespace {
 // Made by the window's thread, and never freed: others may ask in the moment in which the title ends (Host::End).
 std::atomic<Host*> g_host {nullptr};
 
+// Which library this is built with (CMakeLists.txt has it from the library's own). Whole in the program's file, for the Decky plugin looks for it there (main.py, KYTYLINK_VERSION_MARK).
+[[gnu::used]] constexpr char LIBRARY[] = "KytyLink library " KYTYLINK_VERSION;
+constexpr size_t             BEFORE    = sizeof("KytyLink library ") - 1;
+
 } // namespace
 
 bool On() {
@@ -54,8 +58,13 @@ bool StopWithin(int ms, Ends how) {
 }
 
 Vr::LinkStatus Status() {
-	auto* host = g_host.load();
-	return !On() ? Vr::LinkStatus {} : host != nullptr ? host->Status() : Vr::LinkStatus {Vr::LinkStatus::Kind::NotRunning, {}};
+	if (!On()) {
+		return {};
+	}
+	auto* host   = g_host.load();
+	auto  status = host != nullptr ? host->Status() : Vr::LinkStatus {Vr::LinkStatus::Kind::NotRunning};
+	status.version = LIBRARY + BEFORE;
+	return status;
 }
 
 std::optional<Figures> GetFigures() {
