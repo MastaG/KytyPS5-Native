@@ -1,6 +1,6 @@
 {
  "schema": "kyty-upscaler-profile",
- "schema_version": 3,
+ "schema_version": 4,
  "scanned_at": "2026-12-24T21:20:00+01:00",
  "game_executed": true,
  "gpu_used": true,

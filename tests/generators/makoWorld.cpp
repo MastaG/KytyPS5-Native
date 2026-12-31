@@ -136,7 +136,7 @@ MakoWorld::MakoWorld(OwnProgram how, long fail_at) {
 MakoWorld::MakoWorld(const Lsfg::Settings& settings, const Lsfg::Api* api, bool title_hudless, long fail_at): has_way(title_hudless) {
 	Begin(fail_at);
 	m_program   = true;
-	m_generator = Lsfg::Make(m_graphics, Scheduler(), m_errands, Guides(), [](const char* why) { g_world->unusable.emplace_back(why); }, settings, api);
+	m_generator = Lsfg::Make(m_graphics, Scheduler(), m_errands, Guides(), [](Picture::FrameGen::Unfit what) { g_world->unusable.push_back(what); }, settings, api);
 }
 
 MakoWorld::~MakoWorld() {

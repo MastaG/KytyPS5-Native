@@ -51,10 +51,6 @@ public:
 	// The queue was emptied: the next frame starts over. The clock runs on.
 	void Clear();
 	[[nodiscard]] double Period() const { return period_; } // of a vblank, in seconds; 0: not known
-	// The middle one of the last vblanks' lengths, 0 until there are enough: what a lasting decision is taken on. After a stall the vblanks that were missed are
-	// told in a burst, and Period() is far too short for a while.
-	[[nodiscard]] double SettledPeriod() const;
-	static constexpr size_t kSettled = 240;
 
 private:
 	struct Real {
@@ -71,7 +67,6 @@ private:
 	std::deque<Real>     queue_; // the newest last
 	std::deque<uint64_t> gaps_;  // between recent arrivals, in vblanks
 	std::deque<double>   needed_; // the latency each recent frame would have needed
-	std::deque<double>   lengths_; // of the last kSettled vblanks, in seconds
 	uint64_t             vblanks_   = 0;
 	double               vblank_at_ = 0, period_ = 0; // the last vblank and how long one is, in seconds (0: not known)
 	ArrivalClock         clock_;

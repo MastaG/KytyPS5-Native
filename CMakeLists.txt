@@ -694,7 +694,7 @@ add_executable(audio_out_timing_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioO
 target_link_libraries(audio_out_timing_tests common fmt::fmt SDL3::SDL3-static)
 target_include_directories(audio_out_timing_tests PRIVATE ${inc_headers})
 
-add_executable(audio_surround_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioSurroundTests.cpp")
+add_executable(audio_surround_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioSurroundTests.cpp" "${KYTY_SOURCE_DIR}/libs/audioHeights.cpp")
 target_link_libraries(audio_surround_tests common fmt::fmt SDL3::SDL3-static)
 target_include_directories(audio_surround_tests PRIVATE ${inc_headers})
 

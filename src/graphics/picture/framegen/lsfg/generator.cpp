@@ -105,7 +105,7 @@ void Generator::Submitted(uint64_t tick) {
 bool Generator::Takes(const FrameRef& real) {
 	if (real.format == vk::Format::eR8G8B8A8Unorm || real.format == kTenBit) return true;
 	m_turns.Break();
-	m_unusable(kFormatNotTaken);
+	m_unusable(Unfit::Format);
 	return false;
 }
 
@@ -173,6 +173,7 @@ bool Generator::RecordInput(vk::CommandBuffer command, const FrameRef& real, Sub
 	// (Between a frame with its HUD and one without, half of the HUD would show.)
 	if (std::exchange(m_without_hud, without_hud) != without_hud || !one) m_turns.Break();
 	submit->AddSignal(static_cast<vk::Semaphore>(m_link->Shared().Handle()), m_turns.Signal());
+	submit->signals_with_work = true; // (the model signals the next value from the graphics queue)
 	return true;
 }
 

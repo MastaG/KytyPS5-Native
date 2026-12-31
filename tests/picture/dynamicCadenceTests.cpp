@@ -249,22 +249,6 @@ PICTURE_TEST(DynamicCadenceLatency) {
 	CHECK(fastest < 1.5);
 }
 
-// A stall of 240 ms on a 60 Hz display, then the 14 vblanks that were missed, told 2.5 ms apart. Period() is far too short for a while; what a lasting decision
-// is taken on is not, and it is not known before there are enough vblanks.
-PICTURE_TEST(DynamicCadenceSettledPeriodOutlastsAStall) {
-	constexpr double kVblank = 1.0 / 60;
-	DynamicCadence   c;
-	double           now = kStart;
-	for (size_t v = 0; v < DynamicCadence::kSettled; v++) c.Vblank(now += kVblank);
-	CHECK(c.SettledPeriod() == 0);
-	c.Vblank(now += kVblank);
-	CHECK(Near(c.SettledPeriod(), kVblank));
-	c.Vblank(now += 0.240);
-	for (int v = 0; v < 14; v++) c.Vblank(now += 0.0025);
-	CHECK(kVblank > 1.1 * c.Period());
-	CHECK(Near(c.SettledPeriod(), kVblank));
-}
-
 // Against the old text, with the tick clock, over displays and even games (the smooth one learns the interval another way since
 // 2026-12-23, lateFrame.h; what it has to do is in the cases above).
 PICTURE_TEST(DynamicCadenceAsBefore) {

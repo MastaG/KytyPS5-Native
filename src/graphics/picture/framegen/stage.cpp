@@ -16,13 +16,13 @@ namespace {
 using Phase = Gpu::LateBuffer::Phase;
 
 // Never 0 for a maker: that is "none".
-static_assert(std::size(kGenerators) <= 4); // (its two bits)
+static_assert(std::size(kGenerators) <= 8); // (its three bits)
 uint64_t Pack(const Grant& g) {
-	return static_cast<uint64_t>(g.number) << 32u | static_cast<uint64_t>(g.choice.variant & 0x1fffffffu) << 3u | (g.choice.dynamic ? 4u : 0u) |
+	return static_cast<uint64_t>(g.number) << 32u | static_cast<uint64_t>(g.choice.variant & 0x0fffffffu) << 4u | (g.choice.dynamic ? 8u : 0u) |
 	       static_cast<uint64_t>(g.choice.maker);
 }
 Grant Unpack(uint64_t v) {
-	return {{static_cast<Maker>(v & 3u), (v & 4u) != 0, static_cast<uint32_t>(v >> 3u) & 0x1fffffffu}, static_cast<uint32_t>(v >> 32u)};
+	return {{static_cast<Maker>(v & 7u), (v & 8u) != 0, static_cast<uint32_t>(v >> 4u) & 0x0fffffffu}, static_cast<uint32_t>(v >> 32u)};
 }
 uint64_t PackSize(Size s) {
 	return static_cast<uint64_t>(s.w) << 32u | s.h;

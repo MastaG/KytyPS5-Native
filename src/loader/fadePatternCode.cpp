@@ -25,6 +25,7 @@ public:
 		const uint8_t* const begin = getCurr();
 		Xbyak::Label         ours, begins, own, chosen, has, second, done;
 		for (int i = 0; i < pattern_.frame.len; i++) db(pattern_.frame.from[i]);
+		lea(rsp, ptr[rsp - 128]); // (what lies below the stack pointer can be the function's own: the red zone)
 		pushfq();
 		push(rax);
 		push(rcx);
@@ -67,6 +68,7 @@ public:
 		pop(rcx);
 		pop(rax);
 		popfq();
+		lea(rsp, ptr[rsp + 128]);
 		jmp(title_ + pattern_.frame.rva + pattern_.frame.len, T_NEAR);
 		return begin;
 	}

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <vector>
 
 namespace Picture::FrameGen {
 
@@ -11,18 +10,8 @@ void DynamicCadence::Vblank(double now) {
 	if (vblank_at_ > 0) {
 		const double since = now - vblank_at_;
 		if (since > 0.002 && since < 0.1) period_ = period_ <= 0 ? since : period_ + 0.05 * (since - period_);
-		lengths_.push_back(since);
-		if (lengths_.size() > kSettled) lengths_.pop_front();
 	}
 	vblank_at_ = now;
-}
-
-double DynamicCadence::SettledPeriod() const {
-	if (lengths_.size() < kSettled) return 0;
-	std::vector<double> sorted(lengths_.begin(), lengths_.end());
-	const auto          middle = sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2);
-	std::nth_element(sorted.begin(), middle, sorted.end());
-	return *middle;
 }
 
 double DynamicCadence::ArrivalTime(double now) {

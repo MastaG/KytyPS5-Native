@@ -21,6 +21,7 @@ public:
 	Generated(uint8_t* title, const BytePatch& at, const CodeRoom::Pieces& place): CodeGenerator(kCodeBytes, title + place.code) {
 		Xbyak::Label own;
 		for (int i = 0; i < at.len; i++) db(at.from[i]);
+		lea(rsp, ptr[rsp - 128]); // (what lies below the stack pointer can be the function's own: the red zone)
 		pushfq();
 		push(rax);
 		push(rcx);
@@ -41,6 +42,7 @@ public:
 		pop(rcx);
 		pop(rax);
 		popfq();
+		lea(rsp, ptr[rsp + 128]);
 		jmp(title + at.rva + at.len, T_NEAR);
 	}
 	[[nodiscard]] uint32_t Bytes() const { return static_cast<uint32_t>(getSize()); }

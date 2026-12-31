@@ -487,10 +487,8 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 
 	// The model of LSFG runs on this device (picture/framegen/lsfg/backend.h).
 	if (Picture::Control::Lsfg::Offered()) {
-		features12.shaderFloat16                          = supported12.shaderFloat16;
 		device_features.shaderStorageImageExtendedFormats = supported2.features.shaderStorageImageExtendedFormats;
 	}
-	graphics.shader_float16_enabled                 = features12.shaderFloat16 == VK_TRUE;
 	graphics.storage_image_extended_formats_enabled = device_features.shaderStorageImageExtendedFormats == VK_TRUE;
 	graphics.robust_image_access2_enabled           = robustness2.robustImageAccess2 == VK_TRUE;
 

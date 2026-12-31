@@ -72,6 +72,7 @@ const char* ShortName(FG::Maker maker) {
 		case FG::Maker::Fsr3: return "FSR 3.1";
 		case FG::Maker::Helix: return "HelixSR";
 		case FG::Maker::Mako: return "MAKO";
+		case FG::Maker::Lsfg: return "LSFG";
 		case FG::Maker::None: break;
 	}
 	return "";

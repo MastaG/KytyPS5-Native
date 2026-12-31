@@ -471,7 +471,11 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 		// before it: a signal comes after all that its queue was given earlier, and that is every pass and, by the submissions like this one, every detour. (One thread submits here at a time.)
 		tick = m_master.NextTick();
 		SubmitInfo detour = submit;
-		detour.num_signal_semaphores = 0;
+		if (submit.signals_with_work) {
+			submit.num_signal_semaphores = 0;
+		} else {
+			detour.num_signal_semaphores = 0;
+		}
 		// Never for another detour, whose tick the own queue signals: that would take the way over both queues, and the title's frame would get in between: the second of two such submissions
 		// for a picture then came a frame late.
 		if (const uint64_t after = DetourWaitsFor(); after != 0) {

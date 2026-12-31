@@ -31,10 +31,9 @@ struct GraphicContext {
 	VmaAllocator                       allocator                             = nullptr;
 	bool                               memory_budget_ext_enabled             = false;
 	bool                               dma_buf_import_enabled                = false; // VK_EXT_external_memory_dma_buf
-	bool                               shader_float16_enabled                = false; // 16-bit floats in shaders (FSR 3 frame generation)
+	bool                               shader_float16_enabled                = false; // 16-bit floats in shaders (FSR 3 frame generation, LSFG)
 	bool                               external_semaphore_fd_enabled         = false; // KYTY_FRAMEGEN=mako, KYTY_FLIP_AHEAD_FENCE
-	// For LSFG's model on this device (picture/framegen/lsfg); the first and the last only where LSFG can be chosen
-	bool                               shader_float16_enabled                 = false;
+	// For LSFG's model on this device (picture/framegen/lsfg); the last only where LSFG can be chosen
 	bool                               robust_image_access2_enabled           = false;
 	bool                               storage_image_extended_formats_enabled = false;
 	// VK_EXT_image_drm_format_modifier, enabled only with KYTY_PRESENT_TILED_IMPORT=1 (swapchain.cpp)
