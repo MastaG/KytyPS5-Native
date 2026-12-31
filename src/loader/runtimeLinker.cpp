@@ -2077,7 +2077,7 @@ static void GiveFixesTheirRoom(Program* program) {
 	program->code_room.GiveOwn(got - program->base_vaddr, got - program->base_vaddr + kBytes);
 }
 
-void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
+void RuntimeLinker::Execute(const std::vector<std::filesystem::path>& game_patches) {
 	KYTY_PROFILER_THREAD("Thread_Main");
 
 	Libs::LibKernel::PthreadInitSelfForMainThread();
@@ -2103,7 +2103,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	// Profile-derived render presets apply before the title constructs its render graph. Keep this plan separate
 	// from the user's cheats, so their original file remains the source of live cheat selections.
 	if (const char* preset = std::getenv("KYTY_RENDER_PRESET_PATCH"); preset != nullptr && *preset != '\0') {
-		if (!GamePatch::Apply(preset, m_programs.empty() ? nullptr : m_programs.front(), m_programs)) {
+		if (!GamePatch::Apply({preset}, m_programs.empty() ? nullptr : m_programs.front(), m_programs)) {
 			EXIT("Failed to apply render preset\n");
 		}
 		const auto applied = GamePatch::ListCheats();
@@ -2131,7 +2131,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		RenderFixedTier::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
 	}
 #endif
-	if (!game_patch.empty() && !m_programs.empty()) GiveFixesTheirRoom(m_programs.front());
+	if (!game_patches.empty() && !m_programs.empty()) GiveFixesTheirRoom(m_programs.front());
 	TimeStep::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_REAL_TIME_STEP; before the player's patches, which may change the bytes it looks for
 	AddressProbe::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_PROBE / KYTY_POKE, diagnosis only
 
@@ -2150,14 +2150,13 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		EXIT("Steps of the render size: instruction cache flush failed after the code was changed\n");
 	}
 #endif
-	// The player's patches, behind Kyty's fixes: one that needs the place of a fix is left out, and the player is told (GamePatch::TakeNotice).
-	if (!game_patch.empty()) {
-		if (!GamePatch::Apply(game_patch, m_programs.empty() ? nullptr : m_programs.front(),
+	// The patch files, behind Kyty's fixes: a patch that needs the place of a fix is left out, and the player is told (GamePatch::TakeNotice).
+	if (!game_patches.empty()) {
+		if (!GamePatch::Apply(game_patches, m_programs.empty() ? nullptr : m_programs.front(),
 		                      m_programs)) {
 			EXIT("Failed to apply game cheat\n");
 		}
 	}
-	GamePatch::ListUnused(game_patch);
 	// PPSA38500 graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
 	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front());
 	// KYTY_PAD_GLYPHS (off by default; PPSA38500 01.002.001 and 01.003.001, checks its bytes): the controller-glyph switch's prompt

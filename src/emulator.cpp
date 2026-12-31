@@ -252,9 +252,9 @@ static void LoadElf(const std::filesystem::path& elf, bool dbg_print_reloc = fal
 	}
 }
 
-static void Execute(const std::filesystem::path& game_patch) {
-	std::thread([game_patch] {
-		Common::Singleton<Loader::RuntimeLinker>::Instance()->Execute(game_patch);
+static void Execute(const std::vector<std::filesystem::path>& game_patches) {
+	std::thread([game_patches] {
+		Common::Singleton<Loader::RuntimeLinker>::Instance()->Execute(game_patches);
 	}).detach();
 	Libs::Graphics::WindowRun();
 	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
@@ -359,7 +359,7 @@ void Run(const RunOptions& options) {
 
 	LoadElf(options.elf);
 
-	Execute(options.game_patch);
+	Execute(options.game_patches);
 }
 
 } // namespace Emulator

@@ -30,16 +30,16 @@ struct CheatToggleResult {
 };
 [[nodiscard]] std::vector<CheatInfo> ListCheats();
 [[nodiscard]] std::string CheatStatus();
-// The names of the patches that are on and that one of Kyty's own fixes kept out of this start, once; empty: none. Any thread.
+// The names of the patches that are on and that one of Kyty's own fixes or another file's patch kept out of this start, once; empty: none. Any thread.
 [[nodiscard]] std::string TakeNotice();
+// The names of the .xml files that could not be used at all, once; empty: none. The title runs without them. Any thread.
+[[nodiscard]] std::string TakeUnread();
 [[nodiscard]] CheatToggleResult ToggleCheat(size_t index);
 
-bool Apply(const std::filesystem::path& plan_path, Program* main_program,
-           const std::vector<Program*>& programs);
+// Patch files, each for the same title, in the order in which they are applied: what comes with Kyty, then the player's. A patch that needs a place of an earlier
+// file's is left out and says so. One that a later .xml file has too, by its name, is left to that file and not listed. False: the title must not run.
+bool Apply(const std::vector<std::filesystem::path>& files, Program* main_program, const std::vector<Program*>& programs);
 bool ApplyPending(Program* program);
-// KYTY_PATCH_UNUSED (kytyps5-run.sh sets it): a patch file that came with Kyty and is not used, because the player or the Decky plugin has one for the
-// game (used; empty: the plugin's is for another version and was left out by the run script, so no file is in use). Its patches that are on from the start are listed as not applied. After Apply.
-void ListUnused(const std::filesystem::path& used);
 void Clear();
 
 } // namespace GamePatch
