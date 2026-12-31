@@ -101,6 +101,7 @@ struct Diagnostics {
 	bool                                         stall      = false; // KYTY_NATIVE_UPSCALER_STALL=1: measure how long a frame waits at its gate
 	std::string                                  dump_folder;        // KYTY_NATIVE_UPSCALER_DUMP_DIR: the copied images as files, too
 	unsigned                                     dump_count = 0;     // KYTY_NATIVE_UPSCALER_DUMP_COUNT: of this many frames, at most 8
+	std::string                                  dump_when;          // KYTY_NATIVE_UPSCALER_DUMP_WHEN: a file; none before it is there, it is removed, and each time that many
 	unsigned                                     dump_every = 60;    // KYTY_NATIVE_UPSCALER_DUMP_EVERY: one frame in this many
 	bool                                         fill_staging = false;   // KYTY_NATIVE_UPSCALER_STAGING_FILL: shows what no copy has written
 	bool                                         fsr3_resources = false; // KYTY_NATIVE_UPSCALER_FSR3_RESOURCES: what the game's FSR 3 binds

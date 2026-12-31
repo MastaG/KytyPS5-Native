@@ -220,6 +220,7 @@ Diagnostics ReadDiagnostics(const Variables& v) {
 	s.ab_seconds     = std::strtod(v.TextOr("KYTY_NATIVE_UPSCALER_AB", "").c_str(), nullptr);
 	s.stall          = v.On("KYTY_NATIVE_UPSCALER_STALL");
 	s.dump_folder    = v.TextOr("KYTY_NATIVE_UPSCALER_DUMP_DIR", "");
+	s.dump_when      = v.TextOr("KYTY_NATIVE_UPSCALER_DUMP_WHEN", "");
 	s.dump_count     = std::min(8u, static_cast<unsigned>(v.Number("KYTY_NATIVE_UPSCALER_DUMP_COUNT").value_or(0)));
 	s.dump_every     = std::max(1u, static_cast<unsigned>(v.Number("KYTY_NATIVE_UPSCALER_DUMP_EVERY").value_or(s.dump_every)));
 	s.fill_staging   = v.IsSet("KYTY_NATIVE_UPSCALER_STAGING_FILL");

@@ -789,6 +789,22 @@ PICTURE_TEST(RunBuildsWhileTheGameGoesOn) {
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
 }
 
+// With a file to wait for, no frame is taken before it is there; it is removed, and each time that many frames in a row are.
+PICTURE_TEST(RunDumpsWaitForAFile) {
+	const auto file = std::filesystem::temp_directory_path() / ("kyty-run-dump-when-" + std::to_string(getpid()));
+	std::filesystem::remove(file);
+	Control::Diagnostics wanted;
+	wanted.dump_count = 3;
+	wanted.dump_every = 1;
+	wanted.dump_when  = file.string();
+	Run::DumpTurns turns(wanted);
+	for (uint64_t id = 1; id <= 5; id++) CHECK(turns.Take(id) == -1);
+	for (const uint64_t from: {6u, 20u}) {
+		std::ofstream(file).put('1');
+		for (uint64_t i = 0; i < 8; i++) CHECK(turns.Take(from + i) == (i < 3 ? static_cast<int>(i) : -1) && !std::filesystem::exists(file));
+	}
+}
+
 // Dumps beside an upscaler: its start makes the buffer for them, and a frame that was copied there becomes files. Without the buffer the log says why there are none.
 PICTURE_TEST(RunDumpsBesideAnUpscaler) {
 	const auto folder = std::filesystem::temp_directory_path() / ("kyty-run-dumps-" + std::to_string(getpid()));
