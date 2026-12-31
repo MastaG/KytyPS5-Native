@@ -1024,6 +1024,8 @@ static void LogRefusedContents(uint64_t command_buffer, const CommandBufferState
 // so the record is kept there, the header's offset and count still advance, and only the copy into guest memory is
 // skipped (it goes to a scratch buffer instead), so nothing is written past the buffer. Off: refused, as before (a
 // title that checks the result stops on int 0x41). AnyPS5 grows the buffer for the same reason (AnyPS5#11727).
+// Not without end: a title may also fill a buffer until it is told that it is full.
+static constexpr uint64_t kCommandBufferOverflowMost = 1ull << 20u; // bytes past the buffer
 static bool CommandBufferOverflowOn() {
 	static const Common::Live::Int overflow("KYTY_AMPR_CMDBUF_OVERFLOW", 0);
 	return overflow.Get() != 0;
@@ -1052,7 +1054,7 @@ static bool EnsureCommandBufferRecordSpace(uint64_t command_buffer, CommandBuffe
 	} else if (state->buffer == 0) {
 		why = "no buffer";
 	} else if (record_size > state->size || state->write_offset > state->size - record_size) {
-		if (CommandBufferOverflowOn() && state->write_offset + record_size <= std::numeric_limits<uint32_t>::max()) {
+		if (CommandBufferOverflowOn() && state->write_offset + record_size <= std::min<uint64_t>(state->size + kCommandBufferOverflowMost, std::numeric_limits<uint32_t>::max())) {
 			static std::atomic<uint32_t> told {0};
 			if (told.fetch_add(1, std::memory_order_relaxed) == 0) {
 				std::fprintf(stderr,
