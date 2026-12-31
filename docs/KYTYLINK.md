@@ -159,7 +159,9 @@ It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), wh
 
 **gamescope can crash when a program that takes its picture goes in the wrong moment** (up to 3.17.4, its [issue 2641](https://github.com/ValveSoftware/gamescope/issues/2641)), and the game goes with it. So nothing is taken while nobody looks, and whatever ends the looking,
 the capture first pauses, waits until gamescope has come to rest and has its pictures back, and only then goes. That has no limit in time: with a gamescope that hangs the entry's program stays, paused, with nobody in there, and the entry cannot be
-opened again before it has gone ("Still ending"). While another program takes gamescope's picture as well (a recording) it goes at once: that one keeps it running. If the program is killed there is no help; when the session itself ends that happens after 20 seconds.
+opened again before it has gone ("Still ending"). While another program takes gamescope's picture as well (a recording) it goes at once: that one keeps it running. When something else that the program waits for hangs it pauses the capture all the same, and ends once gamescope has come to rest. If the program is killed there is no help; when the session itself ends that happens after 20 seconds.
+
+**A picture that the graphics card is late with** (a game keeps it busy): the app keeps the last whole one, and sound and controllers go on. After 3 seconds for one picture the entry ends with "No pictures".
 
 **A screen that stands still**: gamescope makes a picture for PipeWire only when a window has changed since the last one, whoever got that. So whoever came back, or came second, would see nothing until something moves. When none comes the entry puts a window of two pixels, that
 nobody can see, beside the one in front, and redraws it until there is one (`src/link_steam/stillScreen.h`). With gamescope before 3.17.2 it does the same while Steam's menu is open over a game that stands still, for there a change of the menu alone does not count; that part is a stopgap.
