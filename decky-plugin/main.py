@@ -1496,7 +1496,7 @@ def _pc_checks():
         dynamic = _param("amdgpu", "bc250_dynamic_uma") == "1"
         if mib <= 0:
             add("vram", "VRAM", "warn", "Size unknown")
-        elif mib < 512 and not dynamic:  # (the rule of beta/packaging/prepare-system.py, vram_verdict)
+        elif mib < 512 and not dynamic:  # (the same rule as packaging/appimage/doctor.sh)
             add("vram", "VRAM", "warn",
                 f"{mib} MiB is too small without amdgpu.bc250_dynamic_uma=1 (linux-cachyos-bc250): the screen's buffers run out. "
                 "Add it to the kernel command line, or set 512 MiB in the BIOS", "hand")

@@ -2234,30 +2234,6 @@ class ThisPc(unittest.TestCase):
         self.assertEqual(self.states()["vram"], ("warn", "bios"))
         self.assertIn("512 MiB is recommended", text())
 
-    def test_prepare_system_vram_share(self):
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../beta/packaging/prepare-system.py")
-        if not os.path.exists(script):
-            self.skipTest("the plugin's sources alone")
-        def status(mib, dynamic, patched=True):
-            self.put(os.path.join(self.root, "sys/class/drm/card0/device/mem_info_vram_total"), str(mib << 20))
-            for name, v in (("bc250_dynamic_uma", dynamic), ("bc250_gfx_queues", "1" if patched else None)):
-                p = os.path.join(self.root, "sys/module/amdgpu/parameters", name)
-                if v is not None:
-                    self.put(p, v + "\n")
-                elif os.path.exists(p):
-                    os.unlink(p)
-            args = [sys.executable, script, "--status", "--root", self.root, "--os", "other"]
-            keys = [i["key"] for i in json.loads(subprocess.run(args + ["--json"], capture_output=True, text=True, check=True).stdout)["items"]]
-            line = next(l for l in subprocess.run(args, capture_output=True, text=True, check=True).stdout.splitlines() if "UMA/VRAM" in l)
-            return "amdgpu.bc250_dynamic_uma" in keys, line.split()[0]
-        self.assertEqual(status(256, "1"), (True, "OK"))
-        self.assertEqual(status(256, "0"), (True, "CHECK"))
-        self.assertEqual(status(256, None, patched=False), (False, "CHECK"))
-        self.assertEqual(status(512, "0"), (True, "OK"))
-        self.assertEqual(status(512, "1"), (True, "RECOMMENDED"))
-        self.assertEqual(status(512, None, patched=False), (False, "OK"))
-        self.assertEqual(status(8192, "0"), (False, "CHECK"))
-
     def test_checks(self):
         s = self.states()
         self.assertEqual(s["gpu"], ("ok", ""))

@@ -28,7 +28,7 @@ else
 	mib=$((vram / 1048576))
 	if [ "$mib" -le 0 ]; then
 		warn "VRAM size unknown"
-	elif [ "$mib" -lt 512 ] && [ "$(param amdgpu bc250_dynamic_uma)" != 1 ]; then # the rule of beta/packaging/prepare-system.py
+	elif [ "$mib" -lt 512 ] && [ "$(param amdgpu bc250_dynamic_uma)" != 1 ]; then # the same rule as the plugin's setup page
 		warn "VRAM is ${mib} MiB, too small without amdgpu.bc250_dynamic_uma=1 (linux-cachyos-bc250): the screen's buffers run out. Add it to the kernel command line, or set 512 MiB"
 	elif [ "$mib" -lt 512 ]; then
 		ok "VRAM (UMA frame buffer) ${mib} MiB, with amdgpu.bc250_dynamic_uma=1"

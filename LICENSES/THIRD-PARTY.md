@@ -1,0 +1,17 @@
+# Third-party parts of the emulator
+
+KytyLink (erewego, MIT), the host's end of it: shows a title on another device in the home
+network. It is part of the emulator; the notice is in `LICENSES/KytyLink-MIT.txt`.
+https://git.positron.app/Etisare/KytyLink
+
+libsodium 1.0.23 (Frank Denis, ISC), which encrypts all that KytyLink sends, is part of the
+emulator as well. Its SHA-256 is by Colin Percival (BSD, two clauses). Both notices are in
+`LICENSES/libsodium.txt`. https://libsodium.org
+
+PyroWave (Hans-Kristian Arntzen, MIT), the codec of KytyLink's pictures: its header is
+part of the emulator, `libpyrowave-shared.so.1` is shipped where it was built (docs/VR.md);
+the notice is in `licenses/pyrowave/`. https://github.com/Themaister/pyrowave
+
+NVIDIA NGX SDK headers are excluded from the public repository and source
+releases. They must be obtained separately under suitable NVIDIA terms to
+build any optional helper that depends on them.

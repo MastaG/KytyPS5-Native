@@ -47,7 +47,7 @@ bool PrintSystem(const std::string& device_dir, bool bc250) {
 	const std::string vm      = param("vm_update_mode");
 	const std::string cwsr    = param("cwsr_enable");
 	const std::string uma     = param("bc250_dynamic_uma");
-	// Less than 512 MiB of VRAM is enough only where the kernel keeps it for the screen (beta/packaging/prepare-system.py).
+	// Less than 512 MiB of VRAM is enough only where the kernel keeps it for the screen.
 	const bool share       = !bc250 || mib("mem_info_vram_total") >= 512 || uma == "1";
 	const bool recommended = gtt >= 14336 && sched == "2" && (patched || (vm == "0" && cwsr == "0")) && share;
 	std::fprintf(stderr,
