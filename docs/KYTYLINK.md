@@ -21,7 +21,8 @@ Decky plugin, its side panel: **KytyLink** on; it counts from the next start of 
 alone then, and now it opens a port in the home network. Off, the default, nothing of it is there: no port, no thread, no memory. On,
 and nobody there: four threads that sleep (one listens, one answers apps that look for this machine, one has the list of devices, one looks every two seconds for
 [the service](#the-service)). The menu's Console tab says "Ready",
-"Connected: ..." or "Not running" with the reason.
+"Connected: ..." or "Not running" with the reason, and under it the version of KytyLink's library that this Kyty is built with; the plugin's side panel has that
+version by its switch, also when no title runs. It is the one of the submodule `3rdparty/kytylink`, and nobody writes it down here.
 
 **The firewall** has to let the home network in. The plugin's switch sees to it, on and off, and so does the AppImage's `--install-helper` (`--remove-helper` takes it back), or
 `install-helper.sh` of a release. `--kytylink on` cannot, for it does not run as root: when it is needed it says the command, `sudo sh .../kytylink-firewall.sh open`. More: [The firewall](#the-firewall).

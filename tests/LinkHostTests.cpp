@@ -1536,6 +1536,8 @@ void Flat(Gpu& gpu) {
 	CHECK(app.facts.flat_height == 720 && app.facts.eye_width == 0 && app.facts.colour == KytyLink::Colour::Sdr709); // smaller, in its own shape
 	CHECK(app.packets > 10 && app.bytes <= 1280 * 720 / 8 + 4096); // many packets, and no more than one bit a pixel
 	CHECK(Link::TakesScreen() && Link::Status().kind == Vr::LinkStatus::Kind::Connected && Link::Status().text == "Test app" && Link::Overlay() != nullptr);
+	const auto version = Link::Status().version; // the library's own
+	CHECK(std::ranges::count(version, '.') == 2 && version.find_first_not_of("0123456789.") == std::string::npos && version.front() != '.' && version.back() != '.');
 	CHECK(Link::TakesByPass() == Link::Asked().by_pass);
 	uint64_t last = app.facts.frame;
 	for (int i = 0; i < 60; i++) { // each one once, in order

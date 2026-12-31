@@ -54,15 +54,20 @@ function Content() {
         <ToggleField
           label="KytyLink"
           description={
-            !state.kytylink_supported
-              ? "Needs a newer Kyty"
-              : !state.kytylink_built
-                ? "Not in this Kyty"
-                : !state.kytylink_library
-                  ? "libpyrowave-shared.so.1 is missing"
-                  : state.kytylink && state.kytylink_running === false
-                    ? "Not running"
-                    : "Stream to the KytyLink app"
+            <>
+              <div>
+                {!state.kytylink_supported
+                  ? "Needs a newer Kyty"
+                  : !state.kytylink_built
+                    ? "Not in this Kyty"
+                    : !state.kytylink_library
+                      ? "libpyrowave-shared.so.1 is missing"
+                      : state.kytylink && state.kytylink_running === false
+                        ? "Not running"
+                        : "Stream to the KytyLink app"}
+              </div>
+              {state.kytylink_version && <div>Version {state.kytylink_version}</div>}
+            </>
           }
           checked={state.kytylink}
           // Without KytyLink in this Kyty or its codec it can still be switched off.
