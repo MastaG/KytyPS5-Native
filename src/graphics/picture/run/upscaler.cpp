@@ -171,6 +171,7 @@ Upscale::LayoutFacts Upscaler::FactsOf(const CapturedFrame& s) const {
 	}
 	f.target = choices_.Target();
 	f.packet = s.stage == kPssrStage;
+	if (f.packet && ReadsSceneInPlace() && outgrown_.load() == SizeChoice {choices_.Now().level, choices_.Now().output_h}) f.output_lines = Titles::kFullLines;
 	if (f.packet) {
 		f.packet_render       = PacketRender(s);
 		f.packet_keeps_output = title_.Switches().pssr.tonemap;
@@ -311,6 +312,22 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	return true;
 }
 // One without a server of its own. It says itself how much memory it takes, so there is room to be made only once it is asked.
+// "Upscale to" is `makes`, and the game's pictures are larger: an upscaler does not make one smaller, so it makes the whole output, as every other does
+// (Upscale::OutputNote::KeptForRender). A game that moves its render size may have been below it at the start; once it was above, this holds until the player
+// chooses another size, or the upscaler would start again with every turn.
+bool Upscaler::KeepsOutput(const CapturedFrame& s, Size makes) const {
+	const Size render = PacketRender(s);
+	const auto now    = choices_.Now();
+	return render.w > makes.w || render.h > makes.h || outgrown_.load() == SizeChoice {now.level, now.output_h};
+}
+bool Upscaler::MadeInFrame(const CapturedFrame& s) {
+	if (PacketOutput() != s.n.output || color_space_.load() != s.pssr_color_space) return false;
+	const Size makes = in_frame_makes_.load();
+	if (makes == Size {} || (s.n.render.w <= makes.w && s.n.render.h <= makes.h)) return true;
+	const auto now = choices_.Now();
+	outgrown_.store({now.level, now.output_h});
+	return false;
+}
 bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 	if (game_ends_) return false;
 	layout_ = {};
@@ -323,12 +340,19 @@ bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 		const bool there = MakeRoom(s);
 		return game_ends_ ? "the game ends" : there ? "" : "there is too little memory for it";
 	};
-	const int  full = static_cast<int>(s.n.output.h), lines = Control::TargetLines(choices_.Now(), full); // ("Upscale to")
+	const int  full  = static_cast<int>(s.n.output.h), lines = Control::TargetLines(choices_.Now(), full); // ("Upscale to")
+	Size       makes = lines < full ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {};
+	const bool kept  = makes != Size {} && KeepsOutput(s, makes);
+	if (kept) {
+		LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"render above output\",\"render_max_h\":%u,\"output_h\":%d}", PacketRender(s).h, lines);
+		makes = {};
+	}
+	in_frame_makes_ = makes, output_kept_ = kept;
 	const auto& qssr = title_.Switches().qssr;
 	if (!session_.StartInFrame({.output         = s.n.output,
 	                            .color_space    = s.pssr_color_space,
 	                            .although       = choices_.Although(),
-	                            .makes          = lines < full ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {},
+	                            .makes          = makes,
 	                            .format         = Gpu::FormatOf(s.res[kOutput].t),
 	                            .resizes_itself = qssr.resize == Control::QssrResize::Own},
 	                           room)) {

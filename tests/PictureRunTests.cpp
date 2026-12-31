@@ -1781,6 +1781,31 @@ PICTURE_TEST(RunInFrameTakesAnyRenderSize) {
 	CHECK(g.game.Until([&] { return g.upscaler.starts == 2 && g.Session().Running(); }));
 }
 
+// "Upscale to" below the game's render size: no upscaler makes a picture smaller, so it makes the whole output, and refuses none. So it does once a render size that
+// moves has been above it, without another start for each turn; a size that the player chooses is tried anew.
+PICTURE_TEST(RunInFrameKeepsTheOutputForTheRenderSize) {
+	const auto large = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 2560, r.height = 1440; }; // (else 1920x1080)
+	{
+		InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
+		g.game.change = large;
+		CHECK(g.Runs() && g.upscaler.starts == 1 && g.upscaler.asked.makes == Size {});
+		const auto out = g.Take();
+		CHECK(out.call != nullptr && g.upscaler.last.render == Size(2560, 1440));
+		g.game.Passes(out);
+	}
+	InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
+	CHECK(g.Runs() && g.upscaler.asked.makes == Size(1920, 1080));
+	for (int turn = 0; turn < 3; turn++) {
+		g.game.change = large;
+		CHECK(g.game.Until([&] { return g.upscaler.starts == 2 && g.Session().Running() && g.upscaler.last.render.h == 1440; }));
+		g.game.change = nullptr;
+		CHECK(g.game.Until([&] { return g.upscaler.last.render.h == 1080; }));
+	}
+	CHECK(g.upscaler.asked.makes == Size {} && g.run.upscaler.MadeLines() == 2160);
+	g.run.changes.Apply({.render = {{.preset = Preset::Custom, .level = 15}}});
+	CHECK(g.game.Until([&] { return g.upscaler.starts == 3 && g.Session().Running(); }) && g.upscaler.asked.makes == Size(1920, 1080));
+}
+
 // A stop comes while it writes its commands: it says that it does not run any more, and the picture is scaled plainly.
 PICTURE_TEST(RunInFrameStopsDuringACall) {
 	InFrameGame g;
