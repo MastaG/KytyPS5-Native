@@ -17,9 +17,8 @@
 // writes one, generated code chooses the table for that frame, the switch between title and upscaler included; where the title takes the address of its table,
 // generated code gives the one of the record that the title itself would pick there. The title's own table is never written.
 //
-// The generated code and what it works with lie behind the title's code, in the rest of its last page, which nothing of the title's uses: near enough for a jump. The
-// title's code is changed before it runs and not again. Where it is, and the bytes there, is in the title's profile (`taa.fade_pattern`, beta/title-profiles). When
-// one byte differs nothing is changed, and a line says why.
+// The generated code and what it works with lie in the room behind the title's code (codeRoom.h). The title's code is changed before it runs and not again. Where it is,
+// and the bytes there, is in the title's profile (`taa.fade_pattern`, beta/title-profiles). When one byte differs nothing is changed, and a line says why.
 
 #include "graphics/picture/facts/titleProfile.h"
 #include "loader/bytePatch.h"
@@ -93,8 +92,6 @@ struct Result {
 	std::string line;
 	Follower    follower; // (Written)
 };
-// Where the room ends that Apply may use behind the title's code, from the executable's start; whether it does or not.
-uint64_t EndOfRoom(const LoadedCode& code);
 // `wanted`: the switch.
 Result Apply(const std::optional<Pattern>& pattern, bool wanted, const LoadedCode& code);
 

@@ -7,6 +7,7 @@
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "kernel/memory.h"
 #include "loader/elf.h"
+#include "loader/loadedCode.h"
 #include "loader/runtimeLinker.h"
 #include "loader/symbolDatabase.h"
 #include "loader/systemContent.h"
@@ -68,14 +69,15 @@ const Bytes        kTwice = {0x8b, 0x83, 0xf0, 0x23, 0x00, 0x00}, kLoad = {0x48,
 
 class Game {
 public:
-	Game(): dir_(std::filesystem::temp_directory_path() / ("kyty-game-patch-" + std::to_string(getpid()))) {
+	// `code`: how long the code is; the rest of its last page is zeros.
+	explicit Game(uint64_t code = kText): dir_(std::filesystem::temp_directory_path() / ("kyty-game-patch-" + std::to_string(getpid()))) {
 		std::filesystem::create_directories(dir_);
 		// (with room behind it for a code cave)
 		auto* room = static_cast<uint8_t*>(::mmap(nullptr, kSize * 4, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
 		::munmap(room, kSize * 4);
 		image_ = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(room) + kSize - 1) & ~(kSize - 1));
 		CHECK(::mmap(image_, kSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == image_);
-		std::fill(image_, image_ + kText, 0x90);
+		std::fill(image_, image_ + code, 0x90);
 		for (const auto at: {kFirst, kSecond}) std::copy(kTwice.begin(), kTwice.end(), image_ + at);
 		std::copy(kLoad.begin(), kLoad.end(), image_ + kOnce);
 		shipped_.assign(image_, image_ + kSize);
@@ -87,7 +89,7 @@ public:
 		            8);
 		e.e_type = Loader::ET_DYNEXEC, e.e_machine = Loader::EM_X86_64, e.e_version = 1, e.e_phoff = sizeof(e);
 		e.e_phentsize = sizeof(Loader::Elf64_Phdr), e.e_phnum = 2;
-		const Loader::Elf64_Phdr segments[2] = {{Loader::PT_LOAD, 5, 0x1000, 0, 0, kText, kText, 0x4000},
+		const Loader::Elf64_Phdr segments[2] = {{Loader::PT_LOAD, 5, 0x1000, 0, 0, code, code, 0x4000},
 		                                        {Loader::PT_OS_RELRO, 6, 0x1000 + kData, kData, 0, kSize - kData, kSize - kData, 0x4000}};
 		std::memcpy(file.data(), &e, sizeof(e));
 		std::memcpy(file.data() + sizeof(e), segments, sizeof(segments));
@@ -114,6 +116,8 @@ public:
 	bool Has(uint64_t rva, const Bytes& bytes) const { return std::equal(bytes.begin(), bytes.end(), image_ + rva); }
 	bool Untouched() const { return std::equal(shipped_.begin(), shipped_.end(), image_); }
 	std::filesystem::path File(const char* name) const { return dir_ / name; }
+	Loader::CodeRoom&     Room() { return program_.code_room; }
+	std::optional<Loader::CodeRoom::Pieces> KytyTakes() { return Room().Take(Loader::CodeOf(&program_), 64, 64); }
 
 private:
 	std::filesystem::path dir_;
@@ -254,6 +258,27 @@ void TestExpectAndSwitch(Game& game) {
 	CHECK(game.Apply(file(zeros, right, by), "patch.xml") && Applied());
 }
 
+// The zeros behind the code: a patch's or Kyty's, whoever comes first (loader/codeRoom.h).
+void TestTheRoomBehindTheCode(Game& game) {
+	const uint64_t room = kText - 0x3000 + 0x800;
+	const Bytes    zeros(6), code = {0xc3, 0x90, 0x90, 0x90, 0x90, 0x90};
+	const char*    exact = R"("source_base": "0", )";
+	for (const char* more: {"", exact}) {
+		game.Room() = {};
+		CHECK(game.Apply(File({{kOnce, kLoad, kNew}}, more)) && Applied() && !game.Room().Players()); // elsewhere: the room is free
+		CHECK(game.KytyTakes());
+		game.Room() = {};
+		CHECK(game.Apply(File({{kOnce, kLoad, kNew}, {room, zeros, code}}, more)) && Applied() && game.Has(room, code) && game.Room().Players());
+		CHECK(!game.KytyTakes());
+		game.Room() = {};
+		CHECK(game.Apply(File({{kOnce, kLoad, kNew}}, more)) && game.KytyTakes()); // (the zeros are there again)
+		CHECK(game.Apply(File({{kOnce, kLoad, kNew}, {room + 0x1000, zeros, code}}, more)) == (more != exact) && game.Untouched());
+		CHECK(more == exact || Refused().find("Kyty's own changes") != std::string::npos);
+		CHECK(game.Apply(File({{kOnce, kLoad, kNew}}, more)) && Applied()); // one that does not need it
+	}
+	game.Room() = {};
+}
+
 } // namespace
 
 int main() {
@@ -267,6 +292,10 @@ int main() {
 		TestOtherRegions(game);
 		TestLeftOutStaysChosen(game);
 		TestExpectAndSwitch(game);
+	}
+	{
+		Game game(kText - 0x3000);
+		TestTheRoomBehindTheCode(game);
 	}
 	std::printf(g_failures == 0 ? "game_patch_tests: ok\n" : "game_patch_tests: %d failed\n", g_failures);
 	return g_failures == 0 ? 0 : 1;

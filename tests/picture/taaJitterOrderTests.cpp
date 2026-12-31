@@ -1,5 +1,6 @@
 // loader/taaJitterOrder: the order of jitters that a title's profile has for an upscaler, what stands in its way, the round's length that follows who makes the
 // picture, and what the shipped ones make of the title's.
+#include "loader/codeRoom.h"
 #include "loader/taaJitterOrder.h"
 
 #include "graphics/picture/adapters/taa/jitter.h"
@@ -26,7 +27,7 @@ using Json = nlohmann::json;
 namespace {
 constexpr Start kStart {.wanted = true, .pssr_route = false, .pro_mode = false};
 
-constexpr uint32_t kBytes = 8192 + 100, kSpare = 4096 - 100, kLine = kBytes + kSpare - 64; // where Kyty's piece comes to lie
+constexpr uint32_t kBytes = 8192 + 100, kSpare = 4096 - 100, kLine = (kBytes + 63) / 64 * 64; // where Kyty's piece comes to lie
 
 // An executable of zeros, but for the bytes that the change expects, with what a page has left behind them.
 struct Title {
@@ -38,6 +39,7 @@ struct Title {
 		return {.text      = loaded.data(),
 		        .bytes     = kBytes,
 		        .spare     = spare,
+		        .room      = &room,
 		        .read_file = [this](uint32_t at, uint8_t* to, uint32_t n) { std::memcpy(to, file.data() + at, n); },
 		        .flush     = [this](uint32_t, uint32_t) { return ++flushes > 0 && !flush_fails; }};
 	}
@@ -48,6 +50,7 @@ struct Title {
 	uint64_t             spare       = kSpare;
 	int                  flushes     = 0;
 	bool                 flush_fails = false;
+	CodeRoom             room;
 };
 Order SomeOrder() {
 	return {.code = {.rva = 31, .len = 6, .from = {0x49, 0xff, 0xc0, 0x48, 0xf7, 0xf7}}, .own = 8};
@@ -92,6 +95,7 @@ public:
 		               {.text      = text_,
 		                .bytes     = kBytes,
 		                .spare     = kSpare,
+		                .room      = &room_,
 		                .read_file = [this](uint32_t at, uint8_t* to, uint32_t n) { std::memcpy(to, file_.data() + at, n); },
 		                .flush     = [](uint32_t, uint32_t) { return true; }});
 		CHECK(r.outcome == Outcome::Written);
@@ -116,6 +120,7 @@ private:
 	void*                page_;
 	uint8_t *            text_ = nullptr, *begin_ = nullptr;
 	std::vector<uint8_t> file_;
+	CodeRoom             room_;
 };
 // The title's place in frame `n` of its count (R2).
 Picture::Adapters::Taa::Jitter Place(uint64_t n, Steps steps) {
@@ -258,7 +263,11 @@ PICTURE_TEST(JitterOrderAndOtherBytes) {
 	auto small = order; // no room for a jump
 	std::memcpy(small.code.from, small.code.from + 2, small.code.len = 4);
 	Title tight(small);
-	refused(tight, small, "there is no room behind its code");
+	refused(tight, small, "there is no room for a jump in its code");
+
+	Title players(order); // a patch of the player's keeps something in the room, though it is zero now
+	CHECK(players.room.TakeForPlayer());
+	refused(players, order, "a patch of the player's uses the room behind its code");
 
 	Title behind(order); // of a smaller executable
 	auto  far     = order;

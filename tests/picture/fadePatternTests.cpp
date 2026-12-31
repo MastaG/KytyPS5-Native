@@ -1,5 +1,6 @@
 // loader/fadePattern: the order in which the pattern moves, and the shipped entries on the code of both versions, run as the title runs it: every level, both draws,
 // every frame of the order, both ways of picking a record; what stands in the way; and that no frame gets two patterns while the upscaler changes.
+#include "loader/codeRoom.h"
 #include "loader/fadePattern.h"
 
 #include "graphics/picture/titles/profileReader.h"
@@ -139,6 +140,7 @@ public:
 		return {.text      = text_,
 		        .bytes     = bytes_,
 		        .spare     = spare,
+		        .room      = &room,
 		        .image     = image,
 		        .read_file = [this](uint32_t at, uint8_t* to, uint32_t n) {
 			        for (uint32_t i = 0; i < n; i++) to[i] = InFile(at + i);
@@ -211,6 +213,7 @@ private:
 
 public:
 	uint64_t spare = kSpare, image = image_;
+	CodeRoom room;
 };
 
 // The shipped profiles with such an entry, by their file's name.
@@ -388,6 +391,7 @@ PICTURE_TEST(FadePatternAndOtherBytes) {
 		stays([](Title& t) { *t.At(t.Bytes() + 200) = 1; }, "no room behind its code");
 		stays([](Title& t) { t.spare = 1000; }, "no room behind its code");
 		stays([](Title& t) { t.spare = 0; }, "no room behind its code");
+		stays([](Title& t) { CHECK(t.room.TakeForPlayer()); }, "a patch of the player's uses the room behind its code");
 		stays([&p](Title& t) { t.image = p.indexes[0]; }, "not in the executable");
 
 		Title off(p);

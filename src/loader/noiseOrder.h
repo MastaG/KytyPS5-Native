@@ -11,7 +11,7 @@
 // again after eight; its last three bits stay the title's. Masks take the last two bits of the number, and passes of half the width the last one: with kLong and
 // kJump those go on as they do in the title, with kEight not. No number is above 31, the most that a title has itself (the round of its PSSR).
 //
-// The code lies behind the title's, in the rest of its last page (as loader/fadePattern.h, and behind what that uses). Where the title's is, and the bytes there, is
+// The code and what it works with lie in the room behind the title's code (codeRoom.h). Where the title's is, and the bytes there, is
 // in its profile (`taa.noise_step`, beta/title-profiles). When one byte differs nothing is changed, and a line says why.
 
 #include "graphics/picture/facts/titleProfile.h"
@@ -86,8 +86,8 @@ struct Result {
 	std::string line;
 	Follower    follower; // (Written)
 };
-// `wanted`: the switch is set. `behind`: where the free room begins, from the executable's start.
-Result Apply(const std::optional<Picture::Facts::NoiseStep>& step, bool wanted, uint64_t behind, const LoadedCode& code);
+// `wanted`: the switch is set.
+Result Apply(const std::optional<Picture::Facts::NoiseStep>& step, bool wanted, const LoadedCode& code);
 
 // For the title of this process, before its code runs. False: the title must not run (Failed).
 bool Setup(Program* program);

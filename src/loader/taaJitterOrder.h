@@ -17,8 +17,8 @@
 // other: a place like any, which the upscaler is told as every frame's is.
 //
 // Where a title divides its count of frames by the number of steps, in every frame, its code jumps to a piece of Kyty's: that has the division with Kyty's number,
-// and the order behind it. (Not where the title works the number out: it does that when it sets its TAA up, before an upscaler runs.) The piece lies in the last line
-// of the page behind the title's code, which nothing of the title's uses. The title's code is changed before it runs, and with its own number and order at first. From
+// and the order behind it. (Not where the title works the number out: it does that when it sets its TAA up, before an upscaler runs.) The piece lies in
+// the room behind the title's code (codeRoom.h). The title's code is changed before it runs, and with its own number and order at first. From
 // then on one number follows who makes the picture and of what size (picture/run/notices.cpp asks twice a second), so another upscaler, an automatic start, another
 // render size or another height of "Upscale to" needs no new start of the title.
 //

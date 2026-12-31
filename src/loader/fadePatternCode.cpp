@@ -1,3 +1,4 @@
+#include "loader/codeRoom.h"
 #include "loader/fadePattern.h"
 
 #include <algorithm>
@@ -12,29 +13,12 @@
 
 namespace Loader::FadePattern {
 namespace {
-constexpr uint32_t kLine = 64, kPage = 4096;
 constexpr uint32_t kCodeBytes = 512; // room for the generated code
-constexpr uint32_t kJump      = 5;
-
-// Where the two lie, from the executable's start. A page apart: what is written every frame is not beside code that runs.
-struct Place {
-	uint32_t code = 0, work = 0;
-	bool     free = false;
-};
-uint64_t CodeAt(const LoadedCode& code) { return (code.bytes + kLine - 1) / kLine * kLine; }
-uint64_t WorkAt(const LoadedCode& code) { return (CodeAt(code) + kCodeBytes + kPage - 1) / kPage * kPage; }
-Place    PlaceBehind(const LoadedCode& code) {
-	const uint64_t at = CodeAt(code), work = WorkAt(code), end = work + sizeof(Work);
-	if (end > code.bytes + code.spare) return {};
-	return {.code = static_cast<uint32_t>(at),
-	        .work = static_cast<uint32_t>(work),
-	        .free = std::all_of(code.text + at, code.text + end, [](uint8_t b) { return b == 0; })};
-}
 
 class Generated: Xbyak::CodeGenerator {
 public:
-	Generated(const LoadedCode& title, const Pattern& pattern, const Place& place)
-	    : CodeGenerator(kCodeBytes, title.text + place.code), title_(title.text), pattern_(pattern), work_(reinterpret_cast<Work*>(title.text + place.work)) {}
+	Generated(const LoadedCode& title, const Pattern& pattern, const CodeRoom::Pieces& place)
+	    : CodeGenerator(kCodeBytes, title.text + place.code), title_(title.text), pattern_(pattern), work_(reinterpret_cast<Work*>(title.text + place.data)) {}
 
 	// Where the title writes a frame's record, with its address in rsi: what the title does there, and then the frame's table. Every register and flag stays.
 	const uint8_t* AtFrame() {
@@ -102,13 +86,6 @@ private:
 	Work*          work_;
 };
 
-// `patch` becomes a jump to `to`, with nops up to its length.
-void JumpTo(BytePatch* patch, const uint8_t* title, const uint8_t* to) {
-	const auto way = static_cast<int32_t>(to - (title + patch->rva + kJump));
-	std::fill(std::begin(patch->to), std::end(patch->to), uint8_t {0x90});
-	patch->to[0] = 0xe9;
-	std::memcpy(patch->to + 1, &way, sizeof(way));
-}
 // lea rax, [rip + table]
 BytePatch ReadAt(uint32_t rva, uint32_t table) {
 	BytePatch     read {.rva = rva, .len = 7, .from = {0x48, 0x8d, 0x05}};
@@ -122,8 +99,6 @@ uint64_t HashOf(const uint8_t* bytes, size_t n) { // FNV-1a
 	return hash;
 }
 } // namespace
-
-uint64_t EndOfRoom(const LoadedCode& code) { return WorkAt(code) + sizeof(Work); }
 
 Result Apply(const std::optional<Pattern>& pattern, bool wanted, const LoadedCode& code) {
 	const auto own = [](const std::string& why) { return Result {Outcome::Own, "the pattern of fading see-through objects stays the game's own: " + why, {}}; };
@@ -157,10 +132,10 @@ Result Apply(const std::optional<Pattern>& pattern, bool wanted, const LoadedCod
 	}
 	const uint8_t* const table = code.text + pattern->table;
 	if (HashOf(table, sizeof(Work::table[0])) != pattern->table_hash) return own("its table is another one");
-	const Place place = PlaceBehind(code);
-	if (!place.free) return own("there is no room behind its code");
+	const auto place = code.room->Take(code, kCodeBytes, sizeof(Work));
+	if (!place) return own(code.room->WhyNot());
 
-	auto* const work = new (code.text + place.work) Work {};
+	auto* const work = new (code.text + place->data) Work {};
 	std::memcpy(work->table[0], table, sizeof(work->table[0]));
 	for (uint32_t s = 1; s < kShifts; s++) {
 		for (uint32_t i = 0; i < Pattern::kLevels; i++) work->table[s][i] = Moved(work->table[0][i], s);
@@ -170,12 +145,12 @@ Result Apply(const std::optional<Pattern>& pattern, bool wanted, const LoadedCod
 		work->frame[i]  = reinterpret_cast<uint64_t>(table);
 		work->record[i] = reinterpret_cast<uint64_t>(code.text + pattern->records[i]);
 	}
-	Generated generated(code, *pattern, place);
-	auto      frame = pattern->frame;
-	JumpTo(&frame, code.text, generated.AtFrame());
-	for (auto& read: reads) JumpTo(&read, code.text, generated.AtRead(read));
+	Generated  generated(code, *pattern, *place);
+	const auto rva   = [&code](const uint8_t* at) { return static_cast<uint32_t>(at - code.text); };
+	const auto frame = WithJump(pattern->frame, rva(generated.AtFrame()));
+	for (auto& read: reads) read = WithJump(read, rva(generated.AtRead(read)));
 
-	bool flushed = code.flush(place.code, generated.Bytes()) && Write(code, frame);
+	bool flushed = code.flush(place->code, generated.Bytes()) && Write(code, frame);
 	for (const auto& read: reads) flushed = flushed && Write(code, read);
 	if (!flushed) return {Outcome::Failed, "the instruction cache could not be flushed", {}};
 	return {Outcome::Written, "the pattern of fading see-through objects moves with the frame while one of Kyty's upscalers runs (KYTY_FADE_PATTERN_ORDER=0: it stays in its place)", Follower(work)};

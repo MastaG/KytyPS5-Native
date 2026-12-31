@@ -6,7 +6,6 @@
 #include "common/liveFlags.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/titles/profileReader.h"
-#include "loader/fadePattern.h"
 #include "loader/loadedCode.h"
 
 namespace Loader::NoiseOrder {
@@ -25,8 +24,7 @@ bool Setup(Program* program) {
 	if (file.empty()) return true;
 	const auto profile = Picture::Titles::LoadProfile(file); // (what is wrong with it is said where the upscaler reads it)
 	if (!profile.taa) return true;
-	const auto code   = CodeOf(program);
-	const auto result = Apply(profile.taa->noise_step, Control::TaaOfThisProcess().noise_order, FadePattern::EndOfRoom(code), code);
+	const auto result = Apply(profile.taa->noise_step, Control::TaaOfThisProcess().noise_order, CodeOf(program));
 	Say(result.line);
 	const std::scoped_lock lock(g_mutex);
 	g_follower = result.follower;

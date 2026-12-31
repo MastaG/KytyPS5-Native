@@ -1,3 +1,4 @@
+#include "loader/codeRoom.h"
 #include "loader/taaJitterOrder.h"
 
 #include <algorithm>
@@ -9,12 +10,12 @@
 
 namespace Loader::TaaJitterOrder {
 namespace {
-constexpr uint32_t kLine = 64, kJump = 5;
+constexpr uint32_t kCodeBytes = 64, kJump = 5;
 constexpr int      kRedZone = 128; // what a function may keep below its stack pointer (System V ABI, 3.2.2)
 
 class Generated: Xbyak::CodeGenerator {
 public:
-	Generated(uint8_t* at, const uint8_t* back, const Order& order): CodeGenerator(kLine, at) {
+	Generated(uint8_t* at, const uint8_t* back, const Order& order): CodeGenerator(kCodeBytes, at) {
 		Xbyak::Label own, even;
 		for (size_t i = 0; i + sizeof(Order::kDivision) < order.code.len; i++) db(order.code.from[i]);
 		lea(rsp, ptr[rsp - kRedZone]);
@@ -69,16 +70,12 @@ Result Apply(const std::optional<Order>& order, const Start& start, const Loaded
 	if (order->places) {
 		if (const auto why = fits(order->places->code); !why.empty()) return own(why);
 	}
-	const uint64_t end = code.bytes + code.spare, line = end / kLine * kLine - std::min<uint64_t>(end / kLine * kLine, kLine);
-	if (line < code.bytes || patch.len < kJump || !std::all_of(code.text + line, code.text + line + kLine, [](uint8_t b) { return b == 0; })) {
-		return own("there is no room behind its code");
-	}
-	const Generated piece(code.text + line, code.text + patch.rva + patch.len, *order);
-	const auto      way = static_cast<int32_t>(static_cast<int64_t>(line) - (int64_t {patch.rva} + kJump));
-	std::fill(std::begin(patch.to), std::end(patch.to), uint8_t {0x90});
-	patch.to[0] = 0xe9;
-	std::memcpy(patch.to + 1, &way, sizeof(way));
-	if (!code.flush(static_cast<uint32_t>(line), piece.Bytes()) || !Write(code, patch) || (order->places && !Write(code, order->places->code))) return {Outcome::Failed, "the instruction cache could not be flushed", {}};
+	if (patch.len < kJump) return own("there is no room for a jump in its code");
+	const auto place = code.room->Take(code, kCodeBytes, 0);
+	if (!place) return own(code.room->WhyNot());
+	const Generated piece(code.text + place->code, code.text + patch.rva + patch.len, *order);
+	patch = WithJump(patch, place->code);
+	if (!code.flush(place->code, piece.Bytes()) || !Write(code, patch) || (order->places && !Write(code, order->places->code))) return {Outcome::Failed, "the instruction cache could not be flushed", {}};
 	return {Outcome::Written,
 	        std::to_string(order->own) + " steps in the game's order, and others by the sizes while one of Kyty's upscalers runs (KYTY_TAA_JITTER_ORDER=0: the game's code as it is)",
 	        order->places ? Round(piece.Value(), order->own, code.text + order->places->code.rva + order->places->kind_at, order->places->halton) : Round(piece.Value(), order->own)};

@@ -1,9 +1,9 @@
 // loader/noiseOrder: the orders, and the shipped entries on the code of both versions, run as the title runs it: rounds of 8 and of 32, every order, a change in
 // play; what stays of registers and flags; and what stands in the way.
+#include "loader/codeRoom.h"
 #include "loader/noiseOrder.h"
 
 #include "graphics/picture/titles/profileReader.h"
-#include "loader/fadePattern.h"
 #include "picture/check.h"
 
 #include <algorithm>
@@ -51,6 +51,7 @@ public:
 		return {.text      = text,
 		        .bytes     = bytes,
 		        .spare     = spare,
+		        .room      = &room,
 		        .image     = bytes + kSpare,
 		        .read_file = [this](uint32_t at, uint8_t* to, uint32_t n) {
 			        for (uint32_t i = 0; i < n; i++) to[i] = at + i - step_.at.rva < step_.at.len ? step_.at.from[at + i - step_.at.rva] : 0;
@@ -66,6 +67,7 @@ public:
 	uint64_t spare = kSpare;
 	uint8_t* text  = nullptr;
 	bool     flush_fails = false;
+	CodeRoom room;
 };
 
 // Runs the title's piece with its number in edx, and compares the flags and every register but rdx and rsi with what they were; rsi is what the piece makes of it.
@@ -132,7 +134,7 @@ PICTURE_TEST(NoiseOrderOnTheShippedCode) {
 	for (const auto& step: steps) {
 		for (const uint32_t round: {8u, 32u}) {
 			Title title(step);
-			auto  result = Apply(step, true, 0, title.Code());
+			auto  result = Apply(step, true, title.Code());
 			CHECK(result.outcome == Outcome::Written);
 			CHECK(std::memcmp(title.text + step.at.rva + step.at.len, "\xc3", 1) == 0);
 			uint32_t frame = 0;
@@ -154,24 +156,17 @@ PICTURE_TEST(NoiseOrderOnTheShippedCode) {
 
 PICTURE_TEST(NoiseOrderLeavesOtherCodeAlone) {
 	const auto step = Shipped().front();
-	const auto why  = [&](Title& title, bool wanted = true, uint64_t behind = 0) {
-		const auto result = Apply(step, wanted, behind, title.Code());
+	const auto why  = [&](Title& title, bool wanted = true) {
+		const auto result = Apply(step, wanted, title.Code());
 		CHECK(result.outcome == Outcome::Own && title.text[step.at.rva] != 0xe9);
 		return result.line;
 	};
-	CHECK(Apply(std::nullopt, false, 0, {}).outcome == Outcome::Nothing);
-	CHECK(Apply(std::nullopt, true, 0, {}).line.find("taa.noise_step") != std::string::npos);
+	CHECK(Apply(std::nullopt, false, {}).outcome == Outcome::Nothing);
+	CHECK(Apply(std::nullopt, true, {}).line.find("taa.noise_step") != std::string::npos);
 	{ Title t(step); CHECK(why(t, false).find("KYTY_NOISE_ORDER") != std::string::npos); }
 	{ Title t(step); t.text[step.at.rva + 1] ^= 1; CHECK(why(t).find("another patch") != std::string::npos); }
 	{ Title t(step); t.spare = 0x100; CHECK(why(t).find("no room") != std::string::npos); }
-	{ Title t(step); CHECK(why(t, true, t.bytes + kSpare).find("no room") != std::string::npos); }
-	{ Title t(step); t.text[t.bytes + kSpare - 0x1000 + 3] = 1; t.text[(t.bytes + kSpare - sizeof(Work)) / 4096 * 4096] = 1; CHECK(why(t).find("no room") != std::string::npos); }
-	{ Title t(step); t.flush_fails = true; CHECK(Apply(step, true, 0, t.Code()).outcome == Outcome::Failed); }
-	{ // beside the pattern of what fades, which has its room first
-		Title      t(step);
-		const auto code = t.Code();
-		const auto end  = FadePattern::EndOfRoom(code);
-		CHECK(end > t.bytes && end < t.bytes + kSpare && Apply(step, true, end, code).outcome == Outcome::Written);
-		CHECK(std::all_of(t.text + t.bytes, t.text + end, [](uint8_t b) { return b == 0; }));
-	}
+	{ Title t(step); CHECK(t.room.TakeForPlayer() && why(t).find("a patch of the player's") != std::string::npos); }
+	{ Title t(step); t.text[t.bytes + kSpare - 0x1000 + 3] = 1; CHECK(why(t).find("no room") != std::string::npos); }
+	{ Title t(step); t.flush_fails = true; CHECK(Apply(step, true, t.Code()).outcome == Outcome::Failed); }
 }
