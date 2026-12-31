@@ -705,7 +705,10 @@ void Menu() {
 	CHECK(end.Show(menu.data(), SIZE, true, bytes) && Within(2000, look)); // all of it again
 	// Another app has nothing of it.
 	p.app.Disconnect();
-	CHECK(Within(5000, [&] { return p.host.Status().connection == 0; }) && !end.Show(menu.data(), {160, 90}, true, bytes));
+	CHECK(Within(5000, [&] { // the menu's way ends a moment after the status says that nobody is there; what was handed over in between must not count as shown
+		end.Forget();
+		return p.host.Status().connection == 0 && !end.Show(menu.data(), {160, 90}, true, bytes);
+	}));
 	p.app.Connect(p.host.Door(0), p.secret, {});
 	CHECK(Within(8000, [&] { return p.host.Status().connection != 0; }));
 	seen.clear();
