@@ -122,6 +122,14 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 		upscaler_.AskStop();
 		return Reason::Layout;
 	}
+	if (title_.Switches().qssr.meters && asked->picture.encoding == 0) { // (encoded colours have no automatic exposure)
+		std::call_once(meters_told_, [&] {
+			LogJson("{\"event\":\"qssr_meters\",\"why\":\"KYTY_QSSR_AUTO_EXPOSURE=1\",\"exposure_image\":%d,\"pre_exposure\":%.6g}",
+			        Pssr::HasExposureImage(p.r) ? 1 : 0, p.r.pre_exposure);
+		});
+		asked->picture.exposure      = {};
+		asked->picture.auto_exposure = true;
+	}
 	if (choices_.Now().sharpness >= 0) asked->picture.sharpen = false; // (the player's row: the filter after the picture has its steps, Choices::PassSharpenOn)
 	asked->step  = packets_.Follow(p, MonoSec(), Pssr::PacketRoute::To::Upscaler, KeepsHistoryOverSizes());
 	asked->reset = upscaler_.TakeHistoryBegins() || asked->step->reset;

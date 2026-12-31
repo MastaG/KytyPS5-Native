@@ -1767,6 +1767,23 @@ PICTURE_TEST(RunInFrameMakesASmallerPicture) {
 	CHECK(unset.game.Until([&] { return unset.upscaler.starts == 2 && unset.Session().Running(); }) && unset.upscaler.asked.makes == Size {});
 }
 
+// What it is told of the exposure is what the game gives its own PSSR, the image and the number; for a trial neither image nor a word of the game's.
+PICTURE_TEST(RunInFrameExposure) {
+	for (const bool meters: {false, true}) {
+		InFrameGame g(meters ? Env {{"KYTY_QSSR_AUTO_EXPOSURE", "1"}} : Env {});
+		CHECK(g.Runs());
+		std::array<uint32_t, 8> given {};
+		g.game.change = [&](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) {
+			const auto t = Gpu::LinearTexture(0x5100000000ull, 1, 1, 77);
+			std::memcpy(r.exposure, t.fields, sizeof(r.exposure));
+			std::copy(std::begin(r.exposure), std::end(r.exposure), given.begin());
+			r.pre_exposure = 10;
+		};
+		CHECK(g.Take().call != nullptr && g.upscaler.last.pre_exposure == 10 && g.upscaler.last.auto_exposure == meters);
+		CHECK(std::ranges::equal(g.upscaler.last.exposure, meters ? std::array<uint32_t, 8> {} : given));
+	}
+}
+
 // The same where the game says beforehand how large its render size can get.
 PICTURE_TEST(RunInFrameMakesNoLessThanTheGameRenders) {
 	for (const auto [largest, makes]: {std::pair {1296u, Size {}}, std::pair {1080u, Size {1920, 1080}}}) {

@@ -98,6 +98,7 @@ struct QssrSwitches {
 	bool        taa   = true;  // KYTY_QSSR_TAA=0: not at the last pass of a game with a TAA
 	QssrResize  resize = QssrResize::Own; // KYTY_QSSR_RESIZE=kyty: with "Upscale to" below the output Kyty stretches its picture, not a filter of its own
 	bool        pick  = true;  // KYTY_QSSR_PICK=0: on a game's PSSR path nothing runs while the player has chosen no upscaler, and nothing takes the place of one that cannot run
+	bool        meters = false; // KYTY_QSSR_AUTO_EXPOSURE=1, for a trial on the PSSR path: without the game's exposure image, it meters the picture itself
 	std::string again;         // KYTY_QSSR_AGAIN=<time>: it starts although the run that began then did not end in order (the log has the time, event qssr_mark)
 	std::string folder;        // of the copy: KytyPS5-Native/qssr in XDG_DATA_HOME, else in ~/.local/share. Empty: there is no such place
 };

@@ -66,6 +66,7 @@ const Switch kSwitches[] = {
     {"KYTY_QSSR_PSSR", "0", "1", [](const Switches& s) { return s.qssr.pssr; }, true},
     {"KYTY_QSSR_PICK", "0", "1", [](const Switches& s) { return s.qssr.pick; }, true},
     {"KYTY_QSSR_TAA", "0", "1", [](const Switches& s) { return s.qssr.taa; }, true},
+    {"KYTY_QSSR_AUTO_EXPOSURE", "1", "0", [](const Switches& s) { return s.qssr.meters; }, false},
     // Any value is on.
     {"KYTY_UPSCALER_PROCMEM", "0", nullptr, [](const Switches& s) { return s.title.slow_reads; }, false},
     {"KYTY_NATIVE_UPSCALER_STAGING_FILL", "0", nullptr, [](const Switches& s) { return s.diagnostics.fill_staging; }, false},
