@@ -21,7 +21,8 @@ struct Memory { // the same address for the processor and the GPU
 };
 
 // Taken: its commands are in the translated ones. (That these go to the GPU is not said by it: a translation can be thrown away and made again, which asks again.)
-// Refused: not one is, and `Call::instead` stands in their place.
+// Refused: not one is, and `Call::instead` stands in their place; or, where the memory was gone or changed amid the translation, a few of the first are, with
+// `Call::instead` behind them, done and visible.
 struct CallAnswer {
 	enum class Kind : uint8_t { NotAsked, Taken, Refused };
 	Kind        kind      = Kind::NotAsked;
