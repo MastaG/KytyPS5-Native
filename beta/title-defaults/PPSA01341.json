@@ -2,7 +2,6 @@
   "upscale_output": "2560x1440",
   "upscale_output_pssr": "3840x2160",
   "env": {
-    "KYTY_DEMONS_SCREAM_ASSERT_RECOVERY": "1",
     "KYTY_DIRECT_MEMORY_SHRINK_MB": "1536",
     "KYTY_UPSCALER_RR_COMPOSITE": "1"
   }

@@ -7,7 +7,6 @@
 #include "common/file.h"
 #include "common/fpEnv.h"
 #include "common/hostException.h"
-#include "loader/demonsScreamRecovery.h"
 #include "common/logging/log.h"
 #include "common/platform/sysDbg.h"
 #include "graphics/picture/control/fallbackStore.h"
@@ -1236,10 +1235,6 @@ static std::optional<SelfStop::Store> SelfStopAt(const Common::HostException::Ex
 
 static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exception_info) {
 	const auto* info = &exception_info;
-#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && defined(__x86_64__)
-	if (DemonsScreamRecovery::TryRecoverDemonsScreamAssert(info)) return true;
-#endif
-
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
 	if (SetGuestThreadPointer(*info)) {
 		return true;
@@ -2724,9 +2719,6 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 		LOGF("tls_handler_size       = 0x%016" PRIx64 "\n", tls_handler_size);
 	}
 
-#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && defined(__x86_64__)
-	DemonsScreamRecovery::ConfigureFromEnvironment();
-#endif
 	if (!Common::HostException::InstallHandler(KytyExceptionHandler)) {
 		EXIT("Failed to install the required vectored exception handler\n");
 	}

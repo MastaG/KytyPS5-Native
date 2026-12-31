@@ -1752,9 +1752,7 @@ class RegionTest(unittest.TestCase):
         self.assertEqual(ast.literal_eval(m.group(1)), cat)
 
     # What another region's title defaults leave out of the title's, and why.
-    REGION_LACKS = {
-        "PPSA01342": {"KYTY_DEMONS_SCREAM_ASSERT_RECOVERY"},  # arms for PPSA01341's ID only
-    }
+    REGION_LACKS = {}
 
     def test_defaults_agree(self):
         """A default given to a title is given to its other regions too: each has a file of its own, which is easily forgotten."""
