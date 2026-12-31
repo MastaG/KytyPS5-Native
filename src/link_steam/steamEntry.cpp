@@ -99,6 +99,10 @@ bool SteamEntry::Run(int end) {
 		Finish();
 		return true;
 	}
+	{
+		const std::lock_guard lock(m_mutex);
+		m_begun = true;
+	}
 	m_service.Say({.step = KytyLink::RunStep::Running, .takes_app = true});
 	while (!IsOver(end, NowUs())) {
 		const uint64_t now  = NowUs();
@@ -152,12 +156,16 @@ void SteamEntry::EndsBeside(const std::stop_token& stop, int end) {
 			over = MustEnd(end);
 		}
 	}
-	m_session.SendAway(WordOf(over->text));
 	std::unique_ptr<AppPads> pads;
+	bool                     begun = false;
 	{
 		const std::lock_guard lock(m_mutex);
 		m_no_pads = true;
 		pads.swap(m_pads);
+		begun = m_begun;
+	}
+	if (begun) { // (else no app is there yet, and the loop looks at all this before it lets one in)
+		m_session.SendAway(WordOf(over->text));
 	}
 	pads.reset();
 	m_sound.EndForGood();

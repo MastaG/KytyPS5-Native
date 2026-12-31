@@ -91,6 +91,7 @@ private:
 	bool                    m_app_news = true;
 	std::unique_ptr<AppPads> m_pads;
 	bool                     m_no_pads = false; // from now on
+	bool                     m_begun   = false; // m_session has, so that another thread may call it
 	std::optional<Over>      m_finishes;        // the loop is on its way out, by this
 
 	std::optional<Over>             m_over;
