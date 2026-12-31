@@ -16,6 +16,8 @@ struct ScreenTone { // what the game's settings say
 	double peak      = 0; // nits
 	double reference = 0; // nits, where it puts the middle grey of the scene (0.18)
 	double surround  = 1; // the exponent on the luminance for the light around the screen
+
+	bool operator==(const ScreenTone&) const = default;
 };
 
 struct CurvePoint {

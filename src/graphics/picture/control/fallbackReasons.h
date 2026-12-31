@@ -118,6 +118,7 @@ enum class Because : uint8_t {
 	NotThisGame,
 	ColourBoost,
 	ToneSettings,
+	ToneUnused,
 	Count
 };
 
@@ -240,6 +241,7 @@ inline constexpr FallbackReason kFallbackReasons[] = { // by Because
     {"not_this_game", "not in this game", "It is not available for this game"},
     {"colour_boost", "colour boost is on", "The game's own colour boost is on. It works only without that"},
     {"tone_settings", "unknown settings", "Kyty can't use the game's brightness settings"},
+    {"tone_unused", "not used now", "The game isn't using its HDR tone curve right now"},
 };
 } // namespace Catalog
 

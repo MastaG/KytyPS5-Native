@@ -3879,6 +3879,33 @@ PICTURE_TEST(RunAsksWhetherItIsMeasured) {
 	CHECK(!none.title.Calibrating());
 }
 
+// The Tone curve row does nothing while the game leaves the pass of its table out: the player reads that, after some seconds, and not once he has the game's curve back.
+PICTURE_TEST(RunTellsOfAnUnusedToneCurve) {
+	static double later;
+	later = 0;
+	MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + later; });
+	const auto why = [](Run::GameRun& run) {
+		later += 1;
+		run.notices.Tick();
+		for (const auto& f: Control::RunningFallbacks().All()) {
+			if (f.row == "tone_curve") return f.code;
+		}
+		return Control::Because::None;
+	};
+	auto& run = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA38500-01.003.001-a8a89fac5b24.json"}}, "PPSA38500");
+	CHECK(run.title.Profile().tone);
+	for (int i = 0; i < 6; i++) CHECK(why(run) == Control::Because::None);
+	run.changes.SetToneCurve(Control::ToneCurve::VanillaPlus);
+	for (int i = 0; i < 3; i++) CHECK(why(run) == Control::Because::None);
+	for (int i = 0; i < 2; i++) (void)why(run);
+	CHECK(why(run) == Control::Because::ToneUnused);
+	run.changes.SetToneCurve(Control::ToneCurve::Game);
+	CHECK(why(run) == Control::Because::None);
+	run.changes.SetToneCurve(Control::ToneCurve::VanillaPlus);
+	CHECK(why(run) == Control::Because::None);
+	MonoSetSource(nullptr);
+}
+
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.
 PICTURE_TEST(RunAllThreads) {
 	auto&                    run  = NewRun({});

@@ -1281,6 +1281,11 @@
       "code": "tone_settings",
       "short": "unknown settings",
       "text": "Kyty can't use the game's brightness settings"
+    },
+    {
+      "code": "tone_unused",
+      "short": "not used now",
+      "text": "The game isn't using its HDR tone curve right now"
     }
   ],
   "when": [

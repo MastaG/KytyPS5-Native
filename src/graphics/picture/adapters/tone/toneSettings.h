@@ -35,6 +35,11 @@ struct Settings {
 	bool operator==(const Settings&) const = default;
 };
 
+struct Fitted { // a curve is worked out once for a screen, not for each change of the rest
+	ScreenTone                  screen;
+	std::optional<CurveNumbers> numbers; // nothing: there is none for it
+};
+
 struct Inputs { // all that the pass is told
 	std::array<uint32_t, Facts::ToneTable::kMostTable / 4>     table {};
 	std::array<uint32_t, Facts::ToneTable::kMostConstants / 4> constants {};

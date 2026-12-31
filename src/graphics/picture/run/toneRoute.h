@@ -39,6 +39,8 @@ private:
 
 	std::mutex                            mutex_;
 	std::optional<Adapters::Tone::Inputs> last_;      // what the game said the last time
+	std::optional<Adapters::Tone::Fitted> fitted_;    // the curve for the last screen
+	double                                seen_ = 0;  // when the pass came last, or the choice was first looked at; 0: the game's curve is chosen
 	uint64_t                              made_ = 0;  // Kyty's table for it; 0: the game's own stays
 	uint32_t                              slot_ = 0;  // of the page, a new one for every change: the GPU may still read the one before
 	Control::Because                      why_ = Control::Because::None; // why the game's own stays
