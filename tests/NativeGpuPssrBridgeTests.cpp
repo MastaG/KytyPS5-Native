@@ -313,7 +313,7 @@ void TestPssrFiles() {
 			Json without = good, other = good;
 			without.erase(key);
 			other[key] = value.is_boolean() ? Json(1) : Json(true);
-			if (key == "auto_exposure") without = other; // (may be missing)
+			if (key == "auto_exposure" || key == "vr") without = other; // (may be missing)
 			for (const auto& bad: {read(without), read(other)}) Check(bad.title == nullptr && !bad.problem.empty(), key.c_str());
 			if (!value.is_object()) continue;
 			for (const auto& [inner, _]: value.items()) {
@@ -343,6 +343,10 @@ void TestPssrFiles() {
 		Check(read(out).title != nullptr && read(out).title->auto_exposure, "metering by itself");
 		out.erase("auto_exposure");
 		Check(read(out).title != nullptr && !read(out).title->auto_exposure, "which need not be there");
+		out = good, out["vr"] = false;
+		Check(read(out).title != nullptr && read(out).title->not_with_vr, "not with a VR headset");
+		out["vr"] = true;
+		Check(read(out).title != nullptr && !read(out).title->not_with_vr, "with one as well");
 		if (good.contains("patches")) {
 			out = good, out["patches"][0]["to"] = "90";
 			Check(read(out).title == nullptr, "a patch longer than what it replaces");

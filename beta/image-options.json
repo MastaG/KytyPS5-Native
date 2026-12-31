@@ -1093,6 +1093,11 @@
       "text": "Pro console mode is on"
     },
     {
+      "code": "vr_headset",
+      "short": "VR headset",
+      "text": "This game doesn't use it with a VR headset. It works with VR headset set to Off"
+    },
+    {
       "code": "file_damaged",
       "short": "file damaged",
       "text": "Kyty's file for this game is damaged. Update all of Kyty"

@@ -6,6 +6,7 @@
 // cache flush after the writes began stops it. Method and PPSA38500 data: David (dmorazasanchez), beta d1deec7bd,
 // 1c53e545a, e3c55e44e, bf81e0d2a (his PSSR install header).
 
+#include "common/emulatorConfig.h"
 #include "common/virtualMemory.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
@@ -179,6 +180,7 @@ inline bool Install(Program* p) {
 	if (!named) return refuse("no title id or version");
 	if (!problem.empty()) return refuse("its file in title-profiles cannot be used: ", problem.c_str(), Because::FileDamaged);
 	if (t == nullptr) return refuse("no file in title-profiles for this title and version: ", (id + " " + ver).c_str());
+	if (t->not_with_vr && Config::VrEnabled()) return refuse("the title has no PSSR for a VR headset, and this start may have one", "", Because::VrHeadset);
 	// The route's own conditions (what TryPssrHlx needs at the first packet; checked here so a refusal leaves the title
 	// on its base path, where the PSSR output is never left unwritten).
 	// (Every upscaler of Kyty's is served through the native boundary. Without one nothing would take the PSSR inputs, unless Kyty picks it.)

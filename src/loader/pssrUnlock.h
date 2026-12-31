@@ -93,6 +93,8 @@ struct Title {
 	// The upscalers that get no exposure image from Kyty (all but QSSR) are to meter the picture themselves: the packet's pre-exposure alone does not tell them how
 	// bright it is.
 	bool auto_exposure = false;
+	// The title never goes to PSSR for a VR headset, so the route stays closed in a start that may have one: its places would then change the picture for nothing.
+	bool not_with_vr = false;
 	// The library's blocks come one allocation each, anywhere in the title's direct memory (not one contiguous range):
 	// checked block by block (Apart), and the kernel's record is queried per block.
 	bool blocks_apart = false;
