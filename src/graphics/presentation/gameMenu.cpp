@@ -723,10 +723,10 @@ std::string RrStatusOf(const RrView& v, bool now) {
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
 		const auto i = Loader::RenderModeTable::State();
 		if (i.height == 0) {
-			return i.two_modes ? "As on a PS5: 1440p Performance, 4K Cinematic" : "Now 4K, as on a PS5";
+			return i.two_modes ? "As on a PS5: 1440p Performance, 4K Cinematic" : now ? "Now 4K, as on a PS5" : "4K, as on a PS5";
 		}
 		if (!now && !i.two_modes) return "";
-		return "Now " + std::to_string(i.height) + "p" + (!i.two_modes ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
+		return (now ? "Now " : "") + std::to_string(i.height) + "p" + (!i.two_modes ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
 	}
 	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
 		if (!v.mode_known) return kSizeNotKnown;

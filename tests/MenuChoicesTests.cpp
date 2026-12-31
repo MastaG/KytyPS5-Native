@@ -45,6 +45,7 @@ static struct Run {
 	std::string                    own_upscaler; // "TAA (game)"; empty: not known
 	std::string                    title = "PPSA38500", version = "01.002.001";
 	Loader::RenderDrsBounds::Info  bounds;
+	Loader::RenderModeTable::Info  modes;
 	Loader::GraphicsSettings::MenuSnapshot graphics;
 	int                            sent_output = -1; // to an engine that takes it itself
 	std::string                    program;          // MAKO FG's own, on this PC
@@ -184,7 +185,7 @@ namespace RenderStepTable {
 Info State() { return {}; }
 } // namespace RenderStepTable
 namespace RenderModeTable {
-Info State() { return {}; }
+Info State() { return g_run.modes; }
 } // namespace RenderModeTable
 namespace RenderFixedTier {
 Info State() { return g_run.tier; }
@@ -767,6 +768,24 @@ static void SizeOfThePackets() {
 	g_run.packets.goes_below = true;
 	CHECK(PictureOf(image()).render_h == 1368 && PictureOf(image()).up_to && line().starts_with("Up to 1368p") && RrStatus(RrViewNow()).ends_with("now up to 1368p"));
 	g_run.on_pssr = false, g_run.packets = {}, g_run.tier = {};
+
+	// Each mode of the title has a size, written at this start: the line has both, and "now" once, for what runs.
+	const auto status = [] { return RrStatus(RrViewNow()); };
+	g_run.modes       = {.decided = true, .status = 1, .base_h = 1440, .max_h = 2160, .max_scale = 150, .two_modes = true};
+	CHECK(status() == "As on a PS5: 1440p Performance, 4K Cinematic");
+	g_run.modes.width = 1280, g_run.modes.height = 720;
+	CHECK(status() == "Now 720p Performance, 4K Cinematic");
+	g_run.on_pssr = true;
+	CHECK(status() == "720p Performance, 4K Cinematic");
+	g_run.packets = {.lines = 720};
+	CHECK(status() == "720p Performance, 4K Cinematic \xc2\xb7 now 720p");
+	g_run.packets = {.lines = 2160}; // (the other mode)
+	CHECK(status() == "720p Performance, 4K Cinematic \xc2\xb7 now 2160p");
+	g_run.modes.every_mode = true, g_run.packets = {.lines = 720};
+	CHECK(status() == "720p in both modes \xc2\xb7 now 720p");
+	g_run.modes.two_modes = false, g_run.modes.height = 0, g_run.packets = {.lines = 2160};
+	CHECK(status() == "4K, as on a PS5 \xc2\xb7 now 2160p");
+	g_run.on_pssr = false, g_run.packets = {}, g_run.modes = {};
 }
 
 // ---- HLX DLSS's one-time set-up, asked for from the running game (dlssSetup.h) ----
