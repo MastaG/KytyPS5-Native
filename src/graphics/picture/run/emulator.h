@@ -15,6 +15,7 @@
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/titles/renderSize.h"
+#include "graphics/picture/upscale/inFrame.h"
 
 namespace Picture::Run {
 
@@ -37,6 +38,12 @@ struct Emulator {
 	// An engine whose bounds of its dynamic resolution the loader holds (loader/renderDrsBounds.h).
 	void (*want_upsampling)(bool on) = nullptr; // its own TAA writes at the output's size
 	bool (*writes_own_target)()      = nullptr; // it takes the height of "Upscale to" itself
+	// The round of the jitters of the game's TAA, in frames (loader/taaJitterOrder.h): the game's own, 0 where Kyty does not change it; and another. `why`: for the log.
+	uint32_t (*own_jitter_round)()                               = nullptr;
+	void (*set_jitter_round)(Facts::JitterSteps, const std::string& why) = nullptr;
+	// Whether one of Kyty's upscalers makes the picture, or is about to; else it is the game's own. The pattern of what fades in it and
+	// the order of its noise follow (loader/fadePattern.h, loader/noiseOrder.h).
+	void (*picture_by_kyty)(bool on) = nullptr;
 
 	// ---- The presenter ----
 	int (*sharpen_step)()                              = nullptr; // the Sharpening row: -1 the game's, 0 off, 1 to 10
@@ -49,6 +56,7 @@ struct Emulator {
 	void (*wake_held)()                   = nullptr; // look at the gates again (Upscale::FrameWorker::Hooks, as the next)
 	bool (*graphics_waits_for)(int fence) = nullptr;
 	Memory::LentMemory::Ops lend;
+	Upscale::InFrame* (*qssr)(std::string title) = nullptr; // Sony's upscaler beside this title, made by this call and never freed. It may wait and read files
 
 	// ---- The frame ledger (KYTY_FRAME_LEDGER, native_gpu/frameLedgerHooks.h) ----
 	void (*call_began)(uint64_t packet)                             = nullptr; // the game's own upscaling begins here

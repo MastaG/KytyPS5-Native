@@ -43,6 +43,7 @@ const char* Name(Reason reason) {
 		case Reason::Layout: return "layout";
 		case Reason::Busy: return "busy";
 		case Reason::Pack: return "pack";
+		case Reason::Refused: return "refused";
 	}
 	return "?";
 }

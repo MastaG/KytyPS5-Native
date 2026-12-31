@@ -18,6 +18,9 @@ struct Lifecycle {
 // `refresh` asks the device again (only while no stream is open).
 int DetectedOutputChannels(bool refresh = false);
 
+// The same for what a title is told: those of the app that plays its sound instead, where that has more than two (audioSurround.h).
+int TitleOutputChannels();
+
 // What the guest is told its speakers can take: 8 (7.1 PCM) for a 5.1 or larger device, which SDL
 // folds down to the device's layout; 1 or 2 otherwise. 2 when the device can't be read.
 int ReportedOutputChannels();

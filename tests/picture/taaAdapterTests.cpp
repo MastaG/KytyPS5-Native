@@ -478,6 +478,40 @@ PICTURE_TEST(TaaJitterMustBeKnown) {
 	CHECK(c.frame && c.frame->n.jitter[0] == 0); // (a profile that names none)
 }
 
+// A round of 32 that Kyty has set: from the eleventh frame on none is refused for its jitter, by a path or a calibration. (From two rounds: from the 65th on.) With the title's
+// own steps again, it is two rounds.
+PICTURE_TEST(TaaJitterOfKytysRound) {
+	const Facts::JitterSteps steps {.frames = 32, .spread = true};
+	const auto               with = [](TitleProfile f) {
+		f.taa->jitter_order.emplace().places.emplace().first = 1;
+		return f;
+	};
+	const Findings found = InMatrix();
+	World          measured(with(MeasuredFacts()), &found), studied(with(PathFacts()));
+	const auto     halton = [](uint32_t i, uint32_t base) {
+		float part = 1, sum = 0;
+		for (; i != 0; i /= base) part /= static_cast<float>(base), sum += part * static_cast<float>(i % base);
+		return sum - 0.5f;
+	};
+	for (World* w: {&measured, &studied}) {
+		const float scale = w == &measured ? static_cast<float>(kRender.w) / 1920 : 1.0f; // (InMatrix has it for 1920 x 1080)
+		const auto  frame = [&](uint32_t n, bool readable) {
+			const float x = halton(steps.Of(n) + 1, 2), y = halton(steps.Of(n) + 1, 3);
+			w->memory.Constant(0, x / kRender.w, y / kRender.h);
+			PutMatrix(w->memory, -x / scale / 960, y / scale / 540);
+			Memory::Point(w->memory.table, 256, readable ? w->memory.constants : reinterpret_cast<const uint32_t*>(Unreadable()));
+			const auto c = w->Frame();
+			CHECK(!c.frame || (std::fabs(c.frame->n.jitter[0] - x) < 1e-4f && std::fabs(c.frame->n.jitter[1] - y) < 1e-4f));
+			return c.frame.has_value();
+		};
+		w->taa->JitterRoundBegins(steps);
+		for (uint32_t n = 0; n < 10; n++) CHECK(frame(n, true));
+		for (uint32_t n = 10; n < 80; n++) CHECK(frame(n, n % 4 == 0)); // three of four cannot be read
+		w->taa->JitterRoundBegins({.frames = 8});
+		CHECK(frame(80, true) && !frame(81, false));
+	}
+}
+
 PICTURE_TEST(TaaUnreadFrames) {
 	Exact w(InMatrix());
 	CHECK(!w.Unread().frame); // nothing before it

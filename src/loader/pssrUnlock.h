@@ -30,6 +30,8 @@
 // Header-only and pure apart from the session pointer; the parts without guest memory are unit-tested in
 // tests/NativeGpuPssrBridgeTests.cpp (TestPssrUnlock, TestPssrUnlockSaros, TestBaseViews).
 
+#include "loader/bytePatch.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -68,12 +70,10 @@ struct Title {
 	uint32_t min_render_h = 0, max_render_h = 0, default_render_h = 0;
 	// Byte patches (the second kind of entry): each `from` is checked against the loaded code and the file, then
 	// replaced by `to` (same length, at most 8 bytes).
-	struct Patch {
-		uint32_t rva = 0;
-		uint8_t  len = 0;
-		uint8_t  from[8] {}, to[8] {};
-	};
+	using Patch = BytePatch;
 	std::vector<Patch> patches;
+	// Another order of the title's jitters (not with KYTY_PSSR_JITTER_ORDER=0), written with the rest or not at all; may be empty.
+	std::vector<Patch> jitter_order;
 	// The title's own dynamic resolution sets the render size, frame by frame (no scale load, no renderer state read; the
 	// inputs may be larger images than the frame's size).
 	bool title_render_size = false;
@@ -87,11 +87,6 @@ inline bool SiteMatches(const uint8_t* p, uint32_t rva, uint32_t soc) {
 	int32_t disp = 0;
 	std::memcpy(&disp, p + 2, sizeof(disp));
 	return p[0] == 0x80 && p[1] == 0x3d && p[6] == 1 && static_cast<int64_t>(rva) + 7 + disp == soc;
-}
-
-// A byte patch's `from` at p (the loaded code, or the file's bytes).
-inline bool PatchMatches(const uint8_t* p, const Title::Patch& patch) {
-	return patch.len > 0 && patch.len <= 8 && std::memcmp(p, patch.from, patch.len) == 0;
 }
 
 // movabs rax, &scale; vmovss xmm0, [rax]; jmp rel8 resume. 16 bytes; false when resume is out of rel8 reach.

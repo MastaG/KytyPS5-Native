@@ -1,0 +1,30 @@
+# What a start with these settings comes to, for the run script and for Kyty: one answer. tools/kytyps5-native/tests/kyty-upscaler-test.sh runs the script with the
+# settings and checks what it hands over; UpscalerAtTheStart (PictureRunTests.cpp) starts with that and checks what runs. QSSR has a copy that has passed, HLX has
+# no folder on this PC. A line: title, the game's settings file, the menu file | handed over: KYTY_PSSR_BASE, KYTY_UPSCALER, whether sizes for one of Kyty's (? where the title has
+# none) | what runs, and why not the one asked for (its code in beta/image-options.json; switch: still_a_test or off_by). "-": nothing.
+PPSA38500 KYTY_QSSR=1 KYTY_IMAGE_SOURCE=pssr | 1 - yes | qssr -
+PPSA38500 KYTY_QSSR=1,KYTY_QSSR_PICK=0 KYTY_IMAGE_SOURCE=pssr | - - no | game -
+PPSA38500 KYTY_QSSR=0 KYTY_IMAGE_SOURCE=pssr | - - no | game -
+PPSA38500 KYTY_QSSR=1 KYTY_IMAGE_SOURCE=pssr,KYTY_UPSCALER=game | - game no | game -
+PPSA38500 KYTY_QSSR=1 KYTY_IMAGE_SOURCE=pssr,KYTY_UPSCALER=fsr3 | 1 fsr3 yes | fsr3 -
+PPSA38500 KYTY_QSSR=1 KYTY_IMAGE_SOURCE=pssr,KYTY_UPSCALER=qssr | 1 qssr yes | qssr -
+PPSA38500 KYTY_QSSR=0 KYTY_IMAGE_SOURCE=pssr,KYTY_UPSCALER=qssr | - qssr no | game switch
+PPSA38500 KYTY_QSSR=1,KYTY_QSSR_STORE=0 KYTY_IMAGE_SOURCE=pssr,KYTY_UPSCALER=qssr | 1 qssr yes | fsr3 switch
+PPSA38500 KYTY_QSSR=1,KYTY_QSSR_PSSR=0 KYTY_IMAGE_SOURCE=pssr,KYTY_UPSCALER=qssr | 1 qssr yes | fsr3 switch
+PPSA38500 KYTY_QSSR=1,KYTY_QSSR_STORE=0,KYTY_QSSR_PICK=0 KYTY_IMAGE_SOURCE=pssr,KYTY_UPSCALER=qssr | - qssr no | game switch
+PPSA38500 KYTY_QSSR=1,KYTY_QSSR_STORE=0 KYTY_IMAGE_SOURCE=pssr | 1 - yes | fsr3 -
+PPSA38500 KYTY_QSSR=1 KYTY_IMAGE_SOURCE=pssr,KYTY_UPSCALER=hlx_fsr4 | 1 hlx_fsr4 yes | qssr files_missing
+PPSA38500 KYTY_QSSR=1 KYTY_IMAGE_SOURCE=pssr,KYTY_UPSCALER=hlx_dlss_e | 1 hlx_dlss_e yes | qssr files_missing
+PPSA38500 KYTY_QSSR=1,KYTY_PSSR_BASE=1 - | 1 - yes | qssr -
+PPSA38500 KYTY_QSSR=1,KYTY_PSSR_BASE=1 KYTY_UPSCALER=game | 1 game no | game -
+PPSA38500 KYTY_QSSR=1,KYTY_PSSR_BASE=0 KYTY_IMAGE_SOURCE=pssr | 0 - no | game -
+PPSA38500 KYTY_QSSR=1 KYTY_UPSCALER=qssr | - qssr yes | qssr -
+PPSA38500 KYTY_QSSR=0 KYTY_UPSCALER=qssr | - qssr no | game switch
+PPSA38500 KYTY_QSSR=1,KYTY_QSSR_TAA=0 KYTY_UPSCALER=qssr | - qssr no | game switch
+PPSA38500 KYTY_QSSR=1,KYTY_QSSR_STORE=0 KYTY_UPSCALER=qssr | - qssr no | game switch
+PPSA38500 KYTY_QSSR=1 KYTY_UPSCALER=fsr3 | - fsr3 yes | fsr3 -
+PPSA07631 KYTY_QSSR=1 KYTY_UPSCALER=hlx_fsr4 | 1 hlx_fsr4 ? | qssr files_missing
+PPSA07631 KYTY_QSSR=1 KYTY_UPSCALER=hlx_dlss_e | 1 hlx_dlss_e ? | qssr files_missing
+PPSA07631 KYTY_QSSR=1 KYTY_UPSCALER=fsr3 | 1 fsr3 ? | fsr3 -
+PPSA07631 KYTY_QSSR=1 - | - - ? | game -
+PPSA07631 KYTY_QSSR=0 KYTY_UPSCALER=qssr | - qssr ? | game switch

@@ -14,7 +14,7 @@ struct FrameExtras {
 	bool     shadow_repair = false;
 	float    near_plane = 0, far_plane = 0, fov_y = 0; // the game's camera as its profile has it, or a stand-in
 };
-// For a packet that UpscalerContract has let through. Its place in time (new history, milliseconds) is the route's to fill in.
+// For a packet that UpscalerContract has let through, or whatever else the one who gets it asks of a packet. Its place in time (new history, milliseconds) is the route's to fill in.
 CapturedFrame FrameOf(const Request& r, const Extension& e, const FrameExtras& extras);
 
 // What the running upscaler was made for.

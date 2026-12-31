@@ -132,6 +132,10 @@ PICTURE_TEST(StatusOfTheRun) {
 		CHECK(Is(with([](auto& f) { f.start_failed = f.gpu_stuck = f.files_missing = true; }), instead, "Restart the game"));
 		CHECK(Is(with([](auto& f) { f.frame_failed = f.gpu_stuck = true; }), instead, "stopped by itself")); // (this run's own end)
 		CHECK(!Is(with([](auto& f) { f.gpu_stuck = true; }), instead, "Restart the game")); // (nothing has been refused yet)
+		// One in the game's own frame says why.
+		CHECK(Is(with([](auto& f) { f.start_failed = true, f.why_not = "a made-up reason"; }), instead, "It could not start: a made-up reason"));
+		CHECK(Is(with([](auto& f) { f.frame_failed = true, f.why_not = "a made-up reason"; }), instead, "It stopped: a made-up reason"));
+		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = true, f.why_not = "a made-up reason"; }), instead, "not enough memory"));
 	}
 }
 
@@ -168,6 +172,16 @@ PICTURE_TEST(StatusOfTheInput) {
 	CHECK(Is(f, "Game", "1600x900", Lasts::Waits));
 	f.hdr_refused = true;
 	CHECK(Is(f, "Game", "without HDR"));
+	f.hdr_refused = false;
+	f.sdr_refused = true; // (and nobody waits for it: the player can change that)
+	CHECK(Is(f, "Game", Because::OnlyHdr));
+	for (const auto& why: {Cause {Because::OffBy, "KYTY_QSSR_TAA=0"}, Cause {Because::NotHere}, Cause {Because::QssrNoCopy}, Cause {Because::NeedsFixed, "QSSR"}}) { // an upscaler of the game's own frame, and no place in that
+		f.no_place = why;
+		CHECK(Is(f, "Game", WhyText(why)) && UpscalerState(f).why.code == why.code);
+		auto packets     = RunsWithPssr();
+		packets.no_place = why;
+		CHECK(UpscalerState(packets).why.code == why.code);
+	}
 }
 
 // The server is up, and no frame comes to it.
@@ -279,7 +293,7 @@ PICTURE_TEST(StatusRefusal) {
 	f.runs        = false;
 	auto       at = UpscalerRow(UpscalerState(f), refusal.Get(), f);
 	CHECK(at && at->runs.name == "Game" && at->state == FallbackState::Starting);
-	refusal.Set(UpscalerKind::HlxDlss, Because::NotInFiles);
+	refusal.Set(UpscalerKind::HlxDlss, {Because::NotInFiles});
 	at = UpscalerRow(UpscalerState(f), refusal.Get(), f);
 	CHECK(at && at->asked == "HLX DLSS (Model E)" && at->runs.name == "HLX FSR 4.1.2 Lite" && at->runs.value == "hlx_fsr4" && at->why.code == Because::NotInFiles && at->state == FallbackState::Off);
 	f.pssr = true;
@@ -315,4 +329,11 @@ PICTURE_TEST(TurnsAlternate) {
 	CHECK(turns.Ours(10) && turns.Ours(11.9) && !turns.Ours(12) && !turns.Ours(13.9) && turns.Ours(14) && !turns.Ours(16.5));
 	CHECK(g_lines == 4);
 	LogSetSink(nullptr);
+}
+
+// "Upscale to" below the render size: the row says what it makes and why, without a dialog, for the choice holds again by itself.
+PICTURE_TEST(StatusOfAKeptOutput) {
+	const auto row = AsFallback("output", KeptOutputRow(1440));
+	CHECK(FallbackText(row) == "4K, not 1440p: render size larger" && RowStateOf(row).word == "makes 4K" && RowStateOf(row).below == "Render size larger");
+	CHECK(ComesBack(row) && RowStateOf(row).why.starts_with("The game renders larger than that.") && RunningName({row}, RowKey::Output, "1440p") == "4K");
 }

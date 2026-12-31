@@ -8,8 +8,10 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <sys/mman.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -298,7 +300,14 @@ void TestPssrFiles() {
 		};
 		Check(read(good).title != nullptr, "the same, written again");
 		for (const auto& [key, value]: good.items()) {
-			if (key == "note") continue;
+			if (key == "note" || key == "jitter_order_note") continue;
+			if (key == "jitter_order") { // (may be missing; not wrong)
+				Json without = good, other = good;
+				without.erase(key);
+				other[key][0]["to"] = "90";
+				Check(read(without).title != nullptr && read(without).title->jitter_order.empty() && read(other).title == nullptr, "a jitter order");
+				continue;
+			}
 			Json without = good, other = good;
 			without.erase(key);
 			other[key] = value.is_boolean() ? Json(1) : Json(true);
@@ -332,6 +341,47 @@ void TestPssrFiles() {
 	Check(U::Find("PPSA00000", "01.000.000", &problem) == nullptr && problem.empty(), "no file is no problem");
 }
 
+// The code of a "jitter_order", run: the sideways jitter of each frame is one of the game's own 32, each once in 32 frames, and the frames of
+// either half of a chequer pattern are all over the pixel.
+void TestJitterOrder(const Loader::PssrUnlock::Title& t) {
+	std::vector<uint8_t> code[2];
+	uint32_t             next = t.jitter_order.empty() ? 0 : t.jitter_order[0].rva;
+	for (const auto& p: t.jitter_order) {
+		Check(p.rva == next, "one piece");
+		next = p.rva + p.len;
+		code[0].insert(code[0].end(), p.from, p.from + p.len);
+		code[1].insert(code[1].end(), p.to, p.to + p.len);
+	}
+	Check(code[0].size() == 46, "the part with the sideways jitter");
+	// What stands before it: rax = 0, xmm2 = 0.5, xmm1 = 1, xmm0 = 0; after it: ret.
+	const std::vector<uint8_t> before = {0x31, 0xc0, 0xb9, 0, 0, 0, 0x3f, 0xc5, 0xf9, 0x6e, 0xd1, 0xb9, 0, 0, 0x80, 0x3f, 0xc5, 0xf9, 0x6e, 0xc9, 0xc5, 0xf8, 0x57, 0xc0};
+	void* page = mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	Check(page != MAP_FAILED, "a page for code");
+	std::array<float, 32> x[2];
+	for (int k = 0; k < 2; k++) {
+		std::vector<uint8_t> all = before;
+		all.insert(all.end(), code[k].begin(), code[k].end());
+		all.push_back(0xc3);
+		std::memcpy(page, all.data(), all.size());
+		for (uint32_t frame = 0; frame < 32; frame++) {
+			alignas(16) uint32_t object[0x110 / 4] {};
+			object[0x100 / 4] = frame + 32 * 5;
+			x[k][frame]       = reinterpret_cast<float (*)(const void*)>(page)(object) - 0.5f;
+		}
+	}
+	munmap(page, 4096);
+	std::array<std::array<int, 4>, 2> was {}, now {}; // [every second frame][quarter of the pixel]
+	for (size_t i = 0; i < 32; i++) {
+		was[i % 2][static_cast<size_t>((x[0][i] + 0.5f) * 4)]++;
+		now[i % 2][static_cast<size_t>((x[1][i] + 0.5f) * 4)]++;
+	}
+	Check(was[0] == std::array {0, 0, 8, 8} && was[1] == std::array {8, 8, 0, 0}, "the game's order: every second frame on one side");
+	Check(now[0] == std::array {4, 4, 4, 4} && now[1] == now[0], "the new one: all over the pixel for either half");
+	std::sort(x[0].begin(), x[0].end());
+	std::sort(x[1].begin(), x[1].end());
+	Check(x[0] == x[1] && std::adjacent_find(x[0].begin(), x[0].end()) == x[0].end(), "the same 32 places");
+}
+
 // loader/pssrUnlock.h (KYTY_PSSR_BASE): the pure parts of the base-console PSSR path's installer.
 void TestPssrUnlock() {
 	namespace U = Loader::PssrUnlock;
@@ -341,6 +391,8 @@ void TestPssrUnlock() {
 	Check(t->sites.size() == 22 && t->shared_blocks == 123 && t->context_blocks == 32, "David's 22 sites and block counts");
 	// 01.003.001 is an entry of its own with the same shape; 01.002.001's values are as before.
 	const U::Title* t3 = U::Find("PPSA38500", "01.003.001");
+	TestJitterOrder(*t);
+	TestJitterOrder(*t3);
 	Check(t3 != nullptr && t3 != t && t3->sites.size() == t->sites.size() && t3->intact.size() == t->intact.size() &&
 	          t3->scale_site == t3->intact[0].rva && t3->scale_resume == t3->intact[1].rva &&
 	          t3->scale_resume - t3->scale_site == t->scale_resume - t->scale_site && t3->pool_pages == t->pool_pages &&
@@ -424,15 +476,15 @@ void TestPssrUnlockSaros() {
 	const auto& pt = t->patches[0];
 	Check(pt.rva == 0xc68a53 && pt.len == 5, "the call at the plugin's start");
 	const uint8_t call[8] = {0xe8, 0xcc, 0x05, 0x00, 0x00, 0x84, 0xc0, 0x75}; // call 0xc69024; test al, al; jne
-	Check(U::PatchMatches(call, pt), "the shipped call matches");
+	Check(Loader::PatchMatches(call, pt), "the shipped call matches");
 	const uint8_t mov[5] = {0xb0, 0x01, 0x0f, 0x1f, 0x00}; // mov al, 1; nop dword [rax]
-	Check(std::memcmp(pt.to, mov, 5) == 0 && !U::PatchMatches(mov, pt), "the patch's bytes; an already patched site does not match");
+	Check(std::memcmp(pt.to, mov, 5) == 0 && !Loader::PatchMatches(mov, pt), "the patch's bytes; an already patched site does not match");
 	uint8_t other[8];
 	std::memcpy(other, call, 8);
 	other[1] = 0xcd;
-	Check(!U::PatchMatches(other, pt), "a call elsewhere does not match");
+	Check(!Loader::PatchMatches(other, pt), "a call elsewhere does not match");
 	U::Title::Patch empty {};
-	Check(!U::PatchMatches(call, empty), "a zero-length patch never matches");
+	Check(!Loader::PatchMatches(call, empty), "a zero-length patch never matches");
 	// No renderer state: any state is ready (each dispatch's size is checked by the bridge)
 	Check(U::Ready(*t, U::Renderer {}, 0) && U::Ready(*t, U::Renderer {1, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 1080), "no renderer state");
 	// The dynamic resolution's sizes: 41.666 % .. 60 % of 4K, any floor or Fixed the rows allow, 16:9 within a pixel

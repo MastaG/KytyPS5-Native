@@ -13,6 +13,7 @@
 #include "common/subsystems.h"
 #include "common/systemInfo.h"
 #include "common/threads.h"
+#include "graphics/native_gpu/libraryCall.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/link/link.h"
@@ -82,7 +83,10 @@ static void KytyClose() {
 static void TitleExits(int status, void* /*context*/) {
 	const auto [how, because] = Libs::Link::HowItEnded({status, Libs::Graphics::UserLeft(), Libs::Vr::SinceFirstPictureMs(), Libs::Controller::SincePressMs()});
 	Log::WriteToConsoleAndLog(fmt::format("The title has ended itself (status {}): {}, for {}\n", status, how == Libs::Link::Ends::Quit ? "its player's wish" : "not known as its player's wish", because));
-	if (Libs::Link::StopWithin(Libs::Link::LEAVE_MS, how)) {
+	NativeUpscaler::GameWillEnd(); // (its two seconds and those of the next line run at the same time: a player waits for both)
+	const bool stopped = Libs::Link::StopWithin(Libs::Link::LEAVE_MS, how);
+	NativeUpscaler::GameEnds();
+	if (stopped) {
 		return;
 	}
 	// Its threads still run, and use what exit destroys next: who plays with which pad, the app's screen, the lenses. So nothing is destroyed.
@@ -257,7 +261,9 @@ static void Execute(const std::filesystem::path& game_patch) {
 	const int status = Libs::Graphics::GameExitStatus();
 	// (the window's loop ends by the menu, by a signal that SDL takes, or because the window was closed)
 	using Libs::Link::Ends;
+	NativeUpscaler::GameWillEnd(); // (as in TitleExits)
 	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0 ? Ends::GoesOn : Libs::Graphics::UserLeft() ? Ends::Quit : Ends::Outside);
+	NativeUpscaler::GameEnds();
 	if (status != 0) {
 		Log::WriteToConsoleAndLog(
 		    fmt::format("Restart game: exit status {}, the launch wrapper starts the game again\n", status));
@@ -266,7 +272,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 	std::quick_exit(status);
 }
 
-int CheckQssr() {
+int CheckQssr(bool missing) {
 	Common::Subsystems subsystems;
 	subsystems.Initialize<Config::Lifecycle>();
 	Config::ConfigOptions silent; // (the answer is on stdout: no log of calls between its lines)
@@ -279,7 +285,7 @@ int CheckQssr() {
 	Libs::Graphics::ShaderInit(); // (a part of the start of Graphics: the library makes its shaders known when it starts)
 	Loader::SymbolDatabase functions;
 	Libs::InitAll(&functions);
-	return NativeUpscaler::CheckQssr(functions);
+	return NativeUpscaler::CheckQssr(functions, &Libs::Graphics::NativeGpu::WalkCall, missing);
 }
 
 void Run(const RunOptions& options) {

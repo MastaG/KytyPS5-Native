@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/picture/control/cadenceSwitches.h"
+#include "graphics/picture/base/base.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/fkat.h"
 #include "graphics/presentation/gameMenu.h"
@@ -36,6 +37,7 @@
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/linkFigures.h"
 #include "graphics/presentation/linkStatus.h"
+#include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
@@ -44,6 +46,9 @@
 #include "graphics/presentation/window/markPass.h"
 #include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
+#include "libs/audio.h"
+#include "libs/audioSurround.h"
+#include "libs/audio_internal.h"
 #include "libs/controller.h"
 #include "libs/dialog.h"
 #include "libs/headsetPad.h"
@@ -54,6 +59,7 @@
 #include "libs/padData.h"
 #include "libs/padPorts.h"
 #include "libs/padProfiles.h"
+#include "loader/symbolDatabase.h"
 #include "session/appPairing.h"
 #include "session/appSession.h"
 #include "session/finder.h"
@@ -90,6 +96,10 @@
 #include <unistd.h>
 #include <utility>
 #include <vector>
+
+namespace Libs {
+void InitSystemService_1(Loader::SymbolDatabase* symbols);
+} // namespace Libs
 
 using namespace Libs;
 using namespace Libs::Graphics;
@@ -248,6 +258,7 @@ public:
 	std::shared_ptr<const Hmd2::SpreadTables> tables;
 	std::atomic<uint64_t> longest_us {0}, drawn {0};
 	std::atomic<uint32_t> rate {60};
+	std::atomic<uint64_t> shown_us[256] = {}; // when a picture went to the display, by its number (NowUs)
 
 	// For a case that is not about the size: a ninth of the pixels to paint, on a processor that has no graphics card to do it.
 	void Small() {
@@ -376,6 +387,11 @@ private:
 		wait(m_small.image, TO, vk::ImageLayout::eTransferSrcOptimal);
 		cmd.blitImage(m_small.image, vk::ImageLayout::eTransferSrcOptimal, f.image.image, TO, static_cast<uint32_t>(rows.size()), rows.data(), vk::Filter::eNearest);
 	}
+	void Show(const Presenter::Frame& f) {
+		const double at = Picture::MonoSec();
+		shown_us[f.serial % std::size(shown_us)] = Picture::ToUs(at);
+		Link::Shown(f.serial, at);
+	}
 	// As frame generation at 2x does it: the picture between two frames goes to the display, the title's frame after it is drawn now, too, and shown half an interval
 	// later. That frame has the lower number.
 	void Two(uint64_t& serial, uint64_t at, KytyLink::Sleeper& sleeper, const std::array<Colour, 4>& colours) {
@@ -395,12 +411,12 @@ private:
 			Link::Screen(stream, *m_present, *f, none, f == &made ? Link::Comes::Next : Link::Comes::Later);
 		}
 		m_last = real.present_tick = made.present_tick = m_present->Submit();
-		Link::Shown(made.serial);
+		Show(made);
 		sleeper.Until(at + 500000 / rate);
 		// Drawn once more at its time, as when the overlay has changed: the app has it already, if it was there by then.
 		Link::Screen(m_present->BeginCommand(!Link::TakesByPass()), *m_present, real, none, Link::Comes::Next);
 		m_last = real.present_tick = m_present->Submit();
-		Link::Shown(real.serial);
+		Show(real);
 		drawn += 2;
 		m_present->Wait(m_last);
 	}
@@ -467,6 +483,7 @@ private:
 			}
 			longest_us = std::max(longest_us.load(), NowUs() - before + took);
 			m_last = f.present_tick = m_present->Submit();
+			Show(f);
 			drawn++;
 			m_present->Wait(f.present_tick > 2 ? f.present_tick - 2 : 0); // (a frame is painted again after three)
 		}
@@ -1630,6 +1647,35 @@ void MadeOnes(Gpu& gpu) {
 	const int all = painter.drawn - drawn;
 	std::printf("frame generation: %d of %d pictures came, %d right behind another one\n", count, all, close);
 	CHECK(count * 10 >= all * 9 && close * 10 <= count);
+	// When it is due, for an app that asks: the moment at which it went to the display here. Both ends have the same clock in this test.
+	CHECK(!app.facts.due_us);
+	app.can.due_times = true;
+	app.session.Wish(app.can);
+	CHECK(app.Until([&] { return app.facts.due_us.has_value(); }));
+	const auto look = [&](const char* what) {
+		int without = 0;
+		for (uint32_t i = 0, before = *app.facts.due_us; i < 40; i++) {
+			CHECK(app.Next());
+			if (!app.facts.due_us) {
+				without++;
+				continue;
+			}
+			const uint32_t due = *app.facts.due_us;
+			CHECK(static_cast<int32_t>(due - before) > 0 && static_cast<int32_t>(static_cast<uint32_t>(NowUs()) - due) >= 0);
+			CHECK(std::ranges::any_of(painter.shown_us, [&](const auto& at) { return static_cast<uint32_t>(at.load()) == due; }));
+			before = due;
+		}
+		std::printf("when they are due, %s: %d of 40 did not say it\n", what, without);
+		CHECK(without <= 4); // (coded before the painter's thread got on)
+	};
+	look("with frame generation");
+	painter.generates = false;
+	CHECK(app.Until([&, before = app.pictures] { return app.pictures > before + 10 && app.facts.due_us.has_value(); }));
+	look("without");
+	painter.generates = true;
+	app.can.due_times = false;
+	app.session.Wish(app.can);
+	CHECK(app.Until([&] { return !app.facts.due_us; }));
 	if (app.takes_ms != nullptr) { // sixty a second, and a coder that takes nine pictures' time for each (also when this machine draws only ten): what it does not get to is left out and counted, and the others come in their order
 		painter.rate      = 30;
 		*app.takes_ms     = 150;
@@ -3149,6 +3195,65 @@ void TheChosenPlayer(Gpu& gpu) {
 	SDL_Quit();
 }
 
+// Steam's menu, or another one of the system's there, lies over the title at the app: the title is told that the system covers it, as while Kyty's Home menu is open, and nothing else happens.
+void TheirMenu(Gpu& gpu) {
+	Loader::SymbolDatabase symbols;
+	InitSystemService_1(&symbols);
+	const auto* const found = symbols.FindByNid("rPo6tV8D9bM", Loader::SymbolType::Func);
+	CHECK(found != nullptr);
+	const auto covered = [status = reinterpret_cast<int(KYTY_SYSV_ABI*)(void*)>(found->vaddr)] { // as a title asks
+		alignas(8) std::array<uint8_t, 136> is {};
+		CHECK(status(is.data()) == 0);
+		return is[4] != 0;
+	};
+	const auto stays = [&](bool is) { return !Within(200, [&] { return covered() != is; }); };
+	const auto wish  = [](App& app, uint8_t player) { app.session.Wish({.width = app.can.width, .height = app.can.height, .player = player}); };
+	const auto ready = [] { return Within(COMES, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }); };
+	Link::Start(gpu.graphics);
+	App app;
+	app.Connect();
+	CHECK(Within(COMES, [&] { return app.IsConnected() && Link::Status().kind == Vr::LinkStatus::Kind::Connected; }) && stays(false));
+	app.session.Covered(true);
+	CHECK(Within(COMES, covered) && !GameMenuOpen() && !GetSystemOverlayVisualState().active);
+	// The switch is the Home menu's, and counts at once.
+	MenuPause::Set(false);
+	CHECK(!covered());
+	MenuPause::Set(true);
+	CHECK(covered());
+	app.session.Covered(false);
+	CHECK(Within(COMES, [&] { return !covered(); }));
+	// As player 2 as well. Not one that only watches, now or from the start.
+	app.session.Covered(true);
+	CHECK(Within(COMES, covered));
+	wish(app, 2);
+	CHECK(Within(COMES, [&] { return app.session.Status().player == uint8_t {2}; }) && covered());
+	wish(app, 0);
+	CHECK(Within(COMES, [&] { return !covered(); }) && stays(false));
+	wish(app, 1);
+	CHECK(Within(COMES, covered));
+	// Its connection is lost while the menu is open, and the menu is closed when it is back: the title is not left as it was.
+	CHECK(CutAt(Link::Asked().port));
+	app.session.Covered(false);
+	CHECK(Within(COMES, [&] { return !covered(); }) && Within(COMES, [&] { return app.IsConnected(); }) && stays(false));
+	app.session.Covered(true);
+	CHECK(Within(COMES, covered));
+	// It leaves for good, and the next one has no menu open.
+	app.session.Disconnect();
+	CHECK(Within(COMES, [&] { return !covered(); }) && ready());
+	{
+		App next;
+		next.can.player = 0;
+		next.session.Covered(true);
+		next.Connect();
+		CHECK(Within(COMES, [&] { return next.IsConnected() && Link::Status().kind == Vr::LinkStatus::Kind::Connected; }) && stays(false));
+		wish(next, 1);
+		CHECK(Within(COMES, covered));
+		// And the title's end takes it back too.
+		Link::Stop();
+		CHECK(!covered());
+	}
+}
+
 // Kyty's overlay as the window draws it, and what of it the app has got.
 class Drawn {
 public:
@@ -3492,13 +3597,14 @@ void ReadKept(App& app, Kept& kept, KytyLink::FkatFile& marks, const std::string
 	std::printf("strips: %d read of %d pictures, bars at the edge: %d, torn: %d, in %.1f s\n", read, count, edges, torn, static_cast<double>(NowUs() - from) * 1e-6);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [fine] [full] [hdr] [fkat] [still] [fingers] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [fine] [full] [hdr] [fkat] [still] [fingers] [pacing] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
 // straight ahead; "eyes-without-gaze": one without an eye tracker. "fine": it can show more than 8 bits a colour. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
 // refreshes a second, 60 if it is not said; "still": the head does not turn; "fingers": its controllers are a Steam Frame's and say all that those of a newer app say of each hand; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
 // (session/fkatFile.h): the pictures are kept in FOLDER until the time is over, and their marks read then. Each line says what came.
+// "pacing": it asks when pictures are due, and has Frame pacing at Off, Automatic and Even in turn, ten seconds each; FOLDER/pacing.txt says from when each counted, by the clock of fkat.txt. No pictures are kept then.
 struct WatchWish {
-	bool     eyes = false, gaze = false, fine = false, full = false, hdr = false, fkat = false, still = false, fingers = false;
+	bool     eyes = false, gaze = false, fine = false, full = false, hdr = false, fkat = false, still = false, fingers = false, pacing = false;
 	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
 };
 // Both hands at one height and distance (the right one's place; the left one's is its mirror image) and turned alike.
@@ -3528,13 +3634,20 @@ struct WatchHands {
 int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
 	const bool eyes = wish.eyes, gaze = wish.gaze;
 	App        app;
-	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .fine = wish.fine, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
+	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .fine = wish.fine, .due_times = wish.pacing, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
 	const std::unique_ptr<std::FILE, int (*)(std::FILE*)> marks_to {wish.fkat ? std::fopen((folder + "/fkat.txt").c_str(), "wb") : nullptr, [](std::FILE* f) { return f != nullptr ? std::fclose(f) : 0; }};
 	KytyLink::FkatFile                                   marks(marks_to.get());
 	std::optional<Kept>                                   kept;
 	if (wish.fkat) {
 		CHECK(marks.Is());
-		kept.emplace(folder + "/pictures.bin");
+		if (!wish.pacing) {
+			kept.emplace(folder + "/pictures.bin");
+		}
+	}
+	std::ofstream turns;
+	if (wish.pacing) {
+		turns.open(folder + "/pacing.txt");
+		app.session.Player().Refreshes(1000000 / wish.rate);
 	}
 	if (eyes) {
 		app.session.HasHeadset(gaze);
@@ -3720,6 +3833,12 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 		int      pictures = 0, holes = 0, sounds = 0;
 		size_t   bytes = 0;
 		uint64_t code_us = 0, code_most = 0, last = 0, gap = 0;
+		if (wish.pacing && second % 10 == 1) {
+			using enum KytyLink::Pacing;
+			const auto now = std::array {Off, Automatic, Even}[static_cast<size_t>(second / 10 % 3)];
+			app.session.Paces(now);
+			turns << NowUs() << (now == Off ? " off" : now == Automatic ? " automatic" : " even") << std::endl;
+		}
 		while (NowUs() < start + static_cast<uint64_t>(second) * 1000000) {
 			app.session.Player().Wait(NowUs() + 2000);
 			KytyLink::SoundToPlay piece;
@@ -3984,13 +4103,190 @@ void ByTurns(Gpu& gpu) {
 	}
 }
 
+// With it go the pads of that app alone: for the title they are at rest and taken, as all are behind Kyty's Home menu.
+void TheirMenuHasThePads(Gpu& gpu) {
+	using namespace KytyLink;
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+	CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO));
+	setenv("KYTY_PAD_PROFILES", (std::filesystem::temp_directory_path() / ("link-host-pads-" + std::to_string(getpid()))).c_str(), 1);
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	options.keyboard_player  = 4; // (else player 1 is connected without a pad)
+	Config::Load(options);
+	Controller::Initialize();
+	CHECK(Controller::PadInit() == 0 && Controller::PadOpen(Config::GetUserId(), 0, 0, nullptr) == 1 && Controller::PadOpen(Config::GetPlayerUserId(1), 0, 0, nullptr) == 2);
+	const auto until = [](const std::function<bool()>& is, int ms = COMES) {
+		return Within(ms, [&] {
+			Pump();
+			return is();
+		});
+	};
+	constexpr uint32_t TAKEN = Controller::PAD_BUTTON_INTERCEPTED, CROSS = Controller::PAD_BUTTON_CROSS, CIRCLE = Controller::PAD_BUTTON_CIRCLE;
+	const auto         reads = [](int player, uint32_t buttons, int stick) { // by both ways that a title has
+        Controller::PadData all[64] {};
+        const int           n  = Controller::PadRead(player, all, 64);
+        const auto          is = Pad(player);
+        CHECK(n > 0 && ((all[n - 1].buttons ^ is.buttons) & TAKEN) == 0);
+        return is.connected && is.buttons == buttons && std::abs(is.left_stick_x - stick) <= 1; // (SDL's middle is 127, that of a pad nobody has touched 128)
+	};
+	auto                       here = std::make_shared<Here>();
+	Controller::VirtualPadKind kind {.name = "Here"};
+	kind.buttons = (1u << SDL_GAMEPAD_BUTTON_MISC1) - 1;
+	CHECK(here->plug.Plug(kind, here) && until([&] { return Controller::PadPlayer(here->plug.Id()) == 0; }));
+
+	Link::Start(gpu.graphics);
+	App app;
+	app.can.player = 2;
+	app.Connect();
+	CHECK(until([&] { return app.IsConnected(); }));
+	auto&          pads = app.session.Pads();
+	PadDescription xbox {.pad = 1, .maker = 0x045e, .product = 0x0b12, .type = SDL_GAMEPAD_TYPE_XBOXONE, .can = PAD_MOTORS};
+	std::strcpy(xbox.name.data(), "Xbox pad");
+	PadState   state;
+	const auto press = [&](PadButton button, bool down) {
+		state.Set(button, down);
+		pads.State(1, state);
+	};
+	const auto plug = [&] {
+		state.presses = {};
+		pads.Describe(xbox);
+		pads.State(1, state);
+	};
+	state.sticks[0] = 32767;
+	press(PadButton::South, true);
+	plug();
+	CHECK(until([&] { return reads(2, CROSS, 255); }) && reads(1, 0, 128));
+	// An app that goes on saying what is held. The other player is at the TV, and his presses count.
+	app.session.Covered(true);
+	CHECK(until([&] { return reads(2, TAKEN, 128); }));
+	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, true);
+	press(PadButton::East, true);
+	CHECK(until([&] { return reads(1, CROSS, 128); }) && !until([&] { return !reads(2, TAKEN, 128); }, 150));
+	// The switch is the Home menu's, and counts at once. Without it the presses are the menu's all the same.
+	MenuPause::Set(false);
+	CHECK(reads(2, 0, 128) && reads(1, CROSS, 128));
+	MenuPause::Set(true);
+	CHECK(reads(2, TAKEN, 128));
+	// Both are still held when it closes: the stick is with the title again, and a button when it is pressed anew.
+	app.session.Covered(false);
+	CHECK(until([&] { return reads(2, 0, 255); }) && !until([&] { return !reads(2, 0, 255); }, 150));
+	press(PadButton::East, false);
+	press(PadButton::South, false);
+	CHECK(!until([&] { return !reads(2, 0, 255); }, 50));
+	press(PadButton::East, true);
+	CHECK(until([&] { return reads(2, CIRCLE, 255); }));
+	// The connection is lost without a word, and the menu is closed when the app is back.
+	app.session.Covered(true);
+	CHECK(until([&] { return reads(2, TAKEN, 128); }));
+	const auto old = app.session.Status().connection;
+	CHECK(CutAt(Link::Asked().port));
+	app.session.Covered(false);
+	CHECK(until([&] { return Pad(2).buttons == 0 && !Pad(2).connected; }) && reads(1, CROSS, 128));
+	CHECK(until([&] {
+		const auto now = app.session.Status().connection;
+		return app.IsConnected() && now != 0 && now != old;
+	}));
+	press(PadButton::East, false);
+	plug();
+	CHECK(until([&] { return reads(2, 0, 255); }));
+	// It leaves while the menu is open. The pad that plays on in its place is not taken.
+	app.session.Covered(true);
+	CHECK(until([&] { return reads(2, TAKEN, 128); }));
+	app.session.Disconnect();
+	CHECK(until([&] { return Pad(2).buttons == 0 && !Pad(2).connected; }) && Controller::PadJoin(here->plug.Id(), 1) && until([&] { return Pad(2).connected; }) && (Pad(2).buttons & TAKEN) == 0);
+	Link::Stop();
+	here->plug.Unplug();
+	Pump();
+	Controller::Shutdown();
+	SDL_Quit();
+}
+
+// A title's port with 8 channels, and an app whose device has loudspeakers for them, for 5.1 only, or for two (KYTY_KYTYLINK_SURROUND: main turns it on for InSurround). SDL's driver that plays nothing.
+void TheSound(Gpu& gpu, bool surround) {
+	namespace Surround = Audio::Surround;
+	CHECK(Link::Asked().surround == surround);
+	SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+	Audio::Initialize();
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	constexpr uint32_t FRAMES = 256;
+	const int          port   = Audio::AudioInternal::AudioOutOpen(0, FRAMES, 48000, Audio::AudioInternal::Format::Float8ChStd);
+	CHECK(port > 0 && Audio::TitleOutputChannels() == 2);
+	std::atomic<bool> over = false;
+	std::thread       plays([&] { // each channel has a level of its own
+		std::vector<float> block(size_t {FRAMES} * 8);
+		for (size_t i = 0; i < block.size(); i++) {
+			block[i] = 0.05f * static_cast<float>(i % 8 + 1);
+		}
+		const Audio::AudioInternal::OutputParam param {.handle = port, .data = block.data()};
+		while (!over) {
+			(void)Audio::AudioInternal::AudioOutOutputs(&param, 1);
+		}
+	});
+	App app;
+	app.can.sound_channels = 8;
+	app.Connect();
+	std::vector<int> levels; // of the last piece, in hundredths
+	const auto       comes = [&](std::vector<int> want) {
+		const bool is = Within(COMES, [&] {
+			for (KytyLink::SoundToPlay piece; app.session.Player().TakeSound(NowUs(), piece);) {
+				levels.assign(piece.format.channels, 0);
+				for (size_t c = 0; c < levels.size(); c++) {
+					int16_t value = 0;
+					std::memcpy(&value, piece.bytes.data() + c * 2, 2);
+					levels[c] = static_cast<int>(std::lround(value / 327.67));
+				}
+			}
+			return levels == want;
+		});
+		if (!is) {
+			std::printf("the last piece has %zu channels:", levels.size());
+			for (const int level: levels) {
+				std::printf(" %d", level);
+			}
+			std::printf("\n");
+		}
+		return is;
+	};
+	const auto told = [](int app_has, int title_is_told) { return Within(COMES, [&] { return Surround::App() == app_has && Surround::Told() == title_is_told; }); };
+	// 0.05 + 0.7071 * (0.15 + 0.25 + 0.35) and 0.1 + 0.7071 * (0.15 + 0.3 + 0.4)
+	const std::vector<int> stereo {58, 70}, six {5, 10, 15, 20, 42, 49}, eight {5, 10, 15, 20, 25, 30, 35, 40};
+	CHECK(comes(surround ? eight : stereo) && told(surround ? 8 : 0, surround ? 8 : 0) && Audio::TitleOutputChannels() == (surround ? 8 : 2) && Audio::DetectedOutputChannels() == 2);
+	app.can.sound_channels = 6; // other loudspeakers
+	app.session.Wish(app.can);
+	CHECK(comes(surround ? six : stereo) && told(surround ? 6 : 0, surround ? 6 : 0));
+	app.can.player = 0; // he only watches: the title is told of this machine's
+	app.session.Wish(app.can);
+	CHECK(told(surround ? 6 : 0, 0) && comes(surround ? six : stereo));
+	app.can.player         = 1;
+	app.can.sound_channels = 2; // headphones
+	app.session.Wish(app.can);
+	CHECK(comes(stereo) && told(0, 0));
+	app.can.sound_channels = 8;
+	app.session.Wish(app.can);
+	CHECK(comes(surround ? eight : stereo));
+	app.session.Disconnect();
+	CHECK(told(0, 0) && Within(COMES, [&] { return title.drawn > 60; }));
+	app.Connect();
+	CHECK(comes(surround ? eight : stereo));
+	Link::Stop(); // with the app still there
+	CHECK(Surround::App() == 0 && Surround::Told() == 0);
+	over = true;
+	plays.join();
+	Audio::AudioInternal::AudioOutClose(port);
+	title.End();
+}
+void InSurround(Gpu& gpu) { TheSound(gpu, true); }
+void InStereo(Gpu& gpu) { TheSound(gpu, false); }
+
 constexpr auto FlatByPass = ByPass<Flat>, InHdrByPass = ByPass<InHdr>, InFullColourByPass = ByPass<InFullColour>;
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
 	CASE(NeverWorks), CASE(InFullColour), CASE(InFullColourByPass), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
 	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
-	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays)};
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays), CASE(TheirMenu), CASE(TheirMenuHasThePads), CASE(InSurround), CASE(InStereo)};
 #undef CASE
 // NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
 // for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.
@@ -4014,7 +4310,7 @@ int main(int argc, char** argv) {
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .fine = has("fine"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still"), .fingers = has("fingers")};
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .fine = has("fine"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still"), .fingers = has("fingers"), .pacing = has("pacing")};
 		for (int i = 5; i < argc; i++) {
 			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
 		}
@@ -4054,6 +4350,7 @@ int main(int argc, char** argv) {
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
 	setenv("KYTY_FKAT", "1", 1);
 	setenv("KYTY_KYTYLINK_PASS", std::string_view(mine->name).ends_with("ByPass") ? "1" : "0", 1);
+	setenv("KYTY_KYTYLINK_SURROUND", mine->run == InSurround ? "1" : "0", 1);
 	setenv("KYTY_FRAMEGEN_PACE_LOG", ((lines != nullptr ? std::filesystem::path(lines) / mine->name : config / "fkat").string() + ".txt").c_str(), 1);
 	std::filesystem::create_directories(Link::Asked().folder);
 	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);

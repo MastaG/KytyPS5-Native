@@ -6,6 +6,7 @@
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "kernel/memory.h"
 #include "loader/elf.h"
+#include "loader/loadedCode.h"
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 
@@ -101,6 +102,7 @@ constexpr const char* kTwoPlaces = "Not applied: the patch fits more than one pl
 constexpr const char* kOwnFile   = "Not applied: your own patch file for this game is used in its place.";
 constexpr const char* kDeckyFile = "Not applied: the patches chosen in the Decky plugin are used in its place.";
 constexpr const char* kDeckyNone = "Not applied: the Decky plugin has patches for another version of this game. While they are there, no patch file is used.";
+constexpr const char* kRoom      = "Not applied: Kyty's own changes of this game use the memory that this patch needs.";
 constexpr const char* kPreset    = "Not applied: with a Kyty upscaler the Render resolution row sets the size.";
 std::string g_live_status = kNoPatches;
 std::vector<CheatInfo> g_unused_cheats; // of a file that is not used (ListUnused): listed behind the others, and nothing else
@@ -701,6 +703,18 @@ bool Matches(Plan* plan, const Program& program, uint64_t* source_base, const ch
 	return TranslateAndValidate(plan, program, *source_base);
 }
 
+// Whether a write goes to the zeros behind the title's code (codeRoom.h).
+bool InCodeRoom(const LoadedCode& code, uint64_t target, size_t size) {
+	const auto begin = reinterpret_cast<uint64_t>(code.text) + code.bytes;
+	return code.text != nullptr && target < begin + code.spare && target + size > begin;
+}
+// False: the plan writes there, and Kyty has it.
+bool TakeCodeRoom(const Plan& plan, Program* program) {
+	const auto code = CodeOf(program);
+	const bool uses = std::any_of(plan.writes.begin(), plan.writes.end(), [&code](const Write& write) { return InCodeRoom(code, write.target_address, write.on.size()); });
+	return !uses || program->code_room.TakeForPlayer();
+}
+
 void ReleaseCaves(std::vector<uint64_t>* cave_pages) {
 	for (auto page = cave_pages->rbegin(); page != cave_pages->rend(); ++page) {
 		EXIT_IF(!Libs::LibKernel::Memory::FreeGuestMemory(*page, kPageSize));
@@ -846,8 +860,9 @@ bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
 // Called only after the loader has matched and translated the current module.
 // Runtime toggling is restricted to exactly one changed instruction byte,
 // with all other bytes checked and the module mapping verified.
-void PublishCheats(const Plan& plan, const Program* program, uint64_t source_base) {
+void PublishCheats(const Plan& plan, Program* program, uint64_t source_base) {
     std::vector<LiveCheat> items;
+    const auto code = CodeOf(program);
     for (const auto& entry : plan.cheats) {
         LiveCheat c;
         c.info.name = entry.name;
@@ -859,7 +874,9 @@ void PublishCheats(const Plan& plan, const Program* program, uint64_t source_bas
             const auto& w = entry.writes.front();
             uint64_t target = 0;
             Translate(*program, source_base, w.source_address, &target);
-            if (IsInsideProgram(*program, target, w.off.size())) {
+            // (a byte in the room behind the code changes in play only where a patch had that room from the start: else it is Kyty's to use)
+            if (IsInsideProgram(*program, target, w.off.size()) &&
+                (program->code_room.Players() || !InCodeRoom(code, target, w.off.size()))) {
                 size_t changed = w.off.size();
                 for (size_t k = 0; k < w.off.size(); ++k) {
                     if (w.off[k] != w.on[k]) {
@@ -1157,6 +1174,13 @@ bool ApplyPending(Program* program) {
 	::printf("Game cheat: matched %s with source base 0x%llx\n",
 	         program->file_name.filename().string().c_str(),
 	         static_cast<unsigned long long>(source_base));
+
+	if (!TakeCodeRoom(*g_pending_plan, program)) {
+		SayRefused(kRoom);
+		const bool may_go = !g_pending_plan->strict_rva; // (a start plan that is not written must not pass unseen)
+		g_pending_plan.reset();
+		return may_go;
+	}
 
 	std::string error;
 	if (!ApplyWrites(g_pending_plan.get(), *program, &error)) {

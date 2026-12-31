@@ -182,6 +182,28 @@ PICTURE_TEST(LayoutKeeps4KWhereMoreIsRendered) { // before the last pass, whatev
 	CHECK(Plan(f, {}).At(Role::Output).h == 1080 && Plan(f, {}).note == OutputNote::None);
 }
 
+// An upscaler that reads the scene where the game has it: depth, motion and the picture, which is made in the format that the game's draw reads there.
+PICTURE_TEST(LayoutWithTheColourInPlace) {
+	const auto source = [](uint32_t format) { return Source {.extent = {2560, 1440}, .format = format, .present = true, .usable = true}; };
+	LayoutFacts f;
+	f.source[static_cast<size_t>(Role::Colour)] = f.source[static_cast<size_t>(Role::Output)] = source(71);
+	f.source[static_cast<size_t>(Role::Depth)]                                              = source(22);
+	f.source[static_cast<size_t>(Role::Motion)]                                             = source(29);
+	f.output       = {2560, 1440};
+	f.fixed_render = {2560, 1440};
+	f.output_lines = 2160;
+	f.taa = f.own_reactive = f.upscales = f.before_last_pass = true;
+	const auto with = Plan(f, {});
+	f.colour_in_place = true;
+	f.output_format   = 36;
+	const auto in_place = Plan(f, {});
+	for (const auto role: {Role::Depth, Role::Motion}) CHECK(in_place.At(role).w == 2560 && in_place.At(role).h == 1440 && in_place.At(role).format == with.At(role).format);
+	for (const auto role: {Role::Colour, Role::Reactive, Role::Composition}) CHECK(in_place.At(role).bytes == 0 && with.At(role).bytes != 0);
+	CHECK(in_place.At(Role::Output).w == 3840 && in_place.At(Role::Output).h == 2160 && in_place.At(Role::Output).format == 36 && with.At(Role::Output).format == 71);
+	f.output_lines = 1440;
+	CHECK(Plan(f, {}).At(Role::Output).w == 2560 && Plan(f, {}).At(Role::Output).h == 1440);
+}
+
 PICTURE_TEST(LayoutOfAPacket) {
 	auto f = Packet();
 	auto l = Plan(f, {});

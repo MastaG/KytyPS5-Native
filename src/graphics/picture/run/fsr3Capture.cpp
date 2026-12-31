@@ -57,9 +57,9 @@ int Frames::BestSizeFound(const Titles::ResolutionTable::Best& best) {
 	facts.best_level = best.level;
 	bool             applied = false;
 	Control::Choices now;
-	// An upscaler that runs is laid out for the level before: it starts again (as in Changes::ApplyNow, asked for before the level is stored and after).
+	// An upscaler that runs is laid out for the level before, unless it takes any: it starts again (as in Changes::ApplyNow, asked for before the level is stored and after).
 	const auto stop_old = [&](const Control::Choices& c, bool other_level) {
-		if (Upscale::StopNeeded(upscaler_.Session().Now(), other_level && c.upscaler != Control::UpscalerKind::Game)) upscaler_.AskStop();
+		if (Upscale::StopNeeded(upscaler_.Session().Now(), other_level && c.upscaler != Control::UpscalerKind::Game && !upscaler_.TakesAnyRenderSize())) upscaler_.AskStop();
 	};
 	const auto before = choices_.Now();
 	const auto next_of = [&](const Control::Choices& c) {

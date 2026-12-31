@@ -51,6 +51,12 @@ struct TitleCaps {
 	bool        vulkan_built       = true;  // what it needs on Vulkan is there too
 	std::string hlx_missing;                // HLX could not be set up: the run script's reason code
 	bool        hlx_backend_row    = false; // the HLX helper has its Vulkan route
+	// One that works in the game's own frame (Upscale::Server::InFrame):
+	bool        in_frame_on       = false; // its switch: without it the row does not have it
+	Cause       in_frame_place;            // why this start of the game has no place for it (Run::Choices::NoPlaceInFrame); None: it has
+	Cause       in_frame_copy;             // what is the matter with its library (AgainstInFrame)
+	uint32_t    in_frame_last_pass = 0; // its place is the game's last pass, which takes a scene of this format: with images of Kyty's (LastPassImagesMiB), and only in HDR
+	bool        picks_upscaler    = false; // on the game's PSSR path Kyty picks one where the player has chosen none (control/upscalerPick.h)
 
 	int              output_h = 2160;            // the title's output height
 	int              pass_output_h = 0;          // what a Kyty upscaler makes here whatever `output` says: it takes the place of a pass that writes this height. 0: not so
@@ -97,6 +103,7 @@ struct ImageSettings {
 	bool                     render_follows = false; // it is a title default's share of the output: another "Upscale to" brings another height
 
 	UpscalerKind upscaler   = UpscalerKind::Game;
+	bool     picked     = false; // `upscaler` is Kyty's pick, and nobody's choice
 	Source   source     = Source::Standard;
 	int      sharpen    = -1; // a step (optionValues.h)
 	int      despeckle  = 1;  // 0 off, 1 specks, 2 specks and glints
@@ -142,7 +149,7 @@ struct DisplayState {
 };
 
 // What the game leaves for Kyty's additions now. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has
-// to be read (run/menuRoom.h). It turns no option off: an upscaler or frame generation without room waits, and starts by itself. The player reads that before, by the
+// to be read (run/menuRoom.h). An upscaler or frame generation without room waits, and starts by itself, so it turns none of them off, but for an upscaler that would live inside Kyty. The player reads that before, by the
 // rule the start itself goes by (Upscaler::RoomFor, framegen/stage; optionRoom.h).
 struct Sizes { // what an upscaler's memory is counted by
 	int render_h = 2160, output_h = 2160;
@@ -152,6 +159,7 @@ struct MemBudget {
 	int  own_mib    = 0;  // of that, what the game's own upscaler has: not there for the others when that one is chosen
 	Sizes now {};                 // of an upscaler that starts now. The rows may have other sizes for the next start
 	Sizes staged {};              // ... once the Render resolution row is applied with it
+	int   kept_output   = 0;      // "Upscale to" at which the game's render size makes an upscaler take the whole output (Choices::LinesWith), so any smaller one too; 0: none
 	bool  render_counts = false;  // a height of that row is one of these sizes; elsewhere room is kept for the largest
 	bool  fit           = true;   // KYTY_UPSCALER_FIT=0: no size counts
 	std::array<Memory::Took, static_cast<size_t>(UpscalerKind::Count)> took {}; // by each upscaler, when it last ran here
@@ -162,8 +170,9 @@ struct MemBudget {
 
 struct OptionState {
 	bool        ok = true;
+	bool        hidden = false; // the row does not have it (its switch is off)
 	std::string reason;    // why it is off (a code); empty when ok
-	std::vector<std::string> memory {}; // on an option that is ok: what the memory there is now means for it (codes); empty: nothing
+	std::vector<std::string> memory {}; // what the memory there is now means for an option that is ok, or which sizes would make room for one that has none (codes); empty: nothing
 	std::string note;      // a code on an option that is ok: shown with it, does not grey it
 	int         mib  = -1; // what Kyty adds in all with this option (MiB); -1: nothing of its own, or a part is not measured
 	When        when = When::Live;
@@ -195,6 +204,8 @@ struct Plan {
 	[[nodiscard]] RowPlan&       Row(RowKey k) { return rows[static_cast<size_t>(k)]; }
 };
 
+// What one of Kyty's upscalers adds (MiB), as the menu says it; -1: not known.
+int  UpscalerAddsMiB(const TitleCaps& caps, UpscalerKind upscaler, int render_h, int output_h, bool fit);
 Plan Resolve(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem);
 
 } // namespace Picture::Control

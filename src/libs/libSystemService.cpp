@@ -290,10 +290,7 @@ static int KYTY_SYSV_ABI SystemServiceReceiveEvent(SystemServiceEvent* event) {
 // Kyty's Home menu is open the game is told the system UI covers it, as it is for a system dialog and as a console
 // tells it while its own menu is up. A title that checks this pauses itself and goes on when the menu closes; one that
 // never asks for its status is not affected. Nothing is frozen: the game's threads, sound and rendering run on, so a
-// row of the menu that applies live still shows.
-static bool MenuPauses() {
-	return Graphics::MenuPause::On();
-}
+// row of the menu that applies live still shows. The same while a menu of the system lies over the title at an app of KytyLink's that plays.
 
 static int KYTY_SYSV_ABI SystemServiceGetStatus(SystemServiceStatus* status) {
 	PRINT_NAME();
@@ -305,9 +302,13 @@ static int KYTY_SYSV_ABI SystemServiceGetStatus(SystemServiceStatus* status) {
 	const auto dialog                  = Dialog::SystemDialog::GetVisualState();
 	*status                            = SystemServiceStatus();
 	status->is_system_ui_overlaid      = dialog.active;
-	if (MenuPauses() && Graphics::GameMenuOpen()) {
+	if (const bool home = Graphics::GameMenuOpen(); Graphics::MenuPause::Covers(home)) {
 		status->is_system_ui_overlaid = true;
-		Common::Live::StatOnce("menu-pause", "[menu] pause with the Home menu: the title asked for its status with the Home menu open and was told the system UI covers it");
+		if (home) {
+			Common::Live::StatOnce("menu-pause", "[menu] pause with the Home menu: the title asked for its status with the Home menu open and was told the system UI covers it");
+		} else {
+			Common::Live::StatOnce("menu-pause-app", "[menu] pause with a menu at the app: the title asked for its status meanwhile and was told the system UI covers it");
+		}
 	}
 	status->is_in_background_execution = dialog.background;
 	{

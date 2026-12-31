@@ -72,12 +72,14 @@ PICTURE_TEST(SettingsKeys) {
 // The keys every Kyty has written into its menu files, whatever number a kind had inside it; and a number is the option's place in its row.
 PICTURE_TEST(SettingsKeysOfOldFiles) {
 	const std::pair<const char*, UpscalerKind> upscalers[] = {{"game", UpscalerKind::Game}, {"hlx_fsr4", UpscalerKind::Hlx}, {"hlx_dlss_e", UpscalerKind::HlxDlss},
-	                                                          {"fsr3", UpscalerKind::Fsr3}, {"hlx_fsr4_full", UpscalerKind::HlxFull}};
+	                                                          {"fsr3", UpscalerKind::Fsr3}, {"hlx_fsr4_full", UpscalerKind::HlxFull}, {"qssr", UpscalerKind::Qssr}};
 	const std::pair<const char*, FrameGenMode> framegens[] = {{"off", FrameGenMode::Off}, {"fsr3", FrameGenMode::Fsr3}, {"fsr3_dynamic", FrameGenMode::Fsr3Dynamic},
 	                                                          {"helixsr", FrameGenMode::Helix}, {"helixsr_dynamic", FrameGenMode::HelixDynamic}, {"mako", FrameGenMode::Mako}, {"mako_dynamic", FrameGenMode::MakoDynamic}};
 	CHECK(std::size(upscalers) == static_cast<size_t>(UpscalerKind::Count) && std::size(framegens) == static_cast<size_t>(FrameGenMode::Count));
 	for (const auto& [key, kind]: upscalers) {
-		CHECK(UpscalerOfKey(key) == kind && std::strcmp(UpscalerKey(kind), key) == 0 && OptionIndex(RowKey::Upscaler, key) == static_cast<int>(kind));
+		const int place = static_cast<int>(kind);
+		CHECK(UpscalerOfKey(key) == kind && std::strcmp(UpscalerKey(kind), key) == 0);
+		CHECK(OptionIndex(RowKey::Upscaler, key) == (place < static_cast<int>(Picture::Upscale::kInTheRow) ? place : -1));
 	}
 	for (const auto& [key, mode]: framegens) {
 		CHECK(FrameGenOfKey(key) == mode && std::strcmp(FrameGenKey(mode), key) == 0 && OptionIndex(RowKey::FrameGen, key) == static_cast<int>(mode));
@@ -324,6 +326,11 @@ PICTURE_TEST(ChangeOfTheUpscaler) {
 	CHECK(!to.other_upscaler && to.other_images && to.next.level == 17 && to.next.output_h == 1440);
 	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Quality, 10, 1200), kTable).next.output_h == 0);
 	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Custom, 11), kTable).next.level == 11);
+	auto any            = kTable; // one that takes any render size: only its output is a reason to begin again
+	any.any_render_size = true;
+	to                  = ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Balanced, 10), any);
+	CHECK(to.next.level != 10 && !to.other_images);
+	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Quality, 10, 1440), any).other_images && ChangeTo(hlx, With(UpscalerKind::Qssr, Preset::Quality, 10), any).other_images);
 	auto written          = kTable;
 	written.written_level = 15; // holds until the next start, whatever is chosen
 	CHECK(ChangeTo(hlx, With(UpscalerKind::Hlx, Preset::Quality, 10), written).next.level == 15);

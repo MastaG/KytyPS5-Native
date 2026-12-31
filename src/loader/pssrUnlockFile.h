@@ -81,13 +81,9 @@ public:
 	}
 	// 1 to 8 bytes as hex digits.
 	uint8_t Bytes(const Json& object, const char* key, uint8_t (&out)[8]) {
-		const std::string text = Text(object, key);
-		if (text.empty() || text.size() % 2 != 0 || text.size() > 16 || text.find_first_not_of("0123456789abcdef") != std::string::npos) {
-			Bad(key);
-			return 0;
-		}
-		for (size_t i = 0; i < text.size() / 2; i++) out[i] = static_cast<uint8_t>(std::strtoul(text.substr(i * 2, 2).c_str(), nullptr, 16));
-		return static_cast<uint8_t>(text.size() / 2);
+		const uint8_t n = PatchBytes(Text(object, key), out);
+		if (n == 0) Bad(key);
+		return n;
 	}
 	void Bad(const char* what) {
 		if (problem.empty()) problem = std::string("the field \"") + what + "\" is missing or not as it has to be";
@@ -153,15 +149,18 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 		t.soc = f.Number(root, 0, image, "soc");
 		for (const Json& at: f.List(root, "compares", 1, 256)) t.sites.push_back(f.Number(at, "compares", 0, code));
 	}
-	if (root.contains("patches")) {
-		for (const Json& patch: f.List(root, "patches", 1, 64)) {
+	const auto patches = [&](const char* name, std::vector<Title::Patch>* to) {
+		if (!root.contains(name)) return;
+		for (const Json& patch: f.List(root, name, 1, 64)) {
 			Title::Patch p;
 			p.rva = f.Number(patch, 0, code, "at");
 			p.len = f.Bytes(patch, "from", p.from);
 			if (f.Bytes(patch, "to", p.to) != p.len) f.Bad("to");
-			t.patches.push_back(p);
+			to->push_back(p);
 		}
-	}
+	};
+	patches("patches", &t.patches);
+	patches("jitter_order", &t.jitter_order);
 	if (t.sites.empty() && t.patches.empty()) f.Bad("compares");
 	if (!f.problem.empty()) return {nullptr, f.problem};
 	return {std::make_unique<const Title>(std::move(t)), {}};

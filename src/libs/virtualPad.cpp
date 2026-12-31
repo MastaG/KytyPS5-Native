@@ -53,27 +53,53 @@ struct VirtualPad::Plugged {
 	std::array<ShownPress, BUTTONS> buttons;
 	std::array<ShownPress, 2>       fingers;
 	uint64_t                        moved_us = 0;
+	bool                            taken = false; // FarPadState::taken, as of the last look
+	uint32_t                        waits = 0;     // held since then: no presses until they are let go
 	const uint64_t                  made_us  = Now();
 
 	static uint64_t Now() { return SDL_GetTicksNS() / 1000 + 1000000; } // (so that nothing is too soon after the start)
 	static void Update(void* self) { static_cast<Plugged*>(self)->Look(); }
 	void        Look();
+	void        Rest(FarPadState& state);
 	void        AreOld(const FarPadState& state) {
         presses = state.presses;
         touches = {state.touches[0].count, state.touches[1].count};
 	}
 };
 
+// As every pad is for the title while Kyty's Home menu is open (SyncPadsForMenu, window.cpp), and as it is after that: sticks and triggers as they are then, buttons once they are pressed again.
+void VirtualPad::Plugged::Rest(FarPadState& state) {
+	AreOld(state);
+	buttons        = {};
+	fingers        = {};
+	waits          = state.held;
+	state.sticks   = {};
+	state.triggers = {};
+	state.motion.reset();
+	for (auto& touch: state.touches) {
+		touch.down = false;
+	}
+}
+
 void VirtualPad::Plugged::Look() {
 	auto* joystick = SDL_GetJoystickFromID(id);
 	if (joystick == nullptr) {
 		return;
 	}
-	const auto     state = pad->Look();
+	auto           state = pad->Look();
 	const uint64_t now   = Now();
 	if (looks == 0 && now - made_us > WAITED_FOR_US) {
 		AreOld(state);
 	}
+	if (state.taken) {
+		Rest(state);
+	}
+	if (state.taken != std::exchange(taken, state.taken) && taken && motion) {
+		constexpr std::array<float, 3> STILL {};
+		SDL_SendJoystickVirtualSensorData(joystick, SDL_SENSOR_GYRO, moved_us * 1000, STILL.data(), 3);
+	}
+	waits &= state.held;
+	state.held &= ~waits;
 	// SDL looks once while it opens the pad, before there is a gamepad that could say what is pressed: so buttons and fingers begin after the two looks at rest, as the axes do.
 	const bool rests = looks < 2;
 	for (int b = 0; !rests && b < BUTTONS; b++) {

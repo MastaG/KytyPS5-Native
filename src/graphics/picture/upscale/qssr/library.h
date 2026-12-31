@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/upscale/qssr/copyFacts.h"
 
 namespace Picture::Upscale::Qssr {
 
@@ -77,7 +78,17 @@ struct Loaded {
 	State                         state = State::NoCopy;
 	std::optional<CheckedLibrary> library; // when Ready
 	std::string                   reason;  // Unusable: why. Ready: not empty when a better copy was passed over
+	uint32_t                      dispatch_rule = 0; // Ready: what ContextSizes::dispatch_rule was the last time
+	uint32_t                      resize_rule   = 0; // the same of ContextSizes::resize_rule
+	std::string                   looked;            // Ready: which Kyty has looked by the rules of today and will not do so again (BeginLook); "": none
+	std::string                   look_failed;       // Ready, and `looked` never got an answer: what became of the last look
 };
+
+// The rule by which LookAtDispatch (dispatchLook.h) says yes; the store keeps the number with the yes, and the host takes no other. Raise it when the rule changes.
+// 1: a bare `true`, without what the GPU writes, at one size and in one color space.
+inline constexpr uint32_t kDispatchRule = 2;
+// The same for contexts whose network makes less than the output: a number of its own, so that a copy without this yes still runs the other ways.
+inline constexpr uint32_t kResizeRule = 1;
 
 struct ContextSize {
 	Size     output;
@@ -88,6 +99,15 @@ struct ContextSizes {
 	uint32_t                 color_space = 0, profile = 0;
 	std::string              kyty; // the build that asked
 	std::vector<ContextSize> sizes;
+	uint32_t                 dispatch_rule = 0; // a dispatch does what the host takes for granted, by the rule of this number (kDispatchRule, dispatchLook.h); 0: it does not. It is
+	                                            // the library's: another Kyty with the same rule need not ask again
+	uint32_t                 resize_rule = 0;   // the same for contexts whose pictures the library resizes itself (kResizeRule)
+};
+
+// Which game had QSSR running, and since when. It is written before the library's code runs and taken away when QSSR has stopped or the game has ended in
+// order. So one that is there at a start is of a run that ended badly: after a hang of the GPU nothing else is left to say so.
+struct RunMark {
+	std::string title, since;
 };
 
 // The folder with the copies, `<first 12 digits of the checksum>.prx`, and what is known of them, `state.json`. A copy counts by its bytes alone:
@@ -103,10 +123,31 @@ public:
 	// The best copy there is, read and checked again.
 	[[nodiscard]] Loaded Load() const;
 
+	// What the menu and the start of an upscaler go by, without anything of the library being loaded. `kyty`: as BeginLook's. Not whether the running game brings one.
+	[[nodiscard]] CopyFacts Facts(const std::string& kyty) const;
+
 	// Writes them to the copy of that checksum, which has to be there and whole. Empty: done; else what went wrong.
 	[[nodiscard]] std::string KeepContextSizes(const std::string& checksum, const ContextSizes& asked) const;
+	// Of these answers the one about its own resizing alone; the others stay as they are.
+	[[nodiscard]] std::string KeepResizeRule(const std::string& checksum, const std::string& kyty, uint32_t rule) const;
+
+	// Whether Kyty has to look at the best copy by itself (lookByItself.h): a yes is missing, and this build of Kyty (`kyty`) has not looked by the rules of today, nor
+	// come to a bad end at it kMostTries times. What is not written here cannot keep an answer either: then there is no look.
+	enum class Look { No, Yes, Unknown };
+	static constexpr uint32_t kMostTries = 3;
+	[[nodiscard]] Look        BeginLook(const std::string& kyty, std::string* error) const; // Unknown: `error` says why
+	// That look has come to a bad end of its own, `why`, and counts. Not one that the game's end has cut short: nobody calls this then. Empty: done.
+	[[nodiscard]] std::string LookFailed(const std::string& kyty, const std::string& why) const;
+
+	// The mark of a run. Mark returns only when it is on the disk; empty: done, else what went wrong. Like the rest it is one for the folder: two games at a
+	// time with QSSR are not told apart.
+	[[nodiscard]] std::optional<RunMark> LastMark() const;
+	[[nodiscard]] std::string            Mark(const std::string& title) const;
+	[[nodiscard]] std::string            ClearMark() const;
 
 private:
+	[[nodiscard]] std::string WriteMark(const std::optional<RunMark>& mark) const;
+
 	std::filesystem::path   folder_;
 	std::vector<KnownBuild> builds_;
 };

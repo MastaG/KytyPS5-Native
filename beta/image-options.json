@@ -1,7 +1,16 @@
 {
   "schema": "kyty-image-options",
   "version": 1,
-  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys. missing: the reason of an option whose own files are not on this PC. reasons: why an option cannot be chosen. fallback_reasons: why a choice does not run as asked ({x}: a number, a size or a name that the reporter fills in; start: the run script gives it too).",
+  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys. missing: the reason of an option whose own files are not on this PC. reasons: why an option cannot be chosen. fallback_reasons: why a choice does not run as asked ({x}: a number, a size or a name that the reporter fills in; start: the run script gives it too). switch: an option is offered only while this switch is on; switches: what each is without a word from the player (KYTY_QSSR's default is this one line).",
+  "switches": {
+    "KYTY_QSSR": false
+  },
+  "switch_rows": {
+    "KYTY_QSSR": {
+      "label": "QSSR",
+      "text": "Sony's upscaler for the PS5, from one of your games: an entry of the Upscaler row. With Upscaling mode PS5 Pro and no upscaler chosen it is what runs, and FSR 3.1.6 (Kyty) where it can't. Off: the row does not have it, and PS5 Pro needs an upscaler that you choose"
+    }
+  },
   "groups": [
     {
       "key": "graphics",
@@ -75,6 +84,14 @@
           "description": "As on a PS5."
         },
         {
+          "key": "qssr",
+          "value": "qssr",
+          "label": "QSSR",
+          "description": "Sony's upscaler for the PS5, from one of your games.",
+          "missing": "missing:qssr",
+          "switch": "KYTY_QSSR"
+        },
+        {
           "key": "fsr31",
           "value": "fsr3",
           "label": "FSR 3.1.6 (Kyty)",
@@ -119,7 +136,7 @@
           "key": "pssr",
           "value": "pssr",
           "label": "PS5 Pro",
-          "description": "The game's PSSR picture. Needs one of Kyty's upscalers."
+          "description": "The game's PSSR picture, made by one of Kyty's upscalers."
         }
       ]
     },
@@ -619,6 +636,10 @@
       "text": "Not set up: start the game from Steam or Kyty's launcher"
     },
     {
+      "code": "missing:qssr",
+      "text": "Needs a game with QSSR in your library"
+    },
+    {
       "code": "missing:dlss_setup",
       "text": "Not set up, and this Kyty has no set-up for it"
     },
@@ -661,6 +682,10 @@
     {
       "code": "pro_unchecked",
       "text": "PS5 Pro mode does not work yet"
+    },
+    {
+      "code": "kyty_pick",
+      "text": "Kyty's pick, as long as you choose none"
     }
   ],
   "fallback_reasons": [
@@ -700,6 +725,16 @@
       "text": "It could not start"
     },
     {
+      "code": "stopped_for",
+      "short": "stopped",
+      "text": "It stopped: {x}"
+    },
+    {
+      "code": "no_start_for",
+      "short": "didn't start",
+      "text": "It could not start: {x}"
+    },
+    {
       "code": "not_this_size",
       "short": "can't use size",
       "text": "It could not start at this picture size"
@@ -734,6 +769,111 @@
       "code": "pssr_unknown",
       "short": "PSSR unknown",
       "text": "Kyty doesn't know this game's PSSR picture"
+    },
+    {
+      "code": "only_pssr",
+      "short": "only with PS5 Pro",
+      "text": "It works only with Upscaling mode PS5 Pro"
+    },
+    {
+      "code": "still_a_test",
+      "short": "still a test",
+      "text": "It is still a test. {x} turns it on"
+    },
+    {
+      "code": "off_by",
+      "short": "off by a flag",
+      "text": "{x} turns it off"
+    },
+    {
+      "code": "not_in_pro",
+      "short": "not in Pro mode",
+      "text": "Doesn't work in PS5 Pro mode"
+    },
+    {
+      "code": "not_here",
+      "short": "not in this game",
+      "text": "Not available for this game"
+    },
+    {
+      "code": "no_room",
+      "short": "no room",
+      "text": "There is no room for it beside this game: about {x} MB short"
+    },
+    {
+      "code": "not_measured",
+      "short": "not measured yet",
+      "text": "Its memory is not measured at this size yet"
+    },
+    {
+      "code": "too_small",
+      "short": "picture too small",
+      "text": "The picture is smaller than it can use"
+    },
+    {
+      "code": "too_large",
+      "short": "not at this size",
+      "text": "It can't make a picture of this size"
+    },
+    {
+      "code": "bad_end",
+      "short": "bad end last time",
+      "text": "The last run with it did not end cleanly"
+    },
+    {
+      "code": "qssr_no_copy",
+      "short": "no copy of it",
+      "text": "Needs a game with QSSR in your library"
+    },
+    {
+      "code": "qssr_checking",
+      "short": "checking its file",
+      "text": "Kyty is still checking its file"
+    },
+    {
+      "code": "qssr_unchecked",
+      "short": "not checked yet",
+      "text": "Its file is not checked yet. Kyty does that when a game starts and enough memory is free"
+    },
+    {
+      "code": "qssr_no_answer",
+      "short": "not checked yet",
+      "text": "Kyty could not check its file: {x}. It tries again when a game starts"
+    },
+    {
+      "code": "qssr_refused",
+      "short": "file didn't pass",
+      "text": "Its file did not pass Kyty's check"
+    },
+    {
+      "code": "qssr_look_failed",
+      "short": "check broke off",
+      "text": "Kyty began to check its file three times and never got an answer: {x}"
+    },
+    {
+      "code": "qssr_unknown",
+      "short": "unknown version",
+      "text": "This QSSR version ({x}) is not known to this version of Kyty yet"
+    },
+    {
+      "code": "qssr_damaged",
+      "short": "file damaged",
+      "text": "This QSSR file is not the original one: it was changed or is damaged"
+    },
+    {
+      "code": "qssr_encrypted",
+      "short": "file encrypted",
+      "text": "This QSSR file is still encrypted. It has to come from a decrypted dump"
+    },
+    {
+      "code": "qssr_unusable",
+      "short": "can't use its file",
+      "text": "Its file can't be used: {x}"
+    },
+    {
+      "code": "qssr_in_game",
+      "short": "in the game's menu",
+      "text": "This game has QSSR in its own menu"
     },
     {
       "code": "restarting",
@@ -776,6 +916,11 @@
       "text": "Its profile is from an older Kyty. Update all of Kyty"
     },
     {
+      "code": "render_larger",
+      "short": "render size larger",
+      "text": "The game renders larger than that. Kyty makes that size once the game has rendered no larger for a minute"
+    },
+    {
       "code": "size_moves",
       "short": "size not steady",
       "text": "It is built for one render size, and the game keeps changing it"
@@ -795,6 +940,11 @@
       "start": true,
       "short": "only without HDR",
       "text": "It works only without HDR in this game. HDR: Decky, Settings"
+    },
+    {
+      "code": "only_hdr",
+      "short": "only with HDR",
+      "text": "It works only with HDR in this game. HDR: Decky, Settings"
     },
     {
       "code": "vulkan_no_start",
@@ -1127,8 +1277,8 @@
     }
   ],
   "memory": {
-    "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), by the sizes in use; with KYTY_UPSCALER_FIT=0 every size takes the 2160 -> 2160 layout. upscaler_as: one that is not measured, and whose numbers the check whether it fits takes for it.",
-    "upscaler_source": "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)",
+    "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), by the sizes in use; with KYTY_UPSCALER_FIT=0 every size takes the 2160 -> 2160 layout. upscaler_as: one that is not measured, and whose numbers the check whether it fits takes for it. qssr: what a start asks for, whatever the render size: the library's own answer for the output (44.8, 75.6 and 162.6 MiB, journal 2026-12-29), its commands and the pieces the GPU's window rounds up to; Kyty adds the images of the way without PSSR itself (optionCosts.h).",
+    "upscaler_source": "fsr3, hlx_*: measured, upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell). qssr: the library's own answer for the output plus a constant for its commands (journal 2026-12-29); at 2160 lines measured in PPSA07631 (1536x864 to 4K, 2026-12-31): 196 asked for, 195.1 in the frame. 1080 and 1440 lines: not measured",
     "upscaler": [
       {
         "option": "fsr3",
@@ -1237,6 +1387,42 @@
         "render": 2160,
         "output": 2160,
         "mib": 907
+      },
+      {
+        "option": "qssr",
+        "render": 1080,
+        "output": 1080,
+        "mib": 78
+      },
+      {
+        "option": "qssr",
+        "render": 1080,
+        "output": 1440,
+        "mib": 109
+      },
+      {
+        "option": "qssr",
+        "render": 1080,
+        "output": 2160,
+        "mib": 196
+      },
+      {
+        "option": "qssr",
+        "render": 1440,
+        "output": 1440,
+        "mib": 109
+      },
+      {
+        "option": "qssr",
+        "render": 1440,
+        "output": 2160,
+        "mib": 196
+      },
+      {
+        "option": "qssr",
+        "render": 2160,
+        "output": 2160,
+        "mib": 196
       }
     ],
     "upscaler_as": [

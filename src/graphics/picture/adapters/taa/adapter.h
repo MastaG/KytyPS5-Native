@@ -66,6 +66,7 @@ public:
 	// ---- what other parts ask ----
 	[[nodiscard]] bool     OutputKnown() const { return taa_.images.outputs.size() != 2 || outputs_.Decided(); }
 	[[nodiscard]] bool     JitterRefused() const { return jitter_guard_.Lasting(); } // for so long that the player is told
+	void                   JitterRoundBegins(Facts::JitterSteps);
 	[[nodiscard]] uint64_t Runs() const;
 	void                   CompositeReused() { Count(Counter::CompositeReused); } // the last pass took the frame before's table
 	DepthDonor&            Depth() { return depth_; }
@@ -89,7 +90,7 @@ private:
 	bool                                  TakeConverted(CapturedFrame*);
 	void                                  ReadMask(const Run&, const ExactInputs&, CapturedFrame*) const;
 	bool                                  ReadNumbers(const Run&, const Calibration::Findings*, CapturedFrame*);
-	[[nodiscard]] std::optional<Jitter>   KnownJitter(const Run&, std::optional<Jitter> read);
+	[[nodiscard]] std::optional<Jitter>   KnownJitter(const Run&, std::optional<Jitter> read, const auto& in_pixels);
 	bool                                  IsExact(const Run&, const ExactInputs&, const Calibration::Findings*, const CapturedFrame&);
 	void                                  FillTiming(CapturedFrame*);
 	void                                  FillCamera(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*) const;
@@ -103,6 +104,7 @@ private:
 	RasterTaa                                                           raster_;
 	OutputPick                                                          outputs_;
 	JitterSequence                                                      jitter_;
+	CalculatedJitter                                                    calculated_;
 	JitterGuard                                                         jitter_guard_;
 	Diagnostics                                                         diagnostics_;
 	std::array<std::atomic<uint64_t>, static_cast<size_t>(Counter::Count)> counters_ {};

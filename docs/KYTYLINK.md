@@ -90,6 +90,11 @@ While the question is there nobody else's input gets to the game. So it closes a
 - With `KYTY_PAD_PLAYERS=all` it is the same, but whoever gives way gets the next free place.
 - What is held on a controller comes with it when it gets a place; what is held in the menu counts once it is pressed again.
 
+**A menu of Steam's over the app**, in Gaming Mode: the title is told that the system covers it, as while Kyty's own Home menu is open, and many titles pause by themselves then. Under the same
+switch, "Pause in menu" (`KYTY_MENU_PAUSE`), and for whoever plays there, not for one who only watches. Nothing is drawn here. For the title the app's
+controllers are at rest and taken by the system, as all are behind the Home menu; those of this machine stay its own. A button that is still held afterwards counts once it is pressed again.
+When the app is gone the title hears that nothing covers it any more; when it is lost without a word, after 4 seconds. An app after 0.1.0 says it.
+
 The log says each time that player 1's controller is another one ("pad: controller 3 is player 1 now (chosen at the app), in place of controller 1").
 
 Back to it go vibration, light and trigger effects, and, where the app says that the controller can play them, the haptics of a DualSense as they are and its
@@ -141,6 +146,9 @@ With it the app's library has one entry more: Gaming Mode as a whole, with Steam
 page and with it the rights and the codes of other devices, buy in the shop, write in the chat, switch the machine off, and sees and hears whatever is typed and played. This switch is all that is between a paired device and that.
 The switch is **Steam** on the plugin's page **Linked devices**; without the plugin the file `~/.config/KytyPS5-Native/kytylink-steam` with the word `on`. It counts at once, also for whoever is in there: "Switched off". A device that may not start games does not get in
 either ("Not allowed"), and is sent out when that right is taken from it. Nor does an app that is not paired and came [by a secret](#without-pairing-for-tests).
+
+**Not finished in this version, better left off:** when gamescope hangs for more than six seconds while the entry closes, its pictures are let go of too early, which can crash gamescope and the game with it; and on a slow or busy graphics card pictures can be black.
+The mends are made and come with the next merge.
 
 It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), which the service begins in the unit `kytylink-steam` when an app wants to see the entry. Its process is called `KytyLinkSteam`.
 
@@ -295,11 +303,13 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | --- | --- |
 | `KYTY_KYTYLINK=0`, `1` | off or on for this title, whatever the system's switch says |
 | `KYTY_KYTYLINK_SOUND=0` | the sound stays at the BC-250 |
+| `KYTY_KYTYLINK_SURROUND=1` | the sound in 5.1 or 7.1 for an app whose device has loudspeakers for it, also when the TV is stereo; the title is told of them while the app plays its sound, and a headset that says it has so many is no pair of headphones to it. Off, and for every other app: stereo |
 | `KYTY_KYTYLINK_MENU=0` | Kyty's menu and dialogs on the TV only, for the BC-250's own controllers |
 | `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
 | `KYTY_KYTYLINK_HDR=0` | an app gets SDR of an HDR title, also when its screen shows HDR |
 | `KYTY_KYTYLINK_COLOUR=0` | an app gets 4:2:0 also when its player wants full colour |
 | `KYTY_KYTYLINK_PASS=1` | the TV's picture is made ready for the app by a compute pass, and an app no longer sends the TV's pictures over the graphics queue (`KYTY_PRESENT_QUEUE`); without it, and with effects of the Picture tab or a second picture of the title's over the first, they are drawn |
+| `KYTY_KYTYLINK_DUE=0` | the app is not told when each of the TV's pictures went to the display here (Frame pacing in its settings), and shows them as they come |
 | `KYTY_KYTYLINK_BITS=8` | a headset gets 8 bits a colour, also when the title draws its eyes with 10 and the app can take them |
 | `KYTY_KYTYLINK_RATE=0` | the frame rate that an app wants (its screen's, or what is set there) is no limit for the title |
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |

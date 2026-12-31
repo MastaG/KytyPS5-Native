@@ -24,8 +24,9 @@ struct Copies {
 };
 // Those that can be copied; `mask`: if the game has one, the upscaler is to get it.
 Copies PossibleCopies(const CapturedFrame& s, const Planes& have, bool mask);
-// Whether depth and motion can be copied, and they and the colour have the upscaler's formats and fit whole.
-bool ExactCopies(const CapturedFrame& s, const Planes& have);
+// Whether depth and motion can be copied, and they and the colour have the upscaler's formats and fit whole. `colour_in_place`: the upscaler reads the colour where
+// the game has it.
+bool ExactCopies(const CapturedFrame& s, const Planes& have, bool colour_in_place);
 
 // Not synchronised, SceneResolved apart: the frames' lock is held.
 class Handover {

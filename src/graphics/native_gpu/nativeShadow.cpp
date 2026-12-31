@@ -7010,7 +7010,7 @@ private:
 		char why[32];
 		std::snprintf(why, sizeof(why), "signal %d", sig);
 		WwatchFlush(why); // KYTY_NATIVE_GPU_WWATCH=1: the records of a watch still set, before _exit
-		StopGpu(why);
+		if (StopsClean(why)) NativeUpscaler::EndsWithTheGpuIdle();
 		ProfileCounts::Write();
 		::_exit(128 + sig);
 	}
@@ -7117,6 +7117,10 @@ public:
 			}
 		}
 		m_exit_writes.push_back(std::move(e));
+	}
+
+	bool StopsClean(const char* why) { // stops it, and there was no stall and the rings are idle
+		return StopGpu(why) && !m_stop_stalled; // (after a stall the rings can be idle too, because the stop has let its waits go: that is no end in order)
 	}
 
 	enum class StopMode { Exit, Watch };
@@ -7356,7 +7360,8 @@ public:
 			struct timespec nap = {0, 2000000};
 			nanosleep(&nap, nullptr);
 		}
-		m_stop_idle = idle;
+		m_stop_idle    = idle;
+		m_stop_stalled = watch;
 		std::fprintf(stderr,
 		             "native shadow: stop (%s): %s%s, %u unfinished segments with GPU waits, %u guest waits released, rings %s after "
 		             "%.0f ms\n",
@@ -10861,6 +10866,7 @@ private:
 	bool                  m_stopped = false;
 	std::atomic<bool>     m_stopping {false}; // nothing more is submitted, whoever holds m_mutex
 	bool                  m_stop_idle = false; // what the stop found (a second caller gets it)
+	bool                  m_stop_stalled = false; // it was the watchdog's
 	// A stop and the watchdog end a stream's chain without m_mutex (EndStreamForStop, EndParkedStream); this keeps the
 	// worker's publishing out meanwhile.
 	StreamGate            m_stream_gate;
@@ -15062,7 +15068,7 @@ void ShadowSubmitAcb(const uint32_t* acb, uint32_t size_in_dwords) {
 
 void ShadowStopGpu(const char* why) {
 	WwatchFlush(why); // the process's exit (quick_exit, exit, EXIT) and exec: a watch still set gets its block first
-	Shadow::Instance().StopGpu(why);
+	if (Shadow::Instance().StopsClean(why)) NativeUpscaler::GameEndedWithTheGpuIdle();
 }
 
 namespace {
@@ -16156,6 +16162,39 @@ void ShadowOnFlip(uint64_t address, uint64_t size, uint32_t width, uint32_t heig
 									hex(b, 0x600);
 								}
 							}
+						}
+					}
+					// KYTY_NATIVE_GPU_DUMP_UD_BUFFERS=ADDR[,ADDR...]: for draws with these pixel shaders, the first 256 bytes of
+					// the constant buffer whose descriptor each user-data pointer leads to (untyped, at most 4 KiB).
+					static const std::set<uint64_t> buffers_ps = [] {
+						std::set<uint64_t> r;
+						const char*        v = std::getenv("KYTY_NATIVE_GPU_DUMP_UD_BUFFERS");
+						for (const char* p = v != nullptr ? v : ""; *p != '\0';) {
+							char* end = nullptr;
+							r.insert(std::strtoull(p, &end, 0));
+							if (end == p) {
+								break;
+							}
+							p = (*end == ',') ? end + 1 : end;
+						}
+						return r;
+					}();
+					if (buffers_ps.contains(d.ps)) {
+						for (uint32_t i = 0; i + 1 < 16; i += 2) {
+							const uint64_t a    = (static_cast<uint64_t>(d.ud[i + 1]) << 32u) | d.ud[i];
+							uint32_t       v[4] = {};
+							if (a < 0x1000000000ull || a >= 0x11000000000ull || (a & 3u) != 0 ||
+							    Shadow::Instance().ReadGuest(a, v, sizeof(v)) != sizeof(v)) {
+								continue;
+							}
+							const uint64_t base   = v[0] | (static_cast<uint64_t>(v[1] & 0xffffu) << 32u);
+							const uint64_t stride = (v[1] >> 16u) & 0x3fffu;
+							const uint64_t bytes  = static_cast<uint64_t>(v[2]) * std::max<uint64_t>(stride, 1);
+							if (base < 0x1000000000ull || (base & 3u) != 0 || bytes == 0 || bytes > 4096 || (v[3] >> 30u) != 0) {
+								continue;
+							}
+							std::fprintf(f, "  buffer of pair %u, %llu bytes\n", i, static_cast<unsigned long long>(bytes));
+							hex(base, std::min<uint64_t>(bytes, 256) & ~3ull);
 						}
 					}
 					const std::pair<uint64_t, uint32_t> key {d.ps, d.ud_hash};

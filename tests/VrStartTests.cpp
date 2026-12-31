@@ -84,6 +84,14 @@ void Initialize() {}
 namespace Picture::Run {
 void ReadTitleFiles() {}
 void TakeQssr(const std::filesystem::path&) {}
+void GameWillEnd() {
+	std::puts("[the upscaler is to end]");
+	std::fflush(stdout);
+}
+void GameEnds() {
+	std::puts("[the upscaler ends]");
+	std::fflush(stdout);
+}
 } // namespace Picture::Run
 namespace Loader {
 void SetTitleSupportsVr(bool supports) { g_title = supports ? "yes" : "no"; }
@@ -300,14 +308,14 @@ int main(int argc, char** argv) {
 		const char*              value;
 		std::vector<const char*> words;
 	};
-	for (const auto& [steps, variable, value, words]: {Way {"e", "TEST_LEFT", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was left]", "[the GPU stops]"}},
-	                                                   Way {"e", "TEST_NONE", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was ended from outside]", "[the GPU stops]"}},
-	                                                   Way {"e", "TEST_EXIT", "0", {"[vr=", "[the app is told within 1500 ms: the title is over]", "[the GPU stops]"}},
-	                                                   Way {"e", "TEST_EXIT_LATER", "0", {"[vr=", "[the app is told within 1500 ms: the title is over]", "[the GPU stops]", "[what is static goes]"}},
-	                                                   Way {"e", "TEST_EXIT_LATER", "3", {"[vr=", "[the app is told within 1500 ms: the title failed]", "[the GPU stops]"}},
-	                                                   Way {"e", "TEST_EXIT", "3", {"[vr=", "[the app is told within 1500 ms: the title failed]", "[the GPU stops]"}},
-	                                                   Way {"r", "TEST_RESTART", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]"}},
-	                                                   Way {"-e", "TEST_LEFT", "1", {"[vr=", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]", "[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was left]", "[the GPU stops]"}}}) {
+	for (const auto& [steps, variable, value, words]: {Way {"e", "TEST_LEFT", "1", {"[vr=", "[the window closes]", "[the upscaler is to end]", "[the app is told within 1500 ms: the title was left]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_NONE", "1", {"[vr=", "[the window closes]", "[the upscaler is to end]", "[the app is told within 1500 ms: the title was ended from outside]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT", "0", {"[vr=", "[the upscaler is to end]", "[the app is told within 1500 ms: the title is over]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT_LATER", "0", {"[vr=", "[the upscaler is to end]", "[the app is told within 1500 ms: the title is over]", "[the upscaler ends]", "[the GPU stops]", "[what is static goes]"}},
+	                                                   Way {"e", "TEST_EXIT_LATER", "3", {"[vr=", "[the upscaler is to end]", "[the app is told within 1500 ms: the title failed]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT", "3", {"[vr=", "[the upscaler is to end]", "[the app is told within 1500 ms: the title failed]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"r", "TEST_RESTART", "1", {"[vr=", "[the window closes]", "[the upscaler is to end]", "[the app is told within 1500 ms: the title goes on]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"-e", "TEST_LEFT", "1", {"[vr=", "[the upscaler is to end]", "[the app is told within 1500 ms: the title goes on]", "[the upscaler ends]", "[the GPU stops]", "[vr=", "[the window closes]", "[the upscaler is to end]", "[the app is told within 1500 ms: the title was left]", "[the upscaler ends]", "[the GPU stops]"}}}) {
 		setenv(variable, value, 1);
 		(void)Started("", steps);
 		unsetenv(variable);
@@ -344,7 +352,7 @@ int main(int argc, char** argv) {
 	setenv("TEST_SLOW", "1", 1);
 	setenv("TEST_EXIT_LATER", "0", 1);
 	(void)Started("", "e");
-	CHECK_ALL(in_order({"[the app is told within", "[the GPU stops]"}) && g_all.find("[what is static goes]") == std::string::npos);
+	CHECK_ALL(in_order({"[the upscaler is to end]", "[the app is told within", "[the upscaler ends]", "[the GPU stops]"}) && g_all.find("[what is static goes]") == std::string::npos);
 	unsetenv("TEST_EXIT_LATER");
 	unsetenv("TEST_SLOW");
 

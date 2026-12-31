@@ -332,7 +332,39 @@ PICTURE_TEST(QssrRefusedIsNotStored) {
 		const auto taken = store.TakeFrom(Game(place, "game", bytes), How::LookedFor);
 		CHECK(taken.step == Step::Refused && taken.found.verdict == verdict && !taken.reason.empty());
 	}
-	CHECK(!fs::exists(place.Folder()));
+	CHECK(Names(place.Folder()) == std::set<std::string>({"state.json"})); // (why, and nothing of the file)
+}
+// What the menu goes by: the last file that was of no use is remembered for other games, for as long as there is no copy and this Kyty does not know it.
+PICTURE_TEST(QssrWhatIsKnownOfTheCopy) {
+	const Place place;
+	const Bytes library = Library(), other = Library({.text = "1.2.3.4 build 6"});
+	const auto  build = BuildOf(library);
+	const Store store(place.Folder(), {build});
+	const auto  is = [&](Copy copy, const std::string& detail = "") { return store.Facts("a") == CopyFacts {.copy = copy, .detail = detail}; };
+	CHECK(is(Copy::None) && !fs::exists(place.Folder()));
+	(void)store.TakeFrom(Game(place, "game", other), How::GameStart);
+	CHECK(is(Copy::UnknownBuild, "1.2.3.4 build 6"));
+	CHECK(Store(place.Folder(), {build, BuildOf(other)}).Facts("a").copy == Copy::None); // (a later Kyty: it needs the game once more)
+	(void)store.TakeFrom(Game(place, "game", With(library, kCodeAt, 0)), How::GameStart);
+	CHECK(is(Copy::Damaged));
+	(void)store.TakeFrom(Game(place, "game", With(library, 64, 0x06)), How::GameStart);
+	CHECK(is(Copy::Encrypted));
+	const auto before = ReadText(place.Folder() / "state.json");
+	(void)store.TakeFrom(Game(place, "game", With(library, 64, 0x06)), How::GameStart);
+	CHECK(ReadText(place.Folder() / "state.json") == before); // (nothing new: not written)
+
+	const fs::path game = Game(place, "game", library);
+	CHECK(store.TakeFrom(game, How::GameStart).step == Step::Stored && is(Copy::Unchecked) && !Holds(ReadText(place.Folder() / "state.json"), "refused"));
+	(void)store.TakeFrom(Game(place, "another", other), How::GameStart);
+	CHECK(is(Copy::Unchecked)); // (there is a copy: what another game brings is no reason)
+	ContextSizes sizes {0, 0, "a", {}};
+	CHECK(store.KeepContextSizes(build.checksum, sizes).empty() && is(Copy::Refused) && store.Facts("b").copy == Copy::Unchecked); // (another Kyty looks again)
+	sizes.dispatch_rule = kDispatchRule;
+	CHECK(store.KeepContextSizes(build.checksum, sizes).empty() && is(Copy::Ready));
+	CHECK(store.Mark("TEST00001").empty() && store.Facts("a").bad_end.size() == 20 && store.Facts("a").copy == Copy::Ready);
+	CHECK(store.ClearMark().empty() && is(Copy::Ready));
+	WriteFile(place.Copy(build), {1});
+	CHECK(store.Facts("a").copy == Copy::Unusable && !store.Facts("a").detail.empty());
 }
 
 // ---- The copy ----
@@ -451,6 +483,15 @@ PICTURE_TEST(QssrContextSizes) {
 	CHECK(kept("\"width\": 2560") && kept("\"height\": 2160") && kept("\"bytes\": 5000000000"));
 	CHECK(kept("\"color_space\": 1") && kept("\"kyty\": \"abc123\"") && kept("game start"));
 	CHECK(!store.KeepContextSizes(std::string(64, 'a'), asked).empty());
+	const auto rules = [&](uint32_t dispatch, uint32_t resize) { // two answers, each for itself
+		auto both          = asked;
+		both.dispatch_rule = dispatch, both.resize_rule = resize;
+		CHECK(store.KeepContextSizes(build.checksum, both).empty());
+		return store.Load().dispatch_rule == dispatch && store.Load().resize_rule == resize;
+	};
+	CHECK(rules(2, 1) && rules(2, 0) && rules(0, 0));
+	CHECK(rules(2, 0) && store.KeepResizeRule(build.checksum, "abc123", 1).empty() && store.Load().dispatch_rule == 2 && store.Load().resize_rule == 1);
+	CHECK(kept("\"bytes\": 5000000000"));
 	WriteFile(place.Copy(build), {1}); // a copy that is made good again keeps them: they are the build's
 	CHECK(!store.KeepContextSizes(build.checksum, asked).empty());
 	CHECK(store.TakeFrom(game, How::GameStart).step == Step::Stored && kept("\"bytes\": 5000000000"));
@@ -458,6 +499,53 @@ PICTURE_TEST(QssrContextSizes) {
 	fs::remove(place.Folder() / "state.json");
 	fs::remove_all(game);
 	CHECK(store.KeepContextSizes(build.checksum, asked).empty() && kept("\"bytes\": 5000000000") && kept(build.checksum.c_str()));
+}
+// Whether Kyty has to look by itself: once for each Kyty, and no more than so many that ended badly. One that its game's end cut off says nothing about the copy.
+PICTURE_TEST(QssrLookOfItsOwn) {
+	using Look = Store::Look;
+	const Place place;
+	const Bytes library = Library();
+	const auto  build   = BuildOf(library);
+	const Store store(place.Folder(), {build});
+	std::string error;
+	const auto  look = [&](const char* kyty) { return store.BeginLook(kyty, &error); };
+	CHECK(look("a") == Look::No && error.empty() && !fs::exists(place.Folder())); // no copy
+	CHECK(store.TakeFrom(Game(place, "game", library), How::GameStart).step == Step::Stored);
+	for (uint32_t i = 0; i < 2 * Store::kMostTries; i++) CHECK(look("a") == Look::Yes);
+	CHECK(store.Facts("a").copy == Copy::Unchecked);
+	for (uint32_t i = 0; i < Store::kMostTries; i++) CHECK(look("a") == Look::Yes && store.LookFailed("a", "signal 11").empty());
+	CHECK(look("a") == Look::No && look("b") == Look::Yes);
+	ContextSizes no {1, 0, "b", {}};
+	CHECK(store.KeepContextSizes(build.checksum, no).empty() && look("b") == Look::No && look("a") == Look::Yes);
+	no.dispatch_rule = kDispatchRule;
+	CHECK(store.KeepContextSizes(build.checksum, no).empty() && look("b") == Look::No && look("a") == Look::Yes); // one yes of two
+	CHECK(store.KeepResizeRule(build.checksum, "a", kResizeRule).empty() && look("a") == Look::No && look("b") == Look::No && look("c") == Look::No);
+	WriteText(place.Folder() / "state.json", R"({"copies":[{"checksum":")" + build.checksum + R"(","looked":{"kyty":"a","rules":[2],"done":true}}]})"); // by other rules
+	CHECK(look("a") == Look::Yes);
+	WriteFile(place.Copy(build), {1});
+	CHECK(look("a") == Look::Unknown && !error.empty());
+}
+PICTURE_TEST(QssrMarkOfARun) {
+	const Place    place;
+	const Bytes    library = Library();
+	const auto     build   = BuildOf(library);
+	const Store    store(place.Folder(), {build});
+	const fs::path game = Game(place, "game", library), state = place.Folder() / "state.json";
+	CHECK(!store.LastMark() && store.ClearMark().empty() && !store.Mark("TEST00001").empty()); // no folder: no mark, and none is made for it
+	CHECK(!fs::exists(place.Folder()));
+	CHECK(store.TakeFrom(game, How::GameStart).step == Step::Stored);
+	const std::string before = ReadText(state);
+	CHECK(!store.LastMark() && store.ClearMark().empty() && ReadText(state) == before);
+	CHECK(store.Mark("TEST00001").empty());
+	const auto mark = Store(place.Folder(), {build}).LastMark(); // (another process, the next time)
+	CHECK(mark && mark->title == "TEST00001" && mark->since.size() == 20);
+	CHECK(store.TakeFrom(game, How::GameStart).step == Step::AlreadyThere && store.KeepContextSizes(build.checksum, {}).empty() && store.LastMark());
+	CHECK(store.Load().state == Is::Ready); // (it says nothing of the copy)
+	CHECK(store.ClearMark().empty() && !store.LastMark() && Holds(ReadText(state), build.checksum));
+	// One that cannot be written is an answer, for without it nobody is to start.
+	fs::remove(state);
+	fs::create_directories(state / "in the way");
+	CHECK(!store.Mark("TEST00001").empty());
 }
 
 // ---- The folder ----

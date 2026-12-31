@@ -262,7 +262,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "vrr_tell",
             screen: "vrr",
           },
-          f("KYTY_MENU_PAUSE", "Pause in menu", "On", "While the Home menu is open the game is told the system's menu covers it, as on a console. A game that checks this pauses itself and goes on when the menu closes; one that does not check keeps running. Online games usually keep running by design. The Home menu has the same choice (Settings, Console), where it takes effect at once; both change the same setting for every game, and a value on a game's own page wins for that game", [
+          f("KYTY_MENU_PAUSE", "Pause in menu", "On", "While the Home menu or Steam's in KytyLink is open, the game is told a menu covers it. A game that checks this pauses itself and goes on when the menu closes; one that does not check keeps running. Online games usually keep running by design. The Home menu has the same choice (Settings, Console), where it takes effect at once; both change the same setting for every game, and a value on a game's own page wins for that game", [
             ["0", "Off"],
           ]),
           {
@@ -514,6 +514,9 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_UPSCALER_KEEP_TAA_HASHES", "Keep TAA for listed shaders", "Off", "Keeps the game's TAA briefly while a post shader named in the profile runs"),
           f("KYTY_UPSCALER_EFFECTS_FROM_TAA", "Effects from the game's TAA", "On", "The glow and other effects are made from the picture the game has smoothed, the upscaler gets the raw one. Off: the glow of small lights can flicker"),
+          f("KYTY_TAA_JITTER_ORDER", "Jitter order for the upscaler", "On", "The small shifts of the game's picture from frame to frame come in another order, where the game's profile has one, so that the upscaler leaves no pattern of dots on fine edges. With the game's own TAA they keep its order. This switch counts from the next start. Off: always the game's own order"),
+          f("KYTY_FADE_PATTERN_ORDER", "Moving pattern for fading objects", "On", "See-through objects that change between two detail levels are drawn as a pattern of pixels. On: the pattern moves from frame to frame, where the game's profile knows it, so the upscaler does not show it as a mesh. With the game's own TAA it stays as it is. This switch counts from the next start"),
+          f("KYTY_NOISE_ORDER", "Noise order for the upscaler", "On", "Games scatter the few samples of soft shadows by a noise that changes from frame to frame. On: it changes in an order that leaves the upscaler fewer false stripes on woven surfaces, where the game's profile knows it. With the game's own TAA it stays as it is. This switch counts from the next start"),
           f("KYTY_UPSCALER_COMPOSITE_KEEP_TAA", "Keep TAA on the composite route", "Off", "Keeps the game's TAA every frame on the composite route"),
           {
             ...f("KYTY_LIVE_RENDER_SCALE", "Live render scale", "Off", "On: the Render resolution rows (Game / Scale / Fixed) of the Home menu and the game's page change the game's render resolution, in the Home menu while it runs (the game's own TAA only; up to 2560x1440, what its render memory plan takes at 4K). Version 01.002.001 only; other versions: no effect", [
@@ -538,6 +541,9 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "PSSR (the PS5 Pro upscaler)",
         flags: [
+          // BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
+          f("KYTY_QSSR", "QSSR", "Off", "Sony's upscaler for the PS5, from one of your games: an entry of the Upscaler row. With Upscaling mode PS5 Pro and no upscaler chosen it is what runs, and FSR 3.1.6 (Kyty) where it can't. Off: the row does not have it, and PS5 Pro needs an upscaler that you choose"),
+          // END image-options
           {
             ...f("KYTY_PSSR_BASE", "PSSR inputs without Pro mode", "Off", "Experimental, on the game versions Kyty knows this path for (another version: the log says so and the game runs as without this row): the game takes its PS5 Pro PSSR path while keeping its PS5 graphics settings, and its own PSSR inputs (colour, depth, motion vectors, jitter) go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.6 (Kyty)). No Pro mode and no extra memory. The render size: where the game has its own dynamic resolution, that, within the bounds the Render resolution rows set; otherwise the preset or the Render resolution row. Needs that upscaler at start, and frame generation off, FSR 3 or MAKO FG with a Kyty variant. Otherwise the game runs as without this row (the log says why). From David's fork", [
               ["1", "On"],

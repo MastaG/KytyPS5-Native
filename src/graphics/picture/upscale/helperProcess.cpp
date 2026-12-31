@@ -111,7 +111,7 @@ bool HelperSetUp(const HelperPaths& paths) {
 
 bool LibraryMissing(const HelperPaths& paths, Kind kind) {
 	const auto& d = Of(kind);
-	if (d.comes == Library::WithTheHelper) return false;
+	if (d.comes == Library::WithTheHelper || d.comes == Library::FromAGame) return false;
 	return paths.home ? !Readable(*paths.home + d.library) : d.comes != Library::BuiltHere;
 }
 

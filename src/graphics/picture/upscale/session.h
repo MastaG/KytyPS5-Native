@@ -17,6 +17,7 @@
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/inFrame.h"
 #include "graphics/picture/upscale/networkSize.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/sharedImages.h"
@@ -51,6 +52,8 @@ public:
 		// The FSR 3.1 server in this process: Kyty's end of its socket, or -1; and, once that is closed, the wait for its end.
 		std::function<int()>               fsr31_start;
 		std::function<bool(double seconds)> fsr31_join;
+		// The one of Server::InFrame, made at the first question. Null: this Kyty has none.
+		std::function<InFrame*()> in_frame;
 		// The network knows nothing of the game's frames any more: it was built again.
 		std::function<void()> network_new;
 		// The shared images of the run are no longer there.
@@ -90,7 +93,7 @@ public:
 	[[nodiscard]] bool GpuStuckTwice() const { return parts_.images.Full(); }
 	struct Runs {
 		uint32_t    on = Wire::kRunsUnknown; // Wire::Runs
-		std::string why;                     // when that is not what was asked for
+		std::string why;                     // when that is not what was asked for. Of Server::InFrame: why it does not run
 	};
 	[[nodiscard]] Runs RunsOn() const;
 	// Frames in a row that this run has served, from its last failure or ForgetServed on.
@@ -120,12 +123,16 @@ public:
 	// No frame is let in any more until the network has been built for the size of `numbers`, those of a frame that came in it; under the lock under which frames are
 	// let in. Never waits. Nothing when it does not run.
 	void AskBuild(const FrameNumbers& numbers);
+	// Server::InFrame: it is over, in play, for this reason. Never waits.
+	void EndInFrame(std::string why);
 
 	// ---- Within that work ----
 	// Starts the server, sends it the layout, maps its images and lets it make a trial over them. Nothing: that failed; the log says why, and nothing is
 	// left of it.
 	std::optional<SharedImages::Textures> Connect(const StartPlan& plan);
 	void                                  RefuseForMemory(); // there is too little memory for it
+	// Server::InFrame, in the place of Connect: it has its memory, and pictures may be recorded. False: RunsOn().why. `room`: InFrame::Start's.
+	bool StartInFrame(const InFrame::Ask& ask, const std::function<std::string(uint64_t bytes)>& room);
 
 	// ---- The frame worker ----
 	[[nodiscard]] HelperLink* Link(); // null: there is no server
@@ -162,6 +169,7 @@ private:
 	void                                  Abandon(const Attempt& a);
 	void                                  CloseServer();
 	void                                  EndServer();
+	void                                  StopInFrame(const std::function<ImageUse()>& use);
 	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
 	[[nodiscard]] bool                    ShortLately() const;

@@ -45,9 +45,9 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 	const bool        pssr_only = caps.PssrOnly();
 	const bool        offered   = caps.profile || pssr_only;
 	const Fallback*   instead   = Find(plan, "upscaler");
-	const auto        chosen    = static_cast<int>(offered ? s.upscaler : UpscalerKind::Game);
-	const std::string runs      = instead != nullptr ? UpscalerRunning(*instead) : OptionLabel(RowKey::Upscaler, chosen);
-	const bool        games     = (instead != nullptr ? instead->value : OptionValue(RowKey::Upscaler, chosen)) == OptionValue(RowKey::Upscaler, static_cast<int>(UpscalerKind::Game));
+	const auto        chosen    = offered ? s.upscaler : UpscalerKind::Game;
+	const std::string runs      = instead != nullptr ? UpscalerRunning(*instead) : UpscalerName(chosen); // (one that is in no row has a name too)
+	const bool        games     = instead != nullptr ? instead->value == UpscalerKey(UpscalerKind::Game) : chosen == UpscalerKind::Game;
 	const std::string output    = plan.output_h == 2160 ? "4K" : std::to_string(plan.output_h) + "p"; // (as the row names it)
 
 	std::string text;

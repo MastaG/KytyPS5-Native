@@ -11,8 +11,10 @@
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "graphics/picture/control/optionValues.h"
+#include "graphics/picture/control/switches.h"
 #include "kernel/memory.h"
 #include "loader/elf.h"
+#include "loader/loadedCode.h"
 #include "loader/pssrUnlock.h"
 #include "loader/pssrUnlockFile.h"
 #include "loader/renderDrsBounds.h"
@@ -143,6 +145,13 @@ inline void MaxRenderNow(uint32_t* w, uint32_t* h) {
 	}
 }
 
+// The title's jitters in the order of its file's "jitter_order", where it has one; KYTY_PSSR_JITTER_ORDER=0 leaves the title's own. What
+// stands in the way leaves it as well: the route itself is not touched by it.
+inline bool JitterOrderWanted() {
+	const char* v = std::getenv("KYTY_PSSR_JITTER_ORDER");
+	return v == nullptr || std::strcmp(v, "0") != 0;
+}
+
 // Returns false only when the launch must stop (a write began and its flush failed).
 inline bool Install(Program* p) {
 	std::string  id, ver, problem;
@@ -166,10 +175,10 @@ inline bool Install(Program* p) {
 	if (t == nullptr) return refuse("no file in title-profiles for this title and version: ", (id + " " + ver).c_str());
 	// The route's own conditions (what TryPssrHlx needs at the first packet; checked here so a refusal leaves the title
 	// on its base path, where the PSSR output is never left unwritten).
-	// (Every upscaler of Kyty's is served through the native boundary. With the game's own nothing would take the PSSR inputs.)
+	// (Every upscaler of Kyty's is served through the native boundary. Without one nothing would take the PSSR inputs, unless Kyty picks it.)
 	namespace Choice = Picture::Control;
 	const char* up = std::getenv("KYTY_UPSCALER");
-	if (up == nullptr || Choice::UpscalerOfKey(up) == Choice::UpscalerKind::Game) {
+	if (Choice::StartUpscalerOfThisProcess() == Choice::UpscalerKind::Game && !Choice::PicksUpscalerOfThisProcess()) {
 		return refuse("the upscaler is not one the native boundary serves: ", up != nullptr ? up : "(unset)", Because::NeedsUpscaler);
 	}
 	if (std::getenv("KYTY_NATIVE_GPU_NULL") != nullptr) {
@@ -198,8 +207,9 @@ inline bool Install(Program* p) {
 	if (ph == nullptr || ph->p_type != PT_LOAD || ph->p_vaddr != 0 || (ph->p_flags & PF_X) == 0 || ph->p_filesz != t->text_filesz) {
 		return refuse("the code segment differs from the listed executable");
 	}
-	const uintptr_t base = p->base_vaddr;
-	auto*           text = reinterpret_cast<uint8_t*>(base);
+	const uintptr_t  base = p->base_vaddr;
+	const LoadedCode code = CodeOf(p);
+	uint8_t* const   text = code.text;
 	char            at[32];
 	for (size_t i = 0; i < t->sites.size(); i++) {
 		const uint32_t off = t->sites[i];
@@ -209,25 +219,21 @@ inline bool Install(Program* p) {
 		}
 	}
 	// The loaded bytes must still be the file's (no other patch on them), for every site and the intact spans.
-	const auto same_as_file = [&](uint32_t off, uint32_t n) {
-		std::vector<uint8_t> original(n);
-		p->elf->LoadSegment(reinterpret_cast<uint64_t>(original.data()), ph->p_offset + off, n);
-		return std::memcmp(text + off, original.data(), n) == 0;
-	};
 	for (size_t i = 0; i < t->intact.size(); i++) {
-		if (!same_as_file(t->intact[i].rva, t->intact[i].bytes)) {
+		if (!code.AsInFile(t->intact[i].rva, t->intact[i].bytes)) {
 			std::snprintf(at, sizeof(at), "0x%x", t->intact[i].rva);
 			return refuse("another patch changed the code at ", at, Because::PatchOn);
 		}
 	}
 	for (size_t i = 0; i < t->sites.size(); i++) {
-		if (!same_as_file(t->sites[i], 7)) return refuse("another patch changed a PSSR-path compare", "", Because::PatchOn);
+		if (!code.AsInFile(t->sites[i], 7)) return refuse("another patch changed a PSSR-path compare", "", Because::PatchOn);
 	}
 	for (size_t i = 0; i < t->patches.size(); i++) {
 		const auto& pt = t->patches[i];
 		std::snprintf(at, sizeof(at), "0x%x", pt.rva);
-		if (!PatchMatches(text + pt.rva, pt)) return refuse("the PSSR plugin's start differs at ", at);
-		if (!same_as_file(pt.rva, pt.len)) return refuse("another patch changed the code at ", at, Because::PatchOn);
+		const auto place = Look(code, pt);
+		if (place == PatchPlace::OtherCode) return refuse("the PSSR plugin's start differs at ", at);
+		if (place != PatchPlace::Fits) return refuse("another patch changed the code at ", at, Because::PatchOn);
 	}
 	// The render size: the player's Render resolution choice, else the HLX preset's ratio, else the title's default.
 	uint32_t rr_fixed = 0, rr_percent = 0;
@@ -243,16 +249,27 @@ inline bool Install(Program* p) {
 	if (!t->title_render_size && !ScaleLoad(reinterpret_cast<uint64_t>(&g_scale), t->scale_site, t->scale_resume, &load)) {
 		return refuse("the scale load cannot reach its resume point");
 	}
+	bool new_order = !t->jitter_order.empty() && JitterOrderWanted();
+	if (new_order) {
+		const char* why = nullptr;
+		for (const auto& pt: t->jitter_order) {
+			if (Look(code, pt) != PatchPlace::Fits) why = "the game's code is another one there";
+		}
+		new_order = why == nullptr;
+		std::fprintf(stderr, "[pssr-base] jitter order: %s%s\n", new_order ? "the route's (KYTY_PSSR_JITTER_ORDER=0 leaves the game's own)" : "the game's own order stays: ",
+		             new_order ? "" : why);
+	}
 	// Writes: none above this line.
 	g_scale = scale;
 	for (size_t i = 0; i < t->sites.size(); i++) {
 		text[t->sites[i] + 6] = 0;
 		if (!Common::VirtualMemory::FlushInstructionCache(base + t->sites[i], 7)) return false;
 	}
-	for (size_t i = 0; i < t->patches.size(); i++) {
-		const auto& pt = t->patches[i];
-		std::memcpy(text + pt.rva, pt.to, pt.len);
-		if (!Common::VirtualMemory::FlushInstructionCache(base + pt.rva, pt.len)) return false;
+	for (const auto* list: {&t->patches, new_order ? &t->jitter_order : nullptr}) {
+		if (list == nullptr) continue;
+		for (const auto& pt: *list) {
+			if (!Write(code, pt)) return false;
+		}
 	}
 	if (!t->title_render_size) {
 		std::memcpy(text + t->scale_site, load.data(), load.size());

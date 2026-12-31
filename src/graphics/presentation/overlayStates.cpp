@@ -52,6 +52,7 @@ const char* ShortName(Kind upscaler) {
 		case Kind::Hlx:
 		case Kind::HlxFull: return "FSR 4";
 		case Kind::HlxDlss: return "DLSS";
+		case Kind::Qssr: return "QSSR";
 		case Kind::Game:
 		case Kind::Count: break;
 	}

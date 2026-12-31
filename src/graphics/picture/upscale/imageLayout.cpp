@@ -21,10 +21,6 @@ constexpr Size Bounded(Size s) {
 constexpr bool IsMask(Role r) {
 	return r == Role::Reactive || r == Role::Composition;
 }
-// A height of the output at the output's own shape.
-constexpr Size AtLines(Size output, uint32_t lines) {
-	return {output.h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(output.w) * lines / output.h) : lines * 16u / 9u, lines};
-}
 
 class Planner {
 public:
@@ -33,6 +29,7 @@ public:
 	ImageLayout Run() {
 		for (size_t i = 0; i < kRoles; i++) {
 			const Role r = static_cast<Role>(i);
+			if (facts_.colour_in_place && (r == Role::Colour || IsMask(r))) continue;
 			if (KytysMask(r)) Mask(r);
 			else if (!Taken(r)) continue;
 			else if (facts_.packet) Packet(r);
@@ -89,6 +86,7 @@ private:
 		if (Fixed() && r != Role::Output) size = facts_.fixed_render;
 		if (Fixed() && r == Role::Output && facts_.upscales) size = FixedOutput(largest);
 		uint32_t format = Of(r).format;
+		if (r == Role::Output && facts_.colour_in_place) format = facts_.output_format;
 		if (r == Role::Motion && ((facts_.motion_two && format == kRgba16F) || facts_.motion_rebuilt)) format = kRg16F;
 		const Size unfitted  = size;
 		const bool own_size  = size == largest && !(Fixed() && r != Role::Output);

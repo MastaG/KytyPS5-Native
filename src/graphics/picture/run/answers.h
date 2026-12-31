@@ -2,7 +2,10 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+#include "graphics/picture/gpu/call.h"
 
 namespace Picture::Run {
 
@@ -25,6 +28,7 @@ struct Boundary {
 	uint64_t              retire_id     = 0;     // not 0: OutputComplete(retire_id) is wanted once the GPU has passed `after`
 	bool                  reads_images  = false; // without a gate, but `before` reads the upscaler's images
 	uint64_t              early_copies  = 0;     // without a gate, but `before` writes them: the frame (EarlyCopiesDoneAddr)
+	std::shared_ptr<Gpu::Call> call;             // without a gate: commands of Kyty's own that run here, between `before` and `after`; null: none
 };
 
 // Which dispatches are the first packets of an upscale call that the title data names (UpscaleCallsBy).

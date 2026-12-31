@@ -67,10 +67,14 @@ constexpr struct {
     {"framegen/mako/", "common/childLauncher.h"},                   // starts MAKO FG's program
     {"framegen/mako/", "common/standstill.h"},                      // whether the whole machine stood still while the program was waited for
     {"adapters/pssr/", "graphics/guest_gpu/pssr.h"},                // the packet as libPsml writes it
+    {"facts/", "loader/bytePatch.h"},                               // a change of the executable, which the loader writes
+    {"titles/", "loader/bytePatch.h"},
     {"titles/", "loader/renderResolution.h"},                       // the render levels are the loader's
     {"titles/", "loader/renderModeTable.h"},
     {"control/", "loader/renderResolution.h"},
     {"run/qssr/", "common/shippedFile.h"},                          // the table of the known builds
+    {"run/qssr/", "common/singleton.h"},                            // Kyty's own functions, for the library's imports
+    {"run/qssr/", "loader/runtimeLinker.h"},
     {"run/qssr/", "kytyGitVersion.h"},                              // which build asked the library for its sizes
 };
 

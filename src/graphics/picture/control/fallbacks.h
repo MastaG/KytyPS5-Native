@@ -6,6 +6,7 @@
 #include "graphics/picture/control/fallbackReasons.h"
 #include "graphics/picture/control/optionRows.h"
 #include "graphics/picture/control/optionValues.h"
+#include "graphics/picture/upscale/qssr/copyFacts.h"
 
 #include <cstddef>
 #include <functional>
@@ -26,9 +27,14 @@ const char*   StateKey(FallbackState s); // "off", "paused", "not_needed", "star
 struct Cause {
 	Because     code = Because::None;
 	std::string detail {};
+	bool        operator==(const Cause&) const = default;
 };
 std::string WhyText(const Cause& cause);   // as sentences, without the last full stop: a row's details, the log; "" for None
 std::string BriefText(const Cause& cause); // in two or three words, for after a colon: "no memory"
+// What stands in the way of QSSR by what is known of Kyty's copy and its last run. `again`: when a run began that did not end in order, and that it may start after
+// (QssrSwitches::again). None: nothing.
+Cause       AgainstCopy(const Upscale::Qssr::CopyFacts& facts, const std::string& again);
+std::string ReasonOf(const Cause& cause);  // the same as an option's reason (optionRows.h, "because:"); "" for None
 Because     BecauseOf(const std::string& code); // None: not one of the catalog's
 
 // What runs in place of the choice: the menu-file value of an option of the row ("game", "hlx_fsr4", "off", "fixed:1080"; output: "2160" for 4K), or one of these;
@@ -87,15 +93,24 @@ struct FallbackNews {
 	std::string title, why;
 };
 FallbackNews NewsOf(const Fallback& f);
+// What the menu offers for an upscaler that has failed, or would have to follow a run that did not end in order: the player's presses, never Kyty's (Changes::TryAgain).
+// `on_pssr`: the game's PSSR path, which has no upscaler of the game's to go back to; there FSR 3.1 (Kyty) can be chosen instead, which needs no files.
+struct UpscalerOffer {
+	bool again = false, fsr3 = false;
+};
+UpscalerOffer OfferOf(const Fallback& f, bool on_pssr, UpscalerKind now); // `now`: what is in use, Kyty's pick included. Not FSR 3.1 where it is that: it would only pin it
 // Whether it lasts: the Home menu then shows it in a dialog and sets its row back to what runs. Not one that waits, nor a paused frame generation.
 bool FallbackLasting(const Fallback& f);
+// It lasts, and another one runs in its place, but only until something passes: memory that is short, a server that is late, a copy that is being looked at, a render size above "Upscale to". Its row and
+// the overlay say so all the time, and there is no dialog in the middle of the game for it, as there is none for one that waits.
+bool ComesBack(const Fallback& f);
 // What the fallback leaves running on the Upscaler row, by name.
 std::string UpscalerRunning(const Fallback& f);
 // What runs on row `k`, for the menu's "Now: ...": its lasting fallback's, else `chosen` (the option in use); "" while it waits.
 std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen);
 // The fallback that row `k` stands under, a failure before a pause; null: it runs as asked.
 const Fallback* FallbackOf(const std::vector<Fallback>& all, RowKey k);
-// The word beside the row's value, "paused", "not needed", "starting" or "off", and beside that the reason in a few words (what runs in its place where none
+// The word beside the row's value, "paused", "not needed", "starting" or "off" ("makes 4K" on the Upscale to row), and beside that the reason in a few words (what runs in its place where none
 // is known). `why`: the reason as sentences, for the row's details; "": none.
 struct RowState {
 	std::string word, below, why;
