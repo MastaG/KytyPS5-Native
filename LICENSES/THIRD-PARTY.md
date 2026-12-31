@@ -2,7 +2,7 @@
 
 KytyLink (erewego, MIT), the host's end of it: shows a title on another device in the home
 network. It is part of the emulator; the notice is in `LICENSES/KytyLink-MIT.txt`.
-https://git.positron.app/Etisare/KytyLink
+https://github.com/erewego/KytyLink
 
 libsodium 1.0.23 (Frank Denis, ISC), which encrypts all that KytyLink sends, is part of the
 emulator as well. Its SHA-256 is by Colin Percival (BSD, two clauses). Both notices are in

@@ -15,7 +15,7 @@ FetchContent_MakeAvailable(opus)
 set(BUILD_TESTING "${kyty_build_testing_saved}")
 install(FILES "${opus_SOURCE_DIR}/COPYING" DESTINATION "licenses/opus")
 
-# KytyLink's host end (https://git.positron.app/Etisare/KytyLink, MIT) with libsodium (ISC), which it fetches by its checksum; a copy in libsodium/ here is taken
+# KytyLink's host end (https://github.com/erewego/KytyLink, MIT) with libsodium (ISC), which it fetches by its checksum; a copy in libsodium/ here is taken
 # instead. Without link-time optimisation: libsodium keeps the compiler from leaving out how it wipes keys by calls that such a build would see through.
 if(KYTY_KYTYLINK)
 	set(KYTYLINK_APP OFF CACHE BOOL "" FORCE)

@@ -38,4 +38,4 @@
 	url = https://github.com/ocornut/imgui.git
 [submodule "3rdparty/kytylink"]
 	path = 3rdparty/kytylink
-	url = https://git.positron.app/Etisare/KytyLink.git
+	url = https://github.com/erewego/KytyLink.git
