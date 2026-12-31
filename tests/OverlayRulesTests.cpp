@@ -605,6 +605,37 @@ void Bounded() {
 	Expect(asked <= 2, "a picture asks for memory");
 }
 
+// The row that says how the picture is made.
+void Sizes() {
+	const auto row = [](Figures::Picture picture) {
+		Figures f;
+		f.picture = std::move(picture);
+		for (const auto& r: Arrange(Judge {}, f, Level::Full, [](std::string_view text, float size) { return static_cast<float>(text.size()) * size / 2; }).rows) {
+			if (r.label == "Picture" && r.values.size() == 1) return r.values[0].text;
+		}
+		return std::string("no row");
+	};
+	const auto is = [&row](Figures::Picture picture, const std::string& text) {
+		g_cases++;
+		const auto got = row(std::move(picture));
+		Expect(got == text, ("the picture: " + got + ", not " + text).c_str());
+	};
+	is({1296, false, "FSR 4 Lite", 2160}, "1296p → FSR 4 Lite → 4K");
+	is({720, false, "QSSR", 1440}, "720p → QSSR → 1440p");
+	is({1440, true, "", 2160}, "up to 1440p → 4K"); // the game's own upscales
+	is({720, false, "", 2160, true}, "720p → stretched → 4K"); // it does not: the game's last pass stretches the picture
+	is({2160, false, "", 2160, true}, "4K");
+	is({1296, true, "QSSR", 2160, false, 864}, "864p (up to 1296p) → QSSR → 4K"); // it changes, and the last picture's is known
+	is({1296, true, "", 2160, false, 1296}, "1296p → 4K");
+	const auto width = [](int now, int most = 1296) {
+		Figures f;
+		f.picture = Figures::Picture {most, true, "FSR 4 Lite", 1440, false, now};
+		return Arrange(Judge {}, f, Level::Full, [](std::string_view text, float size) { return static_cast<float>(text.size()) * size / 2; }).width;
+	};
+	g_cases++;
+	Expect(width(864) == width(1296) && width(864) > width(0) && width(864, 2160) == width(1440, 2160) && width(864, 2160) == width(2160, 2160), "the panel's width goes with the size that the game renders at");
+}
+
 void Print(const std::string& file) {
 	for (const auto& s: Read(file)) {
 		std::printf("== %s\n", s.name.c_str());
@@ -633,6 +664,7 @@ int main(int argc, char** argv) {
 	Marks();
 	Changes();
 	Bounded();
+	Sizes();
 	std::printf("OverlayRulesTests: %d cases, %zu moments, %d failed\n", g_cases, g_moments, g_failed);
 	return g_failed != 0 ? 1 : 0;
 }

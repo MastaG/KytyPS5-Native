@@ -103,6 +103,7 @@ void NoteTitleHdr(bool) {}
 bool TitleSupported() { return false; }
 bool CompositeSdrOnly() { return false; }
 bool GameStretches() { return false; }
+Picture::Control::OwnMade GameMade() { return {}; }
 bool FgDynamicOnly() { return false; }
 bool PssrRoute() { return false; }
 Settings CurrentSettings() { return {}; }
@@ -123,6 +124,7 @@ int PassLines() { return 0; }
 int MadeLines() { return 0; }
 bool OutputUnused() { return false; }
 PacketSize PacketRenderSize() { return {}; }
+int SceneLines() { return 0; }
 bool RenderTableMapped() { return false; }
 bool RenderTableOutOfReach() { return false; }
 RenderResolutionInfo RenderResolutionState() { return {}; }

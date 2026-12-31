@@ -14,6 +14,7 @@
 namespace Loader::NoiseOrder {
 namespace {
 constexpr uint32_t kCodeBytes = 128; // room for the generated code
+constexpr int      kRedZone   = 128; // below the stack pointer, a function's own by the ABI: the title may have values there
 
 // Where the title has the number in edx, once a frame: what the title does there, and then the number for the frame. Every other register and every flag stays.
 class Generated: Xbyak::CodeGenerator {
@@ -21,7 +22,7 @@ public:
 	Generated(uint8_t* title, const BytePatch& at, const CodeRoom::Pieces& place): CodeGenerator(kCodeBytes, title + place.code) {
 		Xbyak::Label own;
 		for (int i = 0; i < at.len; i++) db(at.from[i]);
-		lea(rsp, ptr[rsp - 128]); // (what lies below the stack pointer can be the function's own: the red zone)
+		lea(rsp, ptr[rsp - kRedZone]);
 		pushfq();
 		push(rax);
 		push(rcx);
@@ -42,7 +43,7 @@ public:
 		pop(rcx);
 		pop(rax);
 		popfq();
-		lea(rsp, ptr[rsp + 128]);
+		lea(rsp, ptr[rsp + kRedZone]);
 		jmp(title + at.rva + at.len, T_NEAR);
 	}
 	[[nodiscard]] uint32_t Bytes() const { return static_cast<uint32_t>(getSize()); }

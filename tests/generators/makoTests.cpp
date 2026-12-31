@@ -54,7 +54,8 @@ PICTURE_TEST(MakoRuns) {
 	}
 }
 
-// A picture without HUD that is smaller than the frame (an upscaler's output below 4K in SDR) is scaled, not left out; a larger one is left out.
+// A picture without HUD that is smaller than the frame (an upscaler's output below 4K in SDR) is scaled, not left out; a larger one and one of
+// another shape are left out.
 PICTURE_TEST(MakoScalesTheHudless) {
 	struct Constants { // as makoHudless.comp has them
 		int32_t  w, h, hudless_w, hudless_h;
@@ -74,15 +75,28 @@ PICTURE_TEST(MakoScalesTheHudless) {
 	{
 		MakoWorld w({}, true);
 		w.format = vk::Format::eR8G8B8A8Unorm;
-		for (const vk::Extent2D size: {vk::Extent2D {3840, 2160}, vk::Extent2D {1920, 1080}, vk::Extent2D {2560, 1440}, vk::Extent2D {1706, 960}}) { // (the last: 16:9 to a pixel)
+		for (const vk::Extent2D size: {vk::Extent2D {3840, 2160}, vk::Extent2D {1920, 1080}, vk::Extent2D {2560, 1440}}) {
 			w.hudless = size;
 			(void)w.Fixed();
 			CHECK(w.Fixed() && taken(size));
 		}
-		for (const vk::Extent2D size: {vk::Extent2D {4096, 2160}, vk::Extent2D {3840, 1608}, vk::Extent2D {1920, 804}, vk::Extent2D {1440, 1080}}) { // too large, and other shapes
-			w.hudless = size;
-			CHECK(w.Fixed() && !taken(w.hudless) && !w.Get().Failed());
+		w.hudless = {1366, 768}; // (16:9 to a pixel)
+		CHECK(w.Fixed() && taken(w.hudless));
+		for (const vk::Extent2D other: {vk::Extent2D {4096, 2160}, vk::Extent2D {3840, 1080}, vk::Extent2D {1920, 2160}, vk::Extent2D {1920, 800}, vk::Extent2D {1920, 0}}) {
+			w.hudless = other;
+			CHECK(w.Fixed() && !taken(other) && !w.Get().Failed());
 		}
+	}
+	{
+		Mako::RuntimeSettings settings; // KYTY_MAKO_FG_HUDLESS_SCALE=0
+		settings.hud.scaled = false;
+		MakoWorld w(settings, true);
+		w.format  = vk::Format::eR8G8B8A8Unorm;
+		w.hudless = {1920, 1080};
+		(void)w.Fixed();
+		CHECK(w.Fixed() && !taken(w.hudless));
+		w.hudless = {3840, 2160};
+		CHECK(w.Fixed() && taken(w.hudless));
 	}
 	CheckRules();
 	CHECK(FakeVulkan::Living() == 0);

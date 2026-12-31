@@ -310,6 +310,16 @@ static void KytyLinkRow() {
 	g_link = {Kind::NotRunning, "port 5290: Address already in use"};
 	r      = Row(V2KytyLinkRow);
 	CHECK(r.value == "Not running" && !r.enabled && r.desc == "port 5290: Address already in use");
+	// Which version it is, after what there is to say.
+	g_link = {Kind::NotRunning, "No PyroWave", "1.2.3"};
+	r      = Row(V2KytyLinkRow);
+	CHECK(r.label == "KytyLink" && r.value == "Not running" && r.desc == "No PyroWave. Version 1.2.3");
+	g_link = {Kind::Ready, {}, "1.2.3"};
+	CHECK(Row(V2KytyLinkRow).value == "Ready" && Row(V2KytyLinkRow).desc == "Waiting for the app. Version 1.2.3");
+	g_link = {Kind::Connected, "Deck", "1.2.3"};
+	CHECK(Row(V2KytyLinkRow).value == "Connected: Deck" && Row(V2KytyLinkRow).desc == "Version 1.2.3");
+	g_link = {Kind::Connected, "Deck"}; // the headset app before it
+	CHECK(Row(V2KytyLinkRow).desc.empty());
 }
 
 // Who may connect: from KytyLink's row, with one question before one is unpaired.
@@ -1197,7 +1207,13 @@ static void Pictures(const char* folder) {
 	setenv("KYTY_KYTYLINK", "1", 1);
 	g_link    = {Vr::LinkStatus::Kind::Connected, "Living room"};
 	g_devices = {{.id = "aa", .name = "Living room", .connected = true, .days = 0}, {.id = "bb", .name = "Deck", .days = 0}, {.id = "cc", .name = "Steam Frame", .days = 1}, {.id = "dd", .name = "Phone", .days = 3}};
+	g_link.version = "1.2.3";
+	V2Page console;
+	V2ConsoleRows(console);
+	MenuState at_link = V2SettingsState(static_cast<int>(V2Tab::Console));
+	at_link.selected  = static_cast<int>(std::ranges::find(console.rows, "KytyLink", &V2Row::label) - console.rows.begin());
 	for (const auto& [w, h]: {std::pair {1920, 1080}, std::pair {3840, 2160}, std::pair {1280, 800}}) {
+		(void)picture(w, h, at_link, "console-link");
 		(void)picture(w, h, {Page::LinkedDevices}, "devices");
 		g_new = {.may = May::Allowed};
 		(void)picture(w, h, {Page::LinkedDevices}, "devices-allowed");

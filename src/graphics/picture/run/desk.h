@@ -8,6 +8,7 @@
 
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/control/statusLine.h"
 #include "graphics/picture/run/answers.h"
 
 namespace Picture::Run {
@@ -25,7 +26,8 @@ using Titles::PresetName;
 // True when the running executable is the one its title profile describes (checked in guest memory).
 bool TitleSupported();
 bool CompositeSdrOnly(); // the profile's composite route has no HDR pass (Kyty's upscalers: SDR only)
-bool GameStretches();    // the game's own TAA keeps the render size; its last pass stretches the picture to the output
+bool GameStretches();    // by the profile: the game's own TAA keeps the render size; its last pass stretches the picture to the output
+Control::OwnMade GameMade(); // what that TAA has really had and written last; 0: it has not run, or cannot be read
 bool FgDynamicOnly();    // the profile takes FSR 3.1.6 FG in the dynamic mode only (G37)
 // The game's PSSR packets are what upscales its picture: by the Upscaling mode PS5 Pro (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
 bool PssrRoute();
@@ -69,8 +71,13 @@ bool                          OutputUnused();
 struct PacketSize {
 	int  lines      = 0;     // 0: none has come, or they have stopped
 	bool goes_below = false; // it is the most, and some are smaller
+	int  now        = 0;     // the last packet's
+	bool varies     = false; // it goes with the load
 };
 PacketSize                    PacketRenderSize();
+// The height of the last picture of the game that was read on its way through its own FSR 3 or TAA. 0: none has been, or none for
+// a second of the game's time.
+int                           SceneLines();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
 bool                          RenderTableMapped();
 // The profile knows that table, and this start does not get at it: Kyty holds it through the title's own FSR 3, which does not run on the title's PSSR route.

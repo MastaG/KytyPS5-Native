@@ -176,7 +176,8 @@ void PacketRoute::RenderLines::See(uint32_t lines) {
 	constexpr int  kPackets = 300;
 	const uint32_t largest  = Largest();
 	held_                   = lines == last_ ? std::min(held_ + 1, kHeld + 1) : 1;
-	last_                   = lines;
+	if (last_ != 0 && lines != last_) changes_ = std::min(changes_ + 1, kVaries);
+	last_ = lines;
 	if (held_ == kHeld) {
 		now_ = before_ = 0, count_ = 0;
 	} else if (count_ == kPackets) {

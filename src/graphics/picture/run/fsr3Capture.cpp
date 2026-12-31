@@ -285,6 +285,7 @@ void Frames::TakeJob(const ReadJob& job) {
 	s.job_packets[s.stage++] = job.packet;
 	if (s.stage < std::size(Fsr3::kPasses)) return;
 	choices_.OutputIs(s.n.output);
+	scene_lines_.Seen(s.n.render.h, GameSec());
 	s.id     = ++sequence_;
 	s.packet = job.packet;
 	s.shader = job.shader;

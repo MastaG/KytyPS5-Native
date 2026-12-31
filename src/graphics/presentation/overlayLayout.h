@@ -27,6 +27,8 @@ struct Figures {
 		bool        up_to    = false; // it changes with the load, up to that
 		std::string upscaler;         // that runs; empty: the game's own
 		int         output_h = 0;
+		bool        stretched = false; // the game's own TAA leaves the size as it is, and its last pass stretches the picture
+		int         now_h     = 0;     // where it changes: the last picture's height; 0: not seen
 	};
 	std::optional<Picture> picture;
 	std::string            game_upscaler; // the title's own: "TAA (game)"; shown while none of Kyty's is chosen
@@ -82,6 +84,8 @@ struct Row {
 	std::string              label; // Trouble: its words
 	Tint                     hue = Tint::Dim;
 	std::vector<Value>       values;
+	std::string              widest;        // of a value that changes all the time: the panel is wide enough for this one
+	std::string              brief, brief_widest; // in its place, before a row goes because the panel gets too large
 	std::optional<double>    bar;           // 0 to 1, behind the value
 	std::vector<float>       columns;       // 0 to 1 each, in place of values
 	std::optional<PictureKind> mark;        // before the label, as in the graph

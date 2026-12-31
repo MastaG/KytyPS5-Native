@@ -36,7 +36,8 @@ struct LinkPort {
 struct LinkStatus {
 	enum class Kind { NotAsked, NotRunning, Ready, Connected };
 	Kind        kind = Kind::NotAsked;
-	std::string text; // NotRunning: why; Connected: the name the app gave
+	std::string text    = {}; // NotRunning: why; Connected: the name the app gave
+	std::string version = {}; // of KytyLink's library, as "0.1.1"; empty: this build has none, or it is the headset app before it
 };
 // KytyLink's, or that of the headset app before it.
 [[nodiscard]] LinkStatus GetLinkStatus();

@@ -79,6 +79,7 @@ private:
 	bool EnsureFlow(Size guides);
 	bool MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, const GuideFrame& f, Dump::Sample sample);
 	bool TakeHudless(vk::CommandBuffer command, const Passes::Sets& sets, const GuideFrame& f);
+	bool CanTake(const FrameGen::GuidePlane& hudless);
 	void LookAtHud(vk::CommandBuffer command, const GuideFrame& f);
 
 	void Output(vk::CommandBuffer command, const FrameRef& output, float t);
@@ -132,6 +133,7 @@ private:
 	uint64_t m_last_tick = 0;
 	uint64_t m_generated = 0, m_without_guides = 0, m_retimed = 0;
 	vk::Rect2D m_marked; // the last frame's
+	vk::Extent2D m_told_hudless {}; // the size of a picture without HUD that the log has last, where it is not the frame's
 	uint64_t m_hudless = 0, m_not_hudless = 0, m_stale_hud = 0; // real frames of a title with a picture without HUD
 };
 
@@ -386,9 +388,28 @@ bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, cons
 	return without_hud;
 }
 
+// A picture without HUD of the frame's size, or a smaller one of its shape (to a pixel of rounding), which is scaled. Any other would be
+// stretched, and all of the frame would look like HUD beside it.
+bool Runtime::CanTake(const FrameGen::GuidePlane& hudless) {
+	const vk::Extent2D size {hudless.width, hudless.height};
+	if (size == m_extent) return hudless.pitch >= size.width;
+	const uint64_t across = uint64_t {size.width} * m_extent.height, down = uint64_t {size.height} * m_extent.width;
+	const bool     shape  = (across > down ? across - down : down - across) <= std::max(m_extent.width, m_extent.height);
+	const bool     fits   = size.width != 0 && size.height != 0 && size.width <= m_extent.width && size.height <= m_extent.height && shape &&
+	                  hudless.pitch >= size.width && m_settings.hud.scaled;
+	if (size != std::exchange(m_told_hudless, size)) {
+		std::fprintf(stderr, "[MAKO FG] Kyty's runtime: the title's HUD-less frames are %ux%u, the display's %ux%u: %s\n", size.width, size.height,
+		             m_extent.width, m_extent.height,
+		             fits                 ? "scaled"
+		             : !m_settings.hud.scaled ? "left out (KYTY_MAKO_FG_HUDLESS_SCALE=0)"
+		                                  : "left out, not a smaller one of the same shape");
+	}
+	return fits;
+}
+
 // The real frame to image 2, its picture without HUD in its place in the history. False: it came without one.
 bool Runtime::TakeHudless(vk::CommandBuffer command, const Passes::Sets& sets, const GuideFrame& f) {
-	if (!f.hudless_ok || !CanBeScaledTo(f.hudless, m_extent.width, m_extent.height)) {
+	if (!f.hudless_ok || !CanTake(f.hudless)) {
 		m_not_hudless++;
 		return false;
 	}

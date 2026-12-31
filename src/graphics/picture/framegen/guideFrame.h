@@ -29,7 +29,8 @@ struct GuideFrame {
 	uint32_t   output_w = 0, output_h = 0;
 	float      jitter[2] {}, mv_scale[2] {}, near_plane = 0, far_plane = 0, fov_y = 0, frame_ms = 0;
 	bool       reset = false; // nothing of the previous frames belongs to this one
-	// The frame without its HUD as the display holds the real one: R8G8B8A8, or A2B10G10R10 for a 2_10_10_10 display. Only with hudless_ok.
+	// The frame without its HUD in the display's format: R8G8B8A8, or A2B10G10R10 for a 2_10_10_10 display. Its size can be another than the
+	// display's (an upscaler's output below it). Only with hudless_ok.
 	GuidePlane hudless {};
 	bool       hudless_ok = false;
 };

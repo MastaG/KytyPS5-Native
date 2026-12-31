@@ -54,9 +54,9 @@ struct MakoWorld {
 	vk::Format   format     = vk::Format::eA2B10G10R10UnormPack32;
 	bool         has_guides = true, hud_free = true; // it comes with depth and motion; with its picture without HUD
 	bool         has_way    = false;                 // the title has such pictures (as the runtime was made for)
-	vk::Extent2D hudless {0, 0};                     // that picture's size; 0: the frame's own
 	bool         hud_moves  = false;                 // the player's switch: HUD elements go with the scene
 	bool         hud_skip   = false;                 // the other: the work only where there is HUD
+	vk::Extent2D hudless {0, 0};                     // that picture's size; 0: the frame's own
 
 	std::vector<Picture::FrameGen::Unfit> unusable; // what it told of frames that it can make nothing from
 

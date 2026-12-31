@@ -724,10 +724,10 @@ std::string RrStatusOf(const RrView& v, bool now) {
 	if (v.backend == RrBackend::Mode) { // at start only: what this start renders
 		const auto i = Loader::RenderModeTable::State();
 		if (i.height == 0) {
-			return i.two_modes ? "As on a PS5: 1440p Performance, 4K Cinematic" : "Now 4K, as on a PS5";
+			return i.two_modes ? "As on a PS5: 1440p Performance, 4K Cinematic" : now ? "Now 4K, as on a PS5" : "4K, as on a PS5";
 		}
 		if (!now && !i.two_modes) return "";
-		return "Now " + std::to_string(i.height) + "p" + (!i.two_modes ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
+		return (now ? "Now " : "") + std::to_string(i.height) + "p" + (!i.two_modes ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
 	}
 	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
 		if (!v.mode_known) return kSizeNotKnown;
@@ -914,6 +914,9 @@ struct V2Image {
 	IP::ImageSettings run;       // what runs: this start's source, output and render size, not the next one's
 	IP::DisplayState  disp;
 	IP::Plan          plan_now, plan, plan_run;
+	int               render_now  = 0; // the height of the game's last picture; 0: not seen
+	int               render_most = 0; // and the most it may have now; 0: not known
+	bool              render_varies = false; // it goes with the load
 };
 std::string V2Strip(std::string v); // (below)
 
@@ -1000,7 +1003,6 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	}
 	c.vulkan_built        = DlssFacts().vulkan_built;
 	if (const char* m = std::getenv("KYTY_HLX_MISSING")) c.hlx_missing = m; // (run script: HLX not set up; G47)
-	c.own_stretches       = GameStretches();
 	c.own_upscaler        = GameUpscalerLabel();
 	c.sdr_composite_only  = CompositeSdrOnly();
 	c.hlx_backend_row     = HlxBackendOffered();
@@ -1019,6 +1021,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		}
 	}
 	c.output_h            = v.output_h > 0 ? v.output_h : 2160;
+	c.own_stretches       = IP::OwnStretches(GameMade(), GameStretches(), ScreenOf1080() ? 1080 : c.output_h);
 	c.pass_output_h       = PassLines();
 	im.disp               = DisplayNow();
 	auto& n               = im.now;
@@ -1113,6 +1116,12 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		im.run.render_h   = size.lines;
 		c.size_by_packets = true;
 		c.size_moves      = size.goes_below;
+		im.render_now     = size.now;
+		im.render_varies  = size.varies;
+		im.render_most    = v.backend == RrBackend::Bounds && size.lines > 0 ? std::max(v.now_h, size.lines) : size.lines; // (that limit is in place on either path)
+	} else {
+		im.render_now  = NativeUpscaler::SceneLines();
+		im.render_most = IP::RenderHeight(c, im.run);
 	}
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, room);
 	auto fallbacks        = FallbacksNow();
@@ -1128,7 +1137,8 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	                                                           .stands_in     = stands_in,
 	                                                           .made          = MadeLines(),
 	                                                           .engine_writes = drs.target,
-	                                                           .unused        = OutputUnused()});
+	                                                           .unused        = OutputUnused(),
+	                                                           .own           = GameMade()});
 	// The render rows' steps as this backend offers them now, for the plan file: Decky's rows use them instead of its own
 	// lists (gaps.md G27). Value row: "scale:<N>" then "fixed:<H>", with the menu's text; Lowest: the floor heights.
 	if (v.backend != RrBackend::None && !v.unavailable) {
@@ -3293,13 +3303,13 @@ void V2GameRows(V2Page& p) {
 		r.next      = v.apply_mode != Gfx::ApplyMode::Live;
 		r.can_left  = true;
 		r.can_right = true;
-		r.detail    = (v.original_known ? "game's own: " + v.formatted_original + " \xc2\xb7 " : std::string()) + "now: " + v.formatted_effective +
+		r.detail    = (v.original_known ? "Game: " + v.formatted_original + " \xc2\xb7 " : std::string()) + "now: " + v.formatted_effective +
 		              (v.pending_restart ? " \xc2\xb7 after a restart" : "") + (v.overwritten_by_game ? " \xc2\xb7 the game set it back" : "");
 		r.desc      = v.description + (v.apply_mode == Gfx::ApplyMode::Live ? " Choose Apply below to use it." : " Choose Save below to keep it.");
 		r.step   = [i](int d) { ActivateGraphics(i, d); };
 		p.rows.push_back(std::move(r));
 	}
-	static constexpr const char* kActions[GfxActionCount] = {"Apply", "Save", "Back to the game's own settings"};
+	static constexpr const char* kActions[GfxActionCount] = {"Apply", "Save", "Back to the game's settings"};
 	static constexpr const char* kDescs[GfxActionCount]   = {"Applies the changes that work during play.", "Keeps your choices for this game.",
 	                                                         "Every setting as the game has it. Save keeps that."};
 	for (int a = 0; a < static_cast<int>(GfxActionCount); a++) {
@@ -3991,6 +4001,9 @@ void V2KytyLinkRow(V2Page& p) {
 		k.enabled = link.kind != Vr::LinkStatus::Kind::NotRunning;
 		k.value   = !k.enabled ? "Not running" : link.kind != Vr::LinkStatus::Kind::Connected ? "Ready" : link.text.empty() ? "Connected" : "Connected: " + link.text;
 		k.desc    = link.kind == Vr::LinkStatus::Kind::Connected ? "" : k.enabled ? "Waiting for the app." : link.text;
+		if (!link.version.empty()) {
+			k.desc += (k.desc.empty() ? "" : k.desc.ends_with('.') ? " " : ". ") + ("Version " + link.version);
+		}
 		if (const char* on = std::getenv("KYTY_KYTYLINK"); k.enabled && on != nullptr && std::strcmp(on, "1") == 0) { // (the link before it has no devices)
 			k.submenu  = true;
 			k.activate = [] {
@@ -5984,11 +5997,16 @@ OverlayLive::PictureNow PictureOf(const V2Image& now) {
 	const auto asked    = offered ? now.run.upscaler : Picture::Upscale::Kind::Game;
 	const auto fallback = IP::FallbackOf(now.plan_run.fallbacks, IP::RowKey::Upscaler);
 	OverlayLive::PictureNow p;
-	p.render_h = IP::RenderHeight(now.caps, now.run);
-	p.up_to    = now.caps.RendersUpTo();
+	p.render_h = now.render_most;
+	p.up_to    = now.caps.RendersUpTo() || (now.caps.size_by_packets && now.render_now > 0 && now.render_now < now.render_most);
+	if ((p.up_to || now.render_varies) && now.render_now > 0) {
+		p.render_h = std::max(p.render_h, now.render_now);
+		p.now_h    = now.render_now;
+	}
 	p.upscaler = OverlayRules::UpscalerThatRuns(asked, fallback);
 	p.output_h = now.plan_run.output_h;
 	p.feature  = OverlayRules::UpscalerFeature(asked, fallback);
+	p.stretched = p.upscaler.empty() && now.caps.own_stretches; // (as UpscalerText has it)
 	return p;
 }
 

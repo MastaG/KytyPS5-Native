@@ -35,6 +35,7 @@ static struct Run {
 	bool                           profile  = true;
 	bool                           on_pssr  = false;
 	Picture::Run::PacketSize       packets; // PacketRenderSize
+	int                            scene_lines = 0;
 	Loader::RenderFixedTier::Info  tier;
 	bool                           picks    = false; // Kyty picks the upscaler that he has not chosen: `pick`
 	Picture::Control::UpscalerKind chosen   = Picture::Control::UpscalerKind::Game, pick = Picture::Control::UpscalerKind::Fsr3;
@@ -45,6 +46,8 @@ static struct Run {
 	std::string                    own_upscaler; // "TAA (game)"; empty: not known
 	std::string                    title = "PPSA38500", version = "01.002.001";
 	Loader::RenderDrsBounds::Info  bounds;
+	Loader::RenderModeTable::Info  modes;
+	Loader::GraphicsSettings::MenuSnapshot graphics;
 	int                            sent_output = -1; // to an engine that takes it itself
 	std::string                    program;          // MAKO FG's own, on this PC
 	bool                           no_dlss   = false; // HLX DLSS is not built here
@@ -61,6 +64,7 @@ namespace Picture::Run {
 bool         TitleSupported() { return g_run.profile; }
 bool         CompositeSdrOnly() { return false; }
 bool         GameStretches() { return false; }
+Picture::Control::OwnMade GameMade() { return {}; }
 std::string  GameUpscalerLabel() { return g_run.own_upscaler; }
 bool         FgDynamicOnly() { return false; }
 bool         FgHasHudless() { return g_run.hudless; }
@@ -88,6 +92,7 @@ InFrameOffer                  UpscalerInFrame() { return {.on = g_run.picks, .co
 std::pair<uint32_t, uint32_t> OutputSize() { return {3840, 2160}; }
 int                           PassLines() { return 0; }
 int                           MadeLines() { return 0; }
+int                           SceneLines() { return g_run.scene_lines; }
 bool                          OutputUnused() { return false; }
 PacketSize                    PacketRenderSize() { return g_run.packets; }
 bool                          RenderTableMapped() { return false; }
@@ -173,7 +178,7 @@ namespace PadGlyphs {
 bool NeedsRestart() { return false; }
 } // namespace PadGlyphs
 namespace GraphicsSettings {
-MenuSnapshot Snapshot() { return {}; }
+MenuSnapshot Snapshot() { return g_run.graphics; }
 } // namespace GraphicsSettings
 namespace LiveRenderScale {
 bool Active() { return false; }
@@ -183,7 +188,7 @@ namespace RenderStepTable {
 Info State() { return {}; }
 } // namespace RenderStepTable
 namespace RenderModeTable {
-Info State() { return {}; }
+Info State() { return g_run.modes; }
 } // namespace RenderModeTable
 namespace RenderFixedTier {
 Info State() { return g_run.tier; }
@@ -742,6 +747,16 @@ static void KytysPick() {
 	setenv("KYTY_QSSR", "0", 1);
 }
 
+// The page Game: the option that leaves a setting to the game is called "Game" there too, as in the row's value.
+static void SettingsOfTheGame() {
+	g_run.graphics = {.active = true, .settings = {{.label = "Shadows", .original_known = true, .formatted_staged = "Low", .formatted_effective = "Low", .formatted_original = "High"}}};
+	V2Page page;
+	V2GameRows(page);
+	CHECK(page.rows.at(0).detail == "Game: High \xc2\xb7 now: Low");
+	for (const auto& row: page.rows) CHECK((row.label + row.value + row.detail + row.desc).find("game's own") == std::string::npos);
+	g_run.graphics = {};
+}
+
 // The title's own setting has a size, its fourth tier's, and its PSSR packets another: the overlay, the status line and the line under the rows say the packets'.
 static void SizeOfThePackets() {
 	const auto image = [] { return V2ImageNow(false); };
@@ -756,6 +771,52 @@ static void SizeOfThePackets() {
 	g_run.packets.goes_below = true;
 	CHECK(PictureOf(image()).render_h == 1368 && PictureOf(image()).up_to && line().starts_with("Up to 1368p") && RrStatus(RrViewNow()).ends_with("now up to 1368p"));
 	g_run.on_pssr = false, g_run.packets = {}, g_run.tier = {};
+
+	// The overlay has the size of the game's last picture beside the most, where the size changes at all.
+	const auto shows = [&](int now, int most, bool up_to) {
+		const auto p = PictureOf(image());
+		return p.now_h == now && p.render_h == most && p.up_to == up_to;
+	};
+	g_run.on_pssr = true;
+	g_run.packets = {.lines = 1080, .goes_below = true, .now = 864};
+	CHECK(shows(864, 1080, true));
+	g_run.packets = {.lines = 1080, .now = 1080};
+	CHECK(shows(0, 1080, false)); // (it stays)
+	g_run.packets.varies = true;
+	CHECK(shows(1080, 1080, false)); // (for the moment)
+	g_run.bounds = {.status = 1, .ready = true, .min = 20.8, .max = 60};
+	CHECK(shows(1080, 1296, true)); // (an engine's limit is known: it may go higher at any time)
+	g_run.packets = {.lines = 1296, .goes_below = true, .now = 1296};
+	CHECK(shows(1296, 1296, true));
+	g_run.packets = {};
+	CHECK(shows(0, 0, false)); // (no packets: the picture is made another way, and what of that is not known)
+	g_run.on_pssr = false;
+	CHECK(shows(0, 1296, true)); // (its own way, which is not read)
+	g_run.scene_lines = 900;
+	CHECK(shows(900, 1296, true));
+	g_run.scene_lines = 1440; // (more than there should be: what is seen counts)
+	CHECK(shows(1440, 1440, true));
+	g_run.bounds = {}, g_run.scene_lines = 720;
+	CHECK(PictureOf(image()).now_h == 0); // (one size, which the line has already)
+	g_run.scene_lines = 0;
+
+	// Each mode of the title has a size, written at this start: the line has both, and "now" once, for what runs.
+	const auto status = [] { return RrStatus(RrViewNow()); };
+	g_run.modes       = {.decided = true, .status = 1, .base_h = 1440, .max_h = 2160, .max_scale = 150, .two_modes = true};
+	CHECK(status() == "As on a PS5: 1440p Performance, 4K Cinematic");
+	g_run.modes.width = 1280, g_run.modes.height = 720;
+	CHECK(status() == "Now 720p Performance, 4K Cinematic");
+	g_run.on_pssr = true;
+	CHECK(status() == "720p Performance, 4K Cinematic");
+	g_run.packets = {.lines = 720};
+	CHECK(status() == "720p Performance, 4K Cinematic \xc2\xb7 now 720p");
+	g_run.packets = {.lines = 2160}; // (the other mode)
+	CHECK(status() == "720p Performance, 4K Cinematic \xc2\xb7 now 2160p");
+	g_run.modes.every_mode = true, g_run.packets = {.lines = 720};
+	CHECK(status() == "720p in both modes \xc2\xb7 now 720p");
+	g_run.modes.two_modes = false, g_run.modes.height = 0, g_run.packets = {.lines = 2160};
+	CHECK(status() == "4K, as on a PS5 \xc2\xb7 now 2160p");
+	g_run.on_pssr = false, g_run.packets = {}, g_run.modes = {};
 }
 
 // ---- HLX DLSS's one-time set-up, asked for from the running game (dlssSetup.h) ----
@@ -1175,6 +1236,7 @@ int main(int argc, char** argv) {
 		Libs::Graphics::NoLineStaysNone();
 		Libs::Graphics::WhatCannotBeUsed();
 		Libs::Graphics::ImageSource();
+		Libs::Graphics::SettingsOfTheGame();
 		Libs::Graphics::SizeOfThePackets();
 		Libs::Graphics::MakoProgram();
 		Libs::Graphics::SizeOfTheEngine();

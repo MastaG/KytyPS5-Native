@@ -82,9 +82,9 @@ KYTY_DUP_VAL_THEN_EMPTY=from_default
 KYTY_MENU_PAUSE=0
 ENV
 run_case
-check "KYTY_HOST_CPUS stays empty" '[ "$(env_val KYTY_HOST_CPUS)" = "SET:" ]'
-check "KYTY_AVPLAYER_THREADS stays empty (not 16 or 1)" '[ "$(env_val KYTY_AVPLAYER_THREADS)" = "SET:" ]'
-check "KYTY_DUP_VAL_THEN_EMPTY stays empty" '[ "$(env_val KYTY_DUP_VAL_THEN_EMPTY)" = "SET:" ]'
+check "KYTY_HOST_CPUS is not there" '[ "$(env_val KYTY_HOST_CPUS)" = "UNSET" ]'
+check "KYTY_AVPLAYER_THREADS is not there (not 16 or 1)" '[ "$(env_val KYTY_AVPLAYER_THREADS)" = "UNSET" ]'
+check "KYTY_DUP_VAL_THEN_EMPTY is not there" '[ "$(env_val KYTY_DUP_VAL_THEN_EMPTY)" = "UNSET" ]'
 check "KYTY_DUP_EMPTY_THEN_VAL keeps last value" '[ "$(env_val KYTY_DUP_EMPTY_THEN_VAL)" = "SET:kept" ]'
 check "KYTY_MENU_PAUSE still takes env-default=0" '[ "$(env_val KYTY_MENU_PAUSE)" = "SET:0" ]'
 check "KYTY_EVERY_GAME_OVERRIDDEN excludes empty MENU_PAUSE" '[ "$(env_val KYTY_EVERY_GAME_OVERRIDDEN)" = "SET:" ]'
