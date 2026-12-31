@@ -949,7 +949,7 @@ class Launch(unittest.TestCase):
         everyone = main._flags("")
         gates = main._flag_titles()
         self.assertEqual(set(gates["pssr_base"]), {n.split("-")[0] for n in pssr})
-        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]), (("PPSA38500",), ("PPSA01341", "PPSA07631", "PPSA38500")))
+        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]), (("PPSA38500",), ("PPSA01341", "PPSA07631", "PPSA21564", "PPSA38500")))
         for key, titles in gates.items():
             for t in titles:
                 for tid in regions(t):
@@ -1633,9 +1633,9 @@ class FlagTextTest(unittest.TestCase):
         self.assertIn("KYTY_PSSR_BASE", rows("PPSA07631"))
         self.assertIn("KYTY_PSSR_BASE_FREE", rows("PPSA07631"))
         self.assertNotIn("KYTY_PSSR_LIVE", rows("PPSA07631"))
-        for tid in ("PPSA01341", "PPSA01342"):
+        for tid in ("PPSA01341", "PPSA01342", "PPSA21564"):
             self.assertIn("KYTY_PSSR_BASE", rows(tid))
-        for tid in ("PPSA21564", "PPSA34056"):  # (no file)
+        for tid in ("PPSA21567", "PPSA34056"):  # (no file; the first has another executable than PPSA21564)
             self.assertNotIn("KYTY_PSSR_BASE", rows(tid))
         self.assertIn("KYTY_RENDER_DRS_BOUNDS", rows("PPSA07631"))
         self.assertNotIn("KYTY_RENDER_DRS_BOUNDS", rows("PPSA38500"))

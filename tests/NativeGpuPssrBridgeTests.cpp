@@ -368,7 +368,7 @@ void TestPssrFiles() {
 		Check(U::ReadEntry(path).problem == "it is not a JSON object", "a file cut short");
 		std::filesystem::remove(path);
 	}
-	Check(seen >= 4, "the shipped files");
+	Check(seen >= 5, "the shipped files");
 	std::string problem = "x";
 	Check(U::Find("PPSA00000", "01.000.000", &problem) == nullptr && problem.empty(), "no file is no problem");
 }
@@ -642,6 +642,111 @@ void TestSmallerOutput() {
 	U::g_active.store(nullptr);
 }
 
+// The two titles of the older library, as their files say it: PPSA01341 has the later call of it, PPSA21564 the earlier one.
+void TestPssrUnlockOlder() {
+	namespace U = Loader::PssrUnlock;
+	const U::Title *a = U::Find("PPSA01341", "01.007.000"), *b = U::Find("PPSA21564", "01.019.000");
+	Check(a != nullptr && b != nullptr && U::Find("PPSA38500", "01.002.001")->form.source == Pssr::Source::Mfsr2, "two of the older library, the others of the newer");
+	Check(a->form.source == Pssr::Source::Psml && !a->form.standard_depth && !a->form.jitter_in_motion && a->form.motion_gamma == 1 && a->form.mask_left_out && !a->form.previous_depth_left_out,
+	      "PPSA01341: reversed depth, no jitter in its motion, a mask of its own");
+	Check(b->form.source == Pssr::Source::PsmlLegacy && b->form.standard_depth && b->form.jitter_in_motion && b->form.motion_gamma == 1 && b->form.mask_left_out && b->form.previous_depth_left_out,
+	      "PPSA21564: depth that is not reversed, jitter in its motion, a mask and a previous depth");
+	for (const auto* t: {a, b}) {
+		Check(t->shared_blocks == 1 && t->context_blocks == 1 && !t->blocks_apart && t->memory_type == 12 && t->title_render_size && t->output_w == 3840, "one block each, the title's own render size");
+	}
+	Check(U::RenderSizeOk(*a, 2560, 1440) && U::RenderSizeOk(*a, 3840, 2160) && !U::RenderSizeOk(*a, 1920, 1078), "PPSA01341: 1080 lines and more");
+	Check(U::RenderSizeOk(*b, 2432, 1368) && U::RenderSizeOk(*b, 3328, 1872), "PPSA21564: the sizes it plays at");
+
+	static const U::Session older {0x10000000, a, 0, 0, 12000 * U::kMiB, nullptr}, other {0x10000000, b, 0, 0, 12000 * U::kMiB, nullptr};
+	uint64_t pointer = 0;
+	uint32_t value   = 0;
+	Check(!U::OpenForPsml() && !U::OpenFor(Pssr::Source::Psml) && !U::MirrorAt(&pointer, &value), "no route: nothing is open");
+	U::g_active.store(&older);
+	Check(U::OpenForPsml() && U::OpenFor(Pssr::Source::Psml) && !U::OpenFor(Pssr::Source::PsmlLegacy) && !U::OpenFor(Pssr::Source::Mfsr2), "one library, one of its calls");
+	Check(U::MirrorAt(&pointer, &value) && pointer == 0x10000000 + 0x2ee5588 && value == 1, "where PPSA01341 says that it mirrors its picture");
+	U::g_active.store(&other);
+	Check(U::OpenForPsml() && U::OpenFor(Pssr::Source::PsmlLegacy) && !U::MirrorAt(&pointer, &value), "PPSA21564's");
+	U::g_active.store(nullptr);
+
+	Check(a->held_back_mib == 8 && b->held_back_mib == 0, "memory held back for the library");
+	Check(U::WithoutHeldBack(100 * U::kMiB) == 100 * U::kMiB, "nothing is held back without a route");
+	U::g_held_back.store(8 * U::kMiB);
+	Check(U::WithoutHeldBack(100 * U::kMiB) == 92 * U::kMiB && U::WithoutHeldBack(6 * U::kMiB) == 0, "until the library has its blocks");
+	U::HeldBackIsTaken();
+	Check(U::WithoutHeldBack(6 * U::kMiB) == 6 * U::kMiB, "then all of it is the title's");
+}
+
+// A packet of theirs, as their code makes it.
+Packet Older(const Loader::PssrUnlock::Title& t, uint32_t w, uint32_t h) {
+	Packet p;
+	const bool standard = t.form.standard_depth;
+	SetTexture(p.r.output, 3840, 2160, kR11g11b10f, 0x100000000ull);
+	SetTexture(p.r.input, w, h, standard ? kRgba16f : kR11g11b10f, 0x200000000ull, 27);
+	SetTexture(p.r.depth, w, h, kR32f, 0x300000000ull, 24);
+	SetTexture(p.r.motion, w, h, standard ? kRgba16f : kRg16f, 0x400000000ull, 27);
+	SetTexture(p.r.exposure, 1, 1, kR32f, 0x500000000ull);
+	SetTexture(p.e.particle_mask, w, h, kR8, 0x600000000ull, 27);
+	p.r.width = w, p.r.height = h, p.r.context = 42, p.r.pre_exposure = 1;
+	p.r.jitter[0] = 0.25f, p.r.jitter[1] = -0.375f;
+	p.r.motion_scale[0] = -static_cast<float>(w), p.r.motion_scale[1] = -static_cast<float>(h);
+	p.r.flags         = standard ? 0 : Pssr::kReverseDepth;
+	p.e.title_flags   = p.r.flags << 15;
+	p.e.source        = static_cast<uint32_t>(t.form.source);
+	p.e.magic         = Pssr::ExtensionMagic;
+	p.e.dwords        = Pssr::ExtensionDwords;
+	p.e.context_width = 3840, p.e.context_height = 2160, p.e.context_generation = 1, p.e.dispatch_id = 2;
+	p.e.depth_range[0] = 0.1f, p.e.depth_range[1] = 10000;
+	p.e.motion_gamma       = 1;
+	p.e.previous_jitter[0] = -0.125f, p.e.previous_jitter[1] = 0.125f;
+	p.e.present            = Pssr::kHasDepthRange | Pssr::kHasParticleMask | Pssr::kHasPreviousJitter;
+	if (standard) {
+		SetTexture(p.e.previous_depth, w, h, kR32f, 0x700000000ull, 24);
+		p.e.motion_offset[0] = 0.375f, p.e.motion_offset[1] = -0.5f; // the jitter less the one before
+		p.e.present |= Pssr::kHasPreviousDepth | Pssr::kHasMotionOffset;
+	}
+	return p;
+}
+
+void TestOlderPackets() {
+	namespace U = Loader::PssrUnlock;
+	static const U::Session first {0, U::Find("PPSA01341", "01.007.000"), 0, 0, 12000 * U::kMiB, nullptr}, second {0, U::Find("PPSA21564", "01.019.000"), 0, 0, 12000 * U::kMiB, nullptr};
+	for (const auto* s: {&first, &second}) {
+		const bool   standard = s->title->form.standard_depth;
+		const Packet good     = standard ? Older(*s->title, 2432, 1368) : Older(*s->title, 2560, 1440);
+		U::g_active.store(s);
+		const auto trouble = [&](const Packet& p) {
+			const char* why = UpscalerTrouble(p.r, p.e, Assess(true, p.r, &p.e, false, false, true, true), Session());
+			return std::string(why != nullptr ? why : "");
+		};
+		const auto refused = [&](auto change, const char* what) {
+			Packet p = good;
+			change(p);
+			Check(!trouble(p).empty(), what);
+			return trouble(p);
+		};
+		Check(trouble(good).empty(), "the title's own packet");
+		Check(!UpscalerContract(good.r, good.e, AssessGpu(good)), "which nothing takes without the route");
+		Check(UpscalerFlags(good.r, false) == (Picture::Upscale::kDynamic | Picture::Upscale::kHdr | (standard ? 0u : static_cast<uint32_t>(Picture::Upscale::kInverted))), "depth as it runs");
+		Check(refused([](Packet& p) { p.e.source = static_cast<uint32_t>(Pssr::Source::Mfsr2); }, "another library").find("another PSSR") != std::string::npos, "in words");
+		refused([](Packet& p) { p.r.flags ^= Pssr::kReverseDepth, p.e.title_flags ^= Pssr::kReverseDepth << 15; }, "depth the other way round");
+		refused([](Packet& p) { p.e.motion_gamma = 0; }, "another curve");
+		refused([](Packet& p) { p.e.title_flags |= 1u << 14; }, "a flag that nobody knows");
+		refused([](Packet& p) { p.e.title_flags |= Pssr::kReverseDepth; }, "a flag in the newer library's place");
+		refused([](Packet& p) { p.e.present |= Pssr::kHasVrLookup; }, "a headset's table");
+		refused([](Packet& p) { p.r.pre_exposure = 0; }, "no pre-exposure");
+		refused([](Packet& p) { p.e.motion_offset[0] += 0.25f, p.e.present |= Pssr::kHasMotionOffset; }, "an offset that is not the jitter's");
+		if (standard) {
+			refused([](Packet& p) { p.e.present &= ~Pssr::kHasPreviousJitter; }, "an offset with no jitter to compare with");
+			Packet p = good; // the title's first picture, and each after a new size: no past, so no motion
+			p.r.flags |= Pssr::kReset, p.e.present &= ~Pssr::kHasPreviousJitter;
+			Check(trouble(p).empty(), "a reset");
+		} else {
+			refused([](Packet& p) { p.e.present |= Pssr::kHasPreviousDepth; }, "a previous depth that its file does not name");
+		}
+	}
+	U::g_active.store(nullptr);
+}
+
 // The base-console path's views (David's ff960df01 / 1c53e545a test, with the session's render range).
 void TestBaseViews() {
 	namespace U = Loader::PssrUnlock;
@@ -793,6 +898,8 @@ int main() {
 	TestPssrUnlock();
 	TestPssrUnlockSaros();
 	TestSmallerOutput();
+	TestPssrUnlockOlder();
+	TestOlderPackets();
 	TestBaseViews();
 	TestPackSwitches();
 	TestPerceptualBridge();

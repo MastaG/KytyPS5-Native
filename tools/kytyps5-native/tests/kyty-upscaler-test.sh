@@ -484,7 +484,7 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 			'[ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ] && [ -z "$(envv KYTY_VIDEO_OUT_RESOLUTION)$(envv KYTY_RENDER_PRESET_PATCH)$(envv KYTY_UPSCALE_PRESET)" ]'
 		rm -rf "$T"
 	done
-	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002" "PPSA01341 01.007.000"; do
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002" "PPSA01341 01.007.000" "PPSA21564 01.019.000"; do
 		kept_case "${t% *} PSSR, the game's own upscaler" $t 'KYTY_UPSCALER=game\n' 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_IMAGE_SOURCE
 		check "${t% *}: the route is not asked for" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
 		printf 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
@@ -517,7 +517,7 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 		run
 	}
 	quiet() { ! envv KYTY_FALLBACKS | grep -qE "(^|;)(upscaler|source)[|]"; }
-	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002" "PPSA01341 01.007.000"; do
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002" "PPSA01341 01.007.000" "PPSA21564 01.019.000"; do
 		route $t 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
 		check "${t% *}: none chosen: the route is open, and nobody has written one" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ -z "$(envv KYTY_UPSCALER)" ] && quiet'
 		check "${t% *}: nor in the menu file" '[ "$(cat "$C/menu/$ID")" = KYTY_IMAGE_SOURCE=pssr ]'
