@@ -38,6 +38,7 @@
 #include "loader/renderStepTable.h"
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
 #include "loader/fadePattern.h"
+#include "loader/drsGrid.h"
 #include "loader/noiseOrder.h"
 #include "loader/pssrUnlockInstall.h" // KYTY_PSSR_BASE: PSSR on the base console (PPSA38500 01.002.001)
 #include "loader/taaJitterOrder.h"
@@ -2132,6 +2133,9 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	}
 	if (!NoiseOrder::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_NOISE_ORDER, behind the same
 		EXIT("Order of the noise: instruction cache flush failed after the code was changed\n");
+	}
+	if (!DrsGrid::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_RENDER_DRS_GRID=0 leaves it; the sizes come from RenderDrsBounds
+		EXIT("Steps of the render size: instruction cache flush failed after the code was changed\n");
 	}
 #endif
 	// The player's patches, behind Kyty's fixes: one that needs the place of a fix is left out, and the player is told (GamePatch::TakeNotice).

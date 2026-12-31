@@ -1,7 +1,7 @@
 #pragma once
 
 // The room behind a title's code: the zeros between its end and that of its last page. Nothing of the title's uses them, and they are near enough for a jump. Two want
-// them: Kyty, for the code it generates and what that works with (loader/fadePattern.h, loader/taaJitterOrder.h, loader/noiseOrder.h), and a patch of the player's
+// them: Kyty, for the code it generates and what that works with (loader/fadePattern.h, loader/taaJitterOrder.h, loader/noiseOrder.h, loader/drsGrid.h), and a patch of the player's
 // (loader/gamePatch.h). That such bytes are zero does not say that nobody has them: a patch may keep there what is zero at first.
 //
 // Kyty's fixes come first (the owner, 31 December 2026: "fixes are more important than any patches"): they take their pieces before a patch of the player's is

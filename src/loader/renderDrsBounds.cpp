@@ -1,5 +1,6 @@
 #include "loader/renderDrsBounds.h"
 
+#include "loader/drsGrid.h"
 #include "loader/renderGuestMemory.h"
 #include "loader/renderResolution.h"
 
@@ -302,7 +303,8 @@ void Worker() {
 	std::unique_lock lock(g_mutex);
 	for (;;) {
 		// Ticks until the game's bounds are seen (to show them), then while a choice is held.
-		const bool active = !g_ready || g_held || Wanted() || g_up_want || g_up_held || g_sec_held || (g_heur_ticks > 0 && g_heur_logged < kHeurLogMax);
+		const bool active = !g_ready || g_held || Wanted() || g_up_want || g_up_held || g_sec_held || (g_heur_ticks > 0 && g_heur_logged < kHeurLogMax) ||
+		                    DrsGrid::Follows();
 		if (active) {
 			g_cv.wait_for(lock, kTick, [] { return g_wake; });
 		} else {
@@ -310,6 +312,7 @@ void Worker() {
 		}
 		g_wake = false;
 		Tick();
+		if (g_ready) DrsGrid::Follow({.min = g_last.min, .max = g_last.max, .output_h = g_last.output_h});
 	}
 }
 
