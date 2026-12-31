@@ -204,7 +204,9 @@ void Notices::Tick() {
 	LogIdle(!facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
 	const bool title_stands_in = state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between;
 	SharpenWith(title_stands_in); // (between: the next scene's picture is Kyty's at once)
-	FollowJitterRound(up == UpscalerKind::Game || title_stands_in);
+	const bool by_title = up == UpscalerKind::Game || title_stands_in;
+	FollowJitterRound(by_title);
+	emulator_.picture_by_kyty(!by_title);
 }
 
 } // namespace Picture::Run
