@@ -249,7 +249,7 @@ wrong is not used, and the log names the field (`[pssr-base]`). Before anything 
 | `game` | `title_id` and `version`, as in the name. Another region's title id is looked up by the one that `beta/image-options.json` names for it |
 | `note` | for people, where the numbers come from. Not needed |
 | `without_profile` | no upscaler profile is shipped for the executable: a Kyty upscaler runs on this route or not at all |
-| `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least |
+| `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least. Copies of one version can differ in the first: then a list, with the size of each copy in which the places were read. Another size refuses the route, and the log has it |
 | `compares`, `soc` | the `cmp byte [soc], 1` that choose PSSR, and the byte they read; Kyty changes the 1 to 0. Not needed with `patches` |
 | `patches` | `at`, and the bytes there `from` and `to`, at most 8, as many as there were. Not needed with `compares` |
 | `jitter_order` | patches like those above that give the game's jitters another order on this route (`KYTY_PSSR_JITTER_ORDER=0` leaves the game's own); where the bytes differ the game's order stays and the log says so. Not needed |

@@ -328,8 +328,18 @@ void TestPssrFiles() {
 			}
 		}
 		Json out           = good; // an address outside the code, a patch of another length
-		out["unchanged"][0]["at"] = good["code_bytes"];
+		const Json size = good["code_bytes"].is_array() ? good["code_bytes"][0] : good["code_bytes"];
+		out["unchanged"][0]["at"] = size;
 		Check(read(out).title == nullptr, "outside the code");
+		// Several executables of one version: an address has to be in the code of each.
+		out = good, out["code_bytes"] = {size, 0xfffffff0u};
+		Check(read(out).title != nullptr && read(out).title->code_sizes.size() == 2 && read(out).title->code_sizes[1] == 0xfffffff0u, "another executable, with more code");
+		out["code_bytes"][1] = 0x1000;
+		Check(read(out).title == nullptr, "one that is too short for the places");
+		for (const Json& wrong: {Json::array(), Json {size, "x"}, Json(std::vector<Json>(9, size))}) {
+			out["code_bytes"] = wrong;
+			Check(read(out).title == nullptr && read(out).problem.find("\"code_bytes\"") != std::string::npos, "no list of sizes");
+		}
 		// Any number of blocks, none at all too; but not more than the title has places for, where its file says how many.
 		out = good, out["blocks"]["shared"] = out["blocks"]["context"] = 0;
 		Check(read(out).title != nullptr && read(out).title->shared_blocks == 0, "no blocks");
@@ -446,11 +456,11 @@ void TestPssrUnlock() {
 	          t3->scale_resume - t3->scale_site == t->scale_resume - t->scale_site && t3->pool_pages == t->pool_pages &&
 	          t3->support_bit == t->support_bit && t3->mode_value == t->mode_value && t3->render_h == t3->render_w + 4,
 	      "PPSA38500 01.003.001: the same shape at its own addresses");
-	Check(t->text_filesz == 0x8f692dc && t->soc == 0xe0e7650 && t->sites[0] == 0x62e5ef3 && t->sites[21] == 0x642b77a &&
+	Check(t->code_sizes == std::vector<uint32_t> {0x8f692dc} && t->soc == 0xe0e7650 && t->sites[0] == 0x62e5ef3 && t->sites[21] == 0x642b77a &&
 	          t->scale_site == 0x62e6bc5 && t->scale_resume == 0x62e6c07 && t->pool == 0xe3d1f20,
 	      "PPSA38500 01.002.001: the entry as before");
 	for (size_t i = 0; t3 != nullptr && i < t3->sites.size(); i++) {
-		Check(t3->sites[i] + 7 < t3->text_filesz && t3->soc < t3->min_mapped, "01.003.001: a site inside the code, the SoC byte inside the image");
+		Check(t3->sites[i] + 7 < t3->code_sizes[0] && t3->soc < t3->min_mapped, "01.003.001: a site inside the code, the SoC byte inside the image");
 	}
 	// cmp byte [rip+disp], 1 at an RVA whose operand is the SoC byte
 	uint8_t       cmp[7]  = {0x80, 0x3d, 0, 0, 0, 0, 1};

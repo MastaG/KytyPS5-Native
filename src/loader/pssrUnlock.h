@@ -53,7 +53,7 @@ constexpr uint64_t kBlock = 2 * kMiB; // the PSSR library's memory block
 
 struct Title {
 	std::string           title_id, app_ver;
-	uint64_t              text_filesz = 0; // the executable's first PT_LOAD (code), as shipped
+	std::vector<uint32_t> code_sizes; // the first PT_LOAD (code) in the file, of each executable that the places were read in: copies of one version differ in it
 	uint64_t              min_mapped  = 0; // the mapped image covers every RVA below
 	uint32_t              soc         = 0; // the title's cached SoC byte (1: Pro)
 	std::vector<uint32_t> sites;           // "cmp byte [soc], 1" that select the PSSR path: the immediate becomes 0

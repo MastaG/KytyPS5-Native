@@ -114,9 +114,14 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 
 	// Every address lies in the image, what is changed or compared in the code.
 	constexpr uint64_t kMost = 0xffffffffu;
-	t.text_filesz            = f.Number(root, 0x1000, kMost, "code_bytes");
-	t.min_mapped             = f.Number(root, t.text_filesz, kMost, "image_bytes");
-	const uint64_t code      = t.text_filesz > 64 ? t.text_filesz - 64 : 0; // (nothing here is longer)
+	if (const Json& sizes = f.Of(root, "code_bytes"); sizes.is_array()) {
+		for (const Json& size: f.List(root, "code_bytes", 1, 8)) t.code_sizes.push_back(f.Number(size, "code_bytes", 0x1000, kMost));
+	} else {
+		t.code_sizes = {f.Number(sizes, "code_bytes", 0x1000, kMost)};
+	}
+	const uint32_t shortest = t.code_sizes.empty() ? 0 : *std::min_element(t.code_sizes.begin(), t.code_sizes.end());
+	t.min_mapped            = f.Number(root, shortest, kMost, "image_bytes");
+	const uint64_t code     = shortest > 64 ? shortest - 64 : 0; // (nothing here is longer)
 	const uint64_t image     = t.min_mapped > 4 ? t.min_mapped - 4 : 0;
 	for (const Json& span: f.List(root, "unchanged", 1, 64)) {
 		t.intact.push_back({f.Number(span, 0, code, "at"), f.Number(span, 1, 64, "bytes")});

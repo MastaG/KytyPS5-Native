@@ -211,8 +211,11 @@ inline bool Install(Program* p) {
 	}
 	if (p->mapped_size < t->min_mapped) return refuse("the image is smaller than expected");
 	const auto* ph = p->elf->GetPhdr();
-	if (ph == nullptr || ph->p_type != PT_LOAD || ph->p_vaddr != 0 || (ph->p_flags & PF_X) == 0 || ph->p_filesz != t->text_filesz) {
-		return refuse("the code segment differs from the listed executable");
+	if (ph == nullptr || ph->p_type != PT_LOAD || ph->p_vaddr != 0 || (ph->p_flags & PF_X) == 0) return refuse("no code segment at the start of the image");
+	if (std::find(t->code_sizes.begin(), t->code_sizes.end(), ph->p_filesz) == t->code_sizes.end()) {
+		char size[32];
+		std::snprintf(size, sizeof(size), "0x%llx", static_cast<unsigned long long>(ph->p_filesz));
+		return refuse("its file knows no executable of this version with a code segment of ", size);
 	}
 	const uintptr_t  base = p->base_vaddr;
 	const LoadedCode code = CodeOf(p);
