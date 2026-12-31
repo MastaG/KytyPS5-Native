@@ -3149,8 +3149,8 @@ PICTURE_TEST(RunInFrameAtTheLastPassTakesItsCommandsBack) {
 	const auto next = g.Take();
 	CHECK(next.at_draw.call != nullptr && InFrameGame::First(next.at_draw) == 1);
 	g.Marks(next);
-	g.run.changes.Apply({.upscaler = UpscalerKind::Game}); // (and the images do not wait for the frame that never came)
 	const int freed = PictureTests::FakeKfd::The().freed;
+	g.run.changes.Apply({.upscaler = UpscalerKind::Game}); // (and the images do not wait for the frame that never came)
 	CHECK(Soon([&] { return g.Session().Off() && PictureTests::FakeKfd::The().freed == freed + 1; }));
 }
 
