@@ -498,9 +498,50 @@ PICTURE_TEST(RunFlipsAreFreeForTheLog) {
 
 // ---- With an upscaler ----
 namespace {
+// While it is there the time goes kPace times as fast for everybody: whoever asks MonoSec(), or counts looks that are MonoSpan() apart, waits as long as ever by it.
+// What a test waits for at most (Soon, Packets::Until) goes by it as well: nothing may take longer than in real time. The time never goes back.
+class FastTime {
+public:
+	static constexpr double kPace = 4;
+	FastTime() {
+		static constexpr MonoSource kFast {Now, kPace};
+		Goes(&kFast);
+	}
+	~FastTime() {
+		static constexpr MonoSource kAsEver {Now};
+		Goes(&kAsEver);
+	}
+	FastTime(const FastTime&)            = delete;
+	FastTime& operator=(const FastTime&) = delete;
+
+private:
+	struct Time {
+		std::mutex mutex;
+		double     pace = 1, real = 0, time = 0; // the last two: when this pace began
+		double     Now(double now) const { return time + (now - real) * pace; }
+	};
+	static Time& Of() { // (never freed: threads of a run go on until the program ends)
+		static auto& time = *new Time;
+		return time;
+	}
+	static double Real() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+	static double Now() {
+		std::lock_guard lock(Of().mutex);
+		return Of().Now(Real());
+	}
+	static void Goes(const MonoSource* source) {
+		{
+			auto&           t = Of();
+			std::lock_guard lock(t.mutex);
+			const double    now = Real();
+			t.time = t.Now(now), t.real = now, t.pace = source->pace;
+		}
+		MonoSetSource(source);
+	}
+};
 template <class Done>
 bool Soon(Done done, int ms = 8000) {
-	for (int i = 0; i < ms && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	for (int i = 0, most = static_cast<int>(MonoSpan(ms).count()); i < most && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	return done();
 }
 // A frame as its TAA shows it, all of it at the size the title renders at.
@@ -1329,7 +1370,10 @@ PICTURE_TEST(RunStopsForALateServer) {
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && !session.Now().no_room);
 	CHECK(RowOfUpscaler(run) == "Game: It gave no answer in time. It starts again by itself" && run.choices.Now().upscaler == UpscalerKind::Fsr3);
 	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || !Control::FallbackLasting(f));
+	const FastTime fast;
+	const double   since = MonoSec();
 	CHECK(Soon([&] { return session.Off(); }, 14000)); // (10 s after the first run that did not last)
+	CHECK(MonoSec() - since > 9.5);
 	Leaves(run);
 }
 
@@ -1484,7 +1528,7 @@ struct Packets {
 	}
 	template <class Done>
 	bool Until(Done done, int ms = 12000) { // a packet every 5 ms
-		const auto ends = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+		const auto ends = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(MonoSpan(ms / 1e3));
 		while (!done() && std::chrono::steady_clock::now() < ends) {
 			Send();
 			std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -1577,10 +1621,11 @@ PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 // A game's packets, and too little memory for the upscaler that the player picks: it waits, as on every other way, and frame generation, which has given way for its
 // start, comes back beside it. So it does when both have waited from the start, and when the room is gone again before a packet could use it. With room for both the
 // upscaler starts by itself, then frame generation. The translator reads no file for any of it.
-// (These cases wait seconds for what they wait for. So each kind is one of its own: a build host runs the parts of this program side by side.)
+// (These cases wait seconds for what they wait for, in a time that goes faster. So each kind is one of its own: a build host runs the parts of this program side by side.)
 template <bool picked>
 static void PacketsWait() {
 	using Upscale::Phase;
+	const FastTime fast;
 	g_pssr = true;
 	auto&      run     = NewRun(For4K(WithPackets(picked ? "game" : "fsr3")), "PPSA38500", false);
 	auto&      session = run.upscaler.Session();
@@ -1612,12 +1657,19 @@ static void PacketsWait() {
 
 	if (picked) { // there is room, and the game takes it before its next packet
 		MemoryIs(kPlenty);
+		const double since = MonoSec();
 		CHECK(Soon([&] { return session.Off(); }, 14000) && run.frames.StageFacts().upscaler_ahead);
+		CHECK(MonoSec() - since > 9.5); // (10 s, for it has not run yet: memory/returnRule.h)
 		MemoryIs({.available = all + Memory::kKeepMiB});
 		CHECK(game.Until([&] { return session.Now().phase == Phase::Waiting; }) && game.Until(apart));
 	} else {
 		MemoryIs(kPlenty);
-		CHECK(game.Until([&] { return session.Running(); }, 14000) && game.Until([&] { return stage.Runs(); }));
+		const double since = MonoSec();
+		CHECK(game.Until([&] { return session.Running(); }, 14000));
+		const double runs = MonoSec();
+		CHECK(runs - since > 9.5);
+		CHECK(game.Until([&] { return stage.Runs(); }));
+		CHECK(MonoSec() - runs > 4.5); // (memory/returnRule.h: 5 s)
 		CHECK(run.frames.Packets().Upscaled() > 0 && RowOfUpscaler(run).empty());
 	}
 	CHECK(t_looks == 0);

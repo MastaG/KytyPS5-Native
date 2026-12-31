@@ -11,7 +11,7 @@
 namespace Picture {
 namespace {
 constexpr size_t          kMostText = 8192;
-std::atomic<double (*)()> g_clock {nullptr}; // null: the real one
+std::atomic<const MonoSource*> g_clock {nullptr}; // null: the real one
 struct Log {
 	std::mutex mutex;
 	FILE*      file = nullptr;
@@ -86,13 +86,17 @@ void LogLater::operator()(const char* fmt, ...) {
 }
 
 double MonoSec() {
-	if (const auto now = g_clock.load(std::memory_order_relaxed)) return now();
+	if (const auto* source = g_clock.load(std::memory_order_acquire)) return source->now();
 	timespec ts {};
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
 }
-void MonoSetSource(double (*now)()) {
-	g_clock.store(now);
+void MonoSetSource(const MonoSource* source) {
+	g_clock.store(source);
+}
+std::chrono::duration<double> MonoSpan(double sec) {
+	const auto* source = g_clock.load(std::memory_order_acquire);
+	return std::chrono::duration<double>(source != nullptr ? sec / source->pace : sec);
 }
 
 float HalfToFloat(uint16_t h) {

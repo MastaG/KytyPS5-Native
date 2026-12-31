@@ -1,9 +1,11 @@
 // What every part of the picture path stands on: the log line, the clock, sizes. No part of it knows a game, a file or a setting.
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace Picture {
@@ -61,7 +63,19 @@ private:
 };
 
 double MonoSec();             // CLOCK_MONOTONIC, in seconds
-void   MonoSetSource(double (*now)()); // tests: the time is what it says; null: the real one again
+struct MonoSource { // a time of a test's own
+	double (*now)();
+	double pace = 1; // so many seconds of it pass in a real one
+};
+void MonoSetSource(const MonoSource* source); // from now on the time is what it says, which has to stay; null: the real one again
+template <class Now> requires std::is_empty_v<Now>
+void MonoSetSource(Now) { // the same with a lambda that captures nothing
+	static constexpr MonoSource kSource {Now {}};
+	MonoSetSource(&kSource);
+}
+// How long a thread has to sleep, or to wait at most, for so many seconds of MonoSec(). For one that counts how often it has looked: else its waits are real ones in a
+// test whose time goes faster.
+std::chrono::duration<double> MonoSpan(double sec);
 constexpr uint64_t ToUs(double sec) { return static_cast<uint64_t>(sec * 1e6); } // (common/standstill.h)
 inline uint64_t MonoUs() { return ToUs(MonoSec()); }
 float  HalfToFloat(uint16_t); // IEEE half; every NaN becomes a quiet one
