@@ -542,7 +542,7 @@ export const FLAG_TABS: FlagTab[] = [
         title: "PSSR (the PS5 Pro upscaler)",
         flags: [
           // BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
-          f("KYTY_QSSR", "QSSR", "Off", "Sony's upscaler for the PS5, from one of your games: an entry of the Upscaler row. With Upscaling mode PS5 Pro and no upscaler chosen it is what runs, and FSR 3.1.6 (Kyty) where it can't. Off: the row does not have it, and PS5 Pro needs an upscaler that you choose"),
+          f("KYTY_QSSR", "QSSR", "On", "Sony's upscaler for the PS5, from one of your games: an entry of the Upscaler row. With Upscaling mode PS5 Pro and no upscaler chosen it is what runs, and FSR 3.1.6 (Kyty) where it can't. Off: the row does not have it, and PS5 Pro needs an upscaler that you choose"),
           // END image-options
           {
             ...f("KYTY_PSSR_BASE", "PSSR inputs without Pro mode", "Off", "Experimental, on the game versions Kyty knows this path for (another version: the log says so and the game runs as without this row): the game takes its PS5 Pro PSSR path while keeping its PS5 graphics settings, and its own PSSR inputs (colour, depth, motion vectors, jitter) go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.6 (Kyty)). No Pro mode and no extra memory. The render size: where the game has its own dynamic resolution, that, within the bounds the Render resolution rows set; otherwise the preset or the Render resolution row. Needs that upscaler at start, and frame generation off, FSR 3 or MAKO FG with a Kyty variant. Otherwise the game runs as without this row (the log says why). From David's fork", [

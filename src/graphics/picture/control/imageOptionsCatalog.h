@@ -60,7 +60,7 @@ struct Title {
 	const char* region_of;  // another region's ID of the same game (its features and costs are keyed by that one), or ""
 };
 
-inline constexpr bool kQssrOn = false; // that switch, where nobody has set it
+inline constexpr bool kQssrOn = true; // that switch, where nobody has set it
 inline constexpr Group kGroups[] = {
     {"graphics", "Graphics"},
     {"display", "Display"},

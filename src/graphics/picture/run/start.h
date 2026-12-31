@@ -30,7 +30,7 @@ void ShaderCreated(uint64_t code);
 // From AgcCbDispatch, on the thread that calls it: `pc` its return address, `frame` its frame address, `packet` the guest command
 // buffer cursor where its DISPATCH_DIRECT goes. The four jobs of a game's own FSR 3 are read here.
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet);
-// With KYTY_QSSR=1, once: a game that brings a build of the QSSR library that Kyty knows leaves a copy with Kyty (upscale/qssr/library.h). `game`: its folder or the
+// With QSSR on (KYTY_QSSR), once: a game that brings a build of the QSSR library that Kyty knows leaves a copy with Kyty (upscale/qssr/library.h). `game`: its folder or the
 // root of its archive. Then Kyty's look at the best copy, where that is still to be made (upscale/qssr/lookByItself.h). Returns at once.
 void TakeQssr(const std::filesystem::path& game);
 // The work of it. `tell`, on a thread of its own: what is known of the copy and of the last run with QSSR, and once more when Kyty has looked at the copy.

@@ -540,7 +540,7 @@ def _in_config(path):
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
 # The image pipeline's rows (beta/image-options.json, bundled into the game page): the menu-file key of each and its values, "" for one that has no line.
 # BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
-SWITCHES = {'KYTY_QSSR': False}  # what each is where nobody has set it
+SWITCHES = {'KYTY_QSSR': True}  # what each is where nobody has set it
 IMAGE_ROWS = {
     "KYTY_RENDER_RESOLUTION": ("game", "scale", "fixed"),
     "KYTY_UPSCALER": ("game", "qssr", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),

@@ -3,7 +3,7 @@
   "version": 1,
   "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys. missing: the reason of an option whose own files are not on this PC. reasons: why an option cannot be chosen. fallback_reasons: why a choice does not run as asked ({x}: a number, a size or a name that the reporter fills in; start: the run script gives it too). switch: an option is offered only while this switch is on; switches: what each is without a word from the player (KYTY_QSSR's default is this one line).",
   "switches": {
-    "KYTY_QSSR": false
+    "KYTY_QSSR": true
   },
   "switch_rows": {
     "KYTY_QSSR": {
