@@ -186,9 +186,9 @@ void Frames::PacketDispatch(uint64_t shader, uint64_t table) {
 	const auto& taa = title_.Profile().taa;
 	if (packets_come_.load(std::memory_order_relaxed) || !taa || !emulator_.pssr_open()) return; // (with packets the picture is PSSR's: no pass is looked at)
 	using Role = Adapters::Taa::Adapter::Role; // (a TAA that is a draw: the dispatch that reads its picture stands for it)
-	if (Taa().RoleOf(shader) == (taa->IsDraw() ? Role::Reader : Role::Taa)) own_taa_.Seen(MonoSec());
+	if (Taa().RoleOf(shader) == (taa->IsDraw() ? Role::Reader : Role::Taa)) own_taa_.Seen(GameSec());
 }
-double Frames::OwnTaaSeconds() const { return own_taa_.Seconds(MonoSec()); }
+double Frames::OwnTaaSeconds() const { return own_taa_.Seconds(GameSec()); }
 Pssr::PacketRoute::RenderLines Frames::PacketLines() const {
 	const bool come = packets_come_.load(std::memory_order_relaxed);
 	if (!come && (OwnTaaSeconds() > 0 || emulator_.pssr_not_in_headset())) return {}; // (seen: no need to wait)
@@ -275,7 +275,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 		}
 	}
 	const Outcome outcome = reason == Reason::None ? Outcome::Upscaled : plain ? Outcome::Plain : Outcome::None;
-	packets_.Done(p, outcome, reason, mode, MonoSec());
+	packets_.Done(p, outcome, reason, mode, GameSec());
 	if (outcome == Outcome::Upscaled && packets_.Upscaled().load() == 1) first_packet_();
 	return outcome != Outcome::None;
 }

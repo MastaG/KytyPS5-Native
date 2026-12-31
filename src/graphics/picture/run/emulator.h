@@ -54,6 +54,7 @@ struct Emulator {
 	void (*picture_by_kyty)(bool on) = nullptr;
 
 	// ---- The presenter ----
+	bool (*holds_game)()                               = nullptr; // "Pause in menu": the game is told now that a menu covers it (presentation/menuPause.h)
 	int (*sharpen_step)()                              = nullptr; // the Sharpening row: -1 the game's, 0 off, 1 to 10
 	void (*set_sharpen_step)(int step, bool upscaler)  = nullptr; // `upscaler`: that sharpens, and the filter after the picture is off
 	uint32_t (*mako_variant)()                         = nullptr; // counts the changes of the row that says which MAKO FG runs

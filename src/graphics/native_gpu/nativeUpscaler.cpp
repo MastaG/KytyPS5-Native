@@ -37,6 +37,8 @@
 #include "graphics/picture/titles/ownUpscaler.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
+#include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/vrInput.h"
 #include "kernel/memory.h"
@@ -158,6 +160,7 @@ constexpr Emulator kEmulator {
 	        Loader::FadePattern::Follow(on);
 	        Loader::NoiseOrder::Follow(on);
         },
+    .holds_game         = [] { return Libs::Graphics::MenuPause::Covers(Libs::Graphics::GameMenuOpen()); },
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },

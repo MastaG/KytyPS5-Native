@@ -142,6 +142,7 @@ public:
 	void                                        EndRefusals() { render_size_.EndRefusals(); }
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
 	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler; on the way of the packets: without one, whatever became of them
+	[[nodiscard]] double                        GameSec() const { return game_time_.At(MonoSec()); } // for how long the game does something, or no more
 	[[nodiscard]] double                        OwnTaaSeconds() const; // on a base console's PSSR route: for how long the game has run its own TAA all the same. 0: it does not
 	// The height that the game's PSSR packets are rendered at, for a line that the player reads. None once they have stopped and the game's pictures go on without
 	// them, for as long as the row takes to say so, or at once where the game is seen to make its picture another way: at what height, nothing here knows.
@@ -277,6 +278,7 @@ private:
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 	IdleTime                                idle_;
+	GameTime                                game_time_;
 	RunsFor                                 own_taa_; // on a base console's PSSR route (PacketDispatch)
 	std::atomic<bool>                       packet_since_flip_ {false}, packets_come_ {false}; // the second: the frame before the last flip had one, or this one has
 	Adapters::Taa::UpscaledSizes            upscaled_; // under mutex_
