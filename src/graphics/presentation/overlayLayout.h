@@ -36,8 +36,15 @@ struct Figures {
 
 	std::optional<double> gpu_ms, frame_ms; // of one frame: the GPU busy with it, its waits included, and all of it
 	std::optional<double> gpu_celsius, gpu_mhz, cpu_percent, cpu_celsius, busiest_thread;
+	std::vector<float>    cores; // each of the CPU's threads, 0 to 1
+	struct Thread {
+		std::string name;
+		double      percent = 0; // of a core
+	};
+	std::vector<Thread>   threads; // the busiest first
 	Warn                  heat = Warn::None; // the GPU's
-	std::optional<uint64_t> free_bytes;
+	std::optional<uint64_t> free_bytes, own_bytes; // own: Kyty's process, without what only the GPU has
+	double                gpu_gb = -1, gpu_gb_most = -1; // what the GPU can reach of the memory, every program's, and how much it may be; -1: not known
 	double                stall_percent = 0;
 	std::optional<double> read_mb, read_mb_most; // megabytes a second Kyty had a drive read, whichever the title is on (nothing that was in memory already): now, and the most of ten seconds
 	Warn                  memory = Warn::None;
@@ -76,6 +83,7 @@ struct Row {
 	Tint                     hue = Tint::Dim;
 	std::vector<Value>       values;
 	std::optional<double>    bar;           // 0 to 1, behind the value
+	std::vector<float>       columns;       // 0 to 1 each, in place of values
 	std::optional<PictureKind> mark;        // before the label, as in the graph
 	std::string              at;            // Trouble: when
 	bool                     fresh = false; // Trouble: it counts for the word
@@ -98,6 +106,7 @@ struct Arranged {
 	static constexpr float HEAD_SIZE = 26, ROW_SIZE = 20, HEAD_HEIGHT = 34, PAD = 14, GROUP_GAP = 20;
 	static constexpr float SIGN = HEAD_SIZE * 0.7f, RULE = 14, GRAPH_WIDTH = 150, GRAPH_HEIGHT = 23; // in the head
 	static constexpr float SHADOW = 6, SHADOW_DOWN = 2; // around it, and so much further down
+	static constexpr float COLUMN = 12, COLUMN_GAP = 3, COLUMN_HEIGHT = 18; // one of a row's columns, the gap to the next within it
 	static constexpr float VALUE_GAP = 13; // between two values of a row
 	static constexpr float EDGE = 3; // more above or below the text where that is the display's edge: right at the bezel it is hard to read (at the sides PAD is enough). The block itself stays at the edge
 

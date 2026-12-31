@@ -123,6 +123,18 @@ public:
 		f.cpu_percent    = host.system_cpu_percent;
 		f.cpu_celsius    = host.cpu_temp_c;
 		f.busiest_thread = host.busiest_threads.empty() ? std::nullopt : std::optional(host.busiest_threads[0].cpu_percent);
+		for (const double percent: host.core_percent) {
+			f.cores.push_back(static_cast<float>(percent / 100));
+		}
+		for (const auto& thread: host.busiest_threads) {
+			f.threads.push_back({thread.name, thread.cpu_percent});
+		}
+		f.own_bytes     = host.process_resident;
+		const auto seen = Picture::Memory::ReadSystemMemory(level == Level::Full); // (the GPU's side is shown there alone)
+		if (seen.gpu >= 0) {
+			f.gpu_gb      = static_cast<double>(seen.gpu) / 1024;
+			f.gpu_gb_most = static_cast<double>(seen.gpu_limit) / 1024;
+		}
 		f.stall_percent  = host.memory_full_stall_percent.value_or(0);
 		if (host.disk_read_per_s) {
 			f.read_mb      = *host.disk_read_per_s / 1e6;
@@ -145,7 +157,7 @@ public:
 		machine.vrr            = f.vrr;
 		machine.busiest_thread = f.busiest_thread.value_or(0);
 		machine.stall_percent  = f.stall_percent;
-		machine.memory_rule    = Picture::Memory::Pressure::Short(Picture::Memory::ReadSystemMemory(false));
+		machine.memory_rule    = Picture::Memory::Pressure::Short(seen);
 		machine.memory_told    = f.running.upscaler.reason == "memory" || f.running.frame_generation.reason == "memory";
 		f.memory               = MemoryWarn(machine);
 		f.heat                 = m_heat.Step(m_limits, f.gpu_celsius, f.gpu_mhz, f.gpu_ms && f.frame_ms ? std::optional(100 * *f.gpu_ms / *f.frame_ms) : std::nullopt);

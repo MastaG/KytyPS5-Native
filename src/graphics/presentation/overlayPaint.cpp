@@ -169,6 +169,11 @@ void PaintRow(const Painter& p, const Painting& painting, const Row& row, float 
 			p.Text(value.text, x, base, Arranged::ROW_SIZE, ColorOf(value.tint));
 			x += p.Width(value.text, Arranged::ROW_SIZE) + Arranged::VALUE_GAP;
 		}
+		for (size_t i = 0; i < row.columns.size(); i++) {
+			const float at = x + static_cast<float>(i) * Arranged::COLUMN, high = Arranged::COLUMN_HEIGHT * std::clamp(row.columns[i], 0.0f, 1.0f);
+			p.Box(at, base + 1 - Arranged::COLUMN_HEIGHT, Arranged::COLUMN - Arranged::COLUMN_GAP, Arranged::COLUMN_HEIGHT, TRACK);
+			p.Box(at, base + 1 - high, Arranged::COLUMN - Arranged::COLUMN_GAP, high, ColorOf(Tint::Text));
+		}
 		if (const float from = x - Arranged::VALUE_GAP + 16; row.bar && right - from > 40) {
 			p.Box(from, base - 9, right - from, 4, TRACK);
 			p.Box(from, base - 9, (right - from) * static_cast<float>(*row.bar), 4, ColorOf(Tint::Text));

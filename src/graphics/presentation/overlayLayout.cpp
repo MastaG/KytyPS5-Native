@@ -208,7 +208,22 @@ void MachineRows(Rows& rows, const Judge& judge, const Figures& f, Level level) 
 	const bool hot = f.heat == Warn::Hot;
 	rows.Fact("GPU", Tint::Gpu, {{Degrees(f.gpu_celsius), TintOf(f.heat)}, {f.gpu_mhz && (hot || level == Level::Full) ? Text("%.0f MHz", *f.gpu_mhz) : "", hot ? Tint::Hot : Tint::Text}});
 	rows.Fact("CPU", Tint::Cpu, {{Percent(f.cpu_percent), Tint::Text}, {Degrees(f.cpu_celsius), Tint::Text}});
+	if (level == Level::Full) {
+		if (!f.cores.empty()) {
+			auto& row   = rows.Add(Row::Kind::Fact, "Cores", Tint::Cpu);
+			row.columns = f.cores;
+			row.goes    = 1.7f;
+		}
+		for (size_t i = 0; i < std::min<size_t>(f.threads.size(), 3); i++) {
+			rows.Fact(i == 0 ? "Threads" : "", Tint::Cpu, {{Percent(f.threads[i].percent), Tint::Text}, {f.threads[i].name, Tint::Dim}}, i == 0 ? 1.2f : 2.1f);
+		}
+		rows.Next();
+	}
 	rows.Fact("Free", Tint::Free, {{Free(f), TintOf(f.memory)}});
+	if (level == Level::Full) {
+		rows.Fact("Kyty", Tint::Free, f.own_bytes ? Text("%.1f GB", static_cast<double>(*f.own_bytes) / (1ull << 30u)) : "", 1.9f);
+		rows.Fact("GPU memory", Tint::Free, f.gpu_gb >= 0 && f.gpu_gb_most > 0 ? Text("%.1f of %.1f GB", f.gpu_gb, f.gpu_gb_most) : "", 1.65f);
+	}
 	rows.Fact("Storage", Tint::Dim, {{f.read_mb ? Text("%.0f MB/s", *f.read_mb) : "", Tint::Text}, {f.read_mb_most && *f.read_mb_most >= 1 ? Text("peak %.0f", *f.read_mb_most) : "", Tint::Dim}}, 1.1f);
 	rows.Fact("Stall", Tint::Free, {{f.stall_percent >= 1 ? Percent(f.stall_percent) : "", f.memory == Warn::Hot ? Tint::Hot : Tint::Text}}, 5.5f);
 }
@@ -283,10 +298,12 @@ void DeveloperRows(Rows& rows, const Judge& judge, const Figures& f) {
 		const auto at = frames.begin() + static_cast<ptrdiff_t>(std::min(frames.size() - 1, frames.size() * 95 / 100));
 		std::nth_element(frames.begin(), at, frames.end());
 		rows.Fact("Frames", Tint::Fps, Text("95 %% under %.1f ms", static_cast<double>(*at)), 1.5f);
+		const auto low = frames.begin() + static_cast<ptrdiff_t>(std::min(frames.size() - 1, frames.size() * 99 / 100));
+		std::nth_element(at, low, frames.end());
+		rows.Fact("1 % low", Tint::Fps, *low > 0 ? Text("%.0f fps", 1000.0 / static_cast<double>(*low)) : "", 1.45f);
+		rows.Fact("Longest", Tint::Fps, Text("%.1f ms", static_cast<double>(*std::max_element(low, frames.end()))), 1.95f);
 	}
-	rows.Fact("Long", Tint::Fps, late != 0 ? Text("%.1f %%", 100.0 * late / all) : "", 1.55f);
-	rows.Next();
-	rows.Fact("Busiest", Tint::Cpu, f.busiest_thread ? Percent(f.busiest_thread) + " of a core" : "", 1.2f);
+	rows.Fact("Late", Tint::Fps, late != 0 ? Text("%.1f %%", 100.0 * late / all) : "", 1.55f);
 	rows.Next();
 	rows.Fact("Display", Tint::Dim, f.refresh_hz > 0 ? Text("%.0f Hz", f.refresh_hz) + (f.vrr ? " VRR" : "") + (f.hdr ? " HDR" : " SDR") : "", 1.6f);
 	rows.Fact("Limit", Tint::Dim, f.frame_limit > 0 && (f.refresh_hz <= 0 || f.frame_limit < f.refresh_hz) ? Text("%.0f fps", f.frame_limit) : "", 1.8f);
@@ -539,7 +556,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 				trouble = std::max(trouble, 24 + wide(row.label) + Arranged::GROUP_GAP + wide("00:00:00") + 2 * Arranged::PAD);
 			} else if (row.kind == Row::Kind::Fact) {
 				label      = std::max(label, wide(row.label) + (row.mark ? 18 : 0));
-				float have = Arranged::VALUE_GAP * static_cast<float>(row.values.size() - 1);
+				float have = row.columns.empty() ? Arranged::VALUE_GAP * static_cast<float>(row.values.size() - 1) : static_cast<float>(row.columns.size()) * Arranged::COLUMN;
 				for (const auto& v: row.values) {
 					have += wide(v.text);
 				}

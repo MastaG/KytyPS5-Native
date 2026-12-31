@@ -58,6 +58,11 @@ Figures Usual(const Series& s) {
 	f.cpu_celsius    = 77;
 	f.busiest_thread = s.machine.busiest_thread;
 	f.free_bytes     = 2458ull << 20;
+	f.cores          = {0.71f, 0.42f, 0.55f, 0.38f, 0.93f, 0.12f, 0.47f, 0.66f, 0.31f, 0.58f, 0.05f, 1.2f};
+	f.threads        = {{"RenderThread", s.machine.busiest_thread}, {"guest_gpu", 44}, {"TaskGraph 2", 31}, {"audio", 6}};
+	f.own_bytes      = 3277ull << 20;
+	f.gpu_gb         = 11.2;
+	f.gpu_gb_most    = 14;
 	f.refresh_hz     = 120;
 	f.frame_limit    = 60;
 	f.vrr            = true;
@@ -181,6 +186,11 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	CHECK(level != Level::Bar || a.width <= (c.figures.link && c.figures.link->headset ? 1440.0f : 1640.0f) / std::max(larger, 1.0f), of);
 	if (c.figures.picture && c.figures.picture->upscaler.empty() && (level == Level::Panel || level == Level::Full) && percent <= 125) { // the title's upscaler
 		CHECK(std::ranges::any_of(a.rows, [](const Row& row) { return row.label == "Upscaler" && row.values.size() == 1 && row.values[0].text == "TAA (game)"; }), of);
+	}
+	if (level == Level::Full && c.name == "smooth" && percent <= 100) { // all of it has room there
+		for (const char* label: {"Cores", "Threads", "Kyty", "GPU memory", "1 % low", "Longest", "Build"}) {
+			CHECK(std::ranges::any_of(a.rows, [&](const Row& row) { return row.label == label; }), of + " " + label);
+		}
 	}
 	if (!painted) {
 		g_measured++;
