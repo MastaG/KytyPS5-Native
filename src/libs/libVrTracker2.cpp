@@ -5,6 +5,7 @@
 #include "libs/errno.h"
 #include "libs/hmd2.h"
 #include "libs/libs.h"
+#include "libs/systemService.h"
 #include "loader/symbolDatabase.h"
 
 #include <atomic>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <optional>
 
 namespace Libs {
 
@@ -143,15 +145,30 @@ static std::mutex            g_local_mutex;
 static Vr::VrPose            g_local {true};
 static std::atomic<uint32_t> g_play_area_updates = 0; // told with each result; PPSA01556 takes a reset as done when it went up
 static uint32_t              g_recentred = 0; // Vr::Recentred at the last look, with g_local_mutex
+static std::optional<uint64_t> g_tell_after; // the title is to be told of it, once there is another state of the head than this one; with g_local_mutex
 
 // The player looks straight ahead from another place: the tracking origin has moved there, and what the title had set as its own before is over.
+// The title keeps more than that (where its camera and its menus are), so it is asked to reset the view as when Options is held. It answers with
+// ResetLocalCoordinate, for which the head has to be seen from the new origin already: the word that it moved may come before the state that says so.
 static void LookForRecentring() {
-	const uint32_t   now = Vr::Recentred();
-	std::scoped_lock lock {g_local_mutex};
-	if (now != g_recentred) {
-		g_recentred = now;
-		g_local     = {true};
-		g_play_area_updates++;
+	{
+		std::scoped_lock lock {g_local_mutex};
+		const uint32_t   now = Vr::Recentred();
+		if (now != g_recentred) {
+			g_recentred = now;
+			g_local     = {true};
+			g_play_area_updates++;
+			g_tell_after = Vr::RecentresTogether() ? std::optional(Vr::ReadHead().state) : std::nullopt;
+			return;
+		}
+		if (!g_tell_after || *g_tell_after == Vr::ReadHead().state) {
+			return;
+		}
+		g_tell_after.reset();
+	}
+	if (Hmd2::InVrMode()) {
+		Log::WriteToConsoleAndLog("VR: the player has recentred: the title is asked to reset the view\n");
+		SystemService::NotifyEvent(SystemService::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
 	}
 }
 

@@ -60,6 +60,7 @@ private:
 		void Picture(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat, const Vr::DrawnFor& drawn) override { m_host.m_pictures.Eyes(command, frame, flat, drawn); }
 		void NoPictures() override { m_host.m_pictures.NoEyes(); }
 		void Shaken() override { m_host.News(); }
+		bool Recentre() override { return m_host.m_session.Pads().Recentre(); }
 		[[nodiscard]] bool MayLeave() override { return m_host.AppMayLeave(); }
 		// In a title in VR who wears the headset is player 1, with its controllers or the pad beside them.
 		[[nodiscard]] Controller::FarPad::Choice Chosen() override { return Config::VrEnabled() ? Controller::FarPad::Choice {} : m_host.m_chosen.Now(); }

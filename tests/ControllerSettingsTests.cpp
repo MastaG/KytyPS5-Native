@@ -196,6 +196,16 @@ HeadsetState headset_state = HeadsetState::Absent;
 HeadsetState HeadsetNow() {
 	return headset_state;
 }
+bool     recentres       = false; // the headset can be asked to, and
+uint32_t asked_recentres = 0;     // was, so often
+uint32_t recentred = 0;
+uint32_t Recentred() {
+	return recentred;
+}
+bool AskToRecentre() {
+	asked_recentres += recentres ? 1 : 0;
+	return recentres;
+}
 bool overlay_allowed = true;
 bool HeadsetHasMenu() {
 	return overlay_allowed;
@@ -1583,7 +1593,7 @@ void TestSenseControllersComeWithTheHeadset() {
 		FarPads::Add(5, std::make_shared<Hands>());
 		Connect(5);
 		const auto plain = read(left);
-		Check(Profiles::PadKind(5) == "headset" && plain.StickX() == 142 && plain.bytes[8] == 153, "the headset's controllers have no kind, or are changed without a setting");
+		Check(Profiles::PadKind(5) == "headset" && plain.StickX() == 140 && plain.bytes[8] == 153, "the headset's controllers have no kind, or are changed without a setting");
 		{
 			ProfileFolder folder("controller_settings_headset");
 			Profiles::NoteHeadset(5);
@@ -1781,22 +1791,41 @@ void TestSenseFingers() {
 	Check(read().touch == 0x2, "a stick that is pushed has no thumb on it");
 	l.feels = 0xffffu;
 	Check(read().touch == 0, "the stick's own sensor does not decide");
-	// At the rim an axis is at its end stop within 24 degrees of straight, as a console's stick; the way to it is even, and the middle stays.
-	const auto axes = [&](float degrees, float way) {
-		const float at = degrees * 3.14159265f / 180.0f;
-		r.stick_x      = std::cos(at) * way;
-		r.stick_y      = std::sin(at) * way;
+	// At the rim an axis is at its end stop within 24 degrees of straight. A straight push is what the headset tells until shortly before that.
+	const auto told = [&](float x, float y) {
+		r.stick_x = x;
+		r.stick_y = y;
 		std::array<uint8_t, 104> bytes {};
 		Check(PadVrControllerReadState(right, reinterpret_cast<PadVrControllerData*>(bytes.data())) == OK, "the right one could not be read");
 		return std::array<int, 2> {bytes[4], bytes[5]};
+	};
+	const auto axes = [&](float degrees, float way) {
+		const float at = degrees * 3.14159265f / 180.0f;
+		return told(std::cos(at) * way, std::sin(at) * way);
 	};
 	Check(axes(0.0f, 0.0f) == std::array {128, 128}, "a stick at rest is not in the middle");
 	Check(axes(24.0f, 1.0f)[0] == 255 && axes(-24.0f, 1.0f)[0] == 255 && axes(156.0f, 1.0f)[0] == 0 && axes(204.0f, 1.0f)[0] == 0 && axes(90.0f, 1.0f)[1] == 0 &&
 	          axes(-114.0f, 1.0f)[1] == 255,
 	      "an axis is not at its end stop near the straight way");
-	Check(axes(30.0f, 1.0f)[0] < 255 && axes(0.0f, 0.9f)[0] < 255 && axes(0.0f, 0.5f)[0] == 198, "the end stop is too near");
+	Check(axes(30.0f, 1.0f)[0] < 255 && axes(0.0f, 0.9f)[0] < 255 && axes(45.0f, 1.0f)[0] == 233, "the end stop is too near");
+	Check(axes(0.0f, 0.5f)[0] == 191 && axes(180.0f, 0.5f)[0] == 64 && axes(0.0f, 0.8f)[0] == 230, "a straight push is not what the headset tells");
+	// Controllers differ: a rim that ends a little early, and one that is a square, of which nothing is taken away.
+	for (int degrees = -24; degrees <= 24; degrees++) {
+		Check(axes(static_cast<float>(degrees), 0.95f)[0] == 255 && axes(static_cast<float>(180 + degrees), 0.95f)[0] == 0, "a rim that ends early does not get to the end stop");
+	}
+	Check(told(1.0f, 1.0f) == std::array {255, 0} && told(1.0f, 0.6f)[0] == 255 && told(-1.0f, -0.6f)[0] == 0 && told(0.8f, 0.8f)[0] >= 230, "a square rim lost its corners");
+	for (int degrees = 0; degrees < 90; degrees += 5) {
+		int before = 0;
+		for (int way = 0; way <= 140; way++) {
+			const float at    = static_cast<float>(degrees) * 3.14159265f / 180.0f;
+			const float x     = std::min(std::cos(at) * static_cast<float>(way) / 100.0f, 1.0f);
+			const auto  is    = told(x, std::min(std::sin(at) * static_cast<float>(way) / 100.0f, 1.0f));
+			Check(is[0] >= before && is[0] + 1 >= static_cast<int>(std::lround((x * 0.5f + 0.5f) * 255.0f)), "a longer push gives less, or less than the headset tells");
+			before = is[0];
+		}
+	}
 	g_vr_stick_edge = false; // KYTY_VR_STICK_EDGE=0
-	Check(axes(8.0f, 1.0f)[0] == 254 && axes(0.0f, 1.0f)[0] == 255 && axes(0.0f, 0.5f)[0] == 191, "without the edge the stick is not as the headset tells it");
+	Check(axes(8.0f, 1.0f)[0] == 254 && axes(0.0f, 1.0f)[0] == 255 && axes(0.0f, 0.5f)[0] == 191, "without it the stick is not as the headset tells it");
 	g_vr_stick_edge = true;
 	// How near a finger is, where they tell it.
 	rest();
@@ -2180,6 +2209,22 @@ void TestOptionsHeldAsksForReset() {
 	Check(title.Read(500) && title.Asked() == 1, "Options was held, and the title was not asked to reset the view");
 	Check(title.Read(5000) && title.Asked() == 1, "it was asked for again while Options was held on");
 	title.Menu(false);
+	Check(!title.Read(200), "Options stayed after it was let go");
+	// A headset that can move its center is asked, once, and not the title: that is told when the center has moved.
+	Vr::recentres = true;
+	title.Menu(true);
+	Check(title.Read(1300) && title.Asked() == 1 && Vr::asked_recentres == 1, "Options was held, and not the headset alone was asked to recentre");
+	Vr::recentred++;
+	Check(title.Read(5000) && title.Asked() == 1 && Vr::asked_recentres == 1, "the headset has recentred, and the title was asked here as well");
+	title.Menu(false);
+	Check(!title.Read(200), "Options stayed after it was let go");
+	// One that does not do it after all: the title is asked, once, also when the button is up again.
+	title.Menu(true);
+	Check(title.Read(1200) && title.Asked() == 1 && Vr::asked_recentres == 2, "the headset was not asked again");
+	title.Menu(false);
+	Check(!title.Read(2000) && title.Asked() == 2, "the headset did not recentre, and the title was not asked once");
+	system_events.resize(1);
+	Vr::recentres = false;
 	Check(!title.Read(200), "Options stayed after it was let go");
 	title.Menu(true);
 	Check(title.Read(1500) && title.Asked() == 2, "Options held again did not ask again");

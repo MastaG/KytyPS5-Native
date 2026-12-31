@@ -2,6 +2,7 @@
 #include "graphics/presentation/vrInput.h"
 #include "kernel/pthread.h"
 #include "libs/hmd2.h"
+#include "libs/systemService.h"
 #include "loader/symbolDatabase.h"
 
 #include <array>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <gtest/gtest.h>
+#include <vector>
 
 namespace Libs {
 void InitVrTracker2_1(Loader::SymbolDatabase* symbols);
@@ -18,10 +20,11 @@ void InitVrTracker2_1(Loader::SymbolDatabase* symbols);
 namespace Libs::Vr {
 namespace {
 VrPose head_pose;
-VrPose origin_in_stage;
+VrPose   origin_in_stage;
+uint64_t head_state = 5;
 } // namespace
 HeadReading ReadHead() {
-	return {head_pose, {}, 5};
+	return {head_pose, {}, head_state};
 }
 VrPose OriginInStage() {
 	return origin_in_stage;
@@ -57,7 +60,18 @@ void KeepHead(int64_t flip_arg, const Vr::HeadReading& head, bool to_come) {
 	kept_to_come  = to_come;
 }
 void TraceFrame(const char*, int64_t, uint64_t) {}
+static bool vr_mode = true;
+bool InVrMode() {
+	return vr_mode;
+}
 } // namespace Libs::Hmd2
+
+namespace Libs::SystemService {
+static std::vector<int32_t> events;
+void NotifyEvent(int32_t event_type) {
+	events.push_back(event_type);
+}
+} // namespace Libs::SystemService
 
 namespace Libs::LibKernel {
 static uint64_t process_time = 0;
@@ -363,12 +377,32 @@ TEST(VrTracker2, TheLocalSystemStartsAnewWhereTheHeadIs) {
 		EXPECT_GT(ask(), seen);
 		EXPECT_TRUE(head_is(0.0f, 0.0f, -1.0f));
 		// The player asks for it, in the headset: the tracking origin moves to the head, and what the title had set before is over.
+		auto& events = Libs::SystemService::events;
+		events.clear();
 		const uint32_t own  = ask();
 		Libs::Vr::head_pose = {true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.1f, 0.0f, 0.0f}};
 		Libs::Vr::recentred++;
 		EXPECT_EQ(ask(), own + 1);
 		EXPECT_TRUE(head_is(0.1f, 0.0f, 0.0f));
 		EXPECT_EQ(ask(), own + 1);
+		// The title is asked to reset the view, once, and not before the head is seen from the new origin.
+		EXPECT_TRUE(events.empty());
+		Libs::Vr::head_state++;
+		EXPECT_EQ(ask(), own + 1);
+		EXPECT_TRUE(events.size() == 1 && events[0] == Libs::SystemService::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+		Libs::Vr::head_state++;
+		EXPECT_EQ(ask(), own + 1);
+		EXPECT_EQ(events.size(), 1u);
+		// Out of VR mode it is not.
+		Libs::Hmd2::vr_mode = false;
+		Libs::Vr::recentred++;
+		EXPECT_EQ(ask(), own + 2);
+		Libs::Vr::head_state++;
+		(void)ask();
+		Libs::Hmd2::vr_mode = true;
+		Libs::Vr::head_state++;
+		(void)ask();
+		EXPECT_EQ(events.size(), 1u);
 		EXPECT_EQ(finalize(), 0);
 		EXPECT_EQ(finalize(), ERROR_NOT_INIT);
 	}

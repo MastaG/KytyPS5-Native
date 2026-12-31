@@ -73,6 +73,12 @@ public:
 	}
 	void NoPictures() override { nothing++; }
 	void Shaken() override { shaken++; }
+	int  recentred = 0;
+	bool can_recentre = false;
+	bool Recentre() override {
+		recentred++;
+		return can_recentre;
+	}
 };
 
 void Say(bool worn, float x, bool left = true) {
@@ -101,6 +107,7 @@ void SideBySide() {
 	Vr::ShowInHeadset(command, &frame, false);
 	Vr::HeadsetShowsNothing();
 	Vr::VibrateSound({}, {});
+	CHECK(!Vr::AskToRecentre());
 	Vr::HeadsetGone(app); // (that never came)
 	auto revision = Vr::g_headset_revision.load();
 
@@ -109,7 +116,11 @@ void SideBySide() {
 	CHECK(Vr::HeadsetThere() && Vr::HeadsetName() == "Steam Frame" && Vr::HeadsetVibrates() && Vr::HeadsetSpreadsOut() && Vr::HeadsetEyeSize().width == 0);
 	Say(false, 1);
 	CHECK(Vr::HeadsetNow() == NotWorn && !Vr::HeadsetWorn(app));
+	CHECK(!Vr::AskToRecentre() && app.recentred == 0); // (nobody's head is in it)
 	Say(true, 2);
+	CHECK(!Vr::AskToRecentre() && app.recentred == 1); // (it cannot)
+	app.can_recentre = true;
+	CHECK(Vr::AskToRecentre() && app.recentred == 2);
 	CHECK(Vr::HeadsetNow() == Worn && Vr::HeadsetWorn(app) && Vr::ReadHead().pose.position[0] == 2 && Vr::ReadController(0).connected && !Vr::ReadController(1).connected);
 	Vr::PictureHead(Vr::ReadHead(), std::nullopt, std::shared_ptr<const Hmd2::SpreadTables>(reinterpret_cast<const Hmd2::SpreadTables*>(uintptr_t {16}), [](auto*) {}));
 	CHECK(!Vr::TitleShowsInHeadset());

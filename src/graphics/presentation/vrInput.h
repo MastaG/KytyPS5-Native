@@ -8,6 +8,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -239,6 +241,16 @@ void PictureHead(const std::optional<HeadReading>& head, const std::optional<Fie
 
 // Counts how often the player asked to look straight ahead from where the head is now. The app has moved the origin by then.
 [[nodiscard]] uint32_t Recentred();
+// Asks the headset for that, for a player who has asked the title. True: it is worn and does it, and Recentred goes up. False: it cannot.
+bool AskToRecentre();
+// KYTY_VR_RECENTRE=0: the headset's software and the title each recentre for themselves.
+[[nodiscard]] inline bool RecentresTogether() {
+	static const bool on = [] {
+		const char* e = std::getenv("KYTY_VR_RECENTRE");
+		return e == nullptr || std::strcmp(e, "0") != 0;
+	}();
+	return on;
+}
 
 // Where the eyes look now; not valid without an eye tracker or while it does not see the eyes. KYTY_VR_TEST_GAZE=<x>,<y>
 // (tangents to the right and up) or =sweep (a circle in 12 s) stands in for one (test).
