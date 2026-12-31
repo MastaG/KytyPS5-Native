@@ -1258,6 +1258,54 @@ TEST_F(PsmlMfsr2BaseTest, BlockNumbersAreTheTitlesOwn) {
   }
 }
 
+// A title that sets its render size itself: resources and a context for less than 4K, and less than the context's size from a dispatch.
+TEST_F(PsmlMfsr2BaseTest, OutputsBelow4K) {
+  Install(0, 0);
+  const auto make = [](uint16_t w, uint16_t h, void **shared, void **context) {
+    const Mfsr2SharedParameters shared_params{.max_width = w, .max_height = h};
+    if (const int error = Function<Create>("gMduXCLYrNg")(shared, &shared_params); error != 0) return error;
+    const Mfsr2ContextParameters context_params{.shared = *shared, .width = w, .height = h};
+    return Function<Create>("m9JLPc3wOQw")(context, &context_params);
+  };
+  const auto release = [](void *shared, void *context) {
+    ASSERT_EQ(Function<Release>("Kyy1baXgaVU")(context), 0);
+    ASSERT_EQ(Function<Release>("0GAw7SmkwII")(shared), 0);
+  };
+  const auto color = Texture(3840, 2160, 0x20000);
+  std::vector<uint32_t> command(0x900);
+  Pssr::Extension ext{};
+  const auto dispatch = [&](void *context, const auto &output, uint32_t w, uint32_t h, uint32_t dwords = 0x900) {
+    const Mfsr2DispatchParameters params{.output = output.data(), .color = color.data(), .width = w, .height = h, .flags = 1};
+    const CommandSpace space{command.data(), dwords};
+    const int error = Function<Dispatch>("lrJwpLjKXRc")(context, &space, &params);
+    if (error == 0) (void)ParseV2(command, &ext);
+    return error;
+  };
+  void *shared = nullptr, *context = nullptr;
+  EXPECT_EQ(make(1920, 1440, &shared, &context), MFSR2_INVALID_PARAMETER);
+  ASSERT_EQ(make(2560, 1440, &shared, &context), 0);
+  ASSERT_EQ(dispatch(context, Texture(2560, 1440, 0x10000), 1920, 1080), 0);
+  EXPECT_EQ(Pssr::OutputOf(ext), std::pair(2560u, 1440u));
+  release(shared, context);
+
+  ASSERT_EQ(make(3840, 2160, &shared, &context), 0);
+  ASSERT_EQ(dispatch(context, Texture(3840, 2160, 0x10000), 2560, 1440), 0);
+  EXPECT_EQ(Pssr::OutputOf(ext), std::pair(3840u, 2160u));
+  EXPECT_EQ(ext.output_width, 0u);
+  ASSERT_EQ(dispatch(context, Texture(2560, 1440, 0x10000), 2560, 1440), 0);
+  EXPECT_EQ(Pssr::OutputOf(ext), std::pair(2560u, 1440u));
+  EXPECT_EQ(ext.context_width, 3840u);
+  EXPECT_EQ(dispatch(context, Texture(2560, 1440, 0x10000), 2688, 1512), MFSR2_RENDER_SIZE); // (more than it writes)
+  EXPECT_EQ(dispatch(context, Texture(2560, 1600, 0x10000), 1920, 1080), MFSR2_INVALID_TEXTURE);
+  // A title whose render size Kyty sets: the context's output, and just the space that GetDispatchDwords says.
+  title.title_render_size = false;
+  EXPECT_EQ(dispatch(context, Texture(2560, 1440, 0x10000), 1920, 1080), MFSR2_INVALID_TEXTURE);
+  EXPECT_NE(dispatch(context, Texture(3840, 2160, 0x10000), 1920, 1080), 0);
+  EXPECT_EQ(dispatch(context, Texture(3840, 2160, 0x10000), 1920, 1080, 0x800), 0);
+  title.title_render_size = true;
+  release(shared, context);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

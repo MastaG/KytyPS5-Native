@@ -63,6 +63,17 @@ PICTURE_TEST(PssrFrame) {
 	CHECK(s.pssr_flags == (Upscale::kDynamic | Upscale::kInverted | Upscale::kInfinite) && s.pssr_pack == 3 && s.pssr_exposure.Base40() == 0x5000000);
 }
 
+// A game may ask for less than its context's output for a while: the frame is that size, and what was made for the other one does not serve it.
+PICTURE_TEST(PssrFrameOfASmallerOutput) {
+	Arrival       p     = Sent();
+	const auto    whole = FrameOf(p.r, p.e, kExtras);
+	const MadeFor made {.render = whole.n.render, .output = whole.n.output, .flags = whole.pssr_flags};
+	Put(p.r.output, Image(2560, 1440, 36, 0x4000000));
+	p.e.output_width = 2560, p.e.output_height = 1440;
+	const auto s = FrameOf(p.r, p.e, kExtras);
+	CHECK(s.n.output == (Size {2560, 1440}) && Serves(made, whole) && !Serves(made, s));
+}
+
 PICTURE_TEST(PssrServes) {
 	const Arrival p = Sent();
 	const auto    s = FrameOf(p.r, p.e, kExtras);

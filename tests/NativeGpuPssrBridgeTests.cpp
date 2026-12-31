@@ -200,7 +200,7 @@ void TestTemporalReport() {
 	only(p, kOptionalUnused, "a previous depth nothing may take yet");
 	p = base;
 	SetTexture(p.r.output, 2560, 1440, kR11g11b10f, 0x100000000ull);
-	only(p, kOutputNot4K, "1440p output: not HLX's 4K layout");
+	only(p, kOutputSize, "a 1440p output: only for a title that sets its render size itself");
 }
 
 void TestUpscalerContract() {
@@ -470,7 +470,7 @@ void TestPssrUnlock() {
 	blocks[1].offset = 12000 * U::kMiB;
 	Check(!U::Contiguous(blocks, 2, 2, 12000 * U::kMiB), "past the direct memory");
 	Check(U::Contiguous(blocks, 2, 2, 12800 * U::kMiB), "inside a larger direct memory");
-	Check(!U::Enabled() && U::SharedBlocks() == 0 && !U::OutputIs(3840, 2160), "nothing active without the installer");
+	Check(!U::Enabled() && U::SharedBlocks() == 0 && !U::AcceptsOutput(3840, 2160), "nothing active without the installer");
 }
 
 // loader/pssrUnlock.h's second kind of entry (PPSA07631 01.005.002, 2026-12-20): one byte patch at the PSSR plugin's
@@ -586,6 +586,37 @@ void TestPssrUnlockSaros() {
 	Check(!InfiniteFar(q.e) && !UpscalerContract(q.r, q.e, qv), "a NaN far plane is no infinite one");
 	q.e.depth_range[1] = 10000.0f;
 	Check(!InfiniteFar(q.e), "a finite far plane");
+}
+
+// An output below the context's, which a title that sets its render size itself may ask for (a 2560x1440 one with a 3840x2160 context).
+void TestSmallerOutput() {
+	namespace U = Loader::PssrUnlock;
+	static const U::Session dynamic {0, U::Find("PPSA07631", "01.005.002"), 0, 0, 12000 * U::kMiB, nullptr};
+	static const U::Session scaled {0, U::Find("PPSA38500", "01.002.001"), 1920, 1080, 12800 * U::kMiB, nullptr};
+	U::g_active.store(&dynamic);
+	Check(U::AcceptsOutput(3840, 2160) && U::AcceptsOutput(2560, 1440) && U::AcceptsOutput(960, 540), "the title's output and smaller ones");
+	Check(!U::AcceptsOutput(2560, 1600) && !U::AcceptsOutput(1920, 1440) && !U::AcceptsOutput(640, 360) && !U::AcceptsOutput(7680, 4320), "another shape, too small, too large");
+	Packet     p      = Ppsa38500At1080();
+	const auto assess = [&] { return Assess(true, p.r, &p.e, false, false, true, true); };
+	const auto usable = [&] { return UpscalerContract(p.r, p.e, assess()); };
+	Check(usable() && WrittenBy(p.e) == Picture::Size {3840, 2160}, "4K, and a packet without a size of its own");
+	SetTexture(p.r.output, 2560, 1440, kR11g11b10f, 0x100000000ull);
+	Check(assess().temporal == kOutputSize && !usable(), "the image is smaller than what the packet says it writes");
+	p.e.output_width = 2560, p.e.output_height = 1440;
+	Check(assess().TemporalReady() && usable() && WrittenBy(p.e) == Picture::Size {2560, 1440}, "it says so");
+	p.e.output_width = p.e.output_height = 0, p.e.context_width = 2560, p.e.context_height = 1440;
+	Check(usable(), "a context of that size");
+	SetTexture(p.r.output, 3840, 2160, kR11g11b10f, 0x100000000ull);
+	Check(!usable(), "a context smaller than the image");
+	SetTexture(p.r.output, 2560, 1600, kR11g11b10f, 0x100000000ull);
+	p.e.context_width = 2560, p.e.context_height = 1600;
+	Check(!usable(), "another shape");
+	U::g_active.store(&scaled);
+	Check(U::AcceptsOutput(3840, 2160) && !U::AcceptsOutput(2560, 1440), "a title whose render size Kyty sets: 4K alone");
+	p.e.context_height = 1440;
+	SetTexture(p.r.output, 2560, 1440, kR11g11b10f, 0x100000000ull);
+	Check(!usable(), "and so its packets");
+	U::g_active.store(nullptr);
 }
 
 // The base-console path's views (David's ff960df01 / 1c53e545a test, with the session's render range).
@@ -738,6 +769,7 @@ int main() {
 	TestPssrFiles();
 	TestPssrUnlock();
 	TestPssrUnlockSaros();
+	TestSmallerOutput();
 	TestBaseViews();
 	TestPackSwitches();
 	TestPerceptualBridge();

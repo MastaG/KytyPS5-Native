@@ -86,6 +86,8 @@ std::atomic<int>      g_rounds {0};   // how often the run has changed it
 std::atomic<int>      g_by_kyty {-1}; // who makes the picture, as the run has told the loader; -1: not yet
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
+std::atomic<bool>     g_own_sizes {false}; // and the game sets its render size itself, up to this many lines
+std::atomic<uint32_t> g_largest_lines {0};
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
 std::atomic<Run::GameRun*> g_shares {nullptr}; // what the frame generation of this one holds is missing in the system
 thread_local int      t_looks = 0;    // how often this thread has read what memory there is
@@ -137,8 +139,8 @@ constexpr Run::Emulator kEmulator {
     .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return g_mode_sizes; },
-    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load()}; },
-    .pssr_largest_render = [] { return Size {}; },
+    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_own_sizes.load(), .output = {3840, 2160}}; },
+    .pssr_largest_render = [] { return Size {g_largest_lines.load() * 16 / 9, g_largest_lines.load()}; },
     .pssr_undecided      = [] { return false; },
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
@@ -1757,6 +1759,46 @@ PICTURE_TEST(RunInFrameMakesASmallerPicture) {
 	}
 	InFrameGame unset({{"KYTY_UPSCALE_OUTPUT", "1080"}});
 	CHECK(unset.Runs() && unset.upscaler.asked.makes == Size(1920, 1080) && unset.upscaler.asked.resizes_itself);
+}
+
+// A game that sets its render size itself: another size with each picture goes on with the history. A smaller output for a while (2560x1440, with the context for 4K as
+// it was) is another picture to make: it starts again for that, plain scaling stands by meanwhile, and none of it counts as refused. The way back is the same.
+PICTURE_TEST(RunInFrameFollowsTheGamesSizes) {
+	g_own_sizes = true, g_largest_lines = 1800;
+	InFrameGame g;
+	const auto  lines = [&](uint32_t h, uint32_t output) {
+        g.game.change = [h, output](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension& e) {
+            r.width = h * 16 / 9, r.height = h;
+            if (output == 2160) return;
+            const auto t = Gpu::LinearTexture(0x5000000000ull, output * 16 / 9, output, 36);
+            std::memcpy(r.output, t.fields, sizeof(r.output));
+            e.output_width = output * 16 / 9, e.output_height = output;
+        };
+	};
+	lines(1080, 2160);
+	CHECK(g.Runs());
+	g.game.Send(), g.game.Send(), g.game.Send();
+	for (const uint32_t h: {1008u, 936u, 1080u, 1440u}) {
+		lines(h, 2160);
+		const auto out = g.Take();
+		CHECK(out.call != nullptr && InFrameGame::First(out) == 3 && g.upscaler.last.render.h == h); // (3: neither the first nor the second of a history)
+		g.game.Passes(out);
+	}
+	CHECK(g.upscaler.starts == 1);
+	int starts = 1;
+	for (const uint32_t output: {1440u, 2160u, 1440u, 2160u}) {
+		lines(936, output);
+		const auto first = g.Take();
+		CHECK(first.call == nullptr && !first.before.empty() && g.Reason() == "layout");
+		g.game.Passes(first);
+		CHECK(g.game.Until([&] { return g.upscaler.starts > starts && g.Session().Running(); }) && g.upscaler.starts == ++starts);
+		CHECK(g.upscaler.asked.output == Size(output * 16 / 9, output) && g.upscaler.asked.makes == Size {});
+		g.game.Send(), g.game.Send(), g.game.Send(); // (more than eight in a row by the end, were they counted)
+		const auto out = g.Take();
+		CHECK(out.call != nullptr && RowOfUpscaler(g.run).empty());
+		g.game.Passes(out);
+	}
+	g_own_sizes = false, g_largest_lines = 0;
 }
 
 // A stop comes while it writes its commands: it says that it does not run any more, and the picture is scaled plainly.

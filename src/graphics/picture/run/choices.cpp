@@ -191,7 +191,7 @@ bool Choices::RefusesSdr() const {
 	return Upscale::Of(Now().upscaler).server == Upscale::Server::InFrame && UpscalesAtLastPass() && title_.LastPassSeen() && !title_.LastPassIsHdr();
 }
 int Choices::LinesWith(const Control::Settings& s) const {
-	if (title_.PssrSession()) return Control::TargetLines(s, Titles::kFullLines); // (a packet's output is 4K: Pssr::UpscalerContract)
+	if (title_.PssrSession()) return Control::TargetLines(s, Titles::kFullLines); // (a packet's output is 4K, but for a while in some titles: Pssr::GoodOutput)
 	if (!AtLastPassWith(s)) return static_cast<int>(Control::TargetSize(s, Output()).h);
 	const int lines = Control::TargetLines(s, Titles::kFullLines);
 	return lines < static_cast<int>(Titles::LevelSize(s.level).h) ? Titles::kFullLines : lines; // (Upscale::OutputNote::KeptForRender)

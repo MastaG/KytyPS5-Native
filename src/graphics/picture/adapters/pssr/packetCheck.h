@@ -82,7 +82,7 @@ enum TemporalRefusal : uint32_t {
 	kDepthFormat    = 1u << 6, // neither 32-bit float nor 16-bit unorm
 	kNoExtension    = 1u << 7, // what else the game gave is not known
 	kOptionalUnused = 1u << 8, // it gave a previous depth or a particle mask, which nothing here can pass on
-	kOutputNot4K    = 1u << 9,
+	kOutputSize     = 1u << 9, // neither 3840x2160 nor a smaller one that this title may ask for (GoodOutput)
 };
 
 struct Limits {
@@ -179,7 +179,18 @@ inline uint32_t AssessLinear(const Request& r, const Extension* ext, const Place
 	refuse(out.Width5() + 1u > limits.output.w || out.Height5() + 1u > limits.output.h, kOutputTooLarge);
 	return refused;
 }
-inline uint32_t AssessTemporal(const Request& r, const Extension* ext) {
+// The size of the picture that the packet asks for.
+inline Size WrittenBy(const Extension& e) {
+	const auto [w, h] = Packet::OutputOf(e);
+	return {w, h};
+}
+// An upscaler writes all of the output image. That is 4K; for a title that sets its render size itself also a smaller one, when the packet says that it means it.
+inline bool GoodOutput(const Texture& out, const Extension* ext, const BaseSession& session) {
+	const Size has {out.Width5() + 1u, out.Height5() + 1u};
+	if (has == Size {3840, 2160}) return true;
+	return session.on && session.own_render_size && ext != nullptr && WrittenBy(*ext) == has && Packet::SmallerOutput(has.w, has.h, session.output.w, session.output.h);
+}
+inline uint32_t AssessTemporal(const Request& r, const Extension* ext, const BaseSession& session) {
 	uint32_t      refused = 0;
 	const auto    refuse  = [&refused](bool when, uint32_t bit) { refused |= when ? bit : 0u; };
 	const Texture out = Tex(r.output), depth = Tex(r.depth), motion = Tex(r.motion);
@@ -203,13 +214,13 @@ inline uint32_t AssessTemporal(const Request& r, const Extension* ext) {
 	}
 	refuse(ext == nullptr, kNoExtension);
 	refuse(ext != nullptr && (ext->present & (Packet::kHasPreviousDepth | Packet::kHasParticleMask)) != 0, kOptionalUnused);
-	refuse(out.Width5() + 1u != 3840u || out.Height5() + 1u != 2160u, kOutputNot4K);
+	refuse(!GoodOutput(out, ext, session), kOutputSize);
 	return refused;
 }
 // `r`: null when the packet holds no Request; `ext`: null when it has none.
 inline Verdict Assess(const Request* r, const Extension* ext, const Place& place, const Limits& limits = {}, const BaseSession& session = {}) {
 	if (r == nullptr) return {kShortPacket, 0};
-	return {AssessLinear(*r, ext, place, limits, session), AssessTemporal(*r, ext)};
+	return {AssessLinear(*r, ext, place, limits, session), AssessTemporal(*r, ext, session)};
 }
 
 // A depth range whose far end is infinite, as Unreal Engine's reversed depth has it: the library calls it not finite, an upscaler has a
@@ -224,8 +235,9 @@ inline bool InfiniteFar(const Extension& e) {
 // be at rest.
 inline bool UpscalerContract(const Request& r, const Extension& e, const Verdict& v) {
 	const uint32_t harmless = InfiniteFar(e) ? static_cast<uint32_t>(Packet::kNonFiniteDepthRange) : 0u;
-	if (!v.TemporalReady() || r.context == 0 || e.source != static_cast<uint32_t>(Packet::Source::Mfsr2) || e.context_width != 3840 ||
-	    e.context_height != 2160 || r.width < 32 || r.height < 18 || (e.issues & ~harmless) != 0) {
+	const Size     output   = WrittenBy(e); // (the verdict has looked whether that is a size to have, GoodOutput)
+	if (!v.TemporalReady() || r.context == 0 || e.source != static_cast<uint32_t>(Packet::Source::Mfsr2) || r.width < 32 || r.height < 18 ||
+	    (e.issues & ~harmless) != 0) {
 		return false;
 	}
 	if ((r.flags & Packet::kReverseDepth) == 0 || (r.flags & ~(Packet::kReverseDepth | Packet::kAutoExposure | Packet::kReset)) != 0 ||
@@ -243,7 +255,7 @@ inline bool UpscalerContract(const Request& r, const Extension& e, const Verdict
 		return false;
 	}
 	const Texture color = Tex(r.input), depth = Tex(r.depth), motion = Tex(r.motion), out = Tex(r.output);
-	if (!SingleView(out, 3840, 2160) || !RgbInOrder(color) || depth.DstSelX() != 4 || motion.DstSelX() != 4 || motion.DstSelY() != 5) {
+	if (!SingleViewOf(out, output) || !RgbInOrder(color) || depth.DstSelX() != 4 || motion.DstSelX() != 4 || motion.DstSelY() != 5) {
 		return false;
 	}
 	const Texture* views[] = {&color, &depth, &motion, &out};

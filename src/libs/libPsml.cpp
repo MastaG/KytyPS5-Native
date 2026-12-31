@@ -648,7 +648,7 @@ int CheckSharedParameters(const void* out, const SharedParameters* params) {
 	if (params->memory.profile != 0) {
 		return INVALID_PROFILE;
 	}
-	if (Base::Enabled() && !Base::OutputIs(params->max_width, params->max_height)) return INVALID_PARAMETER;
+	if (Base::Enabled() && !Base::AcceptsOutput(params->max_width, params->max_height)) return INVALID_PARAMETER;
 	return params->max_width < 960 || params->max_width > 7680 || params->max_height < 540 ||
 	               params->max_height > 4320
 	           ? INVALID_PARAMETER
@@ -662,7 +662,7 @@ int CheckContextParameters(const void* out, const ContextParameters* params) {
 	if (params->profile != 0) {
 		return INVALID_PROFILE;
 	}
-	if (Base::Enabled() && !Base::OutputIs(params->width, params->height)) return INVALID_PARAMETER;
+	if (Base::Enabled() && !Base::AcceptsOutput(params->width, params->height)) return INVALID_PARAMETER;
 	if (params->shared == nullptr || (Base::Enabled() && (!g_shared || params->shared != &g_shared))) {
 		return INVALID_SHARED_RESOURCES;
 	}
@@ -683,6 +683,14 @@ uint64_t ContextBlockCount(const ContextParameters& params) {
 	const uint64_t bytes =
 	    uint64_t {8} * ((params.width + 7u) & ~7u) * ((params.height + 7u) & ~7u) + 0x7f00;
 	return (bytes + MEMORY_BLOCK_SIZE - 1) / MEMORY_BLOCK_SIZE;
+}
+
+// (Only a title that sets its render size itself was seen to write less than its context's size.)
+std::pair<uint32_t, uint32_t> WrittenSize(const Context& context, const uint32_t* output) {
+	Graphics::ShaderTextureResource image;
+	std::memcpy(image.fields, output, sizeof(image.fields));
+	return Base::DynamicInputs() ? Pssr::OutputSize(context.width, context.height, image.Width5() + 1u, image.Height5() + 1u)
+	                             : std::pair {context.width, context.height};
 }
 
 int CheckDispatch(const Context* context, const CommandSpace* space,
@@ -708,8 +716,12 @@ int CheckDispatch(const Context* context, const CommandSpace* space,
 	}
 	Graphics::ShaderTextureResource output, color;
 	std::memcpy(output.fields, params->output, sizeof(output.fields));
-	if (output.Width5() + 1u < context->width || output.Height5() + 1u < context->height) {
+	const auto [written_w, written_h] = WrittenSize(*context, params->output);
+	if (output.Width5() + 1u < written_w || output.Height5() + 1u < written_h) {
 		return INVALID_TEXTURE;
+	}
+	if (params->width > written_w || params->height > written_h) { // (it makes no picture smaller)
+		return UNSUPPORTED_RENDER_SIZE;
 	}
 	const auto is_valid = [](const Graphics::ShaderTextureResource& descriptor) {
 		return Pssr::IsColorFormat(descriptor.Format()) &&
@@ -911,6 +923,10 @@ int KYTY_SYSV_ABI GetDispatchPackets(Context* context, const CommandSpace* space
 		flags |= Pssr::kReset;
 	}
 	auto ext = NewExtension(Pssr::Source::Mfsr2, params->flags, context->width, context->height);
+	if (const auto [w, h] = WrittenSize(*context, params->output); w != context->width) {
+		ext.output_width  = w;
+		ext.output_height = h;
+	}
 	CopyDescriptor(ext.particle_mask, params->particle_mask);
 	ext.motion_offset[0] = params->motion_offset[0];
 	ext.motion_offset[1] = params->motion_offset[1];
@@ -943,7 +959,9 @@ int KYTY_SYSV_ABI GetDispatchPackets(Context* context, const CommandSpace* space
 	auto request  = MakeRequest(context, *params, flags, params->pre_exposure);
 	request.flags = CheckInputs(request, ext, request.flags);
 	if (Base::Enabled()) {
-		if (space->dwords != DISPATCH_DWORDS || !g_shared) return COMMAND_BUFFER_CORRUPTED;
+		// (PPSA38500 reserves just what GetDispatchDwords says. Any space that holds the packet will do, up to what one packet can fill.)
+		const bool fits = Base::DynamicInputs() ? space->dwords <= 0x4001 : space->dwords == DISPATCH_DWORDS; // (CheckDispatch: not too small)
+		if (!fits || !g_shared) return COMMAND_BUFFER_CORRUPTED;
 		if (!dispatch_serial && !Base::Check(Base::Stage::Dispatch)) return INVALID_CONTEXT;
 		if (++dispatch_serial == 0) ++dispatch_serial;
 		ext.dispatch_id = dispatch_serial;

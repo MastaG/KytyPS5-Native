@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 namespace Libs::Graphics::Pssr {
 
@@ -108,7 +109,9 @@ struct Extension {
 	uint32_t context_generation; // Kyty-owned serial, distinguishes a reused mfsr2 context slot (0 in older v2 packets)
 	uint32_t dispatch_id; // HLE sequence, distinct from the tracker id and video flip number
 	uint32_t title_reset; // before the first-dispatch reset is added
-	uint32_t reserved[4];
+	uint32_t output_width; // what this dispatch writes, where that is less than the context's output (OutputSize); 0: the context's
+	uint32_t output_height;
+	uint32_t reserved[2];
 };
 constexpr uint32_t ExtensionDwords = sizeof(Extension) / sizeof(uint32_t);
 static_assert(sizeof(Extension) == 160);
@@ -135,6 +138,19 @@ inline bool ParsePacket(const uint32_t* body, uint32_t dwords, Request* request,
 		}
 	}
 	return true;
+}
+
+// Whether w x h is a smaller output of the same shape as `full`, and none below what the mfsr2 library makes shared resources for (960x540). A title that sets its
+// render size itself asks for such an output, too: PPSA03671 writes 2560x1440 with a 3840x2160 context, and can make a context of that size.
+inline bool SmallerOutput(uint32_t w, uint32_t h, uint32_t full_w, uint32_t full_h) {
+	return w >= 960 && h >= 540 && w < full_w && h < full_h && uint64_t {w} * full_h == uint64_t {h} * full_w;
+}
+// What a dispatch into an image of w x h writes: all of a smaller output's image, else the context's size (an image that is too small for it is refused then).
+inline std::pair<uint32_t, uint32_t> OutputSize(uint32_t context_w, uint32_t context_h, uint32_t w, uint32_t h) {
+	return SmallerOutput(w, h, context_w, context_h) ? std::pair {w, h} : std::pair {context_w, context_h};
+}
+inline std::pair<uint32_t, uint32_t> OutputOf(const Extension& e) {
+	return e.output_width != 0 ? std::pair {e.output_width, e.output_height} : std::pair {e.context_width, e.context_height};
 }
 
 inline bool IsColorFormat(Prospero::BufferFormat format) {

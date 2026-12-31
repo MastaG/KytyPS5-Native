@@ -28,7 +28,7 @@ CapturedFrame FrameOf(const Request& r, const Extension& e, const FrameExtras& e
 	n.motion_scale[0] = r.motion_scale[0];
 	n.motion_scale[1] = r.motion_scale[1];
 	n.render          = {r.width, r.height};
-	n.output          = {e.context_width, e.context_height};
+	n.output          = WrittenBy(e);
 	n.pre_exposure    = r.pre_exposure;
 	n.fov_y           = extras.fov_y;
 	n.metres_per_unit = 1.0f;

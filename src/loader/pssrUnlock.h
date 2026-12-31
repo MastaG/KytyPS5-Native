@@ -30,6 +30,7 @@
 // Header-only and pure apart from the session pointer; the parts without guest memory are unit-tested in
 // tests/NativeGpuPssrBridgeTests.cpp (TestPssrUnlock, TestPssrUnlockSaros, TestBaseViews).
 
+#include "graphics/guest_gpu/pssr.h"
 #include "loader/bytePatch.h"
 
 #include <algorithm>
@@ -253,9 +254,12 @@ inline uint64_t DirectTotal() {
 	const auto* s = Active();
 	return s != nullptr ? s->direct_total : 0;
 }
-inline bool OutputIs(uint32_t w, uint32_t h) {
+// An output that the title may make shared resources or a context for: its own, or a smaller one of that shape when it sets its render size itself.
+inline bool AcceptsOutput(uint32_t w, uint32_t h) {
 	const auto* s = Active();
-	return s != nullptr && w == s->title->output_w && h == s->title->output_h;
+	if (s == nullptr) return false;
+	const auto& t = *s->title;
+	return (w == t.output_w && h == t.output_h) || (t.title_render_size && Libs::Graphics::Pssr::SmallerOutput(w, h, t.output_w, t.output_h));
 }
 inline uint32_t WantedRenderHeight() {
 	const auto*    s = Active();

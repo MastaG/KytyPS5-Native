@@ -20,7 +20,7 @@ CapturedFrame FrameOf(const Request& r, const Extension& e, const FrameExtras& e
 // What the running upscaler was made for.
 struct MadeFor {
 	Size     render;        // its input images
-	Size     output;        // of the game's PSSR context
+	Size     output;        // of the packets (WrittenBy)
 	uint32_t flags = 0;
 	bool     smaller_too = false; // it takes frames of any size up to `render`
 };
