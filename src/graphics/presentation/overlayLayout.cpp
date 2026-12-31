@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <iterator>
+#include <span>
 #include <utility>
 
 namespace Libs::Graphics::OverlayRules {
@@ -214,8 +215,17 @@ void MachineRows(Rows& rows, const Judge& judge, const Figures& f, Level level) 
 			row.columns = f.cores;
 			row.goes    = 1.7f;
 		}
-		for (size_t i = 0; i < std::min<size_t>(f.threads.size(), 3); i++) {
-			rows.Fact(i == 0 ? "Threads" : "", Tint::Cpu, {{Percent(f.threads[i].percent), Tint::Text}, {f.threads[i].name, Tint::Dim}}, i == 0 ? 1.2f : 2.1f);
+		const auto threads = std::span(f.threads).first(std::min<size_t>(f.threads.size(), 3));
+		if (std::ranges::all_of(threads, [](const auto& t) { return t.name.empty(); })) { // (a title that names none: their loads alone)
+			std::vector<Row::Value> loads;
+			for (const auto& thread: threads) {
+				loads.push_back({Percent(thread.percent), Tint::Text});
+			}
+			rows.Fact("Threads", Tint::Cpu, std::move(loads), 1.2f);
+		} else {
+			for (size_t i = 0; i < threads.size(); i++) {
+				rows.Fact(i == 0 ? "Threads" : "", Tint::Cpu, {{Percent(threads[i].percent), Tint::Text}, {threads[i].name.empty() ? "no name" : threads[i].name, Tint::Dim}}, i == 0 ? 1.2f : 2.1f);
+			}
 		}
 		rows.Next();
 	}

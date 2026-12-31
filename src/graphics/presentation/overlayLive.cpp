@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno> // program_invocation_short_name
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -127,7 +128,7 @@ public:
 			f.cores.push_back(static_cast<float>(percent / 100));
 		}
 		for (const auto& thread: host.busiest_threads) {
-			f.threads.push_back({thread.name, thread.cpu_percent});
+			f.threads.push_back({thread.name == program_invocation_short_name ? "" : thread.name, thread.cpu_percent}); // (one without a name has the program's)
 		}
 		f.own_bytes     = host.process_resident;
 		const auto seen = Picture::Memory::ReadSystemMemory(level == Level::Full); // (the GPU's side is shown there alone)

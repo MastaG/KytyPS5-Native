@@ -110,6 +110,9 @@ std::vector<Case> Cases() {
 	cases.back().figures.game_upscaler                 = "TAA (game)";
 	const Running dlss {As("DLSS"), As("2x")};
 	add("fg_even", "fg_even").figures.running     = dlss;
+	for (auto& thread: cases.back().figures.threads) {
+		thread.name.clear();
+	}
 	add("fg_uneven", "fg_uneven").figures.running = dlss;
 	add("reasons", "hard_case").figures.running         = {As("FSR 4", State::Off, "other game version"), As("2x", State::Paused, "can't use picture")}; // (the longest)
 	add("reasons_quiet", "smooth60").figures.running = {As("FSR 4", State::Paused, "no 3D scene yet"), As("2x", State::Paused, "upscaler first")};
@@ -186,6 +189,9 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	CHECK(level != Level::Bar || a.width <= (c.figures.link && c.figures.link->headset ? 1440.0f : 1640.0f) / std::max(larger, 1.0f), of);
 	if (c.figures.picture && c.figures.picture->upscaler.empty() && (level == Level::Panel || level == Level::Full) && percent <= 125) { // the title's upscaler
 		CHECK(std::ranges::any_of(a.rows, [](const Row& row) { return row.label == "Upscaler" && row.values.size() == 1 && row.values[0].text == "TAA (game)"; }), of);
+	}
+	if (level == Level::Full && c.name == "fg_even" && percent <= 100) {
+		CHECK(std::ranges::any_of(a.rows, [](const Row& row) { return row.label == "Threads" && row.values.size() == 3; }), of);
 	}
 	if (level == Level::Full && c.name == "smooth" && percent <= 100) { // all of it has room there
 		for (const char* label: {"Cores", "Threads", "Kyty", "GPU memory", "1 % low", "Longest", "Build"}) {

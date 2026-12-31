@@ -38,7 +38,7 @@ struct Figures {
 	std::optional<double> gpu_celsius, gpu_mhz, cpu_percent, cpu_celsius, busiest_thread;
 	std::vector<float>    cores; // each of the CPU's threads, 0 to 1
 	struct Thread {
-		std::string name;
+		std::string name; // empty: it has none
 		double      percent = 0; // of a core
 	};
 	std::vector<Thread>   threads; // the busiest first
