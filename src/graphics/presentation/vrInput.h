@@ -241,6 +241,8 @@ void PictureHead(const std::optional<HeadReading>& head, const std::optional<Fie
 
 // Counts how often the player asked to look straight ahead from where the head is now. The app has moved the origin by then.
 [[nodiscard]] uint32_t Recentred();
+// Asks the headset for that, for a player who has asked the title. True: it is worn and does it, and Recentred goes up. False: it cannot.
+bool AskToRecentre();
 // KYTY_VR_RECENTRE=0: the headset's software and the title each recentre for themselves.
 [[nodiscard]] inline bool RecentresTogether() {
 	static const bool on = [] {

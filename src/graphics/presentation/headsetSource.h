@@ -29,6 +29,9 @@ public:
 	virtual void NoPictures() {}
 	// The controllers shake otherwise (ControllersShake). Any thread; may not wait.
 	virtual void Shaken() {}
+	// The player wants to look straight ahead from where the head is now, and has said so in the title. True: the headset's center goes there, and HeadsetShared::recentred
+	// goes up when it has. Any thread; may not wait.
+	virtual bool Recentre() { return false; }
 	// Present thread: where Kyty's overlay goes for this headset. Null: nowhere.
 	virtual std::shared_ptr<HeadsetOverlay> Overlay() { return nullptr; }
 	// Window thread: FarPad::MayLeave of its controllers.

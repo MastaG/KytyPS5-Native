@@ -183,11 +183,22 @@ void PadVrWatchOptions(OptionsOf which, bool down) {
 	};
 	static std::mutex mutex;
 	static Source     sources[2];
+	// A headset that was asked and could not do it, because it was just taken off for one, says nothing: then the title is asked without it.
+	constexpr uint64_t ANSWERS_US = 500000;
+	static uint64_t    waits_since = 0; // 0: for no answer
+	static uint32_t    before      = 0; // Vr::Recentred then
 	static bool       asked = false; // for this hold: a pad that stands for the pair, or a second button, is no other one
 
 	down = down && AsksForReset() && Hmd2::InVrMode();
 	std::lock_guard lock(mutex);
 	const uint64_t  now = LibKernel::KernelGetProcessTime(); // (not before the lock: another thread's reading would be later than this one)
+	if (waits_since != 0 && (now - waits_since >= ANSWERS_US || Vr::Recentred() != before)) {
+		waits_since = 0;
+		if (Vr::Recentred() == before && Hmd2::InVrMode()) {
+			Log::WriteToConsoleAndLog("VR: the headset has not recentred: the title is asked to reset the view\n");
+			SystemService::NotifyEvent(SystemService::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+		}
+	}
 	for (auto& source: sources) {
 		if (source.down && now - source.read > GAP_US) {
 			source = {};
@@ -209,8 +220,14 @@ void PadVrWatchOptions(OptionsOf which, bool down) {
 	source.read = now;
 	if (!asked && now - source.since >= HOLD_US) {
 		asked = true;
-		Log::WriteToConsoleAndLog("VR: Options was held: the title is asked to reset the view\n");
-		SystemService::NotifyEvent(SystemService::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+		// The headset's center goes along when it can, and the title is asked once it is there (libVrTracker2.cpp). Else the title alone resets the view.
+		before          = Vr::Recentred();
+		const bool both = Vr::RecentresTogether() && Vr::AskToRecentre();
+		waits_since     = both ? now : 0;
+		Log::WriteToConsoleAndLog(both ? "VR: Options was held: the headset is asked to recentre, and then the title\n" : "VR: Options was held: the title is asked to reset the view\n");
+		if (!both) {
+			SystemService::NotifyEvent(SystemService::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+		}
 	}
 }
 

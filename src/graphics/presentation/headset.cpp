@@ -241,6 +241,11 @@ uint32_t Recentred() {
 	return g.recentred;
 }
 
+bool AskToRecentre() {
+	auto* source = g_source.load(); // (never freed)
+	return source != nullptr && HeadsetNow() == HeadsetState::Worn && source->Recentre();
+}
+
 void PictureHead(const std::optional<HeadReading>& head, const std::optional<FieldOfView>& drawn, std::shared_ptr<const Hmd2::SpreadTables> tables) {
 	g.picture_head   = head;
 	g.picture_drawn  = drawn;

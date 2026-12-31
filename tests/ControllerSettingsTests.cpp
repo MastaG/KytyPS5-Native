@@ -196,6 +196,16 @@ HeadsetState headset_state = HeadsetState::Absent;
 HeadsetState HeadsetNow() {
 	return headset_state;
 }
+bool     recentres       = false; // the headset can be asked to, and
+uint32_t asked_recentres = 0;     // was, so often
+uint32_t recentred = 0;
+uint32_t Recentred() {
+	return recentred;
+}
+bool AskToRecentre() {
+	asked_recentres += recentres ? 1 : 0;
+	return recentres;
+}
 bool overlay_allowed = true;
 bool HeadsetHasMenu() {
 	return overlay_allowed;
@@ -2199,6 +2209,22 @@ void TestOptionsHeldAsksForReset() {
 	Check(title.Read(500) && title.Asked() == 1, "Options was held, and the title was not asked to reset the view");
 	Check(title.Read(5000) && title.Asked() == 1, "it was asked for again while Options was held on");
 	title.Menu(false);
+	Check(!title.Read(200), "Options stayed after it was let go");
+	// A headset that can move its center is asked, once, and not the title: that is told when the center has moved.
+	Vr::recentres = true;
+	title.Menu(true);
+	Check(title.Read(1300) && title.Asked() == 1 && Vr::asked_recentres == 1, "Options was held, and not the headset alone was asked to recentre");
+	Vr::recentred++;
+	Check(title.Read(5000) && title.Asked() == 1 && Vr::asked_recentres == 1, "the headset has recentred, and the title was asked here as well");
+	title.Menu(false);
+	Check(!title.Read(200), "Options stayed after it was let go");
+	// One that does not do it after all: the title is asked, once, also when the button is up again.
+	title.Menu(true);
+	Check(title.Read(1200) && title.Asked() == 1 && Vr::asked_recentres == 2, "the headset was not asked again");
+	title.Menu(false);
+	Check(!title.Read(2000) && title.Asked() == 2, "the headset did not recentre, and the title was not asked once");
+	system_events.resize(1);
+	Vr::recentres = false;
 	Check(!title.Read(200), "Options stayed after it was let go");
 	title.Menu(true);
 	Check(title.Read(1500) && title.Asked() == 2, "Options held again did not ask again");

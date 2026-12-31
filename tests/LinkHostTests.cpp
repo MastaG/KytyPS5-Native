@@ -2506,6 +2506,9 @@ void InTheHeadset(Gpu& gpu) {
 	const uint32_t before = Vr::Recentred();
 	app.session.Recentre();
 	CHECK(Within(COMES, [&] { return Vr::Recentred() == before + 1; }));
+	// And the title's player asks the app for it.
+	CHECK(!app.session.TakeWantsRecentre() && Within(COMES, [] { return Vr::AskToRecentre(); }));
+	CHECK(Within(COMES, [&] { return app.session.TakeWantsRecentre(); }) && !app.session.TakeWantsRecentre() && Vr::Recentred() == before + 1);
 
 	// The headset is switched off in the menu, then on.
 	Vr::SwitchHeadset(false);

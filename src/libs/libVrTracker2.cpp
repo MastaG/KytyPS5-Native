@@ -151,9 +151,9 @@ static std::optional<uint64_t> g_tell_after; // the title is to be told of it, o
 // The title keeps more than that (where its camera and its menus are), so it is asked to reset the view as when Options is held. It answers with
 // ResetLocalCoordinate, for which the head has to be seen from the new origin already: the word that it moved may come before the state that says so.
 static void LookForRecentring() {
-	const uint32_t now = Vr::Recentred();
 	{
 		std::scoped_lock lock {g_local_mutex};
+		const uint32_t   now = Vr::Recentred();
 		if (now != g_recentred) {
 			g_recentred = now;
 			g_local     = {true};
