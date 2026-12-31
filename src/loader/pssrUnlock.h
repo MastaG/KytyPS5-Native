@@ -80,6 +80,9 @@ struct Title {
 	// file's to choose: 0 for a title that has nothing to spare.
 	uint32_t shared_blocks = 0, context_blocks = 0;
 	int      memory_type   = 11; // the direct-memory type the title takes them with (blocks in one piece: compared with the kernel's record)
+	// A title that takes all of its direct memory at its start, and the library's blocks after that: its question for what is there is answered with so much less,
+	// until it has given the library its context's blocks. 0: nothing is held back.
+	uint32_t held_back_mib = 0;
 	uint32_t output_w = 0, output_h = 0; // the PSSR context's output (the title's 4K)
 	// Renderer state read at each PSSR stage (RVAs of 32-bit values)
 	uint32_t support = 0, mode = 0, render_w = 0, render_h = 0, post_w = 0, post_h = 0, display_w = 0, display_h = 0, pool = 0;
@@ -246,6 +249,19 @@ inline bool OpenForPsml() {
 	const auto* s = Active();
 	return (s != nullptr && s->title->form.source != Interface::Mfsr2) || OpenFor(Interface::Psml);
 }
+// The direct memory that is kept for the library's blocks now (Title::held_back_mib).
+inline std::atomic<uint64_t> g_held_back {0};
+// The answer to the title's question for its free direct memory, `size` of it: 0 when all of that is the library's.
+inline uint64_t WithoutHeldBack(uint64_t size) {
+	const uint64_t held = g_held_back.load(std::memory_order_acquire);
+	if (held == 0) return size;
+	const uint64_t rest = size > held ? size - held : 0;
+	std::fprintf(stderr, "[pssr-base] free direct memory: the title is told %llu MiB, %llu MiB are kept for its PSSR library\n",
+	             static_cast<unsigned long long>(rest / kMiB), static_cast<unsigned long long>((size - rest) / kMiB));
+	return rest;
+}
+inline void HeldBackIsTaken() { g_held_back.store(0, std::memory_order_release); }
+
 inline bool BlocksApart() {
 	const auto* s = Active();
 	return s != nullptr && s->title->blocks_apart;

@@ -184,6 +184,8 @@ bool TakeBaseBlocks(Base::Stage stage, const DirectMemoryBlock* blocks, uint64_t
 	}
 	if (shared) {
 		g_base_shared = std::move(offsets);
+	} else {
+		Base::HeldBackIsTaken();
 	}
 	return true;
 }

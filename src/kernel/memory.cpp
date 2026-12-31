@@ -19,6 +19,7 @@
 #include "libs/dialog.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
+#include "loader/pssrUnlock.h"
 #include "loader/systemContent.h"
 
 #include <algorithm>
@@ -3447,10 +3448,14 @@ int KYTY_SYSV_ABI KernelAvailableDirectMemorySize(int64_t search_start, int64_t 
 	uint64_t         phys_addr = 0;
 	uint64_t         size      = 0;
 	std::shared_lock state(g_memory_state_mutex);
-	const bool       available = g_physical_memory->Available(static_cast<uint64_t>(search_start),
+	bool             available = g_physical_memory->Available(static_cast<uint64_t>(search_start),
 	                                                          static_cast<uint64_t>(search_end),
 	                                                          alignment, &phys_addr, &size);
 	state.unlock();
+	if (available) {
+		size      = Loader::PssrUnlock::WithoutHeldBack(size); // (all of it, but on a PSSR route that holds some back)
+		available = size != 0;
+	}
 	if (!available) {
 		LOGF_COLOR(Log::Color::Red, "\t[Fail]\n");
 		return KERNEL_ERROR_ENOMEM;

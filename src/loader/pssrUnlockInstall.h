@@ -280,6 +280,7 @@ inline bool Install(Program* p) {
 	session = {base, t, static_cast<uint32_t>(static_cast<float>(t->output_w) * scale), h,
 	           Libs::LibKernel::Memory::KernelGetDirectMemorySize(), CheckStage, TakeBlocksStage,
 	           t->title_render_size ? MaxRenderNow : nullptr};
+	g_held_back.store(uint64_t {t->held_back_mib} * kMiB, std::memory_order_release);
 	g_active.store(&session, std::memory_order_release);
 	if (t->title_render_size) {
 		std::fprintf(stderr,

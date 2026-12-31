@@ -1363,6 +1363,7 @@ protected:
     if (context != nullptr) EXPECT_EQ(Function<Release>("JaLBe0P3jSU")(context), 0);
     if (shared != nullptr) EXPECT_EQ(Function<Release>("jEevBXmagOQ")(shared), 0);
     Loader::PssrUnlock::g_active.store(nullptr);
+    Loader::PssrUnlock::g_held_back.store(0);
   }
   int MakeShared(const MemoryBlock *at, uint64_t count) {
     SharedParameters params;
@@ -1389,6 +1390,7 @@ protected:
 
 TEST_F(PsmlBaseTest, OneContextWithTheFilesBlocksAndOutput) {
   using Stage = Loader::PssrUnlock::Stage;
+  Loader::PssrUnlock::g_held_back.store(8ull << 20u);
   Requirements requirements{};
   const SharedParameters none;
   ASSERT_EQ(Function<GetRequirements>("+2KpvixvL6E")(&requirements, &none), 0);
@@ -1411,8 +1413,11 @@ TEST_F(PsmlBaseTest, OneContextWithTheFilesBlocksAndOutput) {
   EXPECT_NE(Function<CreateContext>("gxv3i+MTEzU")(&private_context, &params), 0); // one without them
   EXPECT_EQ(private_context, nullptr);
   EXPECT_EQ(context, nullptr);
+  EXPECT_EQ(Loader::PssrUnlock::WithoutHeldBack(100ull << 20u), 92ull << 20u);
+  EXPECT_EQ(Loader::PssrUnlock::WithoutHeldBack(8ull << 20u), 0u); // what is left is the library's
   ASSERT_EQ(MakeContext(&blocks[1]), 0);
   EXPECT_EQ(asked.back(), Asked(static_cast<int>(Stage::Context), 0x200000, 0x200000));
+  EXPECT_EQ(Loader::PssrUnlock::WithoutHeldBack(8ull << 20u), 8ull << 20u); // it has its memory
   void *const first = std::exchange(context, nullptr);
   EXPECT_EQ(MakeContext(&blocks[2]), ERROR_TOO_MANY_CONTEXTS);
   EXPECT_EQ(context, nullptr);
