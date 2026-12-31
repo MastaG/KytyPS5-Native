@@ -290,6 +290,13 @@ PICTURE_TEST(StatusOfPackets) {
 	CHECK(Is(Plain("contract", 5), plain, "can't use this game's PSSR picture"));
 	CHECK(Is(Plain("layout", 5), plain, "restarting", Lasts::Waits) && Is(Plain("unavailable", 5), plain, "restarting", Lasts::Waits));
 
+	// Some of the packets, again and again, are not what the title's file says. The last one was upscaled.
+	f                     = RunsWithPssr();
+	f.packets.unfit_often = true;
+	CHECK(Is(f, plain, Because::SceneUnusable, Lasts::Waits));
+	f.packets.idle_seconds = 5; // (they have stopped)
+	CHECK(Is(f, "Game", Because::NoScene, Lasts::Waits));
+
 	// The game goes its own way with the route open: at a setting or in a scene of its own its TAA runs, and no packet comes.
 	f                         = RunsWithPssr();
 	f.packets.unwritten_ms    = -1;

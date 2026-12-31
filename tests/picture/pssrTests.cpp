@@ -9,6 +9,7 @@
 #include <cstring>
 #include <vector>
 #include <limits>
+#include <utility>
 
 using namespace Picture;
 using namespace Picture::Adapters;
@@ -194,42 +195,95 @@ PICTURE_TEST(PssrFollows) {
 }
 
 // For every upscaler, and for frame generation: a packet at a cut is a sound one that begins a history. What was thrown away is judged once more as it was.
-PICTURE_TEST(PssrBeginsAtACut) {
-	const BaseSession session {.on = true, .form = {.source = Packet::Source::PsmlLegacy, .jitter_in_motion = true}};
-	PacketRoute       r;
-	const auto        cut = [&](uint64_t number, float offset, BaseSession as) {
-		Arrival p              = Sent(number);
-		p.extended             = true;
-		p.form                 = as.form;
+namespace {
+constexpr BaseSession kJittered {.on = true, .form = {.source = Packet::Source::PsmlLegacy, .jitter_in_motion = true}};
+struct Offsets { // a game whose motion offset is to be the change of its jitter, packet by packet
+	PacketRoute r;
+	uint64_t    number   = 0;
+	float       far      = 1000;
+	float       previous = 0.25f;
+
+	Arrival Next(float jitter, float offset, bool reset = false) {
+		Arrival p              = Sent(++number);
+		p.form                 = kJittered.form;
 		p.e.source             = static_cast<uint32_t>(Packet::Source::PsmlLegacy);
-		p.e.present           |= Packet::kHasMotionOffset | Packet::kHasPreviousJitter;
-		p.e.previous_jitter[0] = p.r.jitter[0], p.e.previous_jitter[1] = p.r.jitter[1];
+		p.e.title_flags        = Packet::kReverseDepth << kOlderFlagsShift;
+		p.e.present           |= Packet::kHasPreviousJitter | (offset != 0 ? Packet::kHasMotionOffset : 0u);
+		p.e.depth_range[1]     = far;
+		p.r.jitter[0]          = jitter;
+		p.e.previous_jitter[0] = std::exchange(previous, jitter);
 		p.e.motion_offset[0]   = offset;
-		p.r.flags             &= ~static_cast<uint32_t>(Packet::kReset);
-		r.BeginsAtCut(p, as);
-		return (p.r.flags & Packet::kReset) != 0;
-	};
-	const auto kept = r.All();
-	CHECK(!cut(1, 0, session) && cut(2, 0.5f, session));
-	r.PutBack(kept);
-	CHECK(cut(2, 0.5f, session));
-	for (uint64_t n = 3; n < 60; n++) CHECK(!cut(n, 0.5f, session)); // it lasts
-	CHECK(!cut(59 + PacketRoute::kCutsApart - 1, 0.5f, session) && cut(59 + 2 * PacketRoute::kCutsApart, 0.5f, session));
-	CHECK(!cut(200, std::numeric_limits<float>::quiet_NaN(), session));
+		p.r.flags              = (p.r.flags & ~static_cast<uint32_t>(Packet::kReset)) | (reset ? Packet::kReset : 0u);
+		r.BeginsAtCut(p, kJittered);
+		return p;
+	}
+	// Whether one whose offset does not fit begins a history. `camera`: a new scene's.
+	bool Misfits(bool camera) {
+		if (camera) far = far == 1000 ? 500.0f : 1000.0f;
+		return Begins(Next(0.25f, 0.5f));
+	}
+	void Fits(int packets) {
+		for (int i = 0; i < packets; i++) CHECK(!Begins(Next(0.25f, 0.25f - previous)));
+	}
+	static bool Begins(const Arrival& p) { return (p.r.flags & Packet::kReset) != 0; }
+};
+} // namespace
+PICTURE_TEST(PssrBeginsAtACut) {
+	Offsets g;
+	g.Fits(3);
+	const auto kept = g.r.All();
+	CHECK(g.Misfits(true) && g.r.Cuts() == 1);
+	g.r.PutBack(kept); // (its commands were thrown away)
+	g.number--, g.far = 1000;
+	CHECK(g.r.Cuts() == 0 && g.Misfits(true) && g.r.Cuts() == 1);
+	CHECK(!g.Misfits(false)); // the same camera, and nothing else that goes with a cut
+	g.far *= 1.0000001f;
+	CHECK(!g.Misfits(false)); // (its far plane, worked out anew)
+	g.Fits(5);
+	// The packet after the game's own reset. (PPSA21564, job 1630: ten packets after the cut before.)
+	CHECK(Offsets::Begins(g.Next(0.25f, 0, true)) && g.Misfits(false) && !g.Misfits(false));
+	g.Fits(5);
 	// The other way about: the game's jitter ends, and its offset is 0, for which libPsml sets no bit.
-	Arrival still = Sent(250);
-	still.form    = session.form;
-	still.r.jitter[0] = still.r.jitter[1] = 0;
-	still.e.source                        = static_cast<uint32_t>(Packet::Source::PsmlLegacy);
-	still.e.title_flags                   = Packet::kReverseDepth << kOlderFlagsShift;
-	still.e.present                      |= Packet::kHasPreviousJitter;
-	still.e.previous_jitter[0]            = -0.1875f;
-	r.BeginsAtCut(still, session);
-	CHECK((still.r.flags & Packet::kReset) != 0);
-	CHECK(FormTrouble(still.r, still.e, still.form) == nullptr);
-	auto other = session;
-	other.form.jitter_in_motion = false; // (an offset that the file does not name is no cut)
-	CHECK(!cut(300, 0.5f, other) && !cut(301, 0.5f, {}));
+	const auto still = g.Next(0, 0);
+	CHECK(Offsets::Begins(still) && FormTrouble(still.r, still.e, still.form) == nullptr);
+	CHECK(!Offsets::Begins(g.Next(0, 0)));
+	CHECK(!Offsets::Begins(g.Next(0.25f, std::numeric_limits<float>::quiet_NaN())));
+	auto other                  = kJittered;
+	Arrival p                   = g.Next(0.25f, 0.25f);
+	p.e.motion_offset[0]        = 0.5f, p.e.depth_range[1] = 100;
+	other.form.jitter_in_motion = p.form.jitter_in_motion = false; // (an offset that the file does not name is no cut)
+	p.number++;
+	g.r.BeginsAtCut(p, other);
+	CHECK(!Offsets::Begins(p));
+}
+
+// Offsets that do not fit now and then, and go on so: upscaled pictures lie between them, so that nothing else would tell. With and without a new camera each time.
+PICTURE_TEST(PssrTellsOfOffsetsThatGoOnNotToFit) {
+	for (const bool camera: {false, true}) {
+		for (const int apart: {2, 15, 16, 90}) {
+			Offsets g;
+			g.Fits(3);
+			for (size_t i = 0; i < PacketRoute::kUnfitMost; i++) {
+				CHECK(g.Misfits(camera) == camera && !g.r.Now().unfit_often);
+				g.Fits(apart - 1);
+			}
+			for (int i = 0; i < 30; i++) {
+				CHECK(!g.Misfits(camera) && g.r.Now().unfit_often);
+				g.Fits(apart - 1);
+				CHECK(g.r.Now().unfit_often || apart == 90); // (there the oldest of them leaves the window in between)
+			}
+			CHECK(g.r.Cuts() == (camera ? PacketRoute::kUnfitMost : 0));
+			g.Fits(static_cast<int>(PacketRoute::kUnfitWindow));
+			CHECK(!g.r.Now().unfit_often && g.Misfits(true)); // it is over
+		}
+	}
+	// As close together as the scenes of a real run (three cuts in 164 packets), and all that such a run has: nothing to tell.
+	Offsets g;
+	for (const int apart: {14, 4048, 60, 7278, 153, 9, 3700}) {
+		g.Fits(apart);
+		CHECK(g.Misfits(true) && !g.r.Now().unfit_often);
+	}
+	CHECK(g.r.Cuts() == 7);
 }
 
 // A title with a dynamic resolution of its own changes the size every few frames, inside images that stay as they are.

@@ -48,6 +48,7 @@ struct UpscalerFacts {
 		const char* plain_reason  = nullptr; // the code of the last packet
 		int64_t     unwritten_ms  = -1;      // how long nothing has written them; < 0: none has come yet
 		int         taken         = 0;       // by the upscaler, so far
+		bool        unfit_often   = false;   // some of them, and too many, are not what the title's route file says: those are scaled plainly, one here and one there
 		double      idle_seconds    = 0;     // for how long the game has shown pictures without one (run/idleTime.h); 0: they come, or it stands still
 		double      own_taa_seconds = 0;     // how long the game has run its own TAA, which PSSR takes the place of; 0: it does not
 	};

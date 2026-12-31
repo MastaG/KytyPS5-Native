@@ -2171,16 +2171,19 @@ PICTURE_TEST(RunInFrameTakesItsCommandsBack) {
 	CHECK(g.upscaler.Owed() == 0);
 }
 
-// A game whose motion offset is the change of its jitter. One packet whose offset does not fit is a cut: its picture is made, without a past, and the next one has it
-// for its own. An offset that goes on not to fit is refused, and ends the run.
+// A game whose motion offset is the change of its jitter. One packet whose offset does not fit, with another camera, is a cut: its picture is made, without a past, and
+// the next one has it for its own. An offset that does not fit without that is refused; one here and one there goes on, and the player reads of it; eight end the run.
 PICTURE_TEST(RunInFrameBeginsAnewAtACut) {
 	namespace P = Libs::Graphics::Pssr;
 	InFrameGame g;
 	g_older           = true;
 	float      before = 0;
 	int        n      = 0;
-	const auto send   = [&](bool fits) { // the commands of a history's first picture, its second, its third; 0: plain scaling
+	float      far    = 1000;
+	const auto send   = [&](bool fits, bool scene = false) { // the commands of a history's first picture, its second, its third; 0: plain scaling
+		if (scene) far = far == 1000 ? 500.0f : 1000.0f;
 		g.game.change = [&, fits](P::Request& r, P::Extension& e) {
+			e.depth_range[1]     = far;
 			r.jitter[0]          = n++ % 2 == 0 ? 0.25f : -0.375f;
 			e.source             = static_cast<uint32_t>(P::Source::PsmlLegacy);
 			e.title_flags        = P::kReverseDepth << 15u;
@@ -2197,13 +2200,15 @@ PICTURE_TEST(RunInFrameBeginsAnewAtACut) {
 	(void)send(true);
 	CHECK(Soon([&] { return g.Session().Running(); }));
 	for (const uint32_t words: {1u, 2u, 3u}) CHECK(send(true) == words);
-	CHECK(send(false) == 1 && send(true) == 2 && send(true) == 3);
-	for (int i = 0; i < 20; i++) CHECK(send(true) == 3);
-	CHECK(send(false) == 1 && send(true) == 2);
-	CHECK(send(false) == 0 && g.Reason() == "contract" && send(true) == 1); // (too soon for another cut)
-	for (int i = 0; i < 20; i++) CHECK(send(true) != 0);
-	CHECK(send(false) == 1); // it does not stop to misfit
-	for (int i = 0; i < 8; i++) CHECK(send(false) == 0);
+	CHECK(send(false, true) == 1 && send(true) == 2 && send(true) == 3);
+	CHECK(send(false, true) == 1 && send(true) == 2); // (soon after it)
+	CHECK(send(false) == 0 && g.Reason() == "contract" && send(true) == 1);
+	CHECK(RowOfUpscaler(g.run).empty());
+	const std::string scene = "Plain scaling (softer): " + Control::WhyText({Control::Because::SceneUnusable});
+	for (int i = 0; i < 4; i++) CHECK(send(false) == 0 && send(true) == 1);
+	CHECK(RowOfUpscaler(g.run) == scene);
+	CHECK(send(false, true) == 0); // no cut any more
+	for (int i = 0; i < 7; i++) CHECK(send(false) == 0);
 	CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && RowOfUpscaler(g.run).find("is not the change of its jitter") != std::string::npos);
 	g_older = false;
 }

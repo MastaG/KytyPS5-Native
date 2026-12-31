@@ -61,23 +61,46 @@ Arrival Read(const uint32_t* body, uint32_t dwords, const Place& place, const Ba
 	return p;
 }
 
+void PacketRoute::Unfit::Add(uint64_t number) {
+	std::shift_left(last.begin(), last.end(), 1);
+	last.back() = number;
+	count++;
+}
+
 void PacketRoute::BeginsAtCut(Arrival& p, const BaseSession& session) {
-	if (!session.Older() || !p.extended || !p.form.jitter_in_motion || (p.r.flags & Packet::kReset) != 0 ||
-	    (p.e.present & Packet::kHasPreviousJitter) == 0 || // (an offset of 0 has no bit of its own, and is one that may not fit)
-	    !Packet::Finite2(p.e.motion_offset) || OffsetIsTheChange(p.r, p.e)) {
-		return;
-	}
+	if (!session.Older() || !p.extended || !p.form.jitter_in_motion) return;
+	const bool    resets = (p.r.flags & Packet::kReset) != 0;
+	const char*   mark   = nullptr;
+	uint64_t      count = 0, cuts = 0;
+	bool          often = false, since_now = false;
 	{
 		std::lock_guard lock(mutex_);
-		const uint64_t  before = std::exchange(offset_unfit_, p.number);
-		if (before != 0 && p.number - before < kCutsApart) return;
+		const Before    before = std::exchange(before_, {p.number, resets, {p.e.depth_range[0], p.e.depth_range[1]}});
+		// (An offset of 0 has no bit of its own, and is one that may not fit.)
+		const bool fits = resets || (p.e.present & Packet::kHasPreviousJitter) == 0 || OffsetIsTheChange(p.r, p.e);
+		if (!fits) unfit_.Add(p.number);
+		often     = unfit_.Often(p.number);
+		since_now = !std::exchange(status_.unfit_often, often) && often;
+		if (!fits && !often && Packet::Finite2(p.e.motion_offset) && before.number + 1 == p.number) mark = CutMark(p.r, p.e, before.reset, before.depth_range);
+		if (mark != nullptr) unfit_.cuts++;
+		count = unfit_.count, cuts = unfit_.cuts;
 	}
+	if (since_now && tell_often_()) {
+		LogJson("{\"event\":\"pssr_offsets_unfit\",\"seq\":%llu,\"more_than\":%u,\"in_packets\":%llu,\"unfit\":%llu,\"cuts\":%llu}", Ull(p.number), static_cast<unsigned>(kUnfitMost),
+		        Ull(kUnfitWindow), Ull(count), Ull(cuts));
+	}
+	if (mark == nullptr) return;
 	p.r.flags |= Packet::kReset;
 	p.trouble  = UpscalerTrouble(p.r, p.e, p.verdict, session);
-	if (tell_cut_()) {
-		LogJson("{\"event\":\"pssr_cut\",\"seq\":%llu,\"jitter\":[%.5f,%.5f],\"previous_jitter\":[%.5f,%.5f],\"motion_offset\":[%.5f,%.5f]}", Ull(p.number), p.r.jitter[0],
-		        p.r.jitter[1], p.e.previous_jitter[0], p.e.previous_jitter[1], p.e.motion_offset[0], p.e.motion_offset[1]);
+	if (tell_cut_() || cuts % 100 == 0) {
+		LogJson("{\"event\":\"pssr_cut\",\"seq\":%llu,\"cuts\":%llu,\"by\":\"%s\",\"jitter\":[%.5f,%.5f],\"previous_jitter\":[%.5f,%.5f],\"motion_offset\":[%.5f,%.5f]}", Ull(p.number),
+		        Ull(cuts), mark, p.r.jitter[0], p.r.jitter[1], p.e.previous_jitter[0], p.e.previous_jitter[1], p.e.motion_offset[0], p.e.motion_offset[1]);
 	}
+}
+
+uint64_t PacketRoute::Cuts() const {
+	std::lock_guard lock(mutex_);
+	return unfit_.cuts;
 }
 
 void PacketRoute::ProjectionSeen(const float (&projection)[16]) {
@@ -132,7 +155,7 @@ void PacketRoute::HandedOver(const Step& step, To to) {
 
 PacketRoute::State PacketRoute::All() const {
 	std::lock_guard lock(mutex_);
-	return {seen_.load(), plain_.load(), unwritten_.load(), upscaled_.load(), last_, projection_new_, status_, unwritten_since_ms_, offset_unfit_};
+	return {seen_.load(), plain_.load(), unwritten_.load(), upscaled_.load(), last_, projection_new_, status_, unwritten_since_ms_, before_, unfit_};
 }
 void PacketRoute::PutBack(const State& state) {
 	std::lock_guard lock(mutex_);
@@ -145,7 +168,8 @@ void PacketRoute::PutBack(const State& state) {
 	projection_new_     = projection_new_ || state.projection_new;
 	status_             = state.status;
 	unwritten_since_ms_ = state.unwritten_since_ms;
-	offset_unfit_       = state.offset_unfit;
+	before_             = state.before;
+	unfit_              = state.unfit;
 }
 
 void PacketRoute::RenderLines::See(uint32_t lines) {
@@ -197,7 +221,7 @@ void PacketRoute::Log(const Arrival& packet, Outcome outcome, Reason reason, Mod
 	        "\"motion_gamma\":%.5g,\"sharpness\":%.5g,\"particle_bits\":%u,\"encoding\":%u,\"color_space\":%u,\"context\":[%u,%u],"
 	        "\"context_generation\":%u,\"output\":%s,\"color\":%s,\"depth\":%s,\"motion\":%s,\"exposure\":%s,\"previous_depth\":%s,"
 	        "\"particle_mask\":%s,\"mask_left_out\":%d,\"output_exposed\":%d,\"linear_refusals\":%u,\"temporal_refusals\":%u,\"hlx_contract\":%d,\"trouble\":\"%s\",\"action\":\"%s\",\"reason\":\"%s\","
-	        "\"counts\":{\"hlx\":%llu,\"linear\":%llu,\"refused\":%llu}}",
+	        "\"counts\":{\"hlx\":%llu,\"linear\":%llu,\"refused\":%llu,\"cuts\":%llu}}",
 	        ModeName(mode), Ull(packet.number), packet.extended ? 2 : 1, e.source, packet.compute_ring ? "compute" : "gfx", r.width, r.height, r.x, r.y, r.flags,
 	        e.title_flags, e.present, e.issues, r.jitter[0], r.jitter[1], r.motion_scale[0], r.motion_scale[1], r.pre_exposure, e.depth_range[0],
 	        e.depth_range[1], e.motion_offset[0], e.motion_offset[1], e.motion_gamma, e.sharpness, e.particle_bits, e.encoding, e.color_space, e.context_width,
@@ -206,7 +230,7 @@ void PacketRoute::Log(const Arrival& packet, Outcome outcome, Reason reason, Mod
 	        (e.present & Packet::kHasParticleMask) != 0 && packet.form.mask_left_out ? 1 : 0, packet.exposed ? 1 : 0, packet.verdict.linear, packet.verdict.temporal,
 	        packet.trouble == nullptr ? 1 : 0, packet.trouble != nullptr ? packet.trouble : "",
 	        outcome == Outcome::Upscaled ? "hlx" : outcome == Outcome::Plain ? "linear" : "none", Name(outcome == Outcome::Upscaled ? Reason::None : reason),
-	        Ull(static_cast<uint64_t>(upscaled_.load())), Ull(plain_.load()), Ull(unwritten_.load()));
+	        Ull(static_cast<uint64_t>(upscaled_.load())), Ull(plain_.load()), Ull(unwritten_.load()), Ull(Cuts()));
 }
 
 } // namespace Picture::Adapters::Pssr

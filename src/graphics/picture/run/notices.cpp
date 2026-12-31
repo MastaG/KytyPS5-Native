@@ -72,6 +72,7 @@ Control::UpscalerFacts Notices::Facts() {
 		f.packets.plain_reason = now.plain_reason;
 		if (now.plain_since_ms != 0) f.packets.plain_seconds = std::max(0.0, MonoSec() - static_cast<double>(now.plain_since_ms) / 1e3);
 		f.packets.unwritten_ms = now.unwritten_ms;
+		f.packets.unfit_often  = now.unfit_often;
 		f.packets.taken        = frames_.Packets().Upscaled().load();
 		f.packets.own_taa_seconds = frames_.OwnTaaSeconds();
 		f.packets.idle_seconds    = frames_.Idle().seconds;

@@ -81,7 +81,8 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 	if (!plain && p.taken == 0) return answer.NotYet(Because::None);
 	if (const auto other = answer.OtherSize()) return *other;
 	if (plain && std::strcmp(p.plain_reason, "starting") == 0) return answer.Instead(Because::None, Lasts::Starts);
-	return lasts ? PlainScaling(answer, p.plain_reason) : answer.AsStandIn();
+	if (lasts) return PlainScaling(answer, p.plain_reason);
+	return p.unfit_often ? answer.Instead(Because::SceneUnusable, Lasts::Waits) : answer.AsStandIn();
 }
 
 UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {

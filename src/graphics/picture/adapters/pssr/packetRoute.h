@@ -59,10 +59,13 @@ public:
 	void Count(Arrival& packet) { packet.number = seen_.fetch_add(1) + 1; }
 
 	// A game whose motion offset is the change of its jitter counts from its own picture before. After a cut that is not the one of the packet before: the offset does
-	// not fit, and neither does the motion lead to that packet's picture. So the packet begins a new history (kReset), which has no use for either. Only one that
-	// stands alone: when the offset did not fit within the last kCutsApart packets either, it is not what the route file says, and the packet stays refused.
-	static constexpr uint64_t kCutsApart = 16;
-	void                      BeginsAtCut(Arrival& packet, const BaseSession& session);
+	// not fit, and neither does the motion lead to that packet's picture. So the packet begins a new history (kReset), which has no use for either. Only one that has
+	// what goes with a cut (CutMark). Any other whose offset does not fit is not what the route file says, and stays refused.
+	void BeginsAtCut(Arrival& packet, const BaseSession& session);
+	// More offsets that do not fit than kUnfitMost within kUnfitWindow packets are no scenes that change, whatever comes with them: all are refused then, and the
+	// player is told (Status::unfit_often). In four runs of PPSA21564 (54266 packets) there were 15, all at cuts, and never more than 3 in such a window.
+	static constexpr uint64_t kUnfitWindow = 600; // (10 s at 60 frames a second)
+	static constexpr size_t   kUnfitMost   = 6;
 
 	// The projection of the scene, read from the pass that draws it, and used by the next packet.
 	void ProjectionSeen(const float (&projection)[16]);
@@ -104,6 +107,7 @@ public:
 		int64_t     plain_since_ms = 0; // plain scaling has written every frame since then; 0: the last was upscaled
 		const char* plain_reason   = nullptr;
 		int64_t     unwritten_ms   = -1; // for how long nothing has written the output; -1: no packet has come yet
+		bool        unfit_often    = false; // the motion offset does not fit, more often than scenes change (BeginsAtCut)
 		RenderLines render;
 	};
 	struct Last { // the last packet handed over
@@ -111,6 +115,17 @@ public:
 		uint32_t generation = 0;
 	};
 	using Lasts = std::array<Last, static_cast<size_t>(To::Count)>;
+	struct Before { // the packet before, as BeginsAtCut looks at it
+		uint64_t number = 0;
+		bool     reset  = false; // the game itself began a history with it
+		float    depth_range[2] {};
+	};
+	struct Unfit { // the packets whose motion offset did not fit
+		std::array<uint64_t, kUnfitMost + 1> last {}; // their numbers, the oldest first; 0: none
+		uint64_t                             count = 0, cuts = 0; // all of them; those that began a history
+		void                                 Add(uint64_t number);
+		[[nodiscard]] bool                   Often(uint64_t now) const { return last.front() != 0 && now - last.front() < kUnfitWindow; }
+	};
 	// All of it that a packet changes: commands that are thrown away are written once more from where they began (run/written.h).
 	struct State {
 		uint64_t seen = 0, plain = 0, unwritten = 0;
@@ -119,7 +134,8 @@ public:
 		bool     projection_new = false;
 		Status   status;
 		int64_t  unwritten_since_ms = 0;
-		uint64_t offset_unfit = 0;
+		Before   before;
+		Unfit    unfit;
 	};
 	State All() const;
 	void  PutBack(const State& state);
@@ -132,6 +148,7 @@ public:
 	const std::atomic<int>& Upscaled() const { return upscaled_; }
 	uint64_t                Plain() const { return plain_.load(); }
 	uint64_t                Unwritten() const { return unwritten_.load(); }
+	uint64_t                Cuts() const;
 
 private:
 	void Log(const Arrival& packet, Outcome outcome, Reason reason, Mode mode) const;
@@ -140,7 +157,7 @@ private:
 
 	std::atomic<uint64_t> seen_ {0}, plain_ {0}, unwritten_ {0};
 	std::atomic<int>      upscaled_ {0};
-	FirstFew              tell_not_compressed_ {1}, tell_cut_ {20};
+	FirstFew              tell_not_compressed_ {1}, tell_cut_ {20}, tell_often_ {20};
 
 	mutable std::mutex mutex_; // over all below
 	LogGate            gate_;
@@ -151,7 +168,8 @@ private:
 	Status             status_;
 	int64_t            unwritten_since_ms_ = 0; // 0: the last one was written
 	int                told_pack_          = -1;
-	uint64_t           offset_unfit_       = 0; // the last packet whose motion offset was not the change of its jitter; 0: none
+	Before             before_;
+	Unfit              unfit_;
 };
 
 } // namespace Picture::Adapters::Pssr
