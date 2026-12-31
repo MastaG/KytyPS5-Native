@@ -23,6 +23,7 @@ struct Settings {
 	bool        rate  = true;  // KYTY_KYTYLINK_RATE=0: the app's frame rate is no limit for the title
 	bool        colour = true; // KYTY_KYTYLINK_COLOUR=0: pictures go out in 4:2:0 also when the app asks for full colour
 	bool        fine  = true;  // KYTY_KYTYLINK_BITS=8: 8 bits a colour. Else a headset gets 10 bits a colour when the title draws them so and the app can take them
+	bool        due   = true;  // KYTY_KYTYLINK_DUE=0: the app is not told when a picture went to the display here, and shows each as it comes
 	bool        service = true; // KYTY_KYTYLINK_SERVICE=0: the title does not look for the service (atService.h), and has the door itself when that leaves it
 	bool        by_pass = false; // KYTY_KYTYLINK_PASS=1: a screen's picture is made by a compute pass and not drawn (pictureCompute.h)
 	bool        goes_on = false; // KYTY_KYTYLINK_GOES_ON=1: this title was there a moment ago, and an app may wait for it. From the program before it, or the run script
@@ -51,6 +52,7 @@ template <typename Env>
 	s.rate   = word("KYTY_KYTYLINK_RATE") != "0";
 	s.colour = word("KYTY_KYTYLINK_COLOUR") != "0";
 	s.fine   = word("KYTY_KYTYLINK_BITS") != "8";
+	s.due     = word("KYTY_KYTYLINK_DUE") != "0";
 	s.service = word("KYTY_KYTYLINK_SERVICE") != "0";
 	s.by_pass = word("KYTY_KYTYLINK_PASS") == "1";
 	s.goes_on = word(GOES_ON) == "1";

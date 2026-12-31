@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/picture/control/cadenceSwitches.h"
+#include "graphics/picture/base/base.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/fkat.h"
 #include "graphics/presentation/gameMenu.h"
@@ -248,6 +249,7 @@ public:
 	std::shared_ptr<const Hmd2::SpreadTables> tables;
 	std::atomic<uint64_t> longest_us {0}, drawn {0};
 	std::atomic<uint32_t> rate {60};
+	std::atomic<uint64_t> shown_us[256] = {}; // when a picture went to the display, by its number (NowUs)
 
 	// For a case that is not about the size: a ninth of the pixels to paint, on a processor that has no graphics card to do it.
 	void Small() {
@@ -376,6 +378,11 @@ private:
 		wait(m_small.image, TO, vk::ImageLayout::eTransferSrcOptimal);
 		cmd.blitImage(m_small.image, vk::ImageLayout::eTransferSrcOptimal, f.image.image, TO, static_cast<uint32_t>(rows.size()), rows.data(), vk::Filter::eNearest);
 	}
+	void Show(const Presenter::Frame& f) {
+		const double at = Picture::MonoSec();
+		shown_us[f.serial % std::size(shown_us)] = Picture::ToUs(at);
+		Link::Shown(f.serial, at);
+	}
 	// As frame generation at 2x does it: the picture between two frames goes to the display, the title's frame after it is drawn now, too, and shown half an interval
 	// later. That frame has the lower number.
 	void Two(uint64_t& serial, uint64_t at, KytyLink::Sleeper& sleeper, const std::array<Colour, 4>& colours) {
@@ -395,12 +402,12 @@ private:
 			Link::Screen(stream, *m_present, *f, none, f == &made ? Link::Comes::Next : Link::Comes::Later);
 		}
 		m_last = real.present_tick = made.present_tick = m_present->Submit();
-		Link::Shown(made.serial);
+		Show(made);
 		sleeper.Until(at + 500000 / rate);
 		// Drawn once more at its time, as when the overlay has changed: the app has it already, if it was there by then.
 		Link::Screen(m_present->BeginCommand(!Link::TakesByPass()), *m_present, real, none, Link::Comes::Next);
 		m_last = real.present_tick = m_present->Submit();
-		Link::Shown(real.serial);
+		Show(real);
 		drawn += 2;
 		m_present->Wait(m_last);
 	}
@@ -467,6 +474,7 @@ private:
 			}
 			longest_us = std::max(longest_us.load(), NowUs() - before + took);
 			m_last = f.present_tick = m_present->Submit();
+			Show(f);
 			drawn++;
 			m_present->Wait(f.present_tick > 2 ? f.present_tick - 2 : 0); // (a frame is painted again after three)
 		}
@@ -1630,6 +1638,35 @@ void MadeOnes(Gpu& gpu) {
 	const int all = painter.drawn - drawn;
 	std::printf("frame generation: %d of %d pictures came, %d right behind another one\n", count, all, close);
 	CHECK(count * 10 >= all * 9 && close * 10 <= count);
+	// When it is due, for an app that asks: the moment at which it went to the display here. Both ends have the same clock in this test.
+	CHECK(!app.facts.due_us);
+	app.can.due_times = true;
+	app.session.Wish(app.can);
+	CHECK(app.Until([&] { return app.facts.due_us.has_value(); }));
+	const auto look = [&](const char* what) {
+		int without = 0;
+		for (uint32_t i = 0, before = *app.facts.due_us; i < 40; i++) {
+			CHECK(app.Next());
+			if (!app.facts.due_us) {
+				without++;
+				continue;
+			}
+			const uint32_t due = *app.facts.due_us;
+			CHECK(static_cast<int32_t>(due - before) > 0 && static_cast<int32_t>(static_cast<uint32_t>(NowUs()) - due) >= 0);
+			CHECK(std::ranges::any_of(painter.shown_us, [&](const auto& at) { return static_cast<uint32_t>(at.load()) == due; }));
+			before = due;
+		}
+		std::printf("when they are due, %s: %d of 40 did not say it\n", what, without);
+		CHECK(without <= 4); // (coded before the painter's thread got on)
+	};
+	look("with frame generation");
+	painter.generates = false;
+	CHECK(app.Until([&, before = app.pictures] { return app.pictures > before + 10 && app.facts.due_us.has_value(); }));
+	look("without");
+	painter.generates = true;
+	app.can.due_times = false;
+	app.session.Wish(app.can);
+	CHECK(app.Until([&] { return !app.facts.due_us; }));
 	if (app.takes_ms != nullptr) { // sixty a second, and a coder that takes nine pictures' time for each (also when this machine draws only ten): what it does not get to is left out and counted, and the others come in their order
 		painter.rate      = 30;
 		*app.takes_ms     = 150;
@@ -3492,13 +3529,14 @@ void ReadKept(App& app, Kept& kept, KytyLink::FkatFile& marks, const std::string
 	std::printf("strips: %d read of %d pictures, bars at the edge: %d, torn: %d, in %.1f s\n", read, count, edges, torn, static_cast<double>(NowUs() - from) * 1e-6);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [fine] [full] [hdr] [fkat] [still] [fingers] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [fine] [full] [hdr] [fkat] [still] [fingers] [pacing] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
 // straight ahead; "eyes-without-gaze": one without an eye tracker. "fine": it can show more than 8 bits a colour. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
 // refreshes a second, 60 if it is not said; "still": the head does not turn; "fingers": its controllers are a Steam Frame's and say all that those of a newer app say of each hand; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
 // (session/fkatFile.h): the pictures are kept in FOLDER until the time is over, and their marks read then. Each line says what came.
+// "pacing": it asks when pictures are due, and has Frame pacing at Off, Automatic and Even in turn, ten seconds each; FOLDER/pacing.txt says from when each counted, by the clock of fkat.txt. No pictures are kept then.
 struct WatchWish {
-	bool     eyes = false, gaze = false, fine = false, full = false, hdr = false, fkat = false, still = false, fingers = false;
+	bool     eyes = false, gaze = false, fine = false, full = false, hdr = false, fkat = false, still = false, fingers = false, pacing = false;
 	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
 };
 // Both hands at one height and distance (the right one's place; the left one's is its mirror image) and turned alike.
@@ -3528,13 +3566,20 @@ struct WatchHands {
 int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
 	const bool eyes = wish.eyes, gaze = wish.gaze;
 	App        app;
-	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .fine = wish.fine, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
+	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .fine = wish.fine, .due_times = wish.pacing, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
 	const std::unique_ptr<std::FILE, int (*)(std::FILE*)> marks_to {wish.fkat ? std::fopen((folder + "/fkat.txt").c_str(), "wb") : nullptr, [](std::FILE* f) { return f != nullptr ? std::fclose(f) : 0; }};
 	KytyLink::FkatFile                                   marks(marks_to.get());
 	std::optional<Kept>                                   kept;
 	if (wish.fkat) {
 		CHECK(marks.Is());
-		kept.emplace(folder + "/pictures.bin");
+		if (!wish.pacing) {
+			kept.emplace(folder + "/pictures.bin");
+		}
+	}
+	std::ofstream turns;
+	if (wish.pacing) {
+		turns.open(folder + "/pacing.txt");
+		app.session.Player().Refreshes(1000000 / wish.rate);
 	}
 	if (eyes) {
 		app.session.HasHeadset(gaze);
@@ -3720,6 +3765,12 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 		int      pictures = 0, holes = 0, sounds = 0;
 		size_t   bytes = 0;
 		uint64_t code_us = 0, code_most = 0, last = 0, gap = 0;
+		if (wish.pacing && second % 10 == 1) {
+			using enum KytyLink::Pacing;
+			const auto now = std::array {Off, Automatic, Even}[static_cast<size_t>(second / 10 % 3)];
+			app.session.Paces(now);
+			turns << NowUs() << (now == Off ? " off" : now == Automatic ? " automatic" : " even") << std::endl;
+		}
 		while (NowUs() < start + static_cast<uint64_t>(second) * 1000000) {
 			app.session.Player().Wait(NowUs() + 2000);
 			KytyLink::SoundToPlay piece;
@@ -4014,7 +4065,7 @@ int main(int argc, char** argv) {
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .fine = has("fine"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still"), .fingers = has("fingers")};
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .fine = has("fine"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still"), .fingers = has("fingers"), .pacing = has("pacing")};
 		for (int i = 5; i < argc; i++) {
 			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
 		}

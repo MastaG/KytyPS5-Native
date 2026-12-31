@@ -39,7 +39,7 @@ void Stop() {}
 bool StopWithin(int, Ends) { return true; }
 Vr::LinkStatus Status() { return Asked().on ? Vr::LinkStatus {Vr::LinkStatus::Kind::NotRunning, "Not in this build"} : Vr::LinkStatus {}; }
 void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Presenter::Frame&, const Graphics::Presenter::Layer&, Comes) {}
-void Shown(uint64_t) {}
+void Shown(uint64_t, double) {}
 bool TakesScreen() { return false; }
 bool TakesByPass() { return false; }
 ScreenWays GetScreenWays() { return {}; }
