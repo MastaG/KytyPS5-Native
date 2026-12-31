@@ -45,6 +45,7 @@ static struct Run {
 	std::string                    own_upscaler; // "TAA (game)"; empty: not known
 	std::string                    title = "PPSA38500", version = "01.002.001";
 	Loader::RenderDrsBounds::Info  bounds;
+	Loader::GraphicsSettings::MenuSnapshot graphics;
 	int                            sent_output = -1; // to an engine that takes it itself
 	std::string                    program;          // MAKO FG's own, on this PC
 	bool                           no_dlss   = false; // HLX DLSS is not built here
@@ -173,7 +174,7 @@ namespace PadGlyphs {
 bool NeedsRestart() { return false; }
 } // namespace PadGlyphs
 namespace GraphicsSettings {
-MenuSnapshot Snapshot() { return {}; }
+MenuSnapshot Snapshot() { return g_run.graphics; }
 } // namespace GraphicsSettings
 namespace LiveRenderScale {
 bool Active() { return false; }
@@ -742,6 +743,16 @@ static void KytysPick() {
 	setenv("KYTY_QSSR", "0", 1);
 }
 
+// The page Game: the option that leaves a setting to the game is called "Game" there too, as in the row's value.
+static void SettingsOfTheGame() {
+	g_run.graphics = {.active = true, .settings = {{.label = "Shadows", .original_known = true, .formatted_staged = "Low", .formatted_effective = "Low", .formatted_original = "High"}}};
+	V2Page page;
+	V2GameRows(page);
+	CHECK(page.rows.at(0).detail == "Game: High \xc2\xb7 now: Low");
+	for (const auto& row: page.rows) CHECK((row.label + row.value + row.detail + row.desc).find("game's own") == std::string::npos);
+	g_run.graphics = {};
+}
+
 // The title's own setting has a size, its fourth tier's, and its PSSR packets another: the overlay, the status line and the line under the rows say the packets'.
 static void SizeOfThePackets() {
 	const auto image = [] { return V2ImageNow(false); };
@@ -1175,6 +1186,7 @@ int main(int argc, char** argv) {
 		Libs::Graphics::NoLineStaysNone();
 		Libs::Graphics::WhatCannotBeUsed();
 		Libs::Graphics::ImageSource();
+		Libs::Graphics::SettingsOfTheGame();
 		Libs::Graphics::SizeOfThePackets();
 		Libs::Graphics::MakoProgram();
 		Libs::Graphics::SizeOfTheEngine();

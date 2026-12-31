@@ -3289,13 +3289,13 @@ void V2GameRows(V2Page& p) {
 		r.next      = v.apply_mode != Gfx::ApplyMode::Live;
 		r.can_left  = true;
 		r.can_right = true;
-		r.detail    = (v.original_known ? "game's own: " + v.formatted_original + " \xc2\xb7 " : std::string()) + "now: " + v.formatted_effective +
+		r.detail    = (v.original_known ? "Game: " + v.formatted_original + " \xc2\xb7 " : std::string()) + "now: " + v.formatted_effective +
 		              (v.pending_restart ? " \xc2\xb7 after a restart" : "") + (v.overwritten_by_game ? " \xc2\xb7 the game set it back" : "");
 		r.desc      = v.description + (v.apply_mode == Gfx::ApplyMode::Live ? " Choose Apply below to use it." : " Choose Save below to keep it.");
 		r.step   = [i](int d) { ActivateGraphics(i, d); };
 		p.rows.push_back(std::move(r));
 	}
-	static constexpr const char* kActions[GfxActionCount] = {"Apply", "Save", "Back to the game's own settings"};
+	static constexpr const char* kActions[GfxActionCount] = {"Apply", "Save", "Back to the game's settings"};
 	static constexpr const char* kDescs[GfxActionCount]   = {"Applies the changes that work during play.", "Keeps your choices for this game.",
 	                                                         "Every setting as the game has it. Save keeps that."};
 	for (int a = 0; a < static_cast<int>(GfxActionCount); a++) {
