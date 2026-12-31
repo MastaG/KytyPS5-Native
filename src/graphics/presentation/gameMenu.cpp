@@ -704,16 +704,16 @@ std::string RrValueText(const RrView& v, const RrShown& s) {
 }
 
 constexpr const char* kSizeNotKnown = "Size not known yet"; // (the game has yet to choose its settings)
-std::string RrStatus(const RrView& v) {
+// `now`: with the size that the backend takes for the one in use.
+std::string RrStatusOf(const RrView& v, bool now) {
 	namespace Live = Loader::LiveRenderScale;
-	if (v.unavailable) return ""; // (the row says it)
 	if (v.backend == RrBackend::Live) {
-		std::string st = RR::StatusLine("", v.ps5_h, false, 0, 0, static_cast<int>(Live::RenderSize().second));
+		std::string st = RR::StatusLine("", v.ps5_h, false, 0, 0, now ? static_cast<int>(Live::RenderSize().second) : 0);
 		return Live::Busy() ? st + " \xc2\xb7 changing" : st;
 	}
 	if (v.backend == RrBackend::Tier) {
 		if (!Loader::RenderFixedTier::State().ready) return kSizeNotKnown;
-		return RR::StatusLine("", v.ps5_h, true, 0, 0, v.now_h);
+		return RR::StatusLine("", v.ps5_h, true, 0, 0, now ? v.now_h : 0);
 	}
 	if (v.backend == RrBackend::Bounds) { // (the limits in use: the header and the Lowest row)
 		const auto i = Loader::RenderDrsBounds::State();
@@ -725,16 +725,27 @@ std::string RrStatus(const RrView& v) {
 		if (i.height == 0) {
 			return i.two_modes ? "As on a PS5: 1440p Performance, 4K Cinematic" : "Now 4K, as on a PS5";
 		}
+		if (!now && !i.two_modes) return "";
 		return "Now " + std::to_string(i.height) + "p" + (!i.two_modes ? "" : i.every_mode ? " in both modes" : " Performance, 4K Cinematic");
 	}
 	if (v.backend == RrBackend::Step) { // the mode's range: the game's DRS moves inside it, a choice holds one step
 		if (!v.mode_known) return kSizeNotKnown;
-		return RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, v.now_h);
+		return RR::StatusLine("", v.ps5_h, true, RR::StepHeight(RR::StepBottom(v.steps)), v.ps5_h, now ? v.now_h : 0);
 	}
 	const auto i  = NativeUpscaler::RenderResolutionState();
-	std::string st = RR::StatusLine("", i.mode_best_h, true, i.game_lo_h, i.game_hi_h, i.now_h);
+	std::string st = RR::StatusLine("", i.mode_best_h, true, i.game_lo_h, i.game_hi_h, now ? i.now_h : 0);
 	if (i.probing) st += std::string(st.empty() ? "" : " \xc2\xb7 ") + "measuring";
 	return st;
+}
+std::string RrStatus(const RrView& v) {
+	if (v.unavailable) return ""; // (the row says it)
+	if (!NativeUpscaler::PssrRoute()) return RrStatusOf(v, true);
+	// The game's PSSR runs, and its packets say what it renders at.
+	const auto  size = NativeUpscaler::PacketRenderSize();
+	std::string st   = RrStatusOf(v, false);
+	if (size.lines <= 0) return st;
+	const std::string at = "ow " + std::string(size.goes_below ? "up to " : "") + std::to_string(size.lines) + "p";
+	return st.empty() || st == kSizeNotKnown ? "N" + at : st + " \xc2\xb7 n" + at;
 }
 
 // Applies a choice now where the backend is live (Game: the game's own size; a table's Scale after a probe).
@@ -1094,10 +1105,11 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		im.run.render      = h > 0 ? RR::Choice {RR::Kind::Fixed, h} : RR::Choice {RR::Kind::Game, 0};
 		im.run.render_h    = h;
 	}
-	if (im.run.source == IP::Source::Pssr && im.run.render_h <= 0 && c.ps5_h <= 0) { // the game sizes itself, and nothing but its packets says how
-		const auto [lowest, highest] = NativeUpscaler::PacketRenderLines();
-		im.run.render_h              = highest;
-		c.size_moves                 = lowest != highest;
+	if (im.run.source == IP::Source::Pssr) { // (a backend knows the size that was asked for, or that the game's own setting has: PPSA21564's stays at 1872)
+		const auto size   = NativeUpscaler::PacketRenderSize();
+		im.run.render_h   = size.lines;
+		c.size_by_packets = true;
+		c.size_moves      = size.goes_below;
 	}
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, room);
 	auto fallbacks        = FallbacksNow();
@@ -5968,7 +5980,7 @@ OverlayLive::PictureNow PictureOf(const V2Image& now) {
 	const auto asked    = offered ? now.run.upscaler : Picture::Upscale::Kind::Game;
 	const auto fallback = IP::FallbackOf(now.plan_run.fallbacks, IP::RowKey::Upscaler);
 	OverlayLive::PictureNow p;
-	p.render_h = now.run.render_h > 0 ? now.run.render_h : std::max(now.caps.ps5_h, 0);
+	p.render_h = IP::RenderHeight(now.caps, now.run);
 	p.up_to    = now.caps.RendersUpTo();
 	p.upscaler = OverlayRules::UpscalerThatRuns(asked, fallback);
 	p.output_h = now.plan_run.output_h;

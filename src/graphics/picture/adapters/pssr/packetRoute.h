@@ -89,19 +89,20 @@ public:
 	Step Follow(const Arrival& packet, double now, To to = To::Upscaler, bool any_size = false) const;
 	void HandedOver(const Step& step, To to = To::Upscaler); // it has got it: the next one follows it
 
-	// The heights that the packets of the last while were rendered at: of 300 to 600 of them.
+	// The height that the packets are rendered at, for a line that a player reads: the largest of the last 300 to 600, for a game that sizes itself by its load goes
+	// below that for a few frames again and again. One that kHeld in a row have is the scene's own, and what was before it is forgotten.
 	class RenderLines {
 	public:
+		static constexpr int kHeld = 120; // (2 s at 60 a second; in a run of PPSA21564 the size was left again after as few as 6)
 		void                   See(uint32_t lines);
-		[[nodiscard]] uint32_t Lowest() const { return before_.lowest != 0 ? std::min(before_.lowest, now_.lowest) : now_.lowest; } // 0: none yet
-		[[nodiscard]] uint32_t Highest() const { return std::max(before_.highest, now_.highest); }
+		[[nodiscard]] uint32_t Largest() const { return std::max(before_, now_); } // 0: none yet
+		[[nodiscard]] bool     GoesBelow() const { return below_; } // some were smaller, since that is the largest
 
 	private:
-		struct Range {
-			uint32_t lowest = 0, highest = 0;
-		};
-		Range now_, before_;
-		int   count_ = 0; // in now_
+		uint32_t now_ = 0, before_ = 0; // the largest of the last up to 300, and of the 300 before them
+		uint32_t last_  = 0;
+		int      count_ = 0, held_ = 0; // in now_; as the last one, in a row
+		bool     below_ = false;
 	};
 	struct Status {
 		int64_t     plain_since_ms = 0; // plain scaling has written every frame since then; 0: the last was upscaled

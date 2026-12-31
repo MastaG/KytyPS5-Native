@@ -1156,7 +1156,7 @@ void GreyBeforehandBlock() {
 	CHECK(p.Row(RowKey::Render).options[2].ok && p.Row(RowKey::RenderValue).visible);
 	// What the title's packets say of the size, without a backend: one size, or the most of several.
 	TitleCaps packets;
-	packets.pssr_path = true;
+	packets.pssr_path = packets.size_by_packets = true;
 	auto runs         = unsaid;
 	runs.render_h     = 1440;
 	CHECK(PictureLine(Resolve(packets, runs, DisplayState {}, MemBudget {}), packets, runs).starts_with("1440p \xc2\xb7 PSSR"));

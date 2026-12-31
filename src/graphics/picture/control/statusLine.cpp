@@ -9,6 +9,10 @@
 
 namespace Picture::Control {
 
+int RenderHeight(const TitleCaps& caps, const ImageSettings& s) {
+	return s.render_h > 0 || caps.size_by_packets ? s.render_h : std::max(caps.ps5_h, 0);
+}
+
 std::string UpscalerNamed(std::string name, const TitleCaps& caps) {
 	return !caps.own_upscaler.empty() && name == UpscalerName(UpscalerKind::Game) ? caps.own_upscaler : std::move(name);
 }
@@ -16,9 +20,6 @@ std::string UpscalerNamed(std::string name, const TitleCaps& caps) {
 namespace {
 constexpr const char* kDot = " \xc2\xb7 ", *kArrow = " \xe2\x86\x92 ";
 
-int RenderHeight(const TitleCaps& caps, const ImageSettings& s) { // 0: not known
-	return s.render_h > 0 ? s.render_h : caps.ps5_h;
-}
 std::string RenderText(const TitleCaps& caps, const ImageSettings& s) {
 	const int h = RenderHeight(caps, s);
 	if (h > 0) {

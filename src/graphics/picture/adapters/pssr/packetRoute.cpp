@@ -173,11 +173,18 @@ void PacketRoute::PutBack(const State& state) {
 }
 
 void PacketRoute::RenderLines::See(uint32_t lines) {
-	constexpr int kPackets = 300;
-	if (count_ == kPackets) before_ = std::exchange(now_, {}), count_ = 0;
-	now_.lowest  = now_.lowest == 0 ? lines : std::min(now_.lowest, lines);
-	now_.highest = std::max(now_.highest, lines);
+	constexpr int  kPackets = 300;
+	const uint32_t largest  = Largest();
+	held_                   = lines == last_ ? std::min(held_ + 1, kHeld + 1) : 1;
+	last_                   = lines;
+	if (held_ == kHeld) {
+		now_ = before_ = 0, count_ = 0;
+	} else if (count_ == kPackets) {
+		before_ = std::exchange(now_, 0), count_ = 0;
+	}
+	now_ = std::max(now_, lines);
 	count_++;
+	below_ = (below_ && Largest() == largest) || lines < Largest();
 }
 
 void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now) {

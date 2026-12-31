@@ -122,7 +122,7 @@ std::pair<uint32_t, uint32_t> TargetSize() { return {0, 0}; }
 int PassLines() { return 0; }
 int MadeLines() { return 0; }
 bool OutputUnused() { return false; }
-std::pair<int, int> PacketRenderLines() { return {}; }
+PacketSize PacketRenderSize() { return {}; }
 bool RenderTableMapped() { return false; }
 bool RenderTableOutOfReach() { return false; }
 RenderResolutionInfo RenderResolutionState() { return {}; }
