@@ -264,3 +264,44 @@ wrong is not used, and the log names the field (`[pssr-base]`). Before anything 
 | `output` | width and height of the PSSR context's output |
 | `blocks` | how many blocks of 2 MiB the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |
 | `blocks.table` | how many blocks the game's own table of them holds; a file that asks for more is not used. Not needed |
+
+### A new title's PSSR route, step by step
+
+A route is title data of the upscalers: one file as above, no C++ for the title, nothing in `beta/patches` or the Patches menu. The player sees it as
+"Upscaling mode: PS5 Pro".
+
+1. **Find the console's answer.** `sceKernelIsTrinityMode`, `sceKernelGetOperationMode` (3) and `sceAgcGetIsTrinityMode` say PS5 Pro. Find where the title
+   keeps the answer and list every place that reads it.
+2. **Open only the readers that belong to PSSR:** the start of the library (`sceSysmoduleLoadModule(0x137)`) and its context, the choice of the
+   anti-aliasing or upscaler, the pass, the jitter and mip bias that go with it, and the release. Memory budgets, presets, display modes and ray tracing keep the
+   base console's answer. Never change the kept answer or what Kyty reports: that switches all of them.
+3. **`compares` or `patches`.** A `cmp byte [answer], 1` goes into `compares`. A call or another test becomes a patch of the same length, on whole
+   instructions. Check that nothing jumps into the middle of one and that the flags and registers after it are what the code goes on with.
+4. **`unchanged`** covers each of these places and the code that they rest on, so that another patch there refuses the route.
+5. **Order.** What the title decides before its library is up has to hold when the library does not come up: its own picture has to remain then.
+6. **`blocks`.** Read what the title does with the number the library asks for. A table of a fixed size needs `blocks.table`; one that takes none gets 0 and 0,
+   and keeps that memory.
+7. **`output` and render size.** `output` is the largest context the title makes; it may write a smaller picture of the same shape. For the render size: `"game"` where the
+   title has a dynamic resolution, `"scale_load"` or `"scale_code"` where it has a fixed scale. A scale is never written as a patch: the menu, the log and the
+   upscaler would not know the size. The range in `render_lines` is what the title's own checks and rounding allow.
+8. **Jitter.** The offset in the packet has to be the one that the scene, and every pass at another size, was drawn with. Where the title changes it in between,
+   `jitter_order` puts that right.
+9. **Exposure.** Is an exposure image given, and is the pre-exposure the scene's or a constant? With a constant alone the file says `auto_exposure`.
+10. **VR.** Does the title use PSSR for a headset? If not, `vr` is `false`.
+11. **`note`** says which executable was read (the start of its sha256), what each place does, and whose finding it is.
+
+Tests to extend: `tests/NativeGpuPssrBridgeTests.cpp` (what the file says; every file there is also read and broken field by field), the lists of titles in
+`tools/kytyps5-native/tests/kyty-upscaler-test.sh` and `decky-plugin/tests/test_settings.py`.
+
+One run with `KYTY_PSSR_TRACE=1` proves a route or not. In its log:
+
+| Line | What it has to show |
+|---|---|
+| `[pssr-base] installed` | the title, the number of patches, the render size. `not installed` gives the reason |
+| `[pssr-base] shared`, `context` | the library was started and the context made. `refused` gives the size and the blocks that the title asked for |
+| `mfsr2_dispatch` | one for each picture; `rect` is the render size, `out` the output, `issues` 0, `reset` at cuts only, `jitter` below one pixel and changing |
+| `pssr_packet` | `temporal_refusals` 0 and `hlx_contract` 1: an upscaler can take it, whichever is chosen; `action` is `hlx` when one did. `linear`: the picture is only scaled, and `reason` says why |
+| `dispatch rejected`, `in_frame_refused` | none |
+
+Then look at the picture: standing still, edges must not shake (jitter's sign or order); in motion nothing trails (motion's sign or scale); at a cut nothing of
+the scene before remains.
