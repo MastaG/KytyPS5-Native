@@ -32,9 +32,9 @@ bool Setup(Program* program) {
 }
 
 void Follow(bool upscaler) {
-	static const Common::Live::Int wanted("KYTY_NOISE_ORDER", kFives32);
+	static const Common::Live::Int wanted("KYTY_NOISE_ORDER", 1);
 	const std::scoped_lock         lock(g_mutex);
-	Say(g_follower.Follow(upscaler, static_cast<uint32_t>(wanted.Get())));
+	Say(g_follower.Follow(upscaler, wanted.Get() != 0));
 }
 
 } // namespace Loader::NoiseOrder

@@ -347,7 +347,7 @@ PICTURE_TEST(ProfileOfTheOrderOfJitters) {
 		const auto places   = Read(r).taa->jitter_order->places;
 		CHECK(places && places->code.rva == 70 && places->code.len == 7 && places->code.from[1] == 0x8c && places->own == 3 && places->halton == 2 && places->first == 1 && places->object == 14 &&
 		      places->kind_at == 432 && WithoutEffect(r).empty());
-		for (const auto& [key, value]: {std::pair {"at", Json("70")}, {"from", Json("8b0c87")}, {"from", Json("8b97b0010000")}, {"from", Json(nullptr)}, // (too short; another register)
+		for (const auto& [key, value]: {std::pair {"at", Json("70")}, {"from", Json("8b0c87")}, {"from", Json("8b97b0010000")}, {"from", Json("8b0db4010000")}, {"from", Json(nullptr)}, // (too short; another register; by its own place)
 		                                {"own", Json(2)}, {"own", Json(-1)}, {"halton", Json(3)}, {"halton", Json(128)}, {"first", Json(2)}, {"first", Json(nullptr)}, {"object", Json(2)}, {"object", Json(16)},
 		                                {"object", Json(nullptr)}, {"kind_at", Json(-1)}, {"kind_at", Json(nullptr)}}) {
 			Json bad          = two;

@@ -1,4 +1,4 @@
-// loader/noiseOrder: the orders, and the shipped entries on the code of both versions, run as the title runs it: rounds of 8 and of 32, every order, a change in
+// loader/noiseOrder: the orders, and the shipped entries on the code of both versions, run as the title runs it: rounds of 8 and of 32, both orders, a change in
 // play; what stays of registers and flags; and what stands in the way.
 #include "loader/codeRoom.h"
 #include "loader/noiseOrder.h"
@@ -113,21 +113,14 @@ public:
 };
 } // namespace
 
-PICTURE_TEST(NoiseOrdersHaveEveryNumberAndKeepTheTurns) {
-	for (const uint32_t order: {kLong, kJump, kFives32}) {
-		std::set<uint32_t> all;
-		for (uint32_t f = 0; f < kFrames; f++) {
-			all.insert(Number(order, f));
-			CHECK(Number(order, f) % 4 == f % 4 && Number(order, f + kFrames) == Number(order, f));
-		}
-		CHECK(all.size() == kFrames && *all.rbegin() == kFrames - 1);
+PICTURE_TEST(NoiseOrderHasEveryNumberAndKeepsTheTurns) {
+	std::set<uint32_t> all;
+	for (uint32_t f = 0; f < kFrames; f++) {
+		all.insert(Number(kFives, f));
+		CHECK(Number(kFives, f) % 4 == f % 4 && Number(kFives, f + kFrames) == Number(kFives, f));
+		CHECK(Number(kFives, f + 1) == (Number(kFives, f) + 5) % kFrames && Number(kOwn, f) == f);
 	}
-	for (const uint32_t order: {kEight, kFives8}) {
-		std::set<uint32_t> eight;
-		for (uint32_t f = 0; f < kFrames; f++) eight.insert(Number(order, f));
-		CHECK(eight.size() == 8 && *eight.rbegin() == 7);
-	}
-	for (uint32_t f = 0; f < kFrames; f++) CHECK(Number(kFives8, f) % 4 == f % 4);
+	CHECK(all.size() == kFrames && *all.rbegin() == kFrames - 1);
 }
 
 PICTURE_TEST(NoiseOrderOnTheShippedCode) {
@@ -141,18 +134,17 @@ PICTURE_TEST(NoiseOrderOnTheShippedCode) {
 			CHECK(result.outcome == Outcome::Written);
 			CHECK(std::memcmp(title.text + step.at.rva + step.at.len, "\xc3", 1) == 0);
 			uint32_t frame = 0;
-			for (const uint32_t order: {kOwn, kEight, kLong, kJump, kFives8, kFives32, kOwn}) {
-				CHECK(result.follower.Follow(true, order).empty() == (order == kOwn && frame == 0));
-				CHECK(result.follower.Follow(true, order).empty());
+			for (const uint32_t order: {kOwn, kFives, kOwn, kFives, kOwn}) {
+				CHECK(result.follower.Follow(true, order != kOwn).empty() == (order == kOwn && frame == 0));
+				CHECK(result.follower.Follow(true, order != kOwn).empty());
 				for (int i = 0; i < 100; i++, frame++) {
 					const uint32_t want = order == kOwn ? frame % round : Number(order, frame);
 					CHECK(call(title, step.at.rva, frame % round) == want);
 				}
 			}
-			result.follower.Follow(true, kJump);
-			CHECK(!result.follower.Follow(false, kJump).empty()); // the game's own TAA
+			result.follower.Follow(true, true);
+			CHECK(!result.follower.Follow(false, true).empty()); // the game's own TAA
 			CHECK(call(title, step.at.rva, 5) == 5);
-			CHECK(result.follower.Follow(true, 99).empty()); // no such order: the title's
 		}
 	}
 }

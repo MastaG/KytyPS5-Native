@@ -129,7 +129,7 @@ PICTURE_TEST(CodeRoomOfTheShippedTitles) {
 			for (const int i: turn) CHECK(changes[i]());
 			CHECK(title.pieces == 3 && title.room.Kytys());
 			const auto before = title.Behind();
-			CHECK(!round.Set({.frames = 32, .spread = true}, "").empty() && !fade.Follow(true).empty() && !noise.Follow(true, NoiseOrder::kLong).empty());
+			CHECK(!round.Set({.frames = 32, .spread = true}, "").empty() && !fade.Follow(true).empty() && !noise.Follow(true, true).empty());
 			const auto after = title.Behind();
 			int        written = 0;
 			for (size_t i = 0; i < after.size(); i++) {
