@@ -65,6 +65,7 @@ struct PadControllerInformation;
 struct PadData;
 struct PadVibrationParam;
 struct PadLightBarParam;
+struct PadTriggerEffectCommand;
 struct PadTriggerEffectParam;
 struct PadTriggerEffectStateInformation {
 	int32_t state[2];
@@ -233,6 +234,10 @@ struct PadVrControllerDeviceInformation {
 	bool     connected;
 	uint8_t  reserve[24];
 };
+
+// What a trigger with this effect says of itself at a pull of 0..255, after it said `previous`: for a pad's triggers and a Sense controller's.
+bool    TriggerEffectValid(const PadTriggerEffectCommand& command);
+int32_t TriggerEffectState(const PadTriggerEffectCommand& command, int value, int32_t previous);
 
 int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data);
 int KYTY_SYSV_ABI PadVrControllerGetDeviceInformation(int                               handle,

@@ -84,20 +84,6 @@ struct PadLightBarParam {
 	uint8_t reserve;
 };
 
-struct PadTriggerEffectCommand {
-	uint32_t mode;
-	uint8_t  reserve[4];
-	uint8_t  data[48];
-};
-
-struct PadTriggerEffectParam {
-	uint8_t                 trigger_mask;
-	uint8_t                 reserve[7];
-	PadTriggerEffectCommand command[2];
-};
-
-static_assert(sizeof(PadTriggerEffectCommand) == 56);
-static_assert(sizeof(PadTriggerEffectParam) == 120);
 static_assert(sizeof(PadTriggerEffectStateInformation) == 8);
 
 struct DualSenseEffects {
@@ -800,8 +786,12 @@ enum TriggerState : int32_t {
 
 constexpr int TRIGGER_PRESSED_MIN = 8;
 
-static int32_t TriggerEffectState(const PadTriggerEffectCommand& command, int value,
-                                  int32_t previous) {
+bool TriggerEffectValid(const PadTriggerEffectCommand& command) {
+	uint8_t effect[11];
+	return trigger_effect_to_dualsense(command, effect, 1.0f);
+}
+
+int32_t TriggerEffectState(const PadTriggerEffectCommand& command, int value, int32_t previous) {
 	uint8_t effect[11];
 	(void)trigger_effect_to_dualsense(command, effect, 1.0f);
 	if (effect[0] == DUALSENSE_TRIGGER_OFF) {

@@ -1607,6 +1607,81 @@ void TestSenseControllersComeWithTheHeadset() {
 	Config::Load(Config::ConfigOptions {});
 }
 
+// A title that set an effect on a Sense controller's trigger hears how far the pull is in it, as from a pad's.
+void TestSenseTriggerStates() {
+	constexpr int         left = PAD_HANDLE_VR_LEFT, right = PAD_HANDLE_VR_LEFT + 1;
+	Config::ConfigOptions options;
+	options.vr_enabled      = true;
+	options.keyboard_player = 2;
+	Config::Load(options);
+	{
+		Controller controller;
+		const auto open = [] { return PadOpen(Config::GetUserId(), 3, 0, nullptr) == left && PadOpen(Config::GetUserId(), 4, 0, nullptr) == right; };
+		Check(open(), "the ports did not open");
+		Vr::headset_state = Vr::HeadsetState::Worn;
+		auto& [l, r]      = Vr::headset_hands;
+		l.connected = r.connected = true;
+		const auto says = [&](int32_t on_left, int32_t on_right) {
+			PadTriggerEffectStateInformation info {{-1, -1}};
+			return PadVrControllerGetTriggerEffectStates(left, right, &info) == OK && info.state[0] == on_left && info.state[1] == on_right;
+		};
+		const auto pull = [&](float on_left, float on_right) {
+			std::array<uint8_t, 128> pair {};
+			l.trigger = on_left;
+			r.trigger = on_right;
+			Check(PadVrControllerReadCombinedState(left, right, reinterpret_cast<PadVrControllerCombinedState*>(pair.data())) == OK, "the pair could not be read");
+		};
+		pull(1.0f, 1.0f);
+		Check(says(0, 0), "a trigger without an effect has a state");
+		pull(0.0f, 0.0f);
+		PadTriggerEffectParam gun {};
+		gun.trigger_mask       = 2;
+		gun.command[1].mode    = 2;
+		gun.command[1].data[0] = 2;
+		gun.command[1].data[1] = 7;
+		gun.command[1].data[2] = 6;
+		effects.clear();
+		Check(PadVrControllerSetTriggerEffects(left, right, &gun) == OK && says(0, 3) && effects.empty(), "a gun at rest is not ready, or player 1's pad got it");
+		pull(1.0f, 0.5f);
+		Check(says(0, 4), "a trigger that is half pulled");
+		pull(1.0f, 1.0f);
+		Check(says(0, 5) && says(0, 5), "a full pull does not fire");
+		pull(0.0f, 0.5f);
+		Check(PadVrControllerSetTriggerEffects(left, right, &gun) == OK && says(0, 5), "a gun was ready again before the trigger was let go");
+		pull(0.0f, 0.0f);
+		Check(says(0, 3), "a trigger that was let go is not ready");
+		// Refused: nothing of it counts.
+		auto wrong            = gun;
+		wrong.trigger_mask    = 3;
+		wrong.command[0].mode = 1;
+		wrong.command[1].data[1] = 2;
+		Check(PadVrControllerSetTriggerEffects(left, right, &wrong) == PAD_ERROR_INVALID_ARG && says(0, 3), "an effect that cannot be was taken");
+		wrong.trigger_mask = 4;
+		Check(PadVrControllerSetTriggerEffects(left, right, &wrong) == PAD_ERROR_INVALID_ARG && PadVrControllerSetTriggerEffects(left, right, nullptr) == PAD_ERROR_INVALID_ARG &&
+		          PadVrControllerSetTriggerEffects(right, left, &gun) == PAD_ERROR_INVALID_HANDLE,
+		      "a wrong request was taken");
+		// The one that goes has none; the effect is there again with it.
+		r.connected = false;
+		pull(0.0f, 1.0f);
+		Check(says(0, 3), "player 1's pad, which stands in and is at rest, has not its own pull");
+		Vr::headset_state = Vr::HeadsetState::Absent;
+		pull(0.0f, 1.0f);
+		Check(says(0, 0), "a controller that is not there has a trigger state");
+		Vr::headset_state = Vr::HeadsetState::Worn;
+		r.connected       = true;
+		pull(0.0f, 1.0f);
+		Check(says(0, 5), "the effect did not come back with the controller");
+		// Ports that were closed start anew.
+		Check(PadClose(left) == OK && PadClose(right) == OK && open(), "the ports did not open again");
+		pull(1.0f, 1.0f);
+		Check(says(0, 0), "an effect outlived its port");
+		Check(PadClose(left) == OK && PadClose(right) == OK, "the ports did not close");
+	}
+	Vr::headset_hands[0] = Vr::headset_hands[1] = {};
+	Vr::headset_state    = Vr::HeadsetState::Absent;
+	Config::Load(Config::ConfigOptions {});
+}
+
 // Where fingers are on a Sense controller, and how its L1 and R1 come from the grip, for a title that reads them.
 void TestSenseFingers() {
 	using Profiles = PadProfiles::Strength;
@@ -3896,6 +3971,7 @@ int main() {
 	TestVrControllerInformation();
 	TestSenseControllersComeWithTheHeadset();
 	TestSenseControllersCombined();
+	TestSenseTriggerStates();
 	TestSenseFingers();
 	TestHeadsetProfiles();
 	TestViewIsOptions();

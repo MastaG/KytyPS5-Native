@@ -98,6 +98,28 @@ static std::atomic<bool> g_open[2];
 static std::atomic<bool>    g_told_connected[2];
 static std::atomic<uint8_t> g_arrivals[2];
 
+// The effect a title set on each Sense controller's trigger, and what the trigger says of it. No headset's controllers here have the resistance itself;
+// the state follows from the pull the title read last, so a title that fires by it can.
+struct SenseTrigger {
+	PadTriggerEffectCommand command {};
+	bool                    connected = false;
+	int                     pull      = 0;
+	int32_t                 state     = 0;
+
+	void Update() { state = connected ? TriggerEffectState(command, pull, state) : 0; }
+};
+static std::mutex   g_trigger_mutex;
+static SenseTrigger g_triggers[2];
+
+// KYTY_VR_TRIGGER_STATE=0: both triggers always say that they have no effect.
+static bool TellsTriggerStates() {
+	static const bool on = [] {
+		const char* e = std::getenv("KYTY_VR_TRIGGER_STATE");
+		return e == nullptr || std::strcmp(e, "0") != 0;
+	}();
+	return on;
+}
+
 int PadVrPortHand(int type) {
 	const bool vr =
 	    type == PAD_PORT_TYPE_VR_CONTROLLER_LEFT || type == PAD_PORT_TYPE_VR_CONTROLLER_LEFT + 1;
@@ -133,7 +155,12 @@ int PadVrCheckHandle(int handle) {
 
 int PadVrClose(int handle) {
 	const int hand = PadVrHand(handle);
-	return hand >= 0 && g_open[hand].exchange(false) ? OK : PAD_ERROR_INVALID_HANDLE;
+	if (hand < 0 || !g_open[hand].exchange(false)) {
+		return PAD_ERROR_INVALID_HANDLE;
+	}
+	std::lock_guard lock(g_trigger_mutex);
+	g_triggers[hand] = {};
+	return OK;
 }
 
 // KYTY_VR_RESET_HOLD=0: the title is never asked.
@@ -255,6 +282,11 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 		g_arrivals[hand]++;
 	}
 	data->connected_count = g_arrivals[hand];
+	std::lock_guard lock(g_trigger_mutex);
+	auto&           told = g_triggers[hand];
+	told.connected       = data->connected;
+	told.pull            = trigger;
+	told.Update();
 	return OK;
 }
 
@@ -372,7 +404,31 @@ int KYTY_SYSV_ABI PadVrControllerSetTriggerEffects(int left_handle, int right_ha
 	if (!PadVrHandlePair(left_handle, right_handle)) {
 		return PAD_ERROR_INVALID_HANDLE;
 	}
-	return param != nullptr ? OK : PAD_ERROR_INVALID_ARG;
+	if (param == nullptr) {
+		return PAD_ERROR_INVALID_ARG;
+	}
+	if (!TellsTriggerStates()) {
+		return OK;
+	}
+	// Both or nothing, as with a pad's.
+	const auto named = [param](int hand) { return (param->trigger_mask & (1u << hand)) != 0; };
+	if ((param->trigger_mask & ~0x03u) != 0 || (named(0) && !TriggerEffectValid(param->command[0])) ||
+	    (named(1) && !TriggerEffectValid(param->command[1]))) {
+		return PAD_ERROR_INVALID_ARG;
+	}
+	std::lock_guard lock(g_trigger_mutex);
+	for (int hand = 0; hand < 2; hand++) {
+		if (named(hand)) {
+			g_triggers[hand].command = param->command[hand];
+			g_triggers[hand].Update();
+		}
+	}
+	static bool logged = false;
+	if (const auto& c = param->command[named(1) ? 1 : 0]; !logged && param->trigger_mask != 0 && c.mode != 0) {
+		logged = true;
+		Log::WriteToConsoleAndLog(fmt::format("VR: the title set a trigger effect on the Sense controllers: kind {}, {} {} {}\n", c.mode, c.data[0], c.data[1], c.data[2]));
+	}
+	return OK;
 }
 
 int KYTY_SYSV_ABI PadVrControllerGetTriggerEffectStates(int left_handle, int right_handle,
@@ -388,7 +444,11 @@ int KYTY_SYSV_ABI PadVrControllerGetTriggerEffectStates(int left_handle, int rig
 	if (!PadVrHandlePair(left_handle, right_handle)) {
 		return PAD_ERROR_INVALID_HANDLE;
 	}
-	*info = {}; // PadVrControllerSetTriggerEffects applies no effect, so both triggers are off.
+	*info = {};
+	std::lock_guard lock(g_trigger_mutex);
+	for (int hand = 0; hand < 2; hand++) {
+		info->state[hand] = g_triggers[hand].state; // (off without an effect)
+	}
 	return OK;
 }
 
