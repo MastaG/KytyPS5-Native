@@ -23,7 +23,8 @@ namespace Libs::Graphics::OverlayRules {
 [[nodiscard]] std::string UpscalerThatRuns(Picture::Upscale::Kind asked, const Picture::Control::Fallback* fallback);
 
 // The title's own, while none of Kyty's is chosen: its `label` (Titles::OwnUpscalerLabel), "Game" when that is not known. "plain scaling" where the
-// title has none to go back to: its picture comes by PSSR packets (`pssr`), or the row's `fallback` says so.
+// title has none to go back to: its picture comes by PSSR packets (`pssr`), or the row's `fallback` says so. The title's own all the same where that says that
+// it runs: no packets come.
 [[nodiscard]] std::string GameUpscalerText(const std::string& label, bool pssr, const Picture::Control::Fallback* fallback);
 
 struct FrameGenFacts {

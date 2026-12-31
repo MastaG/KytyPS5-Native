@@ -51,7 +51,7 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 	const std::string output    = plan.output_h == 2160 ? "4K" : std::to_string(plan.output_h) + "p"; // (as the row names it)
 
 	std::string text;
-	if (offered && s.upscaler != UpscalerKind::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
+	if (offered && !games && s.upscaler != UpscalerKind::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
 		text += std::string(kDot) + "PSSR";
 	}
 	if (!games || !caps.own_stretches) {

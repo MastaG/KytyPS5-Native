@@ -73,7 +73,7 @@ Control::UpscalerFacts Notices::Facts() {
 		f.packets.unwritten_ms = now.unwritten_ms;
 		f.packets.taken        = frames_.Packets().Upscaled().load();
 		f.packets.own_taa_seconds = frames_.OwnTaaSeconds();
-		if (now.last_ms != 0) f.packets.quiet_seconds = std::max(0.0, MonoSec() - static_cast<double>(now.last_ms) / 1e3);
+		f.packets.idle_seconds    = frames_.Idle().seconds;
 		return f;
 	}
 	f.title_supported  = choices_.Offered();
@@ -167,7 +167,7 @@ void Notices::LogBackend() {
 void Notices::LogOwnWay(bool own) {
 	if (own == std::exchange(own_way_told_, own)) return;
 	const auto facts = Facts().packets;
-	LogJson("{\"event\":\"pssr_not_used\",\"on\":%d,\"own_taa_seconds\":%.1f,\"last_packet_seconds\":%.1f}", own ? 1 : 0, facts.own_taa_seconds, facts.quiet_seconds);
+	LogJson("{\"event\":\"pssr_not_used\",\"on\":%d,\"own_taa_seconds\":%.1f,\"idle_seconds\":%.1f}", own ? 1 : 0, facts.own_taa_seconds, facts.idle_seconds);
 }
 
 // The upscaler gets no frame: whether the game does not ask, or asks for something it does not get (the adapter's counters: taa_dispatches).

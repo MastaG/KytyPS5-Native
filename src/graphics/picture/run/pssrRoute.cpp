@@ -171,7 +171,9 @@ void Frames::PacketDispatch(uint64_t shader, uint64_t table) {
 	auto& scene = scene_projection_.Get([this] { return Pssr::SceneProjection(title_.Profile().pssr.scene_pass); });
 	if (LiveFovWanted() && scene.Read(shader, table, projection)) packets_.ProjectionSeen(projection);
 	const auto& taa = title_.Profile().taa;
-	if (taa && !taa->IsDraw() && emulator_.pssr_session().on && Taa().RoleOf(shader) == Adapters::Taa::Adapter::Role::Taa) own_taa_.Seen(MonoSec());
+	if (!taa || !emulator_.pssr_session().on) return;
+	using Role = Adapters::Taa::Adapter::Role; // (a TAA that is a draw: the dispatch that reads its picture stands for it)
+	if (Taa().RoleOf(shader) == (taa->IsDraw() ? Role::Reader : Role::Taa)) own_taa_.Seen(MonoSec());
 }
 double Frames::OwnTaaSeconds() const { return own_taa_.Seconds(MonoSec()); }
 
@@ -189,6 +191,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 	Pssr::Arrival    p    = Pssr::Read(body, count, place, emulator_.pssr_session());
 	if (written && !written->packets) written->packets = packets_.All();
 	packets_.Count(p);
+	idle_.Taken();
 	if (mode == Pssr::Mode::Off) {
 		if (p.number == 1) {
 			LogJson("{\"event\":\"pssr_packet\",\"mode\":\"off\",\"seq\":1,\"action\":\"none\",\"note\":\"output not written natively\"}");

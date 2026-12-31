@@ -1476,6 +1476,49 @@ Env WithPackets(const char* upscaler, const char* guard = "1") {
 }
 } // namespace
 
+// The game's packets stop, and its pictures go on: they are its own from then on, whether anybody knows its TAA or not. A TAA that is a draw is known by the
+// dispatch that reads its picture. The next packet ends it.
+PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
+	static std::atomic<double> later;
+	later = 0;
+	MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + later; });
+	const uint64_t reader = PictureTests::FakeShader(1, 0xd337c34aa8db8ce1ull); // (the profile's, whose TAA is a draw)
+	g_pssr                = true;
+	Env env               = WithPackets("fsr3");
+	env.emplace_back("KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA21564-01.019.000-869427fee21b.json");
+	auto&             run     = NewRun(env, "PPSA21564", false);
+	Packets           game {.run = run};
+	const std::string nothing = "Game: " + Control::WhyText({Control::Because::NoScene}), own = "Game: " + Control::WhyText({Control::Because::PssrNotUsed});
+	const auto        plays   = [&](int half_seconds, bool scene) {
+		for (int i = 0; i < half_seconds; i++) {
+			later = later + 0.5;
+			if (scene) run.frames.PacketDispatch(reader, 0);
+			for (int flip = 0; flip < 30; flip++) run.frames.FlipPassed();
+		}
+	};
+	const auto differs = [&] { const auto row = RowOfUpscaler(run); return row != nothing && row != own; };
+	CHECK(run.title.Profile().TaaIsDraw());
+	FakeBoard::g_server.there = true;
+	MemoryIs(kPlenty);
+	run.frames.Prepare();
+	run.frames.StartWorker();
+	CHECK(game.Until([&] { return run.upscaler.Session().Running() && RowOfUpscaler(run).empty(); }, 14000));
+	plays(8, false);
+	CHECK(differs()); // (a moment)
+	plays(4, false);
+	CHECK(RowOfUpscaler(run) == nothing);
+	game.Send();
+	CHECK(RowOfUpscaler(run).empty());
+	plays(12, true);
+	CHECK(run.frames.OwnTaaSeconds() > 5 && RowOfUpscaler(run) == own);
+	game.Send();
+	CHECK(RowOfUpscaler(run).empty());
+	later = later + 100; // the game stands still: nothing is known of its next picture
+	CHECK(differs());
+	g_pssr = false;
+	MonoSetSource(nullptr);
+}
+
 // A game's packets, and too little memory for the upscaler that the player picks: it waits, as on every other way, and frame generation, which has given way for its
 // start, comes back beside it. So it does when both have waited from the start, and when the room is gone again before a packet could use it. With room for both the
 // upscaler starts by itself, then frame generation. The translator reads no file for any of it.

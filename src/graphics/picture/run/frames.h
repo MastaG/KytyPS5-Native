@@ -141,7 +141,7 @@ public:
 	[[nodiscard]] Size                          RefusedSize() const { return render_size_.RefusedSize(); } // Composite::RenderSizeFollower
 	void                                        EndRefusals() { render_size_.EndRefusals(); }
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
-	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler. Not on the way of the packets, which tell themselves (Packets)
+	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler; on the way of the packets: without one, whatever became of them
 	[[nodiscard]] double                        OwnTaaSeconds() const; // on a base console's PSSR route: for how long the game has run its own TAA all the same. 0: it does not
 	[[nodiscard]] bool                          JitterRefused() { return Taa().JitterRefused(); } // for so long that the player is told
 	[[nodiscard]] Adapters::Taa::UpscaledSizes  Upscaled(); // the last frame that the present run of the upscaler has taken from the game's TAA

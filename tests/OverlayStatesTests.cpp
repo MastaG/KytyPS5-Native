@@ -79,6 +79,8 @@ int main() {
 		Expect("a TAA", text(), "TAA (game)");
 		Expect("the file's word wins", text("TSR"), "TSR (game)");
 		Expect("PSSR has the picture", text("TSR", true), "plain scaling");
+		const PC::Fallback skipped = Row("upscaler", "", PC::RunsAs(Kind::Game), {PC::Because::PssrNotUsed}, PC::FallbackState::Paused);
+		Expect("no packets come: the game's, of which no name is known", text("", true, &skipped), "Game");
 		const PC::Fallback lent = Row("upscaler", "", {PC::kPlain, PC::kPlainScaling}, {});
 		Expect("its memory is lent", text("", false, &lent), "plain scaling");
 		profile.taa.reset();

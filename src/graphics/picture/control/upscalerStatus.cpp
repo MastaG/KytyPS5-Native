@@ -19,7 +19,7 @@ public:
 	UpscalerAnswer Instead(Because why, Lasts lasts = Lasts::Until) const { return Instead(Cause {why}, lasts); }
 	UpscalerAnswer NoPlace() const { return Instead(f_.no_place, f_.no_place.code == Because::QssrChecking ? Lasts::Waits : Lasts::Until); }
 	UpscalerAnswer Nothing(Because why) const { return With({kSwitchedOff, "Off"}, {why}, Lasts::Until); }
-	UpscalerAnswer GamesOwn(Because why) const { return With(RunsAs(UpscalerKind::Game), {why}, Lasts::Waits); } // (on the PSSR route too)
+	UpscalerAnswer GamesOwn(Because why, Lasts lasts = Lasts::Waits) const { return With(RunsAs(UpscalerKind::Game), {why}, lasts); } // (on the PSSR route too)
 	UpscalerAnswer NotYet(Because why) const { return With({kNothingYet, "no upscaler yet"}, {why}, Lasts::Starts); }
 	// Both routes: the upscaler's program is gone, or was never there. Nothing: it is there, or on its way.
 	std::optional<UpscalerAnswer> IsGone() const {
@@ -75,6 +75,7 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 	if (f.no_place.code != Because::None) return answer.NoPlace();
 	if (const auto gone = answer.IsGone()) return *gone;
 	if (p.unwritten_ms < 0) return answer.NotYet(Because::FirstScene);
+	if (p.idle_seconds >= kLastsSeconds) return answer.GamesOwn(Because::NoScene, Lasts::Between); // (before what the last packets were like: that is over)
 	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing(Because::PssrUnusable);
 	if (!plain && p.taken == 0) return answer.NotYet(Because::None);
 	if (const auto other = answer.OtherSize()) return *other;

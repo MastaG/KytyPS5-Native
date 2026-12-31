@@ -286,12 +286,19 @@ PICTURE_TEST(StatusOfPackets) {
 	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits));
 	f                         = RunsWithPssr();
 	f.packets.own_taa_seconds = 60;
-	f.packets.quiet_seconds   = 4.9;
+	f.packets.idle_seconds    = 4.9;
 	CHECK(UpscalerState(f).AsAsked()); // both: a TAA of another picture beside it
-	f.packets.quiet_seconds = 5;
+	f.packets.idle_seconds = 5;
 	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits));
-	f.packets.own_taa_seconds = 0; // a menu without a scene
+	// Neither is seen, in a menu, a movie, or a scene whose TAA the profile does not name: the picture is the game's all the same. The next packet's is Kyty's.
+	f.packets.own_taa_seconds = 0;
+	CHECK(Is(f, "Game", Because::NoScene, Lasts::Waits) && UpscalerState(f).between && !GoesItsOwnWay(f.packets) && BetweenScenes(Told(UpscalerState(f))));
+	f.packets.unwritten_ms = 60000; // (what the last packets were like is over)
+	CHECK(Is(f, "Game", Because::NoScene, Lasts::Waits));
+	f.packets.unwritten_ms = 0;
+	f.packets.idle_seconds = 4.9;
 	CHECK(UpscalerState(f).AsAsked());
+	f.packets.idle_seconds = 5;
 	f.packets.own_taa_seconds = 60;
 	f.upscaler                = UpscalerKind::Game;
 	CHECK(UpscalerState(f).AsAsked());

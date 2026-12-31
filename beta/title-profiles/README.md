@@ -251,7 +251,7 @@ For a game that calls the older PSSR library (`interface` `psml` or `psml_legacy
 - Its flags are the newer library's 15 bits higher. `title_flags` in the log are the game's, `flags` Kyty's.
 - It has no count of 0 in `blocks`: the games seen so far treat that as an error.
 - With `KYTY_PSSR_TRACE=1` the line of a dispatch is `psml_dispatch`. `trouble` in `pssr_packet` says in words what keeps Kyty's upscalers from it, `mask_left_out` that there was a mask.
-- `pssr_not_used` in the log: the route is open and the game runs its own TAA instead, for a setting or a scene of its own. The Upscaler row says so.
+- `pssr_not_used` in the log: the route is open and the game runs its own TAA instead, for a setting or a scene of its own. The Upscaler row says so. With neither PSSR nor that TAA for 5 s of pictures it says that no 3D scene is there.
 
 | Field | What it says |
 |---|---|
