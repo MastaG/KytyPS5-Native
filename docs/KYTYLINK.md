@@ -147,9 +147,6 @@ page and with it the rights and the codes of other devices, buy in the shop, wri
 The switch is **Steam** on the plugin's page **Linked devices**; without the plugin the file `~/.config/KytyPS5-Native/kytylink-steam` with the word `on`. It counts at once, also for whoever is in there: "Switched off". A device that may not start games does not get in
 either ("Not allowed"), and is sent out when that right is taken from it. Nor does an app that is not paired and came [by a secret](#without-pairing-for-tests).
 
-**Not finished in this version, better left off:** when gamescope hangs for more than six seconds while the entry closes, its pictures are let go of too early, which can crash gamescope and the game with it; and on a slow or busy graphics card pictures can be black.
-The mends are made and come with the next merge.
-
 It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), which the service begins in the unit `kytylink-steam` when an app wants to see the entry. Its process is called `KytyLinkSteam`.
 
 - **The picture** is gamescope's, by its PipeWire node: in the size of the screen, made smaller for the app here. It is some 25 to 30 ms later than a title's own (measured with one title at 40 pictures a second). In SDR: gamescope offers no HDR there yet. When it does, by a
@@ -167,9 +164,10 @@ It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), wh
 
 **gamescope can crash when a program that takes its picture goes in the wrong moment** (up to 3.17.4, its [issue 2641](https://github.com/ValveSoftware/gamescope/issues/2641)), and the game goes with it. So nothing is taken while nobody looks, and whatever ends the looking,
 the capture first pauses, waits until gamescope has come to rest and has its pictures back, and only then goes. That has no limit in time: with a gamescope that hangs the entry's program stays, paused, with nobody in there, and the entry cannot be
-opened again before it has gone ("Still ending"). While another program takes gamescope's picture as well (a recording) it goes at once: that one keeps it running. When something else that the program waits for hangs it pauses the capture all the same, and ends once gamescope has come to rest. If the program is killed there is no help; when the session itself ends that happens after 20 seconds.
+opened again before it has gone ("Still ending"). Only one that has not begun to draw yet is waited for no longer than some six seconds. While another program takes gamescope's picture as well (a recording) it goes at once: that one keeps it running. When something else that the program waits for hangs, and it is to end or is switched off, the app, its controllers and the sound are out at once all the same, the capture is paused, and the program ends some seconds after gamescope has come to rest. If the program is killed there is no help; when the session itself ends that happens after 20 seconds.
+All of this is tested with a made-up gamescope; a real one that hangs was not tried.
 
-**A picture that the graphics card is late with** (a game keeps it busy): the app keeps the last whole one, and sound and controllers go on. After 3 seconds for one picture the entry ends with "No pictures".
+**A picture that the graphics card is late with** (a game keeps it busy): the app keeps the last whole one, and sound and controllers go on. When the card has had one picture for 3 seconds the entry ends with "No pictures".
 
 **A screen that stands still**: gamescope makes a picture for PipeWire only when a window has changed since the last one, whoever got that. So whoever came back, or came second, would see nothing until something moves. When none comes the entry puts a window of two pixels, that
 nobody can see, beside the one in front, and redraws it until there is one (`src/link_steam/stillScreen.h`). With gamescope before 3.17.2 it does the same while Steam's menu is open over a game that stands still, for there a change of the menu alone does not count; that part is a stopgap.
