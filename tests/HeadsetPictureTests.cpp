@@ -751,16 +751,17 @@ struct Output {
 	static constexpr uint64_t PERIOD = 10000; // us
 	static constexpr int      BASE   = 32;
 	Libs::Audio::StreamMixer  mixer;
-	const float               streams[3] = {};
+	static constexpr float    WHOLE  = 1048576; // BASE to the power of four: a float has them all
+	const float               streams[4] = {};
 	std::vector<int>          order; // the streams, by their number
 	uint64_t                  at = 1000000;
 	int                       round = 0;
-	std::vector<std::array<int, 3>> out; // the round of each stream in each period that came, -1: it is not in it
+	std::vector<std::array<int, 4>> out; // the round of each stream in each period that came, -1: it is not in it
 
 	void Say(int which) {
-		const std::vector<float> in(480, static_cast<float>((round % (BASE - 1) + 1) * std::pow(BASE, which) / 32768.0));
+		const std::vector<float> in(480, static_cast<float>((round % (BASE - 1) + 1) * std::pow(BASE, which) / WHOLE));
 		mixer.Add(&streams[which], in.data(), 480, 1, 48000, at, [this](std::span<const float> s, int) {
-			int all = static_cast<int>(std::lround(s[0] * 32768.0f));
+			int all = static_cast<int>(std::lround(s[0] * WHOLE));
 			auto& one = out.emplace_back();
 			for (int& digit: one) {
 				digit = all % BASE - 1;
@@ -831,7 +832,30 @@ void MixOrder() {
 	o.order = {2, 1, 0};
 	o.Round();
 	o.Round();
-	CHECK(o.out.size() == 4 && o.out[1] == (std::array {1, -1, -1}) && o.out[2] == (std::array {2, 2, -1}) && o.out[3] == (std::array {3, 3, 3})); // each is there from its first round on
+	CHECK(o.out.size() == 4 && o.out[1] == (std::array {1, -1, -1, -1}) && o.out[2] == (std::array {2, 2, -1, -1}) && o.out[3] == (std::array {3, 3, 3, -1})); // each is there from its first round on
+	// Several are opened between two rounds, while the output waits or while it is behind; and the thread is held up before one of them.
+	const auto at_once = [](const std::vector<int>& all, uint64_t waits, size_t place, uint64_t held) {
+		Output p;
+		p.order = {0};
+		p.Round();
+		p.Round();
+		p.Round(0, 0, waits);
+		p.order = all;
+		p.Round(place, held);
+		for (int n = 0; n < 7; n++) {
+			p.Round();
+		}
+		return p;
+	};
+	for (const auto& all: {std::vector {1, 0}, std::vector {2, 1, 0}, std::vector {3, 2, 1, 0}}) {
+		for (const uint64_t waits: {Output::PERIOD, uint64_t {100}}) {
+			const auto p = at_once(all, waits, 0, 0);
+			CHECK(p.Whole(3) && p.out.size() == 10 && p.out[2] == (std::array {2, -1, -1, -1}));
+		}
+		for (size_t place = 1; place < all.size(); place++) { // (an extra period may come, but then it is right)
+			CHECK(at_once(all, Output::PERIOD, place, 14000).Whole(6));
+		}
+	}
 	const auto closes = [](std::vector<int> left, int gone, int again) { // one goes; and another one may get its address so many rounds later
 		Output p;
 		p.order = {2, 1, 0};

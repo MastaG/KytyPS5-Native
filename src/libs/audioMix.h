@@ -11,9 +11,11 @@
 namespace Libs::Audio {
 
 // Sums the streams of one output, each of which SDL hands over on its own, into one mix, stereo or in 8 channels. An output asks each of its streams once a round, always in the same order, and one that was
-// opened since before all others. So a period is complete when the stream comes that begins a round, or one that nobody has seen before: how much time has passed says nothing about it, for the output's
+// opened since before all others. So a period is complete when the stream comes that begins a round, or the first of those that nobody has seen before: how much time has passed says nothing about it, for the output's
 // thread can be held up between two streams. Time is only asked which stream begins a round, where that cannot be known: when this begins to listen, and when the output has become another one and
 // has turned the order round.
+// The order is SDL's, 3rdparty/SDL3/src/audio/SDL_audio.c in 3.4.16: SDL_OpenAudioDevice puts a new one at the head of the list (line 1922), a round goes through the list and leaves out who is paused (1244), and
+// calls back whether there was sound or not (1280). When the default output changes, the list is put into the new one's one by one, so it comes out turned round (SDL_DefaultAudioDeviceChanged, 2477).
 class StreamMixer {
 public:
 	// `in`: interleaved, in SDL's channel order. `done(mix, rate)` gets each complete period, which has Channels(): `out` as it was when the period began, 2, or 8 in SDL's order.
@@ -99,13 +101,16 @@ private:
 	static constexpr int      SURE = 8; // rounds in which another stream is the late one, before it is believed to begin them
 
 	// Whether a round begins with this stream. `late`: it comes more than half a period after the one before, as the first one of a round does, and any other when the thread was held up.
+	// Several may be new in one round, a title opens its ports one after the other: the one that was opened last begins it, and those that follow it at once belong to it.
+	// Until m_first has been late once, a thread that is held up can still split a round.
 	bool Begins(const void* stream, bool late) {
 		late              = late && m_round != 0;
 		auto       known  = std::find_if(m_known.begin(), m_known.end(), [stream](const Known& one) { return one.stream == stream; });
 		const bool isnew  = known == m_known.end();
-		bool       begins = stream == m_first || (isnew ? m_round != 1 : known->round == m_round);
+		bool       begins = stream == m_first || (isnew ? m_round != 1 && (late || !m_all_new) : known->round == m_round);
+		m_all_new         = isnew && (begins || m_all_new);
 		if (begins) { // (which one is the first after Clear() or beside another new one, only its being late can say)
-			m_sure   = late || (m_sure && stream == m_first);
+			m_sure   = (late && !isnew) || (m_sure && stream == m_first);
 			m_doubts = late ? 0 : m_doubts;
 			m_late   = late;
 		} else if (late && !m_late && ++m_doubts >= (m_sure ? SURE : 1)) {
@@ -132,6 +137,7 @@ private:
 	uint64_t           m_round   = 0;       // since Clear()
 	uint64_t           m_last_us = 0;       // when the last stream came
 	bool               m_late    = false;   // the first one of this round was
+	bool               m_all_new = false;   // nobody has come in this round who was there before
 	bool               m_sure    = false;   // m_first has been late, as it should be
 	int                m_doubts  = 0;       // rounds since then in which another one was and m_first was not
 	bool               m_open    = false;   // there is a period in m_mix
