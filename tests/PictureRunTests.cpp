@@ -815,8 +815,9 @@ PICTURE_TEST(RunTimeOfTheGameNeverGoesBack) {
 	Run::GameTime       shared;
 	std::thread         asks([&] {
 		for (double last = 0; !end.load();) {
-			const double now = shared.At(clock.load());
-			if (now < last - 1) back = true; // (the clock may be read a moment before the flip)
+			const double before = clock.load(), now = shared.At(before);
+			if (clock.load() != before) continue; // (a hold here is shorter than the question, which none in play is)
+			if (now < last) back = true;
 			last = now;
 		}
 	});
