@@ -98,10 +98,10 @@ FallbackNews NewsOf(const Fallback& f);
 struct UpscalerOffer {
 	bool again = false, fsr3 = false;
 };
-UpscalerOffer OfferOf(const Fallback& f, bool on_pssr);
+UpscalerOffer OfferOf(const Fallback& f, bool on_pssr, UpscalerKind now); // `now`: what is in use, Kyty's pick included. Not FSR 3.1 where it is that: it would only pin it
 // Whether it lasts: the Home menu then shows it in a dialog and sets its row back to what runs. Not one that waits, nor a paused frame generation.
 bool FallbackLasting(const Fallback& f);
-// It lasts, and another one runs in its place, but only until something passes: memory that is short, a server that is late, a copy that is being looked at. Its row and
+// It lasts, and another one runs in its place, but only until something passes: memory that is short, a server that is late, a copy that is being looked at, a render size above "Upscale to". Its row and
 // the overlay say so all the time, and there is no dialog in the middle of the game for it, as there is none for one that waits.
 bool ComesBack(const Fallback& f);
 // What the fallback leaves running on the Upscaler row, by name.
@@ -110,7 +110,7 @@ std::string UpscalerRunning(const Fallback& f);
 std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen);
 // The fallback that row `k` stands under, a failure before a pause; null: it runs as asked.
 const Fallback* FallbackOf(const std::vector<Fallback>& all, RowKey k);
-// The word beside the row's value, "paused", "not needed", "starting" or "off", and beside that the reason in a few words (what runs in its place where none
+// The word beside the row's value, "paused", "not needed", "starting" or "off" ("makes 4K" on the Upscale to row), and beside that the reason in a few words (what runs in its place where none
 // is known). `why`: the reason as sentences, for the row's details; "": none.
 struct RowState {
 	std::string word, below, why;

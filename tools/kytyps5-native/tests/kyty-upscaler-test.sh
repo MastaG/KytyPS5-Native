@@ -531,6 +531,11 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 		: > "$C/env/$ID"
 		run
 		check "${t% *}: switched on for every game" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_QSSR)" = 1 ]'
+		for v in 10:1 1x:1 0x: 00:; do # (as Kyty reads it: the first character, of the first line that has one)
+			printf 'KYTY_QSSR=\nKYTY_QSSR=%s\nKYTY_QSSR=0\n' "${v%:*}" > "$C/env-default"
+			run
+			check "${t% *}: KYTY_QSSR=${v%:*}" '[ "$(envv KYTY_PSSR_BASE)" = "${v#*:}" ] && [ "$(envv KYTY_QSSR)" = "${v%:*}" ]'
+		done
 		rm -rf "$T"
 		route $t 'KYTY_UPSCALER=game\nKYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
 		check "${t% *}: \"Game\" in the file is a choice: closed" '[ -z "$(envv KYTY_PSSR_BASE)" ] && [ "$(envv KYTY_UPSCALER)" = game ]'
@@ -550,6 +555,37 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 	printf 'KYTY_UPSCALER=fsr3\n' > "$C/menu/$ID"
 	run
 	check "PPSA01341: at its TAA the output is as before" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ] && [ -z "$(envv KYTY_PSSR_BASE)" ]'
+	rm -rf "$T"
+	echo "== the settings of tests/upscaler-start.txt: what is handed over (what Kyty makes of it: picture_run_tests, UpscalerAtTheStart)"
+	lines() { [ "$1" = - ] || printf '%s\n' "${1//,/$'\n'}"; }
+	while read -r title env menu _ base upscaler sized _; do
+		case $title in \#* | '') continue ;; esac
+		version=01.002.001
+		[ "$title" = PPSA07631 ] && version=01.005.002
+		menu_text=$(lines "$menu")
+		route "$title" "$version" "${menu_text//$'\n'/\\n}\n" "$(lines "$env")" < /dev/null
+		[ "$sized" = '?' ] || { [ -n "$(envv KYTY_UPSCALE_PRESET)" ] && sized_now=yes || sized_now=no; [ "$sized" = "$sized_now" ] || sized="$sized, and it is $sized_now"; }
+		given=$(envv KYTY_PSSR_BASE) chosen=$(envv KYTY_UPSCALER)
+		check "$title $env $menu: ${given:--} ${chosen:--} $sized" '[ "${given:--} ${chosen:--}" = "$base $upscaler" ] && [ "${sized#*,}" = "$sized" ]'
+		rm -rf "$T"
+	done < "$REPO/tests/upscaler-start.txt"
+	# QSSR is chosen and a switch holds it back: a start for the game's own upscaler, which is what Kyty runs then; the choice is passed on, for Kyty says why.
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002"; do
+		for off in KYTY_QSSR=0 KYTY_QSSR_STORE=0 "KYTY_QSSR_PSSR=0 KYTY_QSSR_TAA=0"; do
+			for source in '' 'KYTY_IMAGE_SOURCE=pssr\n'; do
+				[[ $t$source = PPSA38500* ]] || [ -n "$source" ] || continue # (without PS5 Pro nothing of Kyty's runs there)
+				route $t "KYTY_UPSCALER=qssr\n$source" KYTY_QSSR=1 KYTY_QSSR_PICK=0 $off
+				check "${t% *}: $off, ${source:+PS5 Pro, }a start for the game's own" '[ -z "$(envv KYTY_PSSR_BASE)$(envv KYTY_RENDER_PRESET_PATCH)$(envv KYTY_UPSCALE_PRESET)" ] && [ "$(envv KYTY_UPSCALER)" = qssr ] && quiet'
+				rm -rf "$T"
+			done
+		done
+	done
+	route PPSA38500 01.002.001 'KYTY_UPSCALER=qssr\n' KYTY_QSSR=1 KYTY_QSSR_TAA=0
+	check "KYTY_QSSR_TAA=0 beside the game's TAA: the same" '[ -z "$(envv KYTY_RENDER_PRESET_PATCH)" ] && [ "$(envv KYTY_UPSCALER)" = qssr ]'
+	printf 'KYTY_UPSCALER=qssr\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+	printf 'KYTY_QSSR=1\nKYTY_QSSR_STORE=0\n' > "$C/env/$ID"
+	run
+	check "where Kyty picks another for it: a start for that one" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)" = performance1440 ] && [ "$(envv KYTY_UPSCALER)" = qssr ]'
 	rm -rf "$T"
 	route PPSA38500 01.002.001 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
 	sizes() { envv KYTY_UPSCALE_PRESET; envv KYTY_UPSCALE_OUTPUT; envv KYTY_RENDER_PRESET_PATCH; }

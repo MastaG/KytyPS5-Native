@@ -46,6 +46,7 @@ private:
 	void                        LogIdle(bool idle);
 	void                        LogOwnWay(bool own);
 	void                        FollowJitterRound(bool title_stands_in);
+	void                        FollowPicture(bool by_title); // by the title's own TAA, or by an upscaler of Kyty's
 
 	const Title&      title_;
 	Choices&          choices_;

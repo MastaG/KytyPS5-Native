@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -40,8 +41,10 @@
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/control/imageOptions.h"
+#include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/stagedRows.h"
+#include "graphics/picture/control/switches.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/generators.h"
 #include "graphics/picture/framegen/stageState.h"
@@ -89,8 +92,7 @@ std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
 std::atomic<bool>     g_older {false}; // it is the older library's, with the camera's jitter in its motion
 constexpr Libs::Graphics::Pssr::PacketForm kOlderForm {.source = Libs::Graphics::Pssr::Source::PsmlLegacy, .jitter_in_motion = true};
 std::atomic<bool>     g_exposed {false}; // and the game takes its output for exposed
-std::atomic<bool>     g_own_sizes {false}; // and the game sets its render size itself, up to this many lines
-std::atomic<uint32_t> g_largest_lines {0};
+std::atomic<Size>     g_largest {Size {}}; // where the game moves its render size by itself on that way: the largest it goes to now
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
 std::atomic<Run::GameRun*> g_shares {nullptr}; // what the frame generation of this one holds is missing in the system
 thread_local int      t_looks = 0;    // how often this thread has read what memory there is
@@ -142,8 +144,8 @@ constexpr Run::Emulator kEmulator {
     .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return g_mode_sizes; },
-    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_own_sizes.load(), .output = {3840, 2160}, .form = g_older ? kOlderForm : Libs::Graphics::Pssr::PacketForm {.output_exposed = g_exposed.load()}}; },
-    .pssr_largest_render = [] { return Size {g_largest_lines.load() * 16 / 9, g_largest_lines.load()}; },
+    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_largest.load() != Size {}, .output = {3840, 2160}, .form = g_older ? kOlderForm : Libs::Graphics::Pssr::PacketForm {.output_exposed = g_exposed.load()}}; },
+    .pssr_largest_render = [] { return g_largest.load(); },
     .pssr_undecided      = [] { return false; },
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
@@ -926,6 +928,8 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(Soon([&] { return session.Running(); }) && run.upscaler.GameMemory().Away()); // (lent meanwhile)
 	run.changes.SetFrameGen(FrameGenMode::Fsr3);
 	CHECK(Soon([&] { (void)stage.GuidesFor({3840, 2160}); return stage.Runs(); }));
+	UpscaledOf(run.frames) = {{1920, 1080}, {3840, 2160}, session.Now().generation};
+	CHECK(RowOfUpscaler(run).empty() && g_round == 32 && g_spread && g_by_kyty == 1);
 
 	MemoryIs({.available = 20, .swappable = 110}); // (at the first look; what lasts for 3 s is tested in picture_tests)
 	CHECK(Soon([&] { return !stage.Runs(); }) && stage.Now().state == FrameGen::State::Paused);
@@ -935,6 +939,7 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }));
 	CHECK(session.Now().no_room && FakeBoard::g_images == 0 && FakeBoard::g_server.ended == FakeBoard::g_server.started);
 	CHECK(RowOfUpscaler(run).empty()); // it is not known yet what runs instead
+	CHECK(g_round == 8 && !g_spread && g_by_kyty == 0); // but it is not Kyty's: the title's TAA has its own jitters and pattern at once
 
 	auto& own = run.upscaler.GameMemory();
 	MemoryIs({.available = 224 + 63});
@@ -1897,18 +1902,18 @@ PICTURE_TEST(RunPacketsGetTheirExposure) {
 // The same where the game says beforehand how large its render size can get.
 PICTURE_TEST(RunInFrameMakesNoLessThanTheGameRenders) {
 	for (const auto [largest, makes]: {std::pair {1296u, Size {}}, std::pair {1080u, Size {1920, 1080}}}) {
-		g_own_sizes = true, g_largest_lines = largest;
+		g_largest = Size {largest * 16 / 9, largest};
 		InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
 		g.game.change = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 1600, r.height = 900; };
 		CHECK(g.Runs() && g.upscaler.starts == 1 && g.upscaler.asked.makes == makes);
 	}
-	g_own_sizes = false, g_largest_lines = 0;
+	g_largest = Size {};
 }
 
 // A game that sets its render size itself: another size with each picture goes on with the history. A smaller output for a while (2560x1440, with the context for 4K as
 // it was) is another picture to make: it starts again for that, plain scaling stands by meanwhile, and none of it counts as refused. The way back is the same.
 PICTURE_TEST(RunInFrameFollowsTheGamesSizes) {
-	g_own_sizes = true, g_largest_lines = 1800;
+	g_largest = Size {3200, 1800};
 	InFrameGame g;
 	const auto  lines = [&](uint32_t h, uint32_t output) {
         g.game.change = [h, output](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension& e) {
@@ -1942,7 +1947,134 @@ PICTURE_TEST(RunInFrameFollowsTheGamesSizes) {
 		CHECK(out.call != nullptr && RowOfUpscaler(g.run).empty());
 		g.game.Passes(out);
 	}
-	g_own_sizes = false, g_largest_lines = 0;
+	g_largest = Size {};
+}
+
+// Another render size alone: its context is for the output, and the next packet brings the size. A new history, and no start. Another output is another context.
+PICTURE_TEST(RunInFrameTakesAnyRenderSize) {
+	InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1440"}});
+	CHECK(g.Runs() && g.upscaler.starts == 1);
+	const long need = g.run.upscaler.NeedMiB(UpscalerKind::Qssr, 1080, 1440);
+	for (const int level: {15, 20}) {
+		(void)g.run.upscaler.TakeHistoryBegins();
+		g.run.changes.Apply({.render = {{.preset = Preset::Custom, .level = level}}});
+		CHECK(g.run.choices.Now().level == level && g.Session().Running());
+		const auto out = g.Take();
+		CHECK(out.call != nullptr && InFrameGame::First(out) == 1);
+		g.game.Passes(out);
+	}
+	CHECK(g.upscaler.starts == 1 && g.upscaler.stops == 0);
+	CHECK(need == 171 && g.run.upscaler.NeedMiB(UpscalerKind::Qssr, 720, 1440) == need); // (its own word holds for any of them)
+	g.run.changes.Apply({.output_h = 2160});
+	CHECK(g.game.Until([&] { return g.upscaler.starts == 2 && g.Session().Running(); }));
+}
+
+// "Upscale to" below the game's render size: no upscaler makes a picture smaller, so it makes the whole output, and refuses none. So it does once a render size that
+// moves has been above it, without another start for each turn; a size that the player chooses is tried anew.
+namespace {
+std::string RowOfOutput(Run::GameRun& run) { // as the player reads it, beside his choice and in its details; empty: it runs as asked
+	std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (a tick does something every half second)
+	run.notices.Tick();
+	for (const auto& f: Control::RunningFallbacks().All()) {
+		if (f.row == "output") return f.asked + ", " + Control::RowStateOf(f).word + ": " + Control::RowStateOf(f).below + (Control::ComesBack(f) ? "" : " (a dialog)");
+	}
+	return {};
+}
+constexpr const char* kKept = "1080p, makes 4K: Render size larger";
+std::atomic<double>   g_later {0};
+struct Later { // the time can be moved on
+	Later() {
+		g_later = 0;
+		MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + g_later; });
+	}
+	~Later() { MonoSetSource(nullptr); }
+};
+} // namespace
+PICTURE_TEST(RunInFrameKeepsTheOutputForTheRenderSize) {
+	const auto large = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 2560, r.height = 1440; }; // (else 1920x1080)
+	{
+		InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
+		g.game.change = large;
+		CHECK(g.Runs() && g.upscaler.starts == 1 && g.upscaler.asked.makes == Size {});
+		const auto out = g.Take();
+		CHECK(out.call != nullptr && g.upscaler.last.render == Size(2560, 1440));
+		g.game.Passes(out);
+		CHECK(RowOfOutput(g.run) == kKept && g.run.choices.LinesWith(g.run.choices.Now()) == 2160);
+	}
+	InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
+	CHECK(g.Runs() && g.upscaler.asked.makes == Size(1920, 1080));
+	CHECK(RowOfOutput(g.run).empty() && g.run.choices.LinesWith(g.run.choices.Now()) == 1080);
+	for (int turn = 0; turn < 3; turn++) {
+		g.game.change = large;
+		CHECK(g.game.Until([&] { return g.upscaler.starts == 2 && g.Session().Running() && g.upscaler.last.render.h == 1440; }));
+		g.game.change = nullptr;
+		CHECK(g.game.Until([&] { return g.upscaler.last.render.h == 1080; }));
+	}
+	CHECK(g.upscaler.asked.makes == Size {} && g.run.upscaler.MadeLines() == 2160);
+	// The rows and what they count say so, of this size and of any smaller one; a larger one is not kept.
+	const auto now = g.run.choices.Now();
+	auto       at  = [&](int level, int output_h) { return g.run.choices.LinesWith({.upscaler = now.upscaler, .level = level, .output_h = output_h}); };
+	CHECK(RowOfOutput(g.run) == kKept && at(now.level, 1080) == 2160 && at(now.level, 1440) == 1440);
+	CHECK(at(Titles::LevelOfSize({2560, 1440}), 1080) == 2160 && at(Titles::LevelOfSize({1920, 1080}), 1080) == 1080); // (a render size that is fixed says so before a packet does)
+	auto&      room    = *new Run::MenuRoom(g.run.title, g.run.choices, g.run.guides, g.run.upscaler, {.every = 0.02, .asked = 0.3, .old = 1}); // (never freed: its thread)
+	const auto counted = room.Now();
+	CHECK(counted.kept_output == 1080 && counted.now.output_h == 2160 && counted.staged.output_h == 2160);
+	g.run.changes.Apply({.render = {{.preset = Preset::Custom, .level = 15}}});
+	CHECK(g.game.Until([&] { return g.upscaler.starts == 3 && g.Session().Running(); }) && g.upscaler.asked.makes == Size(1920, 1080));
+	CHECK(RowOfOutput(g.run).empty());
+}
+
+// That ends a minute after the last picture that was larger, and not before; one larger picture begins the minute anew.
+PICTURE_TEST(RunInFrameFreesTheOutputAfterAMinute) {
+	const Later later;
+	InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1080"}});
+	const auto  large = [](Libs::Graphics::Pssr::Request& r, Libs::Graphics::Pssr::Extension&) { r.width = 2560, r.height = 1440; };
+	const auto  send  = [&](bool is_large) {
+		g.game.change = is_large ? std::function(large) : nullptr;
+		for (int i = 0; i < 5; i++) g.game.Send();
+	};
+	CHECK(g.Runs());
+	g.game.change = large;
+	CHECK(g.game.Until([&] { return g.upscaler.starts == 2 && g.Session().Running() && g.upscaler.last.render.h == 1440; }));
+	send(false);
+	g_later = g_later + 55;
+	send(false);
+	send(true);
+	send(false);
+	g_later = g_later + 55;
+	send(false);
+	CHECK(g.upscaler.starts == 2 && g.Session().Running() && g.run.choices.LinesWith(g.run.choices.Now()) == 2160);
+	g_later = g_later + 6;
+	CHECK(g.game.Until([&] { return g.upscaler.starts == 3 && g.Session().Running(); }) && g.upscaler.asked.makes == Size(1920, 1080));
+	CHECK(RowOfOutput(g.run).empty() && g.run.choices.LinesWith(g.run.choices.Now()) == 1080);
+}
+
+// The same of an upscaler with images of its own, in a game that moves its render size: the images are for the largest it goes to.
+PICTURE_TEST(RunPacketsKeepAndFreeTheOutput) {
+	const Later later;
+	g_pssr    = true;
+	g_largest = Size {2560, 1440};
+	Env env   = WithPackets("fsr3");
+	env.emplace_back("KYTY_UPSCALE_OUTPUT", "1080");
+	auto&      run     = NewRun(env, "PPSA38500", false);
+	auto&      session = run.upscaler.Session();
+	Packets    game {.run = run};
+	FakeBoard::g_server.there = true;
+	const auto lines = [&] { return Gpu::SizeOf(run.upscaler.Images().image[Adapters::kOutput]).h; };
+	run.frames.Prepare();
+	run.frames.StartWorker();
+	CHECK(game.Until([&] { return session.Running() && run.frames.Packets().Upscaled() > 0; }) && lines() == 2160);
+	CHECK(RowOfOutput(run) == kKept && run.choices.LinesWith(run.choices.Now()) == 2160);
+	g_largest = Size {1920, 1080};
+	for (int i = 0; i < 5; i++) game.Send();
+	CHECK(session.Running() && lines() == 2160);
+	g_later = 61;
+	CHECK(game.Until([&] { return session.Running() && lines() == 1080; }));
+	CHECK(RowOfOutput(run).empty() && run.choices.LinesWith(run.choices.Now()) == 1080);
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }));
+	g_pssr    = false;
+	g_largest = Size {};
 }
 
 // A stop comes while it writes its commands: it says that it does not run any more, and the picture is scaled plainly.
@@ -2038,12 +2170,12 @@ PICTURE_TEST(RunInFrameBeginsAnewAtACut) {
 // check; after eight in a row it stops, and the player reads why.
 PICTURE_TEST(RunInFrameStopsAfterEight) {
 	using Answer = Upscale::Recorded::Answer;
-	for (const int who: {0, 1, 2}) {
+	for (const int who: {0, 1, 2, 3}) { // (3: it has no commands free, for the GPU does not get through its frames)
 		InFrameGame g;
 		CHECK(g.Runs());
 		uint32_t   words = 0; // of the last call
 		const auto send  = [&](bool well) {
-			g.upscaler.says = who == 1 && !well ? Answer::Refused : Answer::Ready;
+			g.upscaler.says = well ? Answer::Ready : who == 1 ? Answer::Refused : who == 3 ? Answer::Busy : Answer::Ready;
 			g.game.change   = nullptr;
 			if (who == 2 && !well) g.game.change = [](auto&, auto& e) { e.title_flags |= 4u; };
 			const auto out  = g.Take(who == 0 && !well ? "a made-up check" : nullptr);
@@ -2052,24 +2184,32 @@ PICTURE_TEST(RunInFrameStopsAfterEight) {
 			return out;
 		};
 		for (int i = 0; i < 7; i++) CHECK((send(false).call != nullptr) == (who == 0));
-		if (who != 0) CHECK(g.Reason() == (who == 1 ? "refused" : "contract"));
+		if (who != 0) CHECK(g.Reason() == (who == 1 ? "refused" : who == 2 ? "contract" : "busy"));
 		const auto well = send(true);
 		CHECK(well.call != nullptr && g.Session().Running() && words == 1); // (packets that were not handed over are missing, whoever is to blame)
 		for (int i = 0; i < 8; i++) (void)send(false);
 		if (who == 0) (void)send(true); // (the translator's answer is read at the next packet)
 		CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && g.upscaler.stops == 1);
-		const std::string row = RowOfUpscaler(g.run), why = who == 0 ? "a made-up check" : who == 1 ? "a made-up reason" : "motion data is at output size";
+		const std::string row = RowOfUpscaler(g.run), why = who == 0 ? "a made-up check" : who != 2 ? "a made-up reason" : "motion data is at output size";
 		CHECK(row.starts_with(std::string(Control::kPlainScaling) + ": It stopped: it could not make 8 pictures in a row") && row.find(why) != std::string::npos);
 		const int starts = g.upscaler.starts;
 		for (int i = 0; i < 20; i++) CHECK(send(true).call == nullptr);
 		CHECK(g.upscaler.starts == starts && g.Reason() == "unavailable");
 	}
-	// One that did what it should not is over at once; one that has no commands free leaves out a picture.
+	// The frames that it waits for never end: it cannot stop either, and the player reads why all the same.
+	InFrameGame stuck;
+	CHECK(stuck.Runs());
+	(void)stuck.Take();
+	stuck.upscaler.says = Answer::Busy;
+	for (int i = 0; i < 8; i++) (void)stuck.Take();
+	CHECK(Upscale::StopAhead(stuck.Session().Now()) && stuck.upscaler.Owed() == 1);
+	std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (the notices look twice a second)
+	const std::string row = RowOfUpscaler(stuck.run);
+	CHECK(row.starts_with(std::string(Control::kPlainScaling) + ": It stopped: it could not make 8 pictures in a row") && row.ends_with("(a made-up reason)") && stuck.upscaler.stops == 0);
+
+	// One that did what it should not is over at once.
 	InFrameGame g;
 	CHECK(g.Runs());
-	g.upscaler.says = Answer::Busy;
-	for (int i = 0; i < 20; i++) g.game.Passes(g.Take());
-	CHECK(g.Reason() == "busy" && g.Session().Running());
 	g.upscaler.says = Answer::Broken;
 	g.game.Passes(g.Take());
 	CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && RowOfUpscaler(g.run).ends_with("a made-up reason"));
@@ -2162,6 +2302,24 @@ PICTURE_TEST(RunPicksWithoutTheStore) {
 	const auto against = g.run.choices.AgainstInFrame();
 	CHECK(against.code == Control::Because::OffBy && against.detail == "KYTY_QSSR_STORE=0");
 }
+// A switch holds back the QSSR that he has chosen: what runs instead is not his choice. Where Kyty picks, FSR 3.1.6; else the game's own, until he takes that himself.
+PICTURE_TEST(RunKeepsAChoiceThatIsSwitchedOff) {
+	{
+		PickGame g("qssr", Upscale::Qssr::Copy::NotKnownYet, {{"KYTY_QSSR_STORE", "0"}});
+		CHECK(g.Runs(UpscalerKind::Fsr3) && g.Chosen() == UpscalerKind::Qssr && g.run.choices.Kept() == UpscalerKind::Qssr && g.Row() == kFsr3Runs + "KYTY_QSSR_STORE=0 turns it off");
+		g.run.changes.Apply({.upscaler = UpscalerKind::Fsr3}); // (it runs already: from now on as his)
+		CHECK(g.Runs(UpscalerKind::Fsr3) && g.Chosen() == UpscalerKind::Fsr3 && g.Row().empty());
+	}
+	for (const char* off: {"KYTY_QSSR", "KYTY_QSSR_STORE"}) {
+		auto& run = NewRun({{"KYTY_UPSCALER", "qssr"}, {"KYTY_QSSR", "1"}, {off, "0"}});
+		CHECK(run.choices.Now().upscaler == UpscalerKind::Game && !run.choices.Upscales() && run.choices.Chosen() == UpscalerKind::Qssr && run.choices.Kept() == UpscalerKind::Qssr);
+		CHECK(run.changes.Refused() && !run.choices.AgainstInFrame().detail.empty());
+		run.changes.Apply({.output_h = 1440}); // (another row's change)
+		CHECK(run.choices.Kept() == UpscalerKind::Qssr);
+		run.changes.Apply({.upscaler = UpscalerKind::Game});
+		CHECK(run.choices.Kept() == UpscalerKind::Game && !run.changes.Refused());
+	}
+}
 // HLX is not set up: another one runs, the row says why, and the choice is still his.
 PICTURE_TEST(RunPicksForAChoiceThatIsNotSetUp) {
 	for (const bool copy: {true, false}) {
@@ -2195,6 +2353,10 @@ PICTURE_TEST(RunPicksAfterABadEnd) {
 	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready, .bad_end = "2026-01-02T03:04:05Z"});
 	CHECK(g.Runs(UpscalerKind::Fsr3) && g.upscaler.starts == 0);
 	CHECK(g.Row() == kFsr3Runs + Control::WhyText({Control::Because::BadEnd}));
+	for (const auto to: {UpscalerKind::Qssr, UpscalerKind::Fsr3, UpscalerKind::Qssr, UpscalerKind::Game}) { // (chosen, and the menu's own way back: no word on that run)
+		g.run.changes.Apply({.upscaler = to});
+		CHECK(g.run.choices.Although().empty() && g.run.choices.AgainstInFrame().code == Control::Because::BadEnd && g.run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	}
 	g.run.changes.TryAgain();
 	CHECK(g.Runs(UpscalerKind::Qssr) && g.upscaler.asked.although == "2026-01-02T03:04:05Z" && g.Row().empty() && g.Chosen() == UpscalerKind::Game);
 }
@@ -2214,21 +2376,107 @@ PICTURE_TEST(RunPicksAndThePlayerChanges) {
 	g.run.changes.Apply({.upscaler = UpscalerKind::Game}); // (none any more)
 	CHECK(g.Runs(UpscalerKind::Qssr) && g.Chosen() == UpscalerKind::Game && g.Row().empty());
 }
-// There is no room for QSSR, which needs more than FSR 3.1.6 here: that one runs, and QSSR comes when there has been room for a while.
+// His word on a run that did not end in order counts until QSSR has run, not only for the start that finds no room for it; and not for another such run.
+PICTURE_TEST(RunKeepsHisWordOnABadEnd) {
+	const std::string when = "2026-01-02T03:04:05Z";
+	PickGame          g("qssr", Upscale::Qssr::Copy::NotKnownYet, {{"KYTY_QSSR_AGAIN", when.c_str()}});
+	CHECK(g.run.choices.AlthoughKept() == when); // (nobody knows yet how it ended)
+	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready, .bad_end = "2026-02-02T03:04:05Z"});
+	CHECK(g.run.choices.AlthoughKept().empty());
+	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready});
+	CHECK(g.run.choices.AlthoughKept().empty());
+	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready, .bad_end = when});
+	g.upscaler.refuses = "a made-up reason";
+	CHECK(g.game.Until([&] { return g.run.notices.Tick(), g.upscaler.starts > 0 && g.run.choices.Now().upscaler == UpscalerKind::Fsr3; }) && g.run.choices.AlthoughKept() == when);
+	g.upscaler.refuses.clear();
+	g.run.changes.TryAgain();
+	CHECK(g.Runs(UpscalerKind::Qssr) && g.run.choices.AlthoughKept().empty());
+}
+// The first thing that he does is to change another row, before Kyty has looked at the start: what the start asked for is still his choice, not Kyty's pick for it.
+PICTURE_TEST(RunPicksAfterTheMenuWasFirst) {
+	for (const auto& [chosen, his]: {std::pair {"hlx_fsr4", UpscalerKind::Hlx}, {"fsr3", UpscalerKind::Fsr3}, {"", UpscalerKind::Game}}) {
+		PickGame g(chosen);
+		g.run.changes.Apply({.output_h = 1440});
+		CHECK(g.Chosen() == his);
+		CHECK(g.Runs(his == UpscalerKind::Fsr3 ? UpscalerKind::Fsr3 : UpscalerKind::Qssr) && g.Chosen() == his && g.run.choices.Now().output_h == 1440);
+	}
+}
+// There is no room for QSSR, and none for FSR 3.1.6, which needs more at every size: Kyty does not go on to that one, and QSSR comes when there has been room for a while.
 PICTURE_TEST(RunPicksWithoutRoom) {
 	PickGame   g("qssr", Upscale::Qssr::Copy::Ready, {{"KYTY_UPSCALE_OUTPUT", "1080"}});
-	const long less = g.run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1080, 1080), more = g.run.upscaler.NeedMiB(UpscalerKind::Qssr, 1080, 1080);
-	CHECK(less > 0 && more > 0);
-	MemoryIs({.available = std::min(less, 170L) + Memory::kKeepMiB});
-	if (less < more) {
-		CHECK(g.Runs(UpscalerKind::Fsr3) && g.Row() == kFsr3Runs + kWaits);
-	} else {
-		CHECK(g.game.Until([&] { return g.run.notices.Tick(), g.Session().Now().phase == Upscale::Phase::Waiting; }) && g.run.choices.Now().upscaler == UpscalerKind::Qssr);
+	for (const int render: {1080, 1440, 2160}) {
+		for (const int output: {1080, 1440, 2160}) {
+			CHECK(render > output || g.run.upscaler.NeedMiB(UpscalerKind::Qssr, render, output) < g.run.upscaler.NeedMiB(UpscalerKind::Fsr3, render, output)); // (else this expects the wrong thing)
+		}
 	}
-	CHECK(g.Chosen() == UpscalerKind::Qssr);
+	MemoryIs({.available = 170 + Memory::kKeepMiB}); // (the library asks for 171: MadeUpInFrame)
+	CHECK(g.game.Until([&] { return g.run.notices.Tick(), g.Session().Now().phase == Upscale::Phase::Waiting; }));
+	CHECK(g.run.choices.Now().upscaler == UpscalerKind::Qssr && g.Chosen() == UpscalerKind::Qssr);
 	MemoryIs(kPlenty);
 	CHECK(g.Runs(UpscalerKind::Qssr, 20000));
 }
+// The run script and Kyty make the same of a start: the table says how, and the script's own test has run it with the same lines.
+namespace {
+std::string CodeOfUpscaler() { // why not the one asked for, as the row has it
+	for (const auto& f: Control::RunningFallbacks().All()) {
+		if (f.row == "upscaler" && Control::FallbackLasting(f)) return f.code == Control::Because::OffBy || f.code == Control::Because::StillATest ? "switch" : Control::Catalog::kFallbackReasons[static_cast<size_t>(f.code)].code;
+	}
+	return "-";
+}
+template <int part>
+void UpscalerAtTheStart() {
+	std::ifstream in(KYTY_UPSCALER_STARTS);
+	int           n = 0;
+	for (std::string line; std::getline(in, line);) {
+		if (line.empty() || line[0] == '#' || n++ % 3 != part) continue;
+		std::istringstream words(line);
+		std::string        title, settings, menu, bar, base, upscaler, sized, runs, why;
+		words >> title >> settings >> menu >> bar >> base >> upscaler >> sized >> bar >> runs >> why;
+		CHECK(!words.fail());
+		std::vector<std::pair<std::string, std::string>> handed;
+		while (!settings.empty() && settings != "-") { // (what the script hands over; the menu file is in `upscaler`)
+			const auto to = settings.find(','), at = settings.find('=');
+			handed.emplace_back(settings.substr(0, at), settings.substr(at + 1, to == std::string::npos ? to : to - at - 1));
+			settings = to == std::string::npos ? "" : settings.substr(to + 1);
+		}
+		Env env = {{"KYTY_QSSR_PICK", "1"}};
+		for (const auto& [name, value]: handed) env.emplace_back(name.c_str(), value);
+		const auto given = [](const std::string& word) { return word == "-" ? std::string() : word; };
+		env.emplace_back("KYTY_PSSR_BASE", given(base)), env.emplace_back("KYTY_UPSCALER", given(upscaler));
+		for (const auto& [name, value]: env) setenv(name, value.c_str(), 1);
+		// (as pssrUnlockInstall.h decides it, before the game's code runs)
+		const bool path = base == "1" && (Control::StartUpscalerOfThisProcess() != UpscalerKind::Game || Control::PicksUpscalerOfThisProcess());
+		const auto kind = Control::UpscalerOfKey(runs);
+		bool       well = false;
+		if (path) {
+			PickGame g("", Upscale::Qssr::Copy::Ready, env);
+			well = g.Runs(kind) && (g.Row(), CodeOfUpscaler() == why);
+		} else {
+			auto& run = NewRun(env);
+			(void)RowOfUpscaler(run);
+			well = (run.choices.Upscales() ? run.choices.Now().upscaler : UpscalerKind::Game) == kind && CodeOfUpscaler() == why;
+		}
+		if (!well) std::fprintf(stderr, "upscaler-start.txt: %s\n(the path is %s; the row's reason: %s)\n", line.c_str(), path ? "open" : "closed", CodeOfUpscaler().c_str());
+		CHECK(well && (sized == "?" || (sized == "yes") == (kind != UpscalerKind::Game)));
+	}
+	CHECK(n > 20);
+}
+} // namespace
+PICTURE_TEST(UpscalerAtTheStart1) { UpscalerAtTheStart<0>(); }
+PICTURE_TEST(UpscalerAtTheStart2) { UpscalerAtTheStart<1>(); }
+PICTURE_TEST(UpscalerAtTheStart3) { UpscalerAtTheStart<2>(); }
+
+// The choice has changed to it, and the one before it still runs: that one stops, and nobody asks an upscaler that has never been started.
+PICTURE_TEST(RunInFrameBehindAnother) {
+	PickGame g(Control::UpscalerKey(UpscalerKind::Fsr3));
+	CHECK(g.Runs(UpscalerKind::Fsr3) && g.run.upscaler.InFrame() == nullptr);
+	g.run.choices.Change([](Control::Choices& c) { c.upscaler = UpscalerKind::Qssr; }); // (without the word that Changes gives before and after)
+	const auto out = g.Take();
+	CHECK(out.call == nullptr && g.Reason() == "layout" && Upscale::StopAhead(g.Session().Now()));
+	g.game.Passes(out);
+	CHECK(g.Runs(UpscalerKind::Qssr));
+}
+
 // With the part switched off "Game" is what it was: nothing of Kyty's runs.
 PICTURE_TEST(RunPicksNothing) {
 	for (const char* off: {"KYTY_QSSR", "KYTY_QSSR_PICK"}) {
@@ -2268,6 +2516,17 @@ PICTURE_TEST(RunInFrameEndsWithTheGame) {
 	hangs.run.upscaler.EndsWithTheGpuIdle(); // a signal, and the GPU got through it after all
 	CHECK(hangs.upscaler.idle_ends == 1 && hangs.upscaler.stops == 0);
 	NewRun({}).upscaler.EndsWithTheGpuIdle();
+
+	// The process goes on to its own way out, where the GPU is stopped: idle then, and the end was in order. After a failed check of Kyty's it was not.
+	InFrameGame drains;
+	CHECK(drains.Runs());
+	(void)drains.Take();
+	drains.run.upscaler.GameEndedWithTheGpuIdle();
+	CHECK(drains.upscaler.idle_ends == 0 && drains.Session().Running());
+	drains.run.upscaler.GameWillEnd();
+	CHECK(drains.upscaler.idle_ends == 0);
+	drains.run.upscaler.GameEndedWithTheGpuIdle();
+	CHECK(drains.upscaler.idle_ends == 1 && drains.upscaler.stops == 0);
 
 	// Amid its start, while that waits for frame generation to give way: the start is over at once, and nothing of it is left.
 	InFrameGame starts_late;
@@ -2570,6 +2829,7 @@ PICTURE_TEST(RunInFrameAtTheLastPass) {
 	const uint64_t bytes  = Gpu::TiledBytes({2560, 1440}, Gpu::kR32f) + Gpu::TiledBytes({2560, 1440}, Gpu::kRg16f) + Gpu::TiledBytes({3840, 2160}, scene);
 	CHECK(Gpu::SizeOf(images[Adapters::kOutput]) == Size(3840, 2160) && Gpu::FormatOf(images[Adapters::kOutput]) == scene && images[Adapters::kOutput].TileMode() == Libs::Graphics::Prospero::TileMode::kRenderTarget);
 	CHECK(g.run.upscaler.HoldsMiB() == static_cast<long>(((171ull << 20u) + bytes + kMiB - 1) / kMiB));
+	CHECK(Control::LastPassImagesMiB(1440, 2160, scene) == static_cast<int>((bytes + kMiB - 1) / kMiB)); // (what the menu counts beforehand)
 	uint64_t before = 0;
 	for (const uint32_t words: {0u, 0u, 3u, 3u}) { // (the first ones may have gone to Until)
 		const auto out = g.Take();

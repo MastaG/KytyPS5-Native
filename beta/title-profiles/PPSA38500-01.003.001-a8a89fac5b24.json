@@ -419,19 +419,25 @@
    },
    "notes": "01.003.001 (2026-12-22): carried over from the 01.002.001 profile (same TAA and composite shader hashes expected; addresses are 01.003.001's, found by matching the code around 01.002.001's). PPSA38500 base PS5 2026-11-27 (Claude, from the 11-26 pass captures): TAA be611ec637b50b49 (CS 320x180 x 8x8 at 2560x1440): jittered RGBA16F colour [2,208], Z32F depth read as R32F [2,112], RG16F motion [2,304], RGBA16F history ping-pong read [2,432] / written [2,528] (only the TAA reads it), 1x1 RGBA32F exposure [2,272], resolved RGBA16F output [2,624] (read by ~15 post passes). Post runs at render size into a 2_10_10_10 UNORM scene; the final composite ff9ad6962ce37a33 (3-vertex draw, PS) stretches it to the 3840x2160 8_8_8_8 display with a 5-tap bicubic + blue-noise dither: scene T# at *(ud2:3)+0, constants pointer at +0x20 (source w,h floats at +0/+4, 1/output at +0x18, dither at +0xbc). UI: 26e0b7e0 into a 4K RGBA8 layer, then 7cc7d702 blends it onto the display. Render size: eboot 0x61f56b0 scales the 4K output by {0.769,0.667,0.588,0.5}[mode-1] (rodata 0x9a17350); base PS5 1440p = 0.667 (assumed, Performance patch tests it).",
    "jitter_from_image": true,
-   "jitter_order_note": "Kyty's upscalers at the TAA. The game's jitter is the R2 sequence, frac(n x (0.754878, 0.56984) + 0.5) - 0.5, n the frame's step in a round of 8 x (output / render size)^2, which this TAA always asks for at its own size: 8. Its half-width passes draw every second pixel of a row in one frame and the others in the next. In the order 0, 1, 2 ... the steps of the even frames lie together sideways, and those of the odd ones: a part of the pixel sees one half only, and an upscaler keeps the difference as a pattern of dots. 0x61fb688: inc r8; div rdi, the count of frames by the round's length, the step in rdx after it. Kyty's code there has its own number of steps and its own order while one of its upscalers works (src/loader/taaJitterOrder.h), and the game's 8 in the game's order with its own TAA. The game works the length out when it sets its TAA up (0x61f6bbf) and not again, so a number changed there, as Kyty did until 2026-12-31, comes too late. places: mov edx, [rdi + 0x1b0], which sequence the function takes: 1 a table of 8 places, 2 Halton's (2, 3), 3 R2, which the set-up asks for on this route; mov edx, 3 there, and 2 while a Kyty upscaler works. Its place 0 of Halton's is a corner of the pixel, so the steps begin at 1, as the game's own do for PSSR. The idea of another order is dmorazasanchez's (docs/pssr-edges-diagnosis-20261214.md, for PSSR).",
+   "jitter_order_note": "Kyty's upscalers at the TAA. The game's jitter is the R2 sequence, frac(n x (0.754878, 0.56984) + 0.5) - 0.5, n the frame's step in a round of 8 x (output / render size)^2, which this TAA always asks for at its own size: 8. Its half-width passes draw every second pixel of a row in one frame and the others in the next. In the order 0, 1, 2 ... the steps of the even frames lie together sideways, and those of the odd ones: a part of the pixel sees one half only, and an upscaler keeps the difference as a pattern of dots. 0x61fb688: inc r8; div rdi, the count of frames by the round's length, the step in rdx after it. Kyty's code there has its own number of steps and its own order while one of its upscalers works (src/loader/taaJitterOrder.h), for the game's own sequence of places only. With its own TAA, and with any other sequence or none, the division is the game's, with the number that the game has there (8 on this route). The game works the length out when it sets its TAA up (0x61f6bbf) and not again, so a number changed there, as Kyty did until 2026-12-31, comes too late. places: the function has taken which sequence into edx (mov edx, [rdi + 0x1b0]: 1 a table of 8 places, 2 Halton's (2, 3), 3 R2, which the set-up asks for on this route, and -1 no jitter), and then takes the frame's step: mov ecx, [rdi + rax*4 + 0x1b4]. Behind that Kyty puts 2 in the place of 3 while one of its upscalers works. At the division r14 has the same object. Its place 0 of Halton's is a corner of the pixel, so the steps begin at 1, as the game's own do for PSSR. The idea of another order is dmorazasanchez's (docs/pssr-edges-diagnosis-20261214.md, for PSSR).",
    "jitter_order": {
     "at": 102741640,
     "from": "49ffc048f7f7",
     "game": 8,
     "places": {
-     "at": 102733520,
-     "from": "8b97b0010000",
-     "to": "ba0300000090",
-     "kind_at": 1,
+     "at": 102733526,
+     "from": "8b8c87b4010000",
+     "own": 3,
      "halton": 2,
-     "first": 1
+     "first": 1,
+     "object": 14,
+     "kind_at": 432
     }
+   },
+   "noise_step_note": "Where the code writes a frame's number into the frame's record (record + 72), once a frame: the phase of the game's own jitter round, 8 frames with its TAA and 32 with its PSSR. All that goes by it reads it there: the constants of the shaders (offset 0x5f0 of the view's), numbers that single passes get, the turns of the masks. The shaders' noise is fract(52.98292 fract(0.0671105 X + 0.00583714 Y)), X and Y moved by 5.588238 a step. at: lea rsi, [rax + rcx + 0xd8], a few instructions before the write; the number is in edx there and is used for nothing else.",
+   "noise_step": {
+    "at": 9934211,
+    "from": "488db408d8000000"
    },
    "fade_pattern_note": "See-through objects between two detail levels are drawn twice, each with a part of every block of 2x2 pixels: 32 words by (fade >> 3), a nibble a pixel (x + 2y), F: drawn. Levels: none, a quarter, a half, three quarters, all; the partner has the inverted word. The table never changes in the game, so an upscaler sees the same pixels for ever and shows a mesh; the solid objects' masks beside it do change, by a phase of four. reads: lea rax, [rip + table], in the two copies of the function that makes the constants; after_read: neg edi; xor di, [rax + rsi * 2]. frame_at: vmovups [rsi], xmm0; mov [rsi + 72], edx, where the game writes the jitter and the phase of a frame, once a frame; records: the two of them, 76 bytes apart. indexes, thread_flags and thread_mask: how the game's own code picks the record for the solid masks, in the same functions.",
    "fade_pattern": {

@@ -84,6 +84,14 @@
           "description": "As on a PS5."
         },
         {
+          "key": "qssr",
+          "value": "qssr",
+          "label": "QSSR",
+          "description": "Sony's upscaler for the PS5, from one of your games.",
+          "missing": "missing:qssr",
+          "switch": "KYTY_QSSR"
+        },
+        {
           "key": "fsr31",
           "value": "fsr3",
           "label": "FSR 3.1.6 (Kyty)",
@@ -108,14 +116,6 @@
           "label": "HLX DLSS (Model E)",
           "description": "NVIDIA DLSS, Model E.",
           "missing": "missing:hlx_dlss"
-        },
-        {
-          "key": "qssr",
-          "value": "qssr",
-          "label": "QSSR",
-          "description": "Sony's upscaler for the PS5, from one of your games.",
-          "missing": "missing:qssr",
-          "switch": "KYTY_QSSR"
         }
       ]
     },
@@ -803,7 +803,7 @@
     {
       "code": "no_room",
       "short": "no room",
-      "text": "There is no room for it beside this game: {x} MB short"
+      "text": "There is no room for it beside this game: about {x} MB short"
     },
     {
       "code": "not_measured",
@@ -841,9 +841,19 @@
       "text": "Its file is not checked yet. Kyty does that when a game starts and enough memory is free"
     },
     {
+      "code": "qssr_no_answer",
+      "short": "not checked yet",
+      "text": "Kyty could not check its file: {x}. It tries again when a game starts"
+    },
+    {
       "code": "qssr_refused",
       "short": "file didn't pass",
       "text": "Its file did not pass Kyty's check"
+    },
+    {
+      "code": "qssr_look_failed",
+      "short": "check broke off",
+      "text": "Kyty began to check its file three times and never got an answer: {x}"
     },
     {
       "code": "qssr_unknown",
@@ -909,6 +919,11 @@
       "code": "old_profile",
       "short": "old profile",
       "text": "Its profile is from an older Kyty. Update all of Kyty"
+    },
+    {
+      "code": "render_larger",
+      "short": "render size larger",
+      "text": "The game renders larger than that. Kyty makes that size once the game has rendered no larger for a minute"
     },
     {
       "code": "size_moves",
@@ -1268,7 +1283,7 @@
   ],
   "memory": {
     "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), by the sizes in use; with KYTY_UPSCALER_FIT=0 every size takes the 2160 -> 2160 layout. upscaler_as: one that is not measured, and whose numbers the check whether it fits takes for it. qssr: what a start asks for, whatever the render size: the library's own answer for the output (44.8, 75.6 and 162.6 MiB, journal 2026-12-29), its commands and the pieces the GPU's window rounds up to; Kyty adds the images of the way without PSSR itself (optionCosts.h).",
-    "upscaler_source": "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)",
+    "upscaler_source": "fsr3, hlx_*: measured, upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell). qssr: the library's own answer for the output plus a constant for its commands (journal 2026-12-29); at 2160 lines measured in PPSA07631 (1536x864 to 4K, 2026-12-31): 196 asked for, 195.1 in the frame. 1080 and 1440 lines: not measured",
     "upscaler": [
       {
         "option": "fsr3",

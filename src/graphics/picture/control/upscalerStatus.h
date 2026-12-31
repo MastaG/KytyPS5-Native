@@ -109,6 +109,9 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 // Row "hlx_backend": Vulkan was asked for, and the helper says that it serves an upscaler which it could serve so on D3D12.
 std::optional<Shortfall> BackendRow(UpscalerKind upscaler, bool vulkan_asked, bool on_d3d12);
 
+// Row "output": an "Upscale to" of `asked` lines, below what the game renders (Choices::KeepsOutput). The choice stays, and holds again by itself.
+Shortfall KeptOutputRow(int asked);
+
 // A title without a profile (facts/titleProfile.h) has none of the upscaler's rows, so nothing there can say what is missing. These do.
 // Why: Because::NoProfile, ProfileUnusable or ProfileOfOther.
 // How Kyty gets at a game's frames: by its profile, or by its own PSSR calls, which need none. Those are opened when the game's code is in place,

@@ -390,6 +390,7 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/titles/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/*.cpp"
 	"${KYTY_SOURCE_DIR}/loader/fadePatternCode.cpp"
+	"${KYTY_SOURCE_DIR}/loader/noiseOrderCode.cpp"
 	"${KYTY_SOURCE_DIR}/loader/taaJitterOrderCode.cpp"
 )
 # What memory each frame generator needs (framegen/'s folders): framegen/memoryNeed.cpp asks them all, so every test with that file has them.
@@ -536,7 +537,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
 	)
 	target_include_directories(picture_run_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
-	target_compile_definitions(picture_run_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1
+	target_compile_definitions(picture_run_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1 KYTY_UPSCALER_STARTS="${KYTY_TESTS_DIR}/upscaler-start.txt"
 		KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 	target_link_libraries(picture_run_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads)
 

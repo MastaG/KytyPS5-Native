@@ -176,6 +176,11 @@ NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, Beca
 	return n;
 }
 
+Shortfall KeptOutputRow(int asked) {
+	const auto name = [](const std::string& value) { return std::string(OptionLabel(RowKey::Output, OptionIndex(RowKey::Output, value))); };
+	return {.asked = name(std::to_string(asked)), .runs = {"2160", name("")}, .why = {Because::RenderLarger}, .keeps = true};
+}
+
 std::string StatusText(const StatusFacts& facts) {
 	std::string text;
 	const auto  add = [&text](const char* sentence) { text += (text.empty() ? "" : " \xc2\xb7 ") + std::string(sentence); };

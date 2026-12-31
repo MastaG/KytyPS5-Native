@@ -5,6 +5,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/presentation/fkat.h"
 #include "graphics/presentation/postFx.h"
@@ -166,6 +167,7 @@ PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, 
 			}
 		}
 		slot.wanted = wanted;
+		slot.serial = 0;
 		slot.tables.clear();
 		slot.facts              = {};
 		slot.facts.frame        = ++m_number;
@@ -251,6 +253,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		return;
 	}
 	const auto wanted = m_session.NextPicture(now, main.serial == std::exchange(m_screen_asked, main.serial));
+	m_tells_due       = m_settings.due && wanted.connection != 0 && wanted.due_times;
 	Slot*      slot   = wanted.connection != 0 ? Take(wanted, false, scheduler.GetMasterSemaphore()) : nullptr; // (a screen gets 8 bits, as from the display)
 	if (main.mark.Is()) {
 		static constexpr const char* WHY[] = {"no-image", "nobody", "spare", "left-out"}; // by KytyLink::NotWanted
@@ -263,6 +266,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	slot->ready_us   = now;
 	slot->serial     = main.serial;
 	slot->hold       = how == Comes::Later;
+	m_due.Forget(main.serial);
 	if (slot->hold) {
 		m_holds = true;
 	} else { // what was to come before it does not any more
@@ -326,7 +330,10 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	Finish(cmd, *slot, scheduler, by_pass);
 }
 
-void PictureSource::Shown(uint64_t serial) {
+void PictureSource::Shown(uint64_t serial, double at) {
+	if (m_tells_due.load(std::memory_order_relaxed)) {
+		m_due.Note(serial, Picture::ToUs(at));
+	}
 	if (!m_holds.load(std::memory_order_relaxed)) {
 		return;
 	}
@@ -390,6 +397,7 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 	slot->ready_us = now;
 	slot->hold     = false;
 	m_title_sdr    = true;
+	m_tells_due    = false; // (a headset's runtime says when)
 	const auto cmd = command.Handle();
 	auto&      f   = slot->facts;
 	if (frame == nullptr) {
@@ -655,6 +663,7 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 		m_failed         = ok ? 0 : m_failed + 1;
 		if (ok) {
 			slot.facts.code_us = static_cast<uint32_t>(now - slot.ready_us);
+			slot.facts.due_us  = slot.wanted.due_times ? m_due.Of(slot.serial) : std::nullopt; // (none when it goes out before the display has it: the app shows it as it comes)
 			m_sent_at          = now;
 			KytyLink::Replaced replaced;
 			const auto         sent = m_session.SendPicture(now, slot.wanted, slot.facts, slot.tables, coded, &replaced);
@@ -727,8 +736,9 @@ void PictureSource::End() {
 }
 
 void PictureSource::Close() {
-	m_open     = false;
-	m_two_eyes = false;
+	m_open      = false;
+	m_two_eyes  = false;
+	m_tells_due = false;
 	m_ask.Over();
 	{
 		std::lock_guard lock(m_offer_mutex);

@@ -73,11 +73,11 @@ inline constexpr Option kOptions_render[] = {
 };
 inline constexpr Option kOptions_upscaler[] = {
     {"game", "game", "Game", "As on a PS5.", ""},
+    {"qssr", "qssr", "QSSR", "Sony's upscaler for the PS5, from one of your games.", "missing:qssr"},
     {"fsr31", "fsr3", "FSR 3.1.6 (Kyty)", "AMD FSR 3.1.6.", ""},
     {"fsr4_lite", "hlx_fsr4", "HLX FSR 4.1.2 Lite", "AMD FSR 4, faster than Full.", ""},
     {"fsr4_full", "hlx_fsr4_full", "HLX FSR 4.1.2 Full", "AMD FSR 4: sharper, slower than Lite.", "missing:hlx_full"},
     {"dlss", "hlx_dlss_e", "HLX DLSS (Model E)", "NVIDIA DLSS, Model E.", "missing:hlx_dlss"},
-    {"qssr", "qssr", "QSSR", "Sony's upscaler for the PS5, from one of your games.", "missing:qssr"},
 };
 inline constexpr Option kOptions_source[] = {
     {"taa", "standard", "PS5", "The game's usual picture.", ""},
@@ -254,7 +254,7 @@ inline constexpr Footprint kUpscalerMiB[] = {
 inline constexpr CountsAs kUpscalerMiBAs[] = {
     {"hlx_fsr4_full", "hlx_fsr4"},
 };
-inline constexpr const char* kUpscalerMiBSource = "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)";
+inline constexpr const char* kUpscalerMiBSource = "fsr3, hlx_*: measured, upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell). qssr: the library's own answer for the output plus a constant for its commands (journal 2026-12-29); at 2160 lines measured in PPSA07631 (1536x864 to 4K, 2026-12-31): 196 asked for, 195.1 in the frame. 1080 and 1440 lines: not measured";
 inline constexpr int         kPssrMiB           = 310;
 inline constexpr const char* kPssrSource        = "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB";
 inline constexpr Title kTitles[] = {

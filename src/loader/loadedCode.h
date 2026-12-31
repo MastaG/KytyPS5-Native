@@ -2,6 +2,7 @@
 
 #include "common/virtualMemory.h"
 #include "loader/bytePatch.h"
+#include "loader/codeRoom.h"
 #include "loader/elf.h"
 #include "loader/runtimeLinker.h"
 
@@ -15,6 +16,7 @@ inline LoadedCode CodeOf(Program* p) {
 	return {.text      = reinterpret_cast<uint8_t*>(p->base_vaddr),
 	        .bytes     = ph->p_filesz,
 	        .spare     = ph->p_memsz == ph->p_filesz ? last_page : 0,
+	        .room      = &p->code_room,
 	        .image     = p->base_size,
 	        .read_file = [p, ph](uint32_t at, uint8_t* to, uint32_t n) { p->elf->LoadSegment(reinterpret_cast<uint64_t>(to), ph->p_offset + at, n); },
 	        .flush     = [p](uint32_t at, uint32_t n) { return Common::VirtualMemory::FlushInstructionCache(p->base_vaddr + at, n); }};

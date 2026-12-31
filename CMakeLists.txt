@@ -559,7 +559,7 @@ if(KYTY_KYTYLINK)
 	set(kytylink_dir "${KYTY_THIRD_PARTY_DIR}/kytylink")
 	add_library(kytylink_test_app STATIC EXCLUDE_FROM_ALL "${kytylink_dir}/session/appPairing.cpp" "${kytylink_dir}/session/appSession.cpp"
 		"${kytylink_dir}/session/bell.cpp" "${kytylink_dir}/session/evenness.cpp" "${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/finder.cpp"
-		"${kytylink_dir}/session/fkatFile.cpp" "${kytylink_dir}/session/networkSign.cpp" "${kytylink_dir}/session/padsEnd.cpp")
+		"${kytylink_dir}/session/fkatFile.cpp" "${kytylink_dir}/session/networkSign.cpp" "${kytylink_dir}/session/pacer.cpp" "${kytylink_dir}/session/padsEnd.cpp")
 	target_link_libraries(kytylink_test_app PUBLIC kytylink_host PRIVATE sodium)
 	target_compile_definitions(kytylink_test_app PUBLIC KYTYLINK_USUAL_MBIT=0) # (what its own CMakeLists gives an app)
 	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
@@ -630,6 +630,10 @@ target_include_directories(audio_out2_port_tests PRIVATE ${inc_headers})
 add_executable(audio_out_timing_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioOutTimingTests.cpp")
 target_link_libraries(audio_out_timing_tests common fmt::fmt SDL3::SDL3-static)
 target_include_directories(audio_out_timing_tests PRIVATE ${inc_headers})
+
+add_executable(audio_surround_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioSurroundTests.cpp")
+target_link_libraries(audio_surround_tests common fmt::fmt SDL3::SDL3-static)
+target_include_directories(audio_surround_tests PRIVATE ${inc_headers})
 
 add_executable(ngs2_sampler_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/Ngs2SamplerTests.cpp"
@@ -896,6 +900,16 @@ add_executable(game_patch_tests EXCLUDE_FROM_ALL
 target_link_libraries(game_patch_tests common fmt::fmt nlohmann_json::nlohmann_json Zydis::Zydis)
 target_include_directories(game_patch_tests PRIVATE ${inc_headers})
 
+# The code that Kyty's own patches bring (beta/patches/own), run with stand-ins for the title's.
+add_executable(own_patch_code_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/OwnPatchCodeTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/elf.cpp"
+	"${KYTY_SOURCE_DIR}/loader/gamePatch.cpp"
+	"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+target_link_libraries(own_patch_code_tests common fmt::fmt nlohmann_json::nlohmann_json Zydis::Zydis)
+target_include_directories(own_patch_code_tests PRIVATE ${inc_headers})
+target_compile_definitions(own_patch_code_tests PRIVATE KYTY_OWN_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/beta/patches/own")
+
 # Which title supports VR, on made-up executables.
 add_executable(vr_support_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VrSupportTests.cpp"
@@ -1095,6 +1109,9 @@ if(BUILD_TESTING)
 	if(TARGET game_patch_tests)
 		add_test(NAME game_patch COMMAND $<TARGET_FILE:game_patch_tests>)
 	endif()
+	if(TARGET own_patch_code_tests)
+		add_test(NAME own_patch_code COMMAND $<TARGET_FILE:own_patch_code_tests>)
+	endif()
 	add_test(NAME pass_capture_clock COMMAND $<TARGET_FILE:pass_capture_clock_tests>)
 	add_test(NAME add_content COMMAND $<TARGET_FILE:add_content_tests>)
 	add_test(NAME time_step COMMAND $<TARGET_FILE:time_step_tests>)
@@ -1117,6 +1134,7 @@ if(BUILD_TESTING)
 		set_tests_properties(audio_out2_port_spatial_${mode} PROPERTIES ENVIRONMENT "KYTY_AUDIO_SPATIAL=${mode}")
 	endforeach()
 	add_test(NAME audio_out_timing COMMAND $<TARGET_FILE:audio_out_timing_tests>)
+	add_test(NAME audio_surround COMMAND $<TARGET_FILE:audio_surround_tests>)
 	add_test(NAME ngs2_sampler COMMAND $<TARGET_FILE:ngs2_sampler_tests>)
 	add_test(NAME ajm_resample COMMAND $<TARGET_FILE:ajm_resample_tests>)
 	add_test(NAME ajm_decode COMMAND $<TARGET_FILE:ajm_decode_tests>)
@@ -1217,6 +1235,7 @@ if(BUILD_TESTING)
 		agc_builders_tests
 		audio_out2_port_tests
 		audio_out_timing_tests
+		audio_surround_tests
 		ngs2_sampler_tests
 		ajm_resample_tests
 		ajm_decode_tests
@@ -1266,6 +1285,9 @@ if(BUILD_TESTING)
 	endif()
 	if(TARGET game_patch_tests)
 		add_dependencies(kyty_tests game_patch_tests)
+	endif()
+	if(TARGET own_patch_code_tests)
+		add_dependencies(kyty_tests own_patch_code_tests)
 	endif()
 	if(TARGET picture_qssr_module_tests)
 		add_dependencies(kyty_tests picture_qssr_module_tests)

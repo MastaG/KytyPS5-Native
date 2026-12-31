@@ -208,9 +208,9 @@ void CatalogMatchesJson() {
 	}
 	// Decided labels (image-pipeline-design.md section 5).
 	CHECK(Eq(RowLabel(RowKey::Render), "Render resolution"));
-	CHECK(Eq(OptionLabel(RowKey::Upscaler, 0), "Game") && Eq(OptionLabel(RowKey::Upscaler, 1), "FSR 3.1.6 (Kyty)") &&
-	      Eq(OptionLabel(RowKey::Upscaler, 2), "HLX FSR 4.1.2 Lite") && Eq(OptionLabel(RowKey::Upscaler, 3), "HLX FSR 4.1.2 Full") &&
-	      Eq(OptionLabel(RowKey::Upscaler, 4), "HLX DLSS (Model E)"));
+	CHECK(Eq(OptionLabel(RowKey::Upscaler, 0), "Game") && Eq(OptionLabel(RowKey::Upscaler, 1), "QSSR") && Eq(OptionLabel(RowKey::Upscaler, 2), "FSR 3.1.6 (Kyty)") &&
+	      Eq(OptionLabel(RowKey::Upscaler, 3), "HLX FSR 4.1.2 Lite") && Eq(OptionLabel(RowKey::Upscaler, 4), "HLX FSR 4.1.2 Full") &&
+	      Eq(OptionLabel(RowKey::Upscaler, 5), "HLX DLSS (Model E)"));
 	CHECK(Eq(OptionLabel(RowKey::Source, 1), "PS5 Pro"));
 	CHECK(Eq(OptionLabel(RowKey::FrameGen, 1), "FSR 3.1.6 FG (2x)") && Eq(OptionLabel(RowKey::FrameGen, 2), "FSR 3.1.6 FG (dynamic 60)") &&
 	      Eq(OptionLabel(RowKey::FrameGen, 3), "HelixSR FG (2x)") &&
@@ -1096,7 +1096,7 @@ void GreyBeforehandBlock() {
 	c.hlx_missing = "missing:proton";
 	Plan p        = Resolve(c, s, DisplayState {}, MemBudget {});
 	const auto& u = p.Row(RowKey::Upscaler).options;
-	CHECK(u[0].ok && u[1].ok && !u[2].ok && u[2].reason == "missing:proton" && !u[3].ok && !u[4].ok);
+	CHECK(u[0].ok && u[2].ok && !u[3].ok && u[3].reason == "missing:proton" && !u[4].ok && !u[5].ok);
 	CHECK(ReasonText("missing:proton") == "Install Proton 11.0 from Steam");
 	c.hlx_missing = "";
 	auto& dlss    = c.library_missing[static_cast<size_t>(UpscalerKind::HlxDlss)];
@@ -1104,7 +1104,7 @@ void GreyBeforehandBlock() {
 	{
 		const Plan  pd = Resolve(c, s, DisplayState {}, MemBudget {});
 		const auto& d  = pd.Row(RowKey::Upscaler).options;
-		CHECK(d[2].ok && d[3].ok && !d[4].ok && d[4].reason == "missing:hlx_dlss");
+		CHECK(d[3].ok && d[4].ok && !d[5].ok && d[5].reason == "missing:hlx_dlss");
 		CHECK(ReasonText("missing:hlx_dlss").find("from Steam") != std::string::npos);
 	}
 	dlss          = false;
@@ -1115,9 +1115,9 @@ void GreyBeforehandBlock() {
 	DisplayState hdr;
 	hdr.hdr = true;
 	p       = Resolve(c, s, hdr, MemBudget {});
-	CHECK(p.Row(RowKey::Upscaler).options[0].ok && !p.Row(RowKey::Upscaler).options[1].ok && p.Row(RowKey::Upscaler).options[1].reason == "sdr_only");
+	CHECK(p.Row(RowKey::Upscaler).options[0].ok && !p.Row(RowKey::Upscaler).options[2].ok && p.Row(RowKey::Upscaler).options[2].reason == "sdr_only");
 	p = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(p.Row(RowKey::Upscaler).options[1].ok && p.Row(RowKey::Upscaler).options[2].ok);
+	CHECK(p.Row(RowKey::Upscaler).options[2].ok && p.Row(RowKey::Upscaler).options[3].ok);
 	c.sdr_composite_only = false;
 	s.upscaler           = UpscalerKind::Hlx;
 	s.render_h           = 1656; // (Ultra Quality's)

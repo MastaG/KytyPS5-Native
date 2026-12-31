@@ -12,19 +12,20 @@
 // half is as evenly spread over the pixel as the sequence makes so many places, and all of them come once in a round. How many there are is the upscaler's to say
 // (picture/adapters/taa/jitterRound.h has the rule). The idea of another order is dmorazasanchez's (docs/pssr-edges-diagnosis-20261214.md, for PSSR).
 //
-// A title can have more than one sequence of places in its code. Where its profile knows Halton's among them, an upscaler gets those (`Order::Places`): both FidelityFX and
-// NVIDIA's guide for DLSS ask for them, and DLSS was trained with them. That is one byte more, written at the same time. A frame between the two stores has the one with the
-// other: a place like any, which the upscaler is told as every frame's is.
+// A title can have more than one sequence of places in its code, and choose one when it sets its TAA up. Where its profile knows Halton's among them, an upscaler gets those in the
+// place of the title's own (`Order::Places`): both FidelityFX and NVIDIA's guide for DLSS ask for them, and DLSS was trained with them. When the title has chosen another one, or none
+// because it wants no jitter, all stays the title's.
 //
-// Where a title divides its count of frames by the number of steps, in every frame, its code jumps to a piece of Kyty's: that has the division with Kyty's number,
-// and the order behind it. (Not where the title works the number out: it does that when it sets its TAA up, before an upscaler runs.) The piece lies in the last line
-// of the page behind the title's code, which nothing of the title's uses. The title's code is changed before it runs, and with its own number and order at first. From
-// then on one number follows who makes the picture and of what size (picture/run/notices.cpp asks twice a second), so another upscaler, an automatic start, another
-// render size or another height of "Upscale to" needs no new start of the title.
+// Where a title divides its count of frames by the number of steps, in every frame, its code jumps to a piece of Kyty's: for an upscaler that has the division with Kyty's
+// number and the order behind it, else the division as the title has it, with the number that the title has there. (Kyty's number does not go where the title works its own
+// out: it does that when it sets its TAA up, before an upscaler runs.) A second piece is where the title takes a frame's step for its place: there Halton's sequence comes
+// in. Both lie in the room behind the title's code (codeRoom.h). The title's code is changed once, before it runs, and does what it did at first. From then on one word follows
+// who makes the picture and of what size (picture/run/notices.cpp asks twice a second), so another upscaler, an automatic start, another render size or another height
+// of "Upscale to" needs no new start of the title.
 //
-// The number and the order are one value of four aligned bytes in that piece, written with one store: a thread that runs the code takes the old ones or the new
-// ones, whole (AMD64 Architecture Programmer's Manual, volume 2, 7.6.1: a single store within an aligned quadword needs no synchronisation with the processors that
-// run the code). A program's code stays writable in Kyty (Memory::SetProgramMemoryProtection), so no page's rights are changed for it.
+// That word is all that is written while the title runs, 32 aligned bits with one store: each piece reads it once and has the old steps and order or the new ones, whole.
+// The two read it one after the other, so a frame in between can have a step of the one and a sequence of the other: a place like any, which the upscaler is told as every
+// frame's is. Only step 0 of Halton's would be none (the corner), and a step 0 never gets Halton's.
 //
 // Where the code is, and its bytes, is in the title's profile (`taa.jitter_order`). A profile without the entry, or no profile: nothing happens and nothing is said.
 // Else a line says what came of it, and one more what each change was. PSSR on a base console has an order of its own (pssrUnlock.h), and on a PS5 Pro the round has
@@ -47,44 +48,38 @@ using Order = Picture::Facts::JitterOrder;
 using Steps = Picture::Facts::JitterSteps;
 
 // The step of the title's sequence that frame `n` gets.
-constexpr uint32_t Step(uint64_t n, Steps steps) {
-	const auto step = static_cast<uint32_t>(n % steps.frames);
-	return steps.spread ? (step % 2 == 0 ? step : step + steps.frames) / 2 : step;
-}
+constexpr uint32_t Step(uint64_t n, Steps steps) { return steps.Of(n); }
 
-// The value in the piece of code. One thread at a time.
+// The word that the pieces of code read. One thread at a time.
 class Round {
 public:
 	static constexpr uint32_t kSpread = 1u << 31u; // beside the number
+	static constexpr uint32_t kOwn    = 0;         // the title's own steps, order and places, whatever they are
 
 	Round() = default;
-	// `kind`: which sequence the title takes, null where Kyty does not change that.
-	Round(uint8_t* value, uint32_t own, uint8_t* kind = nullptr, uint8_t halton = 0)
-	    : value_(reinterpret_cast<uint32_t*>(value)), kind_(kind), own_kind_(kind != nullptr ? *kind : uint8_t {0}), halton_(halton), now_ {.frames = own} {}
+	// `places`: an upscaler gets Halton's.
+	Round(uint32_t* word, uint32_t own, bool places): word_(word), own_(own), places_(places) {}
 
-	[[nodiscard]] uint32_t Own() const { return value_ != nullptr ? own_ : 0; }
+	[[nodiscard]] uint32_t Own() const { return word_ != nullptr ? own_ : 0; }
 	// What there is to say, or "". (Never no steps: the title divides by them.)
 	std::string Set(Steps to, const std::string& why) {
-		if (value_ == nullptr || to == now_ || to.frames == 0 || to.frames >= kSpread) return {};
-		if (__atomic_load_n(value_, __ATOMIC_RELAXED) != Value(now_) || (kind_ != nullptr && __atomic_load_n(kind_, __ATOMIC_RELAXED) != Kind(now_))) {
-			value_ = nullptr;
+		if (word_ == nullptr || Value(to) == now_ || to.frames == 0 || to.frames >= kSpread) return {};
+		if (__atomic_load_n(word_, __ATOMIC_RELAXED) != now_) {
+			word_ = nullptr;
 			return "somebody else has changed the steps: they stay as they are";
 		}
-		__atomic_store_n(value_, Value(to), __ATOMIC_RELEASE);
-		if (kind_ != nullptr) __atomic_store_n(kind_, Kind(to), __ATOMIC_RELEASE);
-		now_ = to;
-		return std::to_string(to.frames) + " steps in " + (to.spread ? "Kyty's order" : "the game's order") + (to.spread && kind_ != nullptr ? " at Halton's places, " : ", ") + why;
+		now_ = Value(to);
+		__atomic_store_n(word_, now_, __ATOMIC_RELEASE);
+		if (now_ == kOwn) return "the game's own steps, " + why;
+		return std::to_string(to.frames) + " steps in Kyty's order" + (places_ ? " at Halton's places, " : ", ") + why;
 	}
-	static constexpr uint32_t Value(Steps steps) { return steps.frames | (steps.spread ? kSpread : 0u); }
+	static constexpr uint32_t Value(Steps steps) { return steps.spread ? steps.frames | kSpread : kOwn; }
 
 private:
-	[[nodiscard]] uint8_t Kind(Steps steps) const { return steps.spread ? halton_ : own_kind_; }
-
-	uint32_t* value_    = nullptr; // null: not Kyty's to change
-	uint8_t*  kind_     = nullptr;
-	uint8_t   own_kind_ = 0, halton_ = 0;
-	Steps     now_;
-	uint32_t  own_      = now_.frames;
+	uint32_t* word_   = nullptr; // null: not Kyty's to change
+	uint32_t  own_    = 0;
+	uint32_t  now_    = kOwn;
+	bool      places_ = false;
 };
 
 // What is decided before.

@@ -356,3 +356,10 @@ PICTURE_TEST(TurnsAlternate) {
 	CHECK(g_lines == 4);
 	LogSetSink(nullptr);
 }
+
+// "Upscale to" below the render size: the row says what it makes and why, without a dialog, for the choice holds again by itself.
+PICTURE_TEST(StatusOfAKeptOutput) {
+	const auto row = AsFallback("output", KeptOutputRow(1440));
+	CHECK(FallbackText(row) == "4K, not 1440p: render size larger" && RowStateOf(row).word == "makes 4K" && RowStateOf(row).below == "Render size larger");
+	CHECK(ComesBack(row) && RowStateOf(row).why.starts_with("The game renders larger than that.") && RunningName({row}, RowKey::Output, "1440p") == "4K");
+}

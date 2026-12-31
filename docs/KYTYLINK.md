@@ -90,6 +90,11 @@ While the question is there nobody else's input gets to the game. So it closes a
 - With `KYTY_PAD_PLAYERS=all` it is the same, but whoever gives way gets the next free place.
 - What is held on a controller comes with it when it gets a place; what is held in the menu counts once it is pressed again.
 
+**A menu of Steam's over the app**, in Gaming Mode: the title is told that the system covers it, as while Kyty's own Home menu is open, and many titles pause by themselves then. Under the same
+switch, "Pause in menu" (`KYTY_MENU_PAUSE`), and for whoever plays there, not for one who only watches. Nothing is drawn here. For the title the app's
+controllers are at rest and taken by the system, as all are behind the Home menu; those of this machine stay its own. A button that is still held afterwards counts once it is pressed again.
+When the app is gone the title hears that nothing covers it any more; when it is lost without a word, after 4 seconds. An app after 0.1.0 says it.
+
 The log says each time that player 1's controller is another one ("pad: controller 3 is player 1 now (chosen at the app), in place of controller 1").
 
 Back to it go vibration, light and trigger effects, and, where the app says that the controller can play them, the haptics of a DualSense as they are and its
@@ -158,7 +163,11 @@ It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), wh
 - **Steam has to run**, in Gaming Mode. While a title of Kyty runs Steam is mostly unloaded, and the entry says "Another game runs".
 
 **gamescope can crash when a program that takes its picture goes in the wrong moment** (up to 3.17.4, its [issue 2641](https://github.com/ValveSoftware/gamescope/issues/2641)), and the game goes with it. So nothing is taken while nobody looks, and whatever ends the looking,
-the capture first pauses, waits until gamescope has its pictures back, and only then goes. If the entry's program is killed there is no help. 
+the capture first pauses, waits until gamescope has come to rest and has its pictures back, and only then goes. That has no limit in time: with a gamescope that hangs the entry's program stays, paused, with nobody in there, and the entry cannot be
+opened again before it has gone ("Still ending"). Only one that has not begun to draw yet is waited for no longer than some six seconds. While another program takes gamescope's picture as well (a recording) it goes at once: that one keeps it running. When something else that the program waits for hangs, and it is to end or is switched off, the app, its controllers and the sound are out at once all the same, the capture is paused, and the program ends some seconds after gamescope has come to rest. If the program is killed there is no help; when the session itself ends that happens after 20 seconds.
+All of this is tested with a made-up gamescope; a real one that hangs was not tried.
+
+**A picture that the graphics card is late with** (a game keeps it busy): the app keeps the last whole one, and sound and controllers go on. When the card has had one picture for 3 seconds the entry ends with "No pictures".
 
 **A screen that stands still**: gamescope makes a picture for PipeWire only when a window has changed since the last one, whoever got that. So whoever came back, or came second, would see nothing until something moves. When none comes the entry puts a window of two pixels, that
 nobody can see, beside the one in front, and redraws it until there is one (`src/link_steam/stillScreen.h`). With gamescope before 3.17.2 it does the same while Steam's menu is open over a game that stands still, for there a change of the menu alone does not count; that part is a stopgap.
@@ -292,11 +301,13 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | --- | --- |
 | `KYTY_KYTYLINK=0`, `1` | off or on for this title, whatever the system's switch says |
 | `KYTY_KYTYLINK_SOUND=0` | the sound stays at the BC-250 |
+| `KYTY_KYTYLINK_SURROUND=1` | the sound in 5.1 or 7.1 for an app whose device has loudspeakers for it, also when the TV is stereo; the title is told of them while the app plays its sound, and a headset that says it has so many is no pair of headphones to it. Off, and for every other app: stereo |
 | `KYTY_KYTYLINK_MENU=0` | Kyty's menu and dialogs on the TV only, for the BC-250's own controllers |
 | `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
 | `KYTY_KYTYLINK_HDR=0` | an app gets SDR of an HDR title, also when its screen shows HDR |
 | `KYTY_KYTYLINK_COLOUR=0` | an app gets 4:2:0 also when its player wants full colour |
 | `KYTY_KYTYLINK_PASS=1` | the TV's picture is made ready for the app by a compute pass, and an app no longer sends the TV's pictures over the graphics queue (`KYTY_PRESENT_QUEUE`); without it, and with effects of the Picture tab or a second picture of the title's over the first, they are drawn |
+| `KYTY_KYTYLINK_DUE=0` | the app is not told when each of the TV's pictures went to the display here (Frame pacing in its settings), and shows them as they come |
 | `KYTY_KYTYLINK_BITS=8` | a headset gets 8 bits a colour, also when the title draws its eyes with 10 and the app can take them |
 | `KYTY_KYTYLINK_RATE=0` | the frame rate that an app wants (its screen's, or what is set there) is no limit for the title |
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |

@@ -81,7 +81,7 @@ void Off(OptionState& o, std::string reason) {
 int OutputHeight(const Ask& a, UpscalerKind u, int output) {
 	const bool kyty = u != UpscalerKind::Game;
 	if (kyty && a.caps.pass_output_h > 0) return a.caps.pass_output_h;
-	return Titles::TargetLines(kyty, output, a.caps.output_h);
+	return kyty ? LinesMade(a.caps, a.mem, output) : a.caps.output_h;
 }
 
 struct Added { // MiB Kyty adds to the game's memory
@@ -178,11 +178,11 @@ std::string NoPlaceNow(const Ask& a, OptionState& o) {
 // passes, so a choice of it stays.
 void InFrameOption(const Ask& a, const OptionRoom& room, UpscalerKind u, OptionState& o) {
 	const auto& caps = a.caps;
-	o.hidden         = !caps.in_frame_on;
+	o.hidden         = !caps.in_frame_on && a.want.upscaler != u; // (chosen, and switched off since: it stays in sight, with the reason)
 	if (o.hidden) return Off(o, OptionMissing(RowKey::Upscaler, static_cast<int>(u)));
 	if (caps.in_frame_copy.code != Because::None) Off(o, ReasonOf(caps.in_frame_copy));
 	if (auto way = NoPlaceNow(a, o); !way.empty()) Off(o, std::move(way));
-	if (caps.in_frame_last_pass && o.when != When::NextStart && !a.disp.hdr) Off(o, "hdr_only");
+	if (caps.in_frame_last_pass != 0 && o.when != When::NextStart && !a.disp.hdr) Off(o, "hdr_only");
 	if (const auto wrong = SizeTrouble(a, OutputHeight(a, u, a.want.output)); wrong != Because::None) Off(o, ReasonOf({wrong}));
 	if (room.NeedMiB(u) < 0) Off(o, ReasonOf({Because::NotMeasured}));
 	const auto wait = room.For(u);
@@ -422,7 +422,8 @@ void EnvRows(const Ask& a, Plan& p) {
 
 int UpscalerAddsMiB(const TitleCaps& caps, UpscalerKind upscaler, int render_h, int output_h, bool fit) {
 	const int mib = UpscalerMiB(upscaler, render_h, output_h, fit);
-	return mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && caps.in_frame_last_pass ? mib + LastPassImagesMiB(render_h > 0 ? render_h : Titles::kFullLines, output_h) : mib;
+	const bool images = mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && caps.in_frame_last_pass != 0;
+	return images ? mib + LastPassImagesMiB(render_h > 0 ? render_h : Titles::kFullLines, output_h, caps.in_frame_last_pass) : mib;
 }
 
 Plan Resolve(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem) {

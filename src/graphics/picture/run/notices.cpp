@@ -185,11 +185,18 @@ void Notices::FollowJitterRound(bool title_stands_in) {
 	const auto     now    = title_stands_in ? Adapters::Taa::UpscaledSizes {} : frames_.Upscaled();
 	const auto     steps  = title_stands_in ? jitter_round_.GamesOwn(own) : jitter_round_.Upscaling(now, own, forced);
 	if (!steps) return;
-	frames_.JitterRoundEnds();
+	frames_.JitterRoundBegins(*steps);
 	if (title_stands_in) return emulator_.set_jitter_round(*steps, "for the game's own TAA");
 	const auto text = [](Size size) { return std::to_string(size.w) + "x" + std::to_string(size.h); };
 	emulator_.set_jitter_round(*steps, "for Kyty's upscaler, " + text(now.render) + " to " + text(now.output) +
 	                                        (forced != 0 ? " (KYTY_TAA_JITTER_ROUND)" : ""));
+}
+
+// What Kyty changes in the title's code for its upscalers follows who makes the picture. Each way out of a tick comes here: else the title's own TAA would go on with steps,
+// places and a pattern that are meant for an upscaler.
+void Notices::FollowPicture(bool by_title) {
+	FollowJitterRound(by_title);
+	emulator_.picture_by_kyty(!by_title);
 }
 
 void Notices::Tick() {
@@ -198,20 +205,24 @@ void Notices::Tick() {
 	const double time = MonoSec();
 	if (last_ >= 0 && time - last_ < 0.5) return;
 	last_ = time;
-	if (ToldWithoutWay()) return;
+	if (ToldWithoutWay()) return FollowPicture(true);
 	if (title_.PssrRoute()) choices_.Load(); // (the upscaler the settings choose, before the first packet)
 	auto up = choices_.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (const auto& taa = title_.Profile().taa; taa && !taa->upscaling_shaders.empty()) emulator_.want_upsampling(up != UpscalerKind::Game);
 	TellGuides();
 	TellBackend();
-	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
-	if (const auto run = upscaler_.Session().Now(); run.failed != Upscale::FailedAt::None) {
+	Report("output", Upscale::IsUp(upscaler_.Session().Now()) && choices_.KeepsOutput(choices_.Now()) ? std::optional(Control::KeptOutputRow(choices_.Now().output_h)) : std::nullopt);
+	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that. One that works in the game's frame has said why before
+	// it stops, and that can take for ever: while the GPU owes it a frame. Nothing else can start until then.)
+	const auto run   = upscaler_.Session().Now();
+	const bool stops = run.failed != Upscale::FailedAt::None && Upscale::StopAhead(run);
+	if (run.failed != Upscale::FailedAt::None) {
 		// (nor is what runs instead, until the game's own upscaler has its memory back or there was none for it)
-		if (Upscale::StopAhead(run) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return;
+		if ((stops && Upscale::Of(run.kind).server != Upscale::Server::InFrame) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return FollowPicture(true);
 	}
 	auto facts = Facts();
-	if (changes_.Settle(facts)) facts = Facts();
+	if (!stops && changes_.Settle(facts)) facts = Facts();
 	else if (facts.picks) facts.asked = changes_.Told().asked, facts.asked_why = changes_.Told().why; // (it may have learned why)
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
@@ -219,10 +230,8 @@ void Notices::Tick() {
 	LogOwnWay(facts.pssr && Control::GoesItsOwnWay(facts.packets));
 	const bool title_stands_in = state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between;
 	SharpenWith(title_stands_in); // (between: the next scene's picture is Kyty's at once)
-	up                  = choices_.Now().upscaler;
-	const bool by_title = up == UpscalerKind::Game || title_stands_in;
-	FollowJitterRound(by_title);
-	emulator_.picture_by_kyty(!by_title);
+	up = choices_.Now().upscaler;
+	FollowPicture(up == UpscalerKind::Game || title_stands_in);
 }
 
 } // namespace Picture::Run

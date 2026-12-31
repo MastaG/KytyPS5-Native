@@ -16,6 +16,7 @@ inline constexpr uint16_t PORT = 47800; // TCP, for an app to knock at; the data
 struct Settings {
 	bool        on    = false; // KYTY_KYTYLINK=1
 	bool        sound = true;  // KYTY_KYTYLINK_SOUND=0: it stays here
+	bool        surround = false; // KYTY_KYTYLINK_SURROUND=1: an app whose device has 5.1 or 7.1 gets the title's sound in that, and the title is told those loudspeakers
 	bool        menu  = true;  // KYTY_KYTYLINK_MENU=0: Kyty's menu, messages and dialogs are on the TV only
 	bool        eyes  = true;  // KYTY_KYTYLINK_EYES=0: a headset, too, is shown what the TV shows
 	bool        pads  = true;  // KYTY_KYTYLINK_PADS=0: the app's controllers, a headset's too, do nothing here
@@ -23,6 +24,7 @@ struct Settings {
 	bool        rate  = true;  // KYTY_KYTYLINK_RATE=0: the app's frame rate is no limit for the title
 	bool        colour = true; // KYTY_KYTYLINK_COLOUR=0: pictures go out in 4:2:0 also when the app asks for full colour
 	bool        fine  = true;  // KYTY_KYTYLINK_BITS=8: 8 bits a colour. Else a headset gets 10 bits a colour when the title draws them so and the app can take them
+	bool        due   = true;  // KYTY_KYTYLINK_DUE=0: the app is not told when a picture went to the display here, and shows each as it comes
 	bool        service = true; // KYTY_KYTYLINK_SERVICE=0: the title does not look for the service (atService.h), and has the door itself when that leaves it
 	bool        by_pass = false; // KYTY_KYTYLINK_PASS=1: a screen's picture is made by a compute pass and not drawn (pictureCompute.h)
 	bool        goes_on = false; // KYTY_KYTYLINK_GOES_ON=1: this title was there a moment ago, and an app may wait for it. From the program before it, or the run script
@@ -44,6 +46,7 @@ template <typename Env>
 	Settings s;
 	s.on    = word("KYTY_KYTYLINK") == "1";
 	s.sound = word("KYTY_KYTYLINK_SOUND") != "0";
+	s.surround = word("KYTY_KYTYLINK_SURROUND") == "1";
 	s.menu  = word("KYTY_KYTYLINK_MENU") != "0";
 	s.eyes  = word("KYTY_KYTYLINK_EYES") != "0";
 	s.pads  = word("KYTY_KYTYLINK_PADS") != "0";
@@ -51,6 +54,7 @@ template <typename Env>
 	s.rate   = word("KYTY_KYTYLINK_RATE") != "0";
 	s.colour = word("KYTY_KYTYLINK_COLOUR") != "0";
 	s.fine   = word("KYTY_KYTYLINK_BITS") != "8";
+	s.due     = word("KYTY_KYTYLINK_DUE") != "0";
 	s.service = word("KYTY_KYTYLINK_SERVICE") != "0";
 	s.by_pass = word("KYTY_KYTYLINK_PASS") == "1";
 	s.goes_on = word(GOES_ON) == "1";

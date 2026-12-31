@@ -148,6 +148,16 @@ PICTURE_TEST(ImagesOfKytys) {
 			CHECK(f.images.Drop());
 		}
 		CHECK(kfd.freed == freed + 3);
+		// A server's after them: its frames get an end mark only where somebody will ask for it. One of the former images' keeps its word.
+		CHECK(memory.Create(0x200000, false) && f.images.Adopt(std::move(memory)));
+		f.images.Note(ImageWork::Frame, 10);
+		const uint64_t word = f.images.DoneAt(ImageWork::Frame, 10);
+		f.Done(10);
+		CHECK(f.images.Drop() && f.Import().has_value());
+		f.images.Note(ImageWork::Frame, 11);
+		CHECK((f.images.DoneAt(ImageWork::Frame, 11) != 0) == prove && word != 0);
+		if (prove) f.Done(11);
+		CHECK(f.images.Drop() && Board::The().freed.size() == 6);
 	}
 }
 

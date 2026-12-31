@@ -2,6 +2,8 @@
 // checksum: never a byte of it, nor what it says itself.
 #pragma once
 #include <cstdio>
+#include <string>
+#include <string_view>
 
 #include "graphics/picture/gpu/call.h"
 #include "graphics/picture/upscale/qssr/library.h"
@@ -17,5 +19,8 @@ const char* Name(Taken::Step step);
 // 0: all of it went well, or there is no copy.
 // `missing`: only what the copy has no yes for (lookByItself.h); with the first yes there, the resizing alone, and that yes stays whatever comes of it.
 int Check(const Store& store, const Loader::SymbolDatabase& functions, Gpu::CallWalk walk, const char* kyty, std::FILE* out, bool missing = false);
+// Why it has left no answer, from all that such a process has written: the last failure it named, or what Kyty ended itself with. "": it has said nothing of that kind.
+// Fit for a line of the log and for a row.
+std::string WhyNoAnswer(std::string_view written);
 
 } // namespace Picture::Upscale::Qssr

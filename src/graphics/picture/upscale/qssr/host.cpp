@@ -43,18 +43,27 @@ std::string Host::Begin(const Ask& ask, const std::function<std::string(uint64_t
 	if (Libs::Graphics::AgcWords::On() && Libs::Graphics::AgcWords::Gen5::AgcRegisterDefaultsVersion() == UINT32_MAX) {
 		return "the game has not begun to draw yet";
 	}
+	Loaded copy;
+	if (module_ == nullptr) {
+		copy = store_.Load();
+		if (std::string wrong = AgainstCopy(copy); !wrong.empty()) return wrong;
+	}
+	// Then the mark, and behind it the first of the library's code.
 	if (std::string wrong = store_.Mark(title_); !wrong.empty()) return "the mark of this run cannot be written: " + wrong;
 	marked_ = true;
 	if (module_ == nullptr) {
-		if (std::string wrong = LoadLibrary(); !wrong.empty()) return wrong;
+		if (std::string wrong = LoadLibrary(copy); !wrong.empty()) return wrong;
 	}
 	return MakeContext(ask, room);
 }
 
-std::string Host::LoadLibrary() {
-	const Loaded copy = store_.Load();
+std::string Host::AgainstCopy(const Loaded& copy) {
 	if (!copy.library) return copy.state == Loaded::State::NoCopy ? "there is no copy of it" : copy.reason;
 	if (copy.dispatch_rule != kDispatchRule) return "this copy has not passed its check yet (Kyty makes it by itself at the start of a game; by hand: kyty_emulator --qssr-check)";
+	return {};
+}
+
+std::string Host::LoadLibrary(const Loaded& copy) {
 	auto loaded = Module::Load(*copy.library, functions_);
 	if (loaded.module == nullptr) return std::move(loaded.error);
 	if (for_whom_ == Block::For::Gpu) {
@@ -154,6 +163,11 @@ void Host::LetGo() {
 	memory_.reset();
 }
 
+// Only of a context that ran is an idle GPU the end. While it starts, the library's own code runs on the processor, for the first time perhaps, and may hang there: the
+// GPU is idle all the while, and the mark is for the next run to know of it.
+void Host::EndsWithTheGpuIdle() {
+	if (const Phase now = phase_.load(); now == Phase::Running || now == Phase::Stopping) ClearMark();
+}
 void Host::ClearMark() {
 	if (!marked_.exchange(false)) return;
 	if (const std::string wrong = store_.ClearMark(); !wrong.empty()) {

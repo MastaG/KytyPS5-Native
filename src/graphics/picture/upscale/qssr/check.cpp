@@ -1,6 +1,8 @@
 #include "graphics/picture/upscale/qssr/check.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,6 +58,30 @@ bool SayWeights(const Module& module, std::FILE* out) {
 }
 
 } // namespace
+
+std::string WhyNoAnswer(std::string_view written) {
+	constexpr std::string_view kFailed = "failed: ", kSkipped = "skipped: ", kEnded[] = {"--- Error ---", "--- Fatal Error ---"}; // (Failed above, run/qssr/start.cpp, common/assert.cpp)
+	constexpr size_t           kMost   = 160;
+	std::string why;
+	for (bool ended = false; !written.empty();) {
+		const std::string_view line = written.substr(0, written.find('\n'));
+		written.remove_prefix(std::min(line.size() + 1, written.size()));
+		if (ended) {
+			why = line;
+		} else if (line.starts_with(kSkipped)) {
+			why = line.substr(kSkipped.size());
+		} else if (const size_t at = line.find(kFailed); at != std::string_view::npos && (at == 0 || line.substr(0, at).ends_with(": "))) {
+			why = std::string(line.substr(0, at)) + std::string(line.substr(at + kFailed.size()));
+		}
+		ended = std::ranges::find(kEnded, line) != std::end(kEnded);
+	}
+	if (why.size() > kMost) why.resize(kMost);
+	for (char& c: why) {
+		if (c == '"' || c == '\\') c = '\'';
+		if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) c = ' ';
+	}
+	return why;
+}
 
 const char* Name(Taken::Step step) {
 	switch (step) {

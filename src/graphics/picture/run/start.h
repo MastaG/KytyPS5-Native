@@ -44,6 +44,9 @@ void GameWillEnd();
 void GameEnds();
 // A signal ends the process, and the GPU has finished all that it was given: for such an upscaler that is an end in order, too. It may wait for the disk.
 void EndsWithTheGpuIdle();
+// The same on the process's own way out (exit, a restart as another program), where the GPU is stopped after GameEnds: by then it has got through what it had not in
+// those two seconds. It comes here from a failed check of Kyty's too, so it counts only after GameWillEnd.
+void GameEndedWithTheGpuIdle();
 
 // kyty_emulator --qssr-check, without a game running (upscale/qssr/check.h). It writes to stdout; the answer is the program's.
 // `functions`: Kyty's (Libs::InitAll). `walk`: the translator's look at commands (native_gpu/libraryCall.h).

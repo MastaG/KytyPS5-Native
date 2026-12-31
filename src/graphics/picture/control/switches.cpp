@@ -79,12 +79,7 @@ QssrSwitches ReadQssr(const Variables& v) {
 
 // Why a switch does not allow this upscaler; None: none is against it.
 Cause NotAllowed(const Variables& v, UpscalerKind upscaler) {
-	if (upscaler != UpscalerKind::Qssr) return {};
-	const auto qssr = ReadQssr(v);
-	if (!qssr.on) return Catalog::kQssrOn ? Cause {Because::OffBy, "KYTY_QSSR=0"} : Cause {Because::StillATest, "KYTY_QSSR=1"};
-	if (!qssr.store) return {Because::OffBy, "KYTY_QSSR_STORE=0"};
-	if (!qssr.pssr && !qssr.taa) return {Because::OffBy, "KYTY_QSSR_PSSR=0"}; // (which of the two a game has shows later: Choices::NoPlaceInFrame)
-	return {};
+	return upscaler == UpscalerKind::Qssr ? QssrNotAllowed(ReadQssr(v)) : Cause {};
 }
 
 StartChoices ReadStart(const Variables& v, Mode mode) {
@@ -168,6 +163,7 @@ TaaSwitches ReadTaa(const Variables& v) {
 	s.jitter_order = v.NotOff("KYTY_TAA_JITTER_ORDER");
 	s.jitter_round = static_cast<uint32_t>(std::min<uint64_t>(Facts::JitterOrder::kLongest, v.Number("KYTY_TAA_JITTER_ROUND").value_or(0)));
 	s.fade_pattern = v.NotOff("KYTY_FADE_PATTERN_ORDER");
+	s.noise_order  = v.NotOff("KYTY_NOISE_ORDER");
 	s.glint_rank   = static_cast<uint32_t>(std::min<uint64_t>(4, v.Number("KYTY_HLX_GLINT_RANK").value_or(0)));
 	if (const auto text = v.Text("KYTY_HLX_JITTER_CAL_SIZE")) {
 		Size size;
@@ -246,6 +242,13 @@ Diagnostics ReadDiagnostics(const Variables& v) {
 }
 } // namespace
 
+Cause QssrNotAllowed(const QssrSwitches& qssr) {
+	if (!qssr.on) return Catalog::kQssrOn ? Cause {Because::OffBy, "KYTY_QSSR=0"} : Cause {Because::StillATest, "KYTY_QSSR=1"};
+	if (!qssr.store) return {Because::OffBy, "KYTY_QSSR_STORE=0"}; // (nobody looks at the copy then)
+	if (!qssr.pssr && !qssr.taa) return {Because::OffBy, "KYTY_QSSR_PSSR=0"}; // (which of the two a game has shows later: Choices::NoPlaceInFrame)
+	return {};
+}
+
 Switches ReadSwitches(GetVariable get) {
 	const Variables v(get);
 	Switches        s;
@@ -274,9 +277,13 @@ QssrSwitches QssrOfThisProcess() { return ReadQssr(Variables(OfThisProcess)); }
 TaaSwitches TaaOfThisProcess() { return ReadTaa(Variables(OfThisProcess)); }
 std::string ProfileOfThisProcess() { return ReadTitle(Variables(OfThisProcess)).profile; }
 UpscalerKind StartUpscalerOfThisProcess() { return ReadStart(Variables(OfThisProcess), Mode::Off).upscaler.value_or(UpscalerKind::Game); }
-bool PicksUpscalerOfThisProcess() {
+bool MayPickUpscaler() {
 	const auto qssr = QssrOfThisProcess();
 	return qssr.on && qssr.pick;
+}
+bool PicksUpscalerOfThisProcess() {
+	const auto asked = Variables(OfThisProcess).TextOr("KYTY_UPSCALER", "");
+	return MayPickUpscaler() && (asked.empty() || UpscalerOfKey(asked) != UpscalerKind::Game);
 }
 
 Switches ReadSwitches() {

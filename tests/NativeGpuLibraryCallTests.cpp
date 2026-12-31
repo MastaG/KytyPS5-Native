@@ -340,8 +340,9 @@ struct Machine {
 };
 
 struct Oracle: LabelOracle {
-	bool writable = true;
-	bool GpuWritable(uint64_t) override { return writable; }
+	bool     writable = true;
+	uint64_t gone     = 0; // one address that is not
+	bool     GpuWritable(uint64_t va) override { return writable && va != gone; }
 	Plan PlanWait(const WaitCond&) override { return Plan::Split; }
 };
 
@@ -527,6 +528,26 @@ void TestRefusedInFrame() {
 		title.oracle.writable = false;
 		goes(MakeCall(Whole()), "the GPU cannot write the memory it was given", title);
 		title.oracle.writable = true;
+		for (const bool amid: {false, true}) { // (the check asks for the ends of the memory alone: this comes up behind it, before the first of its work or amid it)
+			const uint64_t at = Label() + 8;
+			title.oracle.gone = at;
+			const auto stopped = MakeCall(Cat({Program0(), amid ? Dispatch(1) : Words {}, Release(at, 1), Wait(at, 1), Dispatch(2)}));
+			const std::string name = std::string(kWayNames[static_cast<int>(way)]) + (amid ? ", stopped amid it" : ", stopped at once");
+			Ask(stopped);
+			const auto r = title.Frame(front, kPssr, back);
+			Check(stopped->answer.Text() == "refused: the GPU can no longer write the memory it was given", name + ": " + stopped->answer.Text());
+			const auto& steps = title.cp.steps;
+			const auto  work = std::ranges::find_if(steps, OfLibrary), instead = std::ranges::find_if(steps, [](const Machine::Step& s) { return s.kind == Machine::Group && s.at == kInstead; });
+			Check(std::ranges::count_if(steps, OfLibrary) == (amid ? 1 : 0) && Count(title.cp, kInstead) == 1 && Count(title.cp, kBehind) == 0, name + ": the other commands stand in for it");
+			Check(!amid || (work < instead && std::any_of(work, instead, [](const Machine::Step& s) { return s.kind == Machine::Barrier; })), name + ": behind what there is of it");
+			Check(instead + 2 < steps.end() && instead[1].kind == Machine::Drain && instead[2].kind == Machine::Barrier, name + ": and are done before the title goes on");
+			Check(TitleRegisters(title.cp.regs) && TitleRegisters(LastGroup(title.cp).regs) && LastGroup(title.cp).groups == 9, name + ": the title goes on");
+			const auto& points = r.segments[0].points;
+			Check(r.stats.waits_split == 0 && std::ranges::none_of(points, [](const TrackerPoint& t) { return t.kind == TrackerPoint::Kind::CpuWrite; }) &&
+			          std::ranges::count_if(points, [](const TrackerPoint& t) { return t.kind == TrackerPoint::Kind::UpscalerOutput && t.addr == kRetire; }) == 1,
+			      name + ": nothing of it is left to the processor");
+		}
+		title.oracle.gone = 0;
 		const auto good = MakeCall(Whole());
 		Ask(good);
 		title.Frame(front, kPssr, back);

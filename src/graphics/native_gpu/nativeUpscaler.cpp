@@ -39,6 +39,7 @@
 #include "graphics/presentation/postFx.h"
 #include "kernel/memory.h"
 #include "loader/fadePattern.h"
+#include "loader/noiseOrder.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
@@ -138,7 +139,11 @@ constexpr Emulator kEmulator {
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },
     .own_jitter_round   = Loader::TaaJitterOrder::OwnRound,
     .set_jitter_round   = Loader::TaaJitterOrder::SetRound,
-    .picture_by_kyty    = Loader::FadePattern::Follow,
+    .picture_by_kyty =
+        [](bool on) {
+	        Loader::FadePattern::Follow(on);
+	        Loader::NoiseOrder::Follow(on);
+        },
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },
@@ -320,10 +325,12 @@ void ApplySettings(const Control::Change& asked) { g_run.changes.Apply(asked); }
 bool UpscalerAvailable(UpscalerKind u) { return g_run.changes.Available(u); }
 bool UpscalerLibraryMissing(UpscalerKind u) { return g_run.choices.LibraryMissing(u); }
 UpscalerKind ChosenUpscaler() { return g_run.choices.Chosen(); }
+UpscalerKind KeptUpscaler() { return g_run.choices.Kept(); }
 bool PicksUpscaler() { return g_run.choices.Picks(); }
 void TryUpscalerAgain() { g_run.changes.TryAgain(); }
+std::string QssrAgain() { return g_run.choices.AlthoughKept(); }
 InFrameOffer UpscalerInFrame() {
-	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .last_pass = !g_run.title.PssrSession()};
+	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .last_pass = g_run.title.PssrSession() ? 0 : g_run.title.LastPassScene().scene_format};
 }
 int PresetLevel(Preset p) { return g_run.choices.LevelOf(p); }
 namespace {
@@ -379,5 +386,6 @@ void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_run.frames.Ca
 void GameWillEnd() { g_run.upscaler.GameWillEnd(); }
 void GameEnds() { g_run.upscaler.GameEnds(); }
 void EndsWithTheGpuIdle() { g_run.upscaler.EndsWithTheGpuIdle(); }
+void GameEndedWithTheGpuIdle() { g_run.upscaler.GameEndedWithTheGpuIdle(); }
 
 } // namespace Picture::Run

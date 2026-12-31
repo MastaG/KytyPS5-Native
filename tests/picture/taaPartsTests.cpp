@@ -67,6 +67,79 @@ PICTURE_TEST(TaaJitterAfterAGap) {
 	CHECK(!s.Predict(49) && !JitterSequence().Predict(3));
 }
 
+// ---- The jitters that Kyty has set ----
+namespace {
+using Facts::JitterSteps;
+constexpr JitterSteps Kytys(uint32_t frames) { return {.frames = frames, .spread = true}; }
+float Halton(uint32_t i, uint32_t base) {
+	double part = 1, sum = 0;
+	for (; i != 0; i /= base) part /= base, sum += part * (i % base);
+	return static_cast<float>(sum);
+}
+Jitter HaltonOf(uint64_t frame, JitterSteps steps, Jitter sign) { return {sign.x * (Halton(steps.Of(frame) + 1, 2) - 0.5f), sign.y * (Halton(steps.Of(frame) + 1, 3) - 0.5f)}; }
+Jitter R2Of(uint64_t frame, JitterSteps steps) {
+	const auto part = [i = static_cast<float>(steps.Of(frame))](float step) { return i * step + 0.5f - std::floor(i * step + 0.5f) - 0.5f; };
+	return {part(0.754878f), part(0.56984f)};
+}
+bool Close(const std::optional<Jitter>& a, Jitter b) { return a && std::fabs(a->x - b.x) < 1e-5f && std::fabs(a->y - b.y) < 1e-5f; }
+} // namespace
+
+// Ten frames behind a change every one is known that cannot be read, and as long as one round of the longest from then on, whichever way the title counts.
+PICTURE_TEST(TaaJitterIsCalculated) {
+	for (const uint32_t frames: {8u, 9u, 18u, 19u, 32u, 72u}) {
+		for (const Jitter sign: {Jitter {1, 1}, Jitter {1, -1}, Jitter {-1, 1}, Jitter {-1, -1}}) {
+			for (uint64_t start = 1000; start < 1000 + frames; start++) {
+				const auto       place = [&](uint64_t call) { return HaltonOf(call, Kytys(frames), sign); };
+				const auto       read  = [&](uint64_t call) { const Jitter p = place(call); return Jitter {p.x + 1e-4f, p.y - 1e-4f}; }; // (as far off as the logged ones)
+				CalculatedJitter c;
+				c.Begins(Kytys(frames), 1);
+				uint64_t call = start;
+				for (; call < start + 11; call++) c.Add(call, read(call));
+				for (uint64_t n = 0; n < 72; n++) CHECK(Close(c.At(call + n), place(call + n)));
+				CHECK(!c.At(call + 72));
+				// The title has left out frames that were not counted: the first one that is read says where it is.
+				const auto later = [&](uint64_t n) { return n + 5; };
+				call += 40;
+				c.Add(call, read(later(call)));
+				CHECK(Close(c.At(call + 1), place(later(call + 1))) && Close(c.At(call + 9), place(later(call + 9))));
+			}
+		}
+	}
+}
+
+// Of what is on its way from the former steps nothing is believed, and nothing is said of a title that has a sequence of its own.
+PICTURE_TEST(TaaJitterIsCalculatedForKytysAlone) {
+	for (const auto& [from, to]: {std::pair {32u, 18u}, {18u, 17u}, {18u, 72u}, {8u, 9u}}) {
+		for (uint64_t change = 500; change < 500 + from; change++) {
+			for (const uint64_t later: {0, 1, 3, 7}) {
+				for (uint64_t missing = change; missing < change + 40; missing++) {
+					const auto       place = [&](uint64_t call) { return HaltonOf(call, Kytys(call < change + later ? from : to), {1, -1}); };
+					CalculatedJitter c;
+					c.Begins(Kytys(from), 1);
+					for (uint64_t call = change - 20; call < change; call++) c.Add(call, place(call));
+					CHECK(Close(c.At(change), HaltonOf(change, Kytys(from), {1, -1})));
+					c.Begins(Kytys(to), 1);
+					for (uint64_t call = change; call < missing; call++) c.Add(call, place(call));
+					const auto known = c.At(missing);
+					CHECK(known.has_value() == (missing > change + 8) && (!known || Close(known, place(missing))));
+				}
+			}
+		}
+	}
+	CalculatedJitter own, none;
+	own.Begins(Kytys(32), 1); // the title has another sequence
+	none.Begins(std::nullopt, 0);
+	for (uint64_t call = 1; call < 200; call++) {
+		CHECK(!own.At(call) && !none.At(call));
+		own.Add(call, R2Of(call, {.frames = 8}));
+		none.Add(call, HaltonOf(call, Kytys(32), {1, 1}));
+	}
+	for (uint64_t call = 200; call < 220; call++) own.Add(call, HaltonOf(call, Kytys(32), {1, 1})); // and has Halton's again
+	CHECK(Close(own.At(220), HaltonOf(220, Kytys(32), {1, 1})));
+	own.Add(220, R2Of(220, {.frames = 8})), own.Add(221, R2Of(221, {.frames = 8}));
+	CHECK(!own.At(222));
+}
+
 // ---- The length of the round ----
 namespace {
 constexpr Size  k4K {3840, 2160};
@@ -87,7 +160,7 @@ struct Rounds { // of a game whose own is 8, as the loader is told
 };
 } // namespace
 
-// 8 x (output / render)^2, cut: never fewer than the game's own, and no longer than a missing jitter is known from. NVIDIA's guide for DLSS has the same numbers.
+// 8 x (output / render)^2, cut: never fewer than the game's own, and no longer than what three times the size asks for. NVIDIA's guide for DLSS has the same numbers.
 PICTURE_TEST(TaaJitterRoundOfTheSizes) {
 	for (const auto& [render, output, round]: {std::tuple {k4K, k4K, 8u}, {Size {3072, 1728}, k4K, 12u}, {Size {2880, 1620}, k4K, 14u}, {Size {2560, 1440}, k4K, 18u},
 	                                           {Size {2304, 1296}, k4K, 22u}, {Size {2227, 1253}, k4K, 23u}, {Size {2176, 1224}, k4K, 24u}, {Size {2112, 1188}, k4K, 26u},

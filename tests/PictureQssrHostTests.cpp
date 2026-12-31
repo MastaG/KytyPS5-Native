@@ -20,6 +20,7 @@
 
 #include "graphics/picture/adapters/pssr/qssrInputs.h"
 #include "graphics/picture/gpu/image.h"
+#include "graphics/picture/upscale/qssr/check.h"
 #include "graphics/picture/upscale/qssr/dispatchLook.h"
 #include "graphics/picture/upscale/qssr/host.h"
 #include "graphics/picture/upscale/qssr/lookByItself.h"
@@ -291,9 +292,7 @@ TEST_F(QssrHost, AStartWithoutWhatItNeeds) {
 	host_.emplace(Store(place_.root / "none", {}), Functions(), "TEST00001", Block::For::Processor);
 	EXPECT_EQ(host_->Start({.output = kOutput}, RoomForAll), "there is no copy of it");
 
-	const auto state = place_.root / "qssr" / "state.json";
-	std::filesystem::remove(state);
-	std::filesystem::create_directories(state / "in the way");
+	std::filesystem::create_directories(place_.root / "qssr" / "state.json.tmp" / "in the way"); // (it is written under that name first)
 	const std::string wrong = New().Start({.output = kOutput}, RoomForAll);
 	EXPECT_EQ(wrong.rfind("the mark of this run cannot be written: ", 0), 0u) << wrong;
 }
@@ -302,12 +301,18 @@ TEST_F(QssrHost, AStartWithoutWhatItNeeds) {
 TEST_F(QssrHost, ACopyThatIsNotCheckedDoesNotRun) {
 	Checked(false);
 	const std::string why = "this copy has not passed its check yet (Kyty makes it by itself at the start of a game; by hand: kyty_emulator --qssr-check)";
+	const auto state = place_.root / "qssr" / "state.json", kept = place_.root / "kept";
+	std::filesystem::create_hard_link(state, kept); // (a write puts another file in its place)
 	EXPECT_EQ(New().Start({.output = kOutput}, RoomForAll), why);
 	EXPECT_FALSE(store_->LastMark());
-	std::filesystem::remove(place_.root / "qssr" / "state.json");
+	EXPECT_TRUE(std::filesystem::equivalent(state, kept)) << "nothing runs, so there is nothing to mark, not even for a moment";
+	std::filesystem::remove(state);
 	EXPECT_EQ(host_->Start({.output = kOutput}, RoomForAll), why);
+	EXPECT_FALSE(std::filesystem::exists(state));
 	Checked(true);
-	EXPECT_EQ(host_->Start({.output = kOutput}, RoomForAll), "");
+	bool marked = false;
+	EXPECT_EQ(host_->Start({.output = kOutput}, [&](uint64_t) { return marked = store_->LastMark().has_value(), std::string(); }), "");
+	EXPECT_TRUE(marked) << "before it runs";
 }
 
 // A yes by another rule is none: the bare `true` of the first one, or another number.
@@ -335,6 +340,35 @@ TEST_F(QssrHost, ASignalWithAnIdleGpuIsAnEndInOrder) {
 	host.EndsWithTheGpuIdle();
 	EXPECT_FALSE(store_->LastMark());
 	EXPECT_EQ(host.Owed(), 1u) << "nothing is given back";
+}
+// In each phase. While it starts the library's own code runs, for the first time perhaps: a GPU without work says nothing of whether that comes to an end.
+TEST_F(QssrHost, AnIdleGpuEndsOnlyAContextThatRan) {
+	Host& host = New();
+	host.EndsWithTheGpuIdle(); // Off
+	EXPECT_FALSE(store_->LastMark());
+	Phase at_start = Phase::Off;
+	bool  marked   = false;
+	ASSERT_EQ(host.Start({.output = kOutput}, [&](uint64_t) {
+		host.EndsWithTheGpuIdle(); // as from another thread, with this one in the library
+		return at_start = host.Now(), marked = store_->LastMark().has_value(), std::string();
+	}), "");
+	EXPECT_EQ(at_start, Phase::Starting);
+	EXPECT_TRUE(marked) << "the next run is to know of it";
+	EXPECT_TRUE(store_->LastMark());
+
+	EXPECT_EQ(host.Record(Good(), 1, false).answer, Answer::Ready);
+	EXPECT_FALSE(host.Stop()) << "a picture is owed";
+	EXPECT_EQ(host.Now(), Phase::Stopping);
+	EXPECT_TRUE(store_->LastMark());
+	host.EndsWithTheGpuIdle();
+	EXPECT_FALSE(store_->LastMark());
+
+	Host& breaks = Running();
+	TheFake().now = Fake::WantsRoom;
+	EXPECT_EQ(breaks.Record(Good(), 1, false).answer, Answer::Broken);
+	TheFake().now = Fake::Right;
+	breaks.EndsWithTheGpuIdle();
+	EXPECT_TRUE(store_->LastMark()) << "that was no end in order";
 }
 
 TEST_F(QssrHost, ARunThatEndedBadlyIsNotRepeatedByItself) {
@@ -542,14 +576,15 @@ TEST_F(QssrHost, AYesThatComesLaterCountsAtTheNextStart) {
 TEST_F(QssrHost, KytyLooksByItselfOnce) {
 	const std::string checksum = store_->Load().library->build.checksum;
 	int               runs     = 0;
-	const auto        look     = [&](const std::string& kyty, const std::function<std::string()>& run, long available = 8000) { // the line of the log; empty: none
+	std::string       told;
+	const auto        look     = [&](const std::string& kyty, const std::function<LookEnd()>& run, long available = 8000) { // the line of the log; empty: none
         Logged logged;
         runs = 0;
-        LookByItself(*store_, kyty, available, [&] { return runs++, run(); });
+        told = LookByItself(*store_, kyty, available, [&] { return runs++, run(); });
         return LineOf("qssr_look");
 	};
-	const auto dies = [] { return std::string("its process was ended by signal 11"); };
-	const auto says = [&](uint32_t rule) { return [this, checksum, rule] { return store_->KeepResizeRule(checksum, "abc123", rule); }; };
+	const auto dies = [] { return LookEnd {"it crashed (signal 11)", true}; };
+	const auto says = [&](uint32_t rule) { return [this, checksum, rule] { return LookEnd {store_->KeepResizeRule(checksum, "abc123", rule)}; }; };
 	EXPECT_EQ(look("abc123", dies), "");
 	EXPECT_EQ(runs, 0) << "both yeses are there";
 
@@ -559,13 +594,22 @@ TEST_F(QssrHost, KytyLooksByItselfOnce) {
 	std::string is = look("another", dies, 1000);
 	EXPECT_TRUE(Has(is, "\"step\":\"put off\"")) << is;
 	EXPECT_EQ(runs, 0);
+	for (uint32_t i = 0; i < 2 * Store::kMostTries; i++) { // the game ends first, and with it both processes; or something else ends that one
+		std::string error;
+		ASSERT_EQ(store_->BeginLook("another", &error), Store::Look::Yes) << i << " " << error;
+		for (const char* why: {"its process was ended by signal 9", "start: an import has no answer", ""}) { // nor one that says why, or says nothing
+			is = look("another", [&] { return LookEnd {why}; });
+			EXPECT_TRUE(Has(is, *why != '\0' ? "\"step\":\"failed\",\"why\":\"" + std::string(why) + "\"" : "\"step\":\"failed\",\"why\":\"it ended without an answer\"") && runs == 1) << is;
+			EXPECT_EQ(told, *why != '\0' ? why : "it ended without an answer");
+		}
+	}
 	for (uint32_t i = 0; i < Store::kMostTries; i++) {
 		is = look("another", dies);
-		EXPECT_TRUE(Has(is, "\"step\":\"failed\",\"why\":\"its process was ended by signal 11\"") && Has(is, "\"dispatch\":1,\"own_resizing\":0}")) << is;
+		EXPECT_TRUE(Has(is, "\"step\":\"failed\",\"why\":\"it crashed (signal 11)\"") && Has(is, "\"dispatch\":1,\"own_resizing\":0}")) << is;
 		EXPECT_EQ(runs, 1);
 	}
 	EXPECT_EQ(look("another", dies), "");
-	EXPECT_EQ(runs, 0) << "it has ended its process often enough";
+	EXPECT_EQ(runs, 0) << "it has crashed often enough";
 	is = look("abc123", says(kResizeRule));
 	EXPECT_TRUE(Has(is, "\"step\":\"done\",\"why\":\"\"") && Has(is, "\"dispatch\":1,\"own_resizing\":1}")) << is;
 	EXPECT_EQ(look("another", dies), "");
@@ -573,10 +617,16 @@ TEST_F(QssrHost, KytyLooksByItselfOnce) {
 
 	// A copy from before there was such a look, or one just taken out of a game.
 	std::filesystem::remove(place_.root / "qssr" / "state.json");
-	is = look("abc123", says(0));
-	EXPECT_TRUE(Has(is, "\"step\":\"done\"") && Has(is, "\"dispatch\":0,\"own_resizing\":0}")) << is;
+	is = look("abc123", [&] { return (void)says(0)(), LookEnd {"1920x1080: an image does not suit it"}; }); // (a no says what it found, and is an answer)
+	EXPECT_TRUE(Has(is, "\"step\":\"done\",\"why\":\"\"") && Has(is, "\"dispatch\":0,\"own_resizing\":0}") && told.empty()) << is;
 	EXPECT_EQ(look("abc123", says(0)), "");
 	EXPECT_EQ(runs, 0);
+	EXPECT_EQ(store_->Facts("abc123"), (CopyFacts {.copy = Copy::Refused}));
+	for (uint32_t i = 0; i < Store::kMostTries; i++) {
+		EXPECT_EQ(store_->Facts("silent").copy, Copy::Unchecked);
+		is = look("silent", dies);
+	}
+	EXPECT_EQ(store_->Facts("silent"), (CopyFacts {.copy = Copy::LookFailed, .detail = "it crashed (signal 11)"})) << "nothing was refused";
 	std::filesystem::remove_all(place_.root / "qssr");
 	EXPECT_EQ(look("abc123", dies), "") << "no copy, nothing to look at";
 	EXPECT_EQ(runs, 0);
@@ -590,12 +640,48 @@ TEST(QssrLook, IsAnotherProcess) {
         std::filesystem::permissions(path, std::filesystem::perms::owner_all);
         return LookInAnotherProcess(path.string());
 	};
-	EXPECT_EQ(program("echo \"$*\" > " + (place.root / "words").string() + "; exit 1"), ""); // (a no is an answer)
+	EXPECT_EQ(program("echo \"$*\" > " + (place.root / "words").string() + "; exit 1").why, ""); // (a no is an answer)
 	std::string words;
 	std::getline(std::ifstream(place.root / "words"), words);
 	EXPECT_EQ(words, "--qssr-check missing");
-	EXPECT_EQ(program("kill -9 $$"), "its process was ended by signal 9");
-	EXPECT_EQ(LookInAnotherProcess((place.root / "none").string()).rfind("its process could not be started: ", 0), 0u);
+	// Its answer stays, so nothing of what the game was started with may bear on it.
+	EXPECT_EQ(LookEnvironment({"HOME=/home/a", "KYTY_NATIVE_GPU_GEM=1", "KYTY_QSSR_STORE=1", "KYTY_QSSRX=1", "KYTY_QSSR=0", "LD_PRELOAD=/overlay.so", "HOMEX=1", "XDG_DATA_HOME=/data=1", "LD_LIBRARY_PATH="}),
+	          (std::vector<std::string> {"HOME=/home/a", "KYTY_QSSR_STORE=1", "KYTY_QSSR=0", "XDG_DATA_HOME=/data=1", "LD_LIBRARY_PATH="}));
+	setenv("KYTY_AGC_REFERENCE", "1", 1);
+	EXPECT_EQ(program("echo \"$KYTY_AGC_REFERENCE.$HOME\" > " + (place.root / "gets").string()).why, "");
+	unsetenv("KYTY_AGC_REFERENCE");
+	std::string gets;
+	std::getline(std::ifstream(place.root / "gets"), gets);
+	EXPECT_EQ(gets, std::string(".") + (std::getenv("HOME") != nullptr ? std::getenv("HOME") : ""));
+	const auto killed = program("kill -9 $$"), crashed = program("kill -11 $$"), none = LookInAnotherProcess((place.root / "none").string());
+	EXPECT_TRUE(killed.why == "its process was ended by signal 9" && !killed.failed) << killed.why;
+	EXPECT_TRUE(crashed.why == "it crashed (signal 11)" && crashed.failed) << crashed.why;
+	EXPECT_TRUE(none.why.starts_with("its process could not be started: ") && !none.failed) << none.why;
+	const auto states = program("echo 'start: failed: an import has \"no\" answer'; echo; exit 1");
+	EXPECT_TRUE(states.why == "start: an import has 'no' answer" && !states.failed) << states.why;
+}
+// Two that do not end: one is at work all the time, the other gets nothing done, as beside a game that needs the whole processor.
+TEST(QssrLook, WithoutAnEndCountsOnlyWithTheProcessor) {
+	Common::ChildLauncher::Start(0, nullptr);
+	const Place place;
+	const auto  program = [&](const char* body, LookTime time) {
+        const auto path = place.root / "program";
+        std::ofstream(path, std::ios::trunc) << "#!/bin/sh\n" << body << "\n";
+        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+        return LookInAnotherProcess(path.string(), time);
+	};
+	const auto spins = program("while :; do :; done", {.most_ms = 1500, .own_ms = 200}), waits = program("sleep 30", {.most_ms = 1000, .own_ms = 200});
+	EXPECT_TRUE(spins.why.starts_with("it did not end in 1 s, with ") && spins.failed) << spins.why;
+	EXPECT_TRUE(waits.why == "it did not end in 1 s, with 0 s of the processor" && !waits.failed) << waits.why;
+}
+TEST(QssrLook, SaysWhyThereIsNoAnswer) {
+	EXPECT_EQ(WhyNoAnswer(""), "");
+	EXPECT_EQ(WhyNoAnswer("library: 1.2, checksum 00\nstart: done\n"), "");
+	EXPECT_EQ(WhyNoAnswer("failed: known-builds.json is not there\n"), "known-builds.json is not there");
+	EXPECT_EQ(WhyNoAnswer("skipped: no copy\n"), "no copy");
+	EXPECT_EQ(WhyNoAnswer("weights: failed: a\nend: done\nanswers in state.json: failed: another Kyty has it"), "answers in state.json: another Kyty has it") << "the last one";
+	EXPECT_EQ(WhyNoAnswer("start: done\n--- Build ---\nx\n--- Error ---\nno \"such\"\tthing in a.cpp:1\n"), "no 'such' thing in a.cpp:1");
+	EXPECT_EQ(WhyNoAnswer("start: failed: " + std::string(1000, 'a')).size(), 160u);
 }
 
 // Too little memory is no refusal of the library's: the start waits for memory, as any other.

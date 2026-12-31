@@ -750,8 +750,9 @@ env_preset = user_preset  # (the env file's alone: the menu file's is added to u
 here, config, share, title, game = E['HERE'], E['CONFIG'], E['SHARE'], E['TITLE'], E['GAME']
 out = []
 # An upscaler of Kyty's (UPSCALER_LABEL): HLX's (helper, their names begin with hlx_) or FSR 3.1.6 (Kyty), both served at the profile's composite (nativeUpscaler.cpp
-# GetMode, Mode::Hlx). The render presets, the title's output and the HDR check below are theirs alike.
-def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL
+# GetMode, Mode::Hlx). The render presets, the title's output and the HDR check below are theirs alike. QSSR where its switches let it run (qssr_may): without
+# them Kyty runs the game's own and says why, so the start is one for that. The choice is passed on as it is.
+def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL and (v != 'qssr' or qssr_may)
 
 
 def export(name, value, force=False):
@@ -775,11 +776,11 @@ for k in FORMER_NAMES:
 # BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
 UPSCALER_LABEL = {
     'game': 'Game',
+    'qssr': 'QSSR',
     'fsr3': 'FSR 3.1.6 (Kyty)',
     'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
     'hlx_fsr4_full': 'HLX FSR 4.1.2 Full',
     'hlx_dlss_e': 'HLX DLSS (Model E)',
-    'qssr': 'QSSR',
 }
 SWITCHES = {'KYTY_QSSR': False}  # what each is where nobody has set it
 KYTY_OUTPUTS = ('1800', '1440', '1080')  # the outputs below 4K that Kyty's upscalers can fill
@@ -819,15 +820,18 @@ def fallback(row, asked, runs, code, detail='', waits=False, x='', more=''):
     NOTICES.append((label, 'SDR, not HDR: ' + brief) if row == 'hdr' else (label, '%s paused: %s' % (asked, brief)) if waits and code not in ('set_up_off', 'no_set_up') else ('%s: %s' % (label, runs[1][:1].upper() + runs[1][1:]), 'Not %s: %s' % (asked, brief)))
 def upscaler_runs(key): return key, UPSCALER_LABEL.get(key, key)
 KYTYS_PICK = ('', "Kyty's pick")  # (Kyty itself says which: upscalerPick.h)
-# A switch as Kyty will see it: the game's env file, else env-default, whose lines are taken over further below.
-def every_game():
+# A switch as Kyty will see it: the game's env file, else the title's defaults, else the first line of env-default that has a value (both are taken over further
+# below). And read as Kyty reads it (picture/control/switches.cpp, On and NotOff; the plugin's _qssr too): the first character counts.
+def every_game(name):
     try:
         with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
-            return dict(line.split('#', 1)[0].strip().partition('=')[::2] for line in f.read(1 << 20).splitlines())
-    except OSError: return {}
+            lines = (line.split('#', 1)[0].strip().partition('=') for line in f.read(1 << 20).splitlines())
+            return next((v.strip() for k, _, v in lines if k == name and v.strip()), '')
+    except OSError: return ''
 def switch_on(name, usual):
-    v = E.get(name) or every_game().get(name, '').strip()
-    return v != '0' if usual else v == '1'
+    title_has = (defaults.get('env') or {}).get(name) if isinstance(defaults, dict) else None
+    v = E.get(name) or str(title_has or '') or every_game(name)
+    return not v.startswith('0') if usual else v.startswith('1')
 def load(path):
     try:
         with open(path, encoding='utf-8') as f: return json.load(f)
@@ -940,8 +944,14 @@ else: dlss_chosen = '1' if dlss_due and 'KYTY_UPSCALER' in menu_set or dlss_vk_d
 out.append('DLSS_CHOSEN=' + dlss_chosen)
 # On the PSSR route Kyty picks the upscaler that the player has not chosen, and one in the place of his that cannot run (upscalerPick.h; KYTY_QSSR and
 # KYTY_QSSR_PICK). Nobody has chosen one where neither the menu file nor the env file has a KYTY_UPSCALER line; the pick gets none, here or in Kyty. A line
-# "game" is a choice, also one from before: the game's own upscaler, for which the route stays closed.
-picks = _route is not None and E.get('KYTY_IMAGE_SOURCE') == 'pssr' and switch_on('KYTY_QSSR', SWITCHES['KYTY_QSSR']) and switch_on('KYTY_QSSR_PICK', True)
+# "game" is a choice, also one from before: the game's own upscaler, for which the route stays closed. The route is asked for by Upscaling mode PS5 Pro, by one of
+# Kyty's upscalers where nothing else takes it (_route is True), or by the env file's KYTY_PSSR_BASE, which wins; Kyty sees only that, and picks on each of them.
+qssr_on = switch_on('KYTY_QSSR', SWITCHES['KYTY_QSSR'])
+qssr_may = qssr_on and switch_on('KYTY_QSSR_STORE', True) and (switch_on('KYTY_QSSR_PSSR', True) or switch_on('KYTY_QSSR_TAA', True)) # (as switches.cpp, QssrNotAllowed)
+asked_for = start_of('KYTY_UPSCALER', 'upscaler')
+wants_route = _route is not None and (E['KYTY_PSSR_BASE'] == '1' if E.get('KYTY_PSSR_BASE') else
+                                      E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and kyty_upscaler(asked_for)))
+picks = wants_route and qssr_on and switch_on('KYTY_QSSR_PICK', True) and (not E.get('KYTY_UPSCALER') or E['KYTY_UPSCALER'] in UPSCALER_LABEL and E['KYTY_UPSCALER'] != 'game')
 dlss_why, _, dlss_more = E.get('KYTYPS5_DLSS_SETUP', '').partition('|')
 if dlss_why and dlss_due and picks:
     fallback('upscaler', UPSCALER_LABEL['hlx_dlss_e'], KYTYS_PICK, dlss_why, waits=True, more=dlss_more)
@@ -962,9 +972,8 @@ if dlss_why and dlss_vk_due:
 # - An output below 4K that only the game's own upscaler takes: at KYTY_VIDEO_OUT_RESOLUTION below.
 # Lines of the menu file only: one from the env file is not kept anywhere the player sees it, so what runs instead is told as before.
 none_chosen = picks and not E.get('KYTY_UPSCALER')
-on_kytys = none_chosen or kyty_upscaler(start_of('KYTY_UPSCALER', 'upscaler'))
-on_route = _route is not None and on_kytys and (_route or E.get('KYTY_IMAGE_SOURCE') == 'pssr')
-picks = picks and on_route
+on_route = wants_route and (picks or kyty_upscaler(asked_for))
+if not on_route and not switch_on('KYTY_QSSR_TAA', True): qssr_may = False  # (the other of its two ways is the PSSR path's)
 def unused(name, runs, why):
     print('kytyps5-run: %s=%s is kept and not used: %s' % (name, E.get(name), why), file=sys.stderr)
     if runs is not None: export(name, runs, force=True)
@@ -1372,7 +1381,7 @@ if isinstance(defaults, dict):
         # they apply from the next start): with the game's own upscaler, the default, the game keeps its own resolution,
         # also where the profile maps its resolution controller (ApplyLevel would otherwise fix the preset's render size
         # under the game's TAA).
-        if none_chosen or kyty_upscaler(E.get('KYTY_UPSCALER', 'game')):
+        if picks or kyty_upscaler(E.get('KYTY_UPSCALER', 'game')):
             if defaults.get('upscale_preset'): export('KYTY_UPSCALE_PRESET', defaults['upscale_preset'])
             # The PSSR route's own output ("upscale_output_pssr"; PPSA38500: 1440p, HLX's cost at 4K is the larger part of
             # its frame there). Without a player's line only: the menu's and Decky's 4K is the line 2160.
@@ -1425,7 +1434,7 @@ if E.get('HDR') == '--hdr' and comp and not comp.get('hdr') and not kyty_upscale
 # and the game asserts at start (measured 2026-12-11); shipped at the user's choice, for an output below 4K once that
 # reaches the title. ultra_quality's patch raises that budget (728 -> 896 MiB) and runs.
 fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')
-hlx_run = none_chosen or kyty_upscaler(E.get('KYTY_UPSCALER', 'game'))  # (HLX or FSR 3.1: Kyty's upscaler at the composite; or the one that Kyty picks)
+hlx_run = picks or kyty_upscaler(E.get('KYTY_UPSCALER', 'game'))  # (HLX or FSR 3.1: Kyty's upscaler at the composite; or the one that Kyty picks)
 # With the game's own TAA, a Render resolution line in the menu file decides the render size (Kyty's live render scale
 # starts at it): a render preset the menu file also holds (the preset row's, which shows with HLX) is for HLX then.
 if not hlx_run and 'KYTY_RENDER_RESOLUTION' in menu_set and 'KYTY_UPSCALE_PRESET' in menu_set and user_preset:

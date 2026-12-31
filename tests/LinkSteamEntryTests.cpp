@@ -62,6 +62,7 @@ private:
 };
 
 int Entry(char** words) {
+	CanBeHeld();
 	sigset_t ends;
 	sigemptyset(&ends);
 	sigaddset(&ends, SIGTERM);
@@ -76,7 +77,12 @@ int Entry(char** words) {
 	};
 	int gamescope = 0;
 	std::ifstream(std::string(words[1]) + ".gamescope") >> gamescope;
-	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .without_key = !fs::exists(keys_only), .name = "Machine", .pads = make, .seen = seen, .redraw = [gamescope] { (void)kill(gamescope, SIGUSR2); }};
+	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .without_key = !fs::exists(keys_only), .name = "Machine", .pads = make, .seen = seen, .redraw = [gamescope, stuck = fs::path(std::string(words[1]) + ".stuck")] {
+		                                (void)kill(gamescope, SIGUSR2);
+		                                while (fs::exists(stuck)) { // as when gamescope's X server does not answer
+			                                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		                                }
+	                                }};
 	return std::make_unique<SteamEntry>(std::move(settings))->Run(signalfd(-1, &ends, SFD_CLOEXEC)) ? 0 : 1;
 }
 
@@ -87,7 +93,9 @@ public:
 	KytyLink::AppSession                 session {"App"};
 	std::array<std::array<float, 3>, 4>  fields {}; // as they came last: upper left and right, lower left and right
 	KytyLink::PictureFacts               facts;
-	int                                  pictures = 0;
+	int                                  pictures = 0, wrong = 0; // wrong: something that came with it is not the screen (as it is without HDR, in its own shape). What the network has lost is not
+	std::array<bool, 4>                  came {};                 // of the fields, with the last one
+	uint64_t                             longest_us = 0;          // between two
 
 	explicit Viewer(uint16_t port, uint32_t width = 640, uint32_t height = 360, const KytyLink::Introduction& by = Secret(), uint8_t player = 1) {
 		session.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, port), by, {.width = width, .height = height, .most_packets = 4000, .player = player});
@@ -115,6 +123,16 @@ public:
 				Unpack(*p);
 				session.Player().Shown(p->number, NowUs());
 				pictures++;
+				if (!CameRight()) {
+					wrong++;
+					std::printf("  picture %u is wrong, %u of %zu packets missing:", p->number, p->missing, p->packets.size());
+					for (size_t i = 0; i < fields.size(); i++) {
+						std::printf(" %s(%.3f %.3f %.3f)", came[i] ? "" : "not here ", fields[i][0], fields[i][1], fields[i][2]);
+					}
+					std::printf("\n");
+				}
+				longest_us = std::max(longest_us, m_last_at != 0 ? NowUs() - m_last_at : 0);
+				m_last_at  = NowUs();
 				return true;
 			}
 		}
@@ -126,10 +144,15 @@ public:
 		return near(f[0], r) && near(f[1], g) && near(f[2], b);
 	}
 	[[nodiscard]] bool ShowsTheScreen() const { return Is(0, 1, 0, 0) && Is(1, 0, 1, 0) && Is(2, 0, 0, 1) && Is(3, 0.502f, 0.502f, 0.502f); }
+	// A field that has not come keeps what it was.
+	[[nodiscard]] bool CameRight() const { return (!came[0] || Is(0, 1, 0, 0)) && (!came[1] || Is(1, 0, 1, 0)) && (!came[2] || Is(2, 0, 0, 1)) && (!came[3] || Is(3, 0.502f, 0.502f, 0.502f)); }
 	bool               IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 private:
+	uint64_t m_last_at = 0;
+
 	void Unpack(const KytyLink::PictureToShow& p) {
+		came = {};
 		for (const auto& packet: p.packets) {
 			StandIn::Place place;
 			if (packet.size() < sizeof(place)) {
@@ -144,6 +167,7 @@ private:
 					const uint32_t fx = facts.flat_width * static_cast<uint32_t>(1 + field % 2 * 2) / 4, fy = facts.flat_height * static_cast<uint32_t>(1 + field / 2 * 2) / 4;
 					if (x <= fx && fx < x + place.step && y <= fy && fy < y + place.step) {
 						const auto* c = packet.data() + sizeof(place) + size_t {i} * 4;
+						came[static_cast<size_t>(field)] = true;
 						fields[static_cast<size_t>(field)] = {static_cast<float>(c[0]) / 255.0f, static_cast<float>(c[1]) / 255.0f, static_cast<float>(c[2]) / 255.0f};
 					}
 				}
@@ -235,23 +259,19 @@ public:
 		CHECK(pairing.Begin({.key = keys / "host-key", .devices = keys / "devices"}, "Machine", no_screen, error));
 		CHECK(service.Listen({KytyLink::Address::Loopback(KytyLink::Family::V4, 0)}, &pairing, error));
 		port = service.Status().ports[0];
-		m_joins = std::thread([this] { // what a session program does (WirePlumber): it joins who asks with the node, and puts the node to sleep when nothing has flowed for a while
-			for (uint64_t rests = 0; !m_over; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
+		m_joins = std::thread([this] { // what a session program does (WirePlumber): it joins who asks with the node. (And puts the node to sleep when nothing has flowed for a while: Sleeper)
+			for (; !m_over; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
 				(void)world.JoinIfThere();
 				(void)world.JoinSoundIfThere();
-				const auto log = Read(screen);
-				rests          = log.ends_with("rests\n") ? (rests != 0 ? rests : NowUs()) : 0;
-				if (rests != 0 && sleeps && NowUs() - rests > 1000000) {
-					world.Suspend();
-					rests = NowUs() + 3600000000ull;
-				}
 			}
 		});
+		m_sleeper.emplace(sleeps);
 		Begin();
 	}
 	~Scene() {
 		m_over = true;
 		m_joins.join();
+		m_sleeper.reset();
 		if (entry > 0) {
 			End(entry);
 		}
@@ -295,8 +315,9 @@ public:
 	}
 
 private:
-	std::atomic_bool m_over {false};
-	std::thread      m_joins;
+	std::atomic_bool       m_over {false};
+	std::thread            m_joins;
+	std::optional<Sleeper> m_sleeper;
 };
 
 KytyLink::PadDescription Pad(uint8_t number) {
@@ -315,7 +336,8 @@ void ThereAndBack(World& world) {
 		CHECK(viewer.facts.flat_width == 640 && viewer.facts.flat_height == 360 && viewer.facts.colour == KytyLink::Colour::Sdr709);
 		const int before = viewer.pictures;
 		CHECK(scene.IsSeen());
-		CHECK(Within(3000, [&] { return viewer.Next() && viewer.pictures > before + 30; }) && viewer.ShowsTheScreen());
+		CHECK(Within(3000, [&] { return viewer.Next() && viewer.pictures > before + 30; }));
+		CHECK(viewer.wrong == 0); // each one of them
 
 		KytyLink::PadState state;
 		viewer.session.Pads().Describe(Pad(3));
@@ -443,6 +465,131 @@ void ServiceEnds(World& world) {
 	CHECK(Within(1500, [&] { return scene.Rests(); }));
 	scene.HasEndedWell();
 	CHECK(Within(3000, [&] { return !viewer.IsConnected(); }));
+}
+
+// gamescope is held up in the moment in which the entry is to end, longer than any time that one would wait for it: the player is out at once, and the capture is not let go before gamescope has come to
+// rest. (It would find the pause and the loss of its buffers together when it goes on.)
+void HeldUp(World& world) {
+	Scene  scene(world, "held");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+	kill(scene.gamescope, SIGSTOP);
+	kill(scene.entry, SIGTERM);
+	CHECK(Within(3000, [&] { return !viewer.IsConnected(); }) && Within(2000, [&] { return scene.service.Status().now.step == RunStep::Nothing; }));
+	std::this_thread::sleep_for(std::chrono::microseconds(Capture::CLOSES_US + 1500000));
+	CHECK(waitpid(scene.entry, nullptr, WNOHANG) == 0 && world.IsTaken());
+	kill(scene.gamescope, SIGCONT);
+	scene.HasEndedWell();
+}
+
+// Something else that the program waits for hangs: gamescope is told to rest all the same when the app goes, and the program ends when it is told to.
+void Stuck(World& world) {
+	Scene scene(world, "stuck", {"still"});
+	{
+		Viewer viewer(scene.port);
+		CHECK(viewer.Next(8000));
+	}
+	CHECK(Within(3000, [&] { return scene.Rests(); }));
+	std::ofstream(scene.busy.string() + ".stuck") << "";
+	{
+		Viewer viewer(scene.port); // nothing has changed: it has to redraw
+		CHECK(viewer.Next(8000));
+		std::this_thread::sleep_for(std::chrono::milliseconds(500)); // (until it redraws)
+	}
+	CHECK(Within(3000, [&] { return scene.Rests() && scene.Times("flows") == 2; }));
+	kill(scene.entry, SIGTERM);
+	int status = 0;
+	CHECK(Within(15000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }));
+	scene.entry = -1;
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1 && scene.Times("taken-at-rest") > 0 && scene.Times("taken-while-it-flows") == 0);
+}
+
+// The graphics card is late with one picture: the app keeps the last whole one, and none that is half drawn comes, neither then nor later.
+void SlowCard(World& world) {
+	Scene  scene(world, "slow");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+	if (scene.Drawers() == 0) {
+		std::printf("  not forced: a graphics card draws\n");
+		return;
+	}
+	viewer.longest_us = 0;
+	const int before  = viewer.pictures;
+	CHECK(Hold(scene.entry, "llvmpipe") > 0);
+	CHECK(Within(10000, [&] { return viewer.Next() && viewer.pictures > before + 100; }));
+	std::printf("  %d pictures, %d wrong, the longest wait %.2f s\n", viewer.pictures, viewer.wrong, static_cast<double>(viewer.longest_us) / 1e6);
+	CHECK(viewer.longest_us > 1000000 && viewer.wrong == 0 && viewer.IsConnected());
+	// And one is told to end while a picture is late.
+	CHECK(Hold(scene.entry, "llvmpipe") > 0);
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	kill(scene.entry, SIGTERM);
+	scene.HasEndedWell();
+}
+
+// The card never gets on: the app is told after 3 s, and the program goes all the same, once gamescope is at rest.
+void DeadCard(World& world) {
+	Scene  scene(world, "dead");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+	if (scene.Drawers() == 0) {
+		std::printf("  not forced: a graphics card draws\n");
+		return;
+	}
+	const auto from = NowUs();
+	CHECK(Hold(scene.entry, "llvmpipe", 60000) > 0);
+	CHECK(Within(6000, [&] { return !viewer.IsConnected(); }));
+	std::printf("  sent away after %.2f s\n", static_cast<double>(NowUs() - from) / 1e6);
+	CHECK(NowUs() - from > 2500000 && std::strcmp(viewer.session.Status().note.data(), "No pictures") == 0);
+	scene.HasSaid(RunEnd::Stopped, "No pictures");
+	int status = 0;
+	CHECK(Within(30000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }) && NowUs() - from < 55000000);
+	scene.entry = -1;
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1 && scene.Times("taken-at-rest") > 0 && scene.Times("taken-while-it-flows") == 0 && viewer.wrong == 0);
+}
+
+// It is switched off while its loop hangs and gamescope as well: the app, its pads and the sound are out at once all the same. The program goes when gamescope has come to rest, and not before.
+void OffWhileItHangs(World& world) {
+	Scene  scene(world, "hangs");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000));
+	viewer.session.Pads().Describe(Pad(0));
+	viewer.session.Pads().State(0, {});
+	CHECK(Within(3000, [&] { return Read(scene.pads).find("made") != std::string::npos && world.IsHeard(); }));
+	kill(scene.gamescope, SIGSTOP);
+	CHECK(HoldOne(scene.entry, scene.entry, 60000)); // the thread that the program began with
+	fs::remove(scene.choice);
+	CHECK(Within(1000, [&] { return Read(scene.pads).find("gone") != std::string::npos; }));
+	CHECK(Within(1000, [&] { return !viewer.IsConnected() && !world.IsHeard(); }) && std::strcmp(viewer.session.Status().note.data(), "Switched off") == 0);
+	std::this_thread::sleep_for(std::chrono::milliseconds(6000));
+	CHECK(waitpid(scene.entry, nullptr, WNOHANG) == 0 && world.IsTaken());
+	kill(scene.gamescope, SIGCONT);
+	int status = 0;
+	CHECK(Within(20000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }));
+	scene.entry = -1;
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1 && scene.Times("taken-at-rest") > 0 && scene.Times("taken-while-it-flows") == 0);
+}
+
+// Somebody else takes gamescope's pictures all the time, as Steam does for a recording: the entry can be opened again and again, and ends soon each time.
+void BesideARecording(World& world) {
+	Scene       scene(world, "recording");
+	const pid_t other = Start({world.self, "consumer"});
+	CHECK(Within(5000, [&] { return scene.Times("flows") == 1; }));
+	for (int i = 0; i < 2; i++) {
+		if (i != 0) {
+			scene.Begin();
+		}
+		{
+			Viewer viewer(scene.port);
+			CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+			kill(scene.entry, SIGTERM);
+		}
+		int status = 0;
+		CHECK(Within(4000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }) && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		scene.entry = -1;
+		CHECK(scene.Times("taken") == 0 && scene.Times("rests") == 0 && scene.Times("flows") == 1);
+		CHECK(Within(2000, [&] { return scene.service.Status().now.step == RunStep::Nothing; }));
+	}
+	End(other);
 }
 
 // A title begins at the machine: the pads are gone within a moment, long before a title's program is there, and gamescope is left as it has to be.
@@ -661,6 +808,9 @@ int main(int count, char** words) {
 	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
 		return MadeUp(words[2], {words + 3, words + count}).Run();
 	}
+	if (count == 2 && std::strcmp(words[1], "consumer") == 0) {
+		return Consumer();
+	}
 	if (count == 2 && std::strcmp(words[1], "player") == 0) {
 		return Player();
 	}
@@ -707,6 +857,12 @@ int main(int count, char** words) {
 	run("vanishes", AppVanishes);
 	run("service", ServiceEnds);
 	run("title", TitleComes);
+	run("held up", HeldUp);
+	run("slow card", SlowCard);
+	run("dead card", DeadCard);
+	run("off while it hangs", OffWhileItHangs);
+	run("stuck", Stuck);
+	run("beside a recording", BesideARecording);
 	run("busy", Busy);
 	run("nothing there", NothingThere);
 	run("switched off", SwitchedOff);

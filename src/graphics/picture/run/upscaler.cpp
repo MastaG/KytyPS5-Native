@@ -171,6 +171,7 @@ Upscale::LayoutFacts Upscaler::FactsOf(const CapturedFrame& s) const {
 	}
 	f.target = choices_.Target();
 	f.packet = s.stage == kPssrStage;
+	if (f.packet && ReadsSceneInPlace() && choices_.KeepsOutput(choices_.Now())) f.output_lines = Titles::kFullLines;
 	if (f.packet) {
 		f.packet_render       = PacketRender(s);
 		f.packet_keeps_output = title_.Switches().pssr.tonemap;
@@ -283,6 +284,7 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	if (facts.packet) {
 		packet_output_w_.store(facts.output.w);
 		packet_output_h_.store(facts.output.h);
+		choices_.OutputKept(choices_.Now(), layout.note == Upscale::OutputNote::KeptForRender);
 	}
 	LogLayout(facts, fit, layout);
 	const auto mode  = choices_.Mode();
@@ -310,11 +312,42 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	        static_cast<unsigned long long>(bytes));
 	return true;
 }
-bool Upscaler::MadeInFrame(const CapturedFrame& s) const {
-	const Size makes = InFrame()->Leaves().size;
-	return PacketOutput() == s.n.output && color_space_.load() == s.pssr_color_space && s.n.render.w <= makes.w && s.n.render.h <= makes.h;
-}
 // One without a server of its own. It says itself how much memory it takes, so there is room to be made only once it is asked.
+// "Upscale to" is `makes`, and the game's pictures are larger: an upscaler does not make one smaller, so it makes the whole output, as every other does
+// (Upscale::OutputNote::KeptForRender). A game that moves its render size may have been below it at the start; once it was above, this holds until the player
+// chooses another size or OutputFreed ends it, or the upscaler would start again with every turn.
+bool Upscaler::KeepsOutput(const CapturedFrame& s, Size makes) const {
+	const Size render = PacketRender(s);
+	return render.w > makes.w || render.h > makes.h || choices_.KeepsOutput(choices_.Now());
+}
+// Each end of the hold costs a start of the upscaler, and its next turn another one: about a second of plainly scaled pictures for each, more with one that has a
+// process of its own. A render size that follows the load comes and goes within seconds; after a minute without one that is larger it is another scene or mode of the
+// game, and at worst there are two starts a minute. (The row says "a minute" too: beta/image-options.json, render_larger.)
+bool Upscaler::OutputFreed(const CapturedFrame& s) {
+	constexpr double kSmallForSec = 60;
+	const auto       now          = choices_.Now();
+	const Size       render = PacketRender(s), makes = Upscale::AtLines(s.n.output, static_cast<uint32_t>(Control::TargetLines(now, static_cast<int>(s.n.output.h))));
+	if (!choices_.KeepsOutput(now) || render.w > makes.w || render.h > makes.h) {
+		small_since_ = 0;
+		return false;
+	}
+	const double time = MonoSec();
+	if (small_since_ == 0) small_since_ = time;
+	if (time - small_since_ < kSmallForSec) return false;
+	small_since_ = 0;
+	choices_.OutputKept(now, false);
+	LogJson("{\"event\":\"hlx_output_freed\",\"route\":\"pssr\",\"render_max_h\":%u,\"output_h\":%u}", render.h, makes.h);
+	AskStop();
+	BeginHistory();
+	return true;
+}
+bool Upscaler::MadeInFrame(const CapturedFrame& s) {
+	if (PacketOutput() != s.n.output || color_space_.load() != s.pssr_color_space) return false;
+	const Size makes = in_frame_makes_.load();
+	if (makes == Size {} || (s.n.render.w <= makes.w && s.n.render.h <= makes.h)) return true;
+	choices_.OutputKept(choices_.Now(), true);
+	return false;
+}
 bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 	if (game_ends_) return false;
 	layout_ = {};
@@ -327,22 +360,27 @@ bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 		const bool there = MakeRoom(s);
 		return game_ends_ ? "the game ends" : there ? "" : "there is too little memory for it";
 	};
-	const int  full = static_cast<int>(s.n.output.h), lines = Control::TargetLines(choices_.Now(), full); // ("Upscale to")
-	const int  largest = static_cast<int>(PacketRender(s).h);
-	const bool less    = lines < full && largest <= lines; // (an upscaler makes no picture smaller: Upscale::OutputNote::KeptForRender)
-	if (lines < full && !less) {
-		LogJson("{\"event\":\"in_frame_output_kept\",\"why\":\"render above output\",\"render_max_h\":%d,\"output_h\":%d}", largest, lines);
+	const auto now  = choices_.Now();
+	const int  full = static_cast<int>(s.n.output.h), lines = Control::TargetLines(now, full); // ("Upscale to")
+	Size       makes = lines < full ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {};
+	const bool kept  = makes != Size {} && KeepsOutput(s, makes);
+	if (kept) {
+		LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"render above output\",\"render_max_h\":%u,\"output_h\":%d}", PacketRender(s).h, lines);
+		makes = {};
+		choices_.OutputKept(now, true);
 	}
+	in_frame_makes_ = makes, output_kept_ = kept;
 	const auto& qssr = title_.Switches().qssr;
 	if (!session_.StartInFrame({.output         = s.n.output,
 	                            .color_space    = s.pssr_color_space,
 	                            .although       = choices_.Although(),
-	                            .makes          = less ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {},
+	                            .makes          = makes,
 	                            .format         = Gpu::FormatOf(s.res[kOutput].t),
 	                            .resizes_itself = qssr.resize == Control::QssrResize::Own},
 	                           room)) {
 		return false;
 	}
+	choices_.InFrameRan();
 	BeginHistory();
 	return true;
 }
@@ -397,6 +435,7 @@ bool Upscaler::SetUpAtLastPass(const CapturedFrame& s) {
 		layout_ = {};
 		return false;
 	}
+	choices_.InFrameRan();
 	LogJson("{\"event\":\"in_frame_images\",\"render\":[%u,%u],\"output\":[%u,%u],\"format\":%u,\"mib\":%.1f}", layout_.region[kDepth].w, layout_.region[kDepth].h, picture.w,
 	        picture.h, picture.format, static_cast<double>(LastPassBytes()) / static_cast<double>(kMiB));
 	BeginHistory();
@@ -422,6 +461,9 @@ void Upscaler::EndsWithTheGpuIdle() {
 	game_ends_ = true;
 	if (auto* const server = InFrame(); server != nullptr) server->EndsWithTheGpuIdle();
 }
+void Upscaler::GameEndedWithTheGpuIdle() {
+	if (asked_to_end_.load() != 0) EndsWithTheGpuIdle();
+}
 bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, or dumps. One that is there is used again: it is never freed, so a restart must not add one)
 	if (bytes == 0 || (staging_.Size() < bytes && !staging_.Create(bytes, false))) {
 		LogJson("{\"event\":\"error\",\"what\":\"staging buffer\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
@@ -442,14 +484,15 @@ void Upscaler::ImagesGone() {
 
 // ---- Memory ----
 long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const {
-	if (const auto asked = in_frame_asked_.load(); Upscale::Of(upscaler).server == Upscale::Server::InFrame && asked.mib != 0 && asked.render == render_h && asked.output == output_h) {
+	if (const auto asked = in_frame_asked_.load(); Upscale::Of(upscaler).server == Upscale::Server::InFrame && asked.mib != 0 && asked.output == output_h &&
+	    (asked.render == render_h || title_.PssrSession())) { // (there its context is for the output alone)
 		return asked.mib; // (its own word is better than the table's)
 	}
 	return Memory::CountedAgain(TableMiB(upscaler, render_h, output_h), LastTook(upscaler));
 }
 int Upscaler::TableMiB(UpscalerKind upscaler, int render_h, int output_h) const {
 	const int mib = Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
-	return mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && !title_.PssrSession() ? mib + Control::LastPassImagesMiB(render_h, output_h) : mib;
+	return mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && !title_.PssrSession() ? mib + Control::LastPassImagesMiB(render_h, output_h, title_.LastPassScene().scene_format) : mib;
 }
 void Upscaler::TakeAsked(const CapturedFrame& s, uint64_t bytes) {
 	const auto lines = LinesFor(s);

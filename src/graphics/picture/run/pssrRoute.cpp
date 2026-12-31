@@ -82,6 +82,7 @@ Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, const FramePtr& s, Bo
 	using Pssr::Reason;
 	if (!choices_.Upscales()) return Reason::Own;
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
+	if (upscaler_.OutputFreed(*s)) return Reason::Layout;
 	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
 
 	const bool compressed = (s->pssr_pack & Pssr::kPackTonemap) != 0, wants = Upscale::Of(choices_.Now().upscaler).tonemapped;
@@ -113,6 +114,7 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 	calls_in_frame_.LastAnswered();
 	if (!choices_.Upscales()) return Reason::Own;
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
+	if (upscaler_.OutputFreed(s)) return Reason::Layout;
 	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
 	if (const std::string wrong = Pssr::QssrInputs(p.r, p.e, &asked->picture, p.form); !wrong.empty()) {
 		calls_in_frame_.Refused(wrong);
@@ -123,7 +125,7 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 		return Reason::Contract;
 	}
 	if (upscaler_.Ask(s, Unchecked()) != Admission::Takes) return Reason::Starting;
-	if (!upscaler_.MadeInFrame(s)) {
+	if (!upscaler_.ReadsSceneInPlace() || !upscaler_.MadeInFrame(s)) { // (another one runs, for a choice that has just changed; or it was made for other pictures)
 		upscaler_.AskStop();
 		return Reason::Layout;
 	}
@@ -135,8 +137,10 @@ Pssr::Reason Frames::AskInFrame(const Pssr::Arrival& p, const Frame& s, AskedInF
 }
 // Its commands for that picture. It is asked without the frames' lock: should a stop come between, it says so.
 Pssr::Reason Frames::CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu::Call>* call) {
+	auto* const server = upscaler_.InFrame();
+	if (server == nullptr) return Pssr::Reason::Unavailable; // (none of the kind has been started: what runs is another)
 	const double    began    = MonoSec();
-	const auto      recorded = upscaler_.InFrame()->Record(asked.picture, asked.frame, asked.reset);
+	const auto      recorded = server->Record(asked.picture, asked.frame, asked.reset);
 	const double    ms       = (MonoSec() - began) * 1e3;
 	const QuietLock lock(mutex_);
 	const auto      reason = calls_in_frame_.Take(recorded, asked.frame, asked.picture.render, ms, call);
@@ -146,7 +150,7 @@ Pssr::Reason Frames::CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu:
 	}
 	if (asked.step) packets_.HandedOver(*asked.step);
 	choices_.OutputIs(upscaler_.PacketOutput());
-	const auto& leaves = upscaler_.InFrame()->Leaves();
+	const auto& leaves = server->Leaves();
 	upscaler_.CalledInFrame(leaves.in_image ? leaves.size : upscaler_.PacketOutput()); // (else it writes the whole output itself, whatever its network makes)
 	return reason;
 }

@@ -25,10 +25,14 @@ bool TakesOutput(const TitleCaps& caps, int output, int render_h) {
 	return std::find(caps.outputs_kyty.begin(), caps.outputs_kyty.end(), output) != caps.outputs_kyty.end() && (render_h <= output || caps.output_caps_render);
 }
 
+int LinesMade(const TitleCaps& caps, const MemBudget& mem, int output) {
+	return output > 0 && output <= mem.kept_output ? Titles::kFullLines : Titles::TargetLines(true, output, caps.output_h);
+}
+
 int OptionRoom::NeedMiB(UpscalerKind upscaler, const Sizes& at) const {
 	if (upscaler == UpscalerKind::Game || !(caps_.profile || caps_.PssrOnly())) return 0;
 	const int counted = UpscalerNeedMiB(upscaler, at.render_h, at.output_h, mem_.fit);
-	const int images  = counted >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && caps_.in_frame_last_pass ? LastPassImagesMiB(at.render_h, at.output_h) : 0;
+	const int images  = counted >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && caps_.in_frame_last_pass != 0 ? LastPassImagesMiB(at.render_h, at.output_h, caps_.in_frame_last_pass) : 0;
 	return static_cast<int>(Memory::CountedAgain(counted + images, mem_.took[static_cast<size_t>(upscaler)]));
 }
 int OptionRoom::ShortBy(UpscalerKind upscaler, int need) const {
@@ -37,7 +41,7 @@ int OptionRoom::ShortBy(UpscalerKind upscaler, int need) const {
 }
 
 Sizes OptionRoom::Applied(int output) const {
-	return {mem_.staged.render_h, caps_.OutputInPlay() ? Titles::TargetLines(true, output, caps_.output_h) : mem_.staged.output_h};
+	return {mem_.staged.render_h, caps_.OutputInPlay() ? LinesMade(caps_, mem_, output) : mem_.staged.output_h};
 }
 // What runs has its memory, whatever is left beside it, and keeps it unless it has to start again for larger images.
 bool OptionRoom::GoesOn(UpscalerKind upscaler, int output) const {

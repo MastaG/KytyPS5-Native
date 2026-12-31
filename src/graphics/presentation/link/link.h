@@ -50,8 +50,8 @@ inline constexpr int LEAVE_MS = 1500;
 // their order: each is taken once, in the order in which they come here. Later: it is drawn before its time and goes to the app when Shown says so.
 enum class Comes : uint8_t { Once, Next, Later };
 void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over, Comes how = Comes::Once);
-// The frame with this Frame::serial has gone to the display.
-void Shown(uint64_t serial);
+// The frame with this Frame::serial has gone to the display, `at` (Picture::MonoSec): when its picture is due at the app.
+void Shown(uint64_t serial, double at);
 // An app gets its pictures there: a flip that goes to the display directly would miss it.
 [[nodiscard]] bool TakesScreen();
 // And it needs no draws for that, so Screen can record into a compute queue's commands, for a picture with nothing laid over it and without effects.

@@ -37,7 +37,9 @@ Control::Choices First(const Control::Switches& switches) {
 }
 } // namespace
 
-Choices::Choices(Title& title, const Emulator& emulator): title_(title), emulator_(emulator), choices_(First(title.Switches())) {}
+Choices::Choices(Title& title, const Emulator& emulator): title_(title), emulator_(emulator), choices_(First(title.Switches())) {
+	if (const auto& start = title.Switches().start; !start.automatic) switched_off_ = start.refused;
+}
 
 Control::Mode Choices::Mode() const {
 	const auto fixed = title_.Switches().mode;
@@ -145,7 +147,7 @@ Control::Cause Choices::NoPlaceInFrame() const {
 	return AtLastPassWith(now) ? Control::Cause {} : Control::Cause {Because::NeedsFixed, Control::UpscalerName(now.upscaler)};
 }
 Control::Cause Choices::AgainstInFrame() const {
-	if (!title_.Switches().qssr.store) return {Because::OffBy, "KYTY_QSSR_STORE=0"}; // (nobody looks at the copy then)
+	if (auto off = Control::QssrNotAllowed(title_.Switches().qssr); off.code != Because::None) return off;
 	const auto            again = Although();
 	const std::lock_guard lock(copy_mutex_);
 	return Control::AgainstCopy(copy_, again);
@@ -153,6 +155,12 @@ Control::Cause Choices::AgainstInFrame() const {
 std::string Choices::Although() const {
 	const std::lock_guard lock(copy_mutex_);
 	return tried_again_ ? copy_.bad_end : title_.Switches().qssr.again;
+}
+std::string Choices::AlthoughKept() const {
+	if (in_frame_ran_) return "";
+	auto                  word = Although();
+	const std::lock_guard lock(copy_mutex_);
+	return copy_.copy == Upscale::Qssr::Copy::NotKnownYet || word == copy_.bad_end ? word : ""; // (not known yet: how the last run ended is not either)
 }
 void Choices::CopyIs(const Upscale::Qssr::CopyFacts& facts) {
 	{
@@ -184,21 +192,32 @@ bool Choices::Picks() const {
 }
 UpscalerKind Choices::Chosen() const {
 	if (Picks() && PlayerKnown()) return static_cast<UpscalerKind>(player_.load());
+	if (const auto off = switched_off_.load(); off != UpscalerKind::Game) return off;
 	const auto now = Now().upscaler, asked = StoodInFor();
 	return asked != UpscalerKind::Game && now == Upscale::Of(asked).stand_in ? asked : now;
+}
+UpscalerKind Choices::Kept() const {
+	return Picks() || switched_off_ != UpscalerKind::Game ? Chosen() : Now().upscaler;
 }
 bool Choices::RefusesSdr() const {
 	return Upscale::Of(Now().upscaler).server == Upscale::Server::InFrame && UpscalesAtLastPass() && title_.LastPassSeen() && !title_.LastPassIsHdr();
 }
 int Choices::LinesWith(const Control::Settings& s) const {
-	if (title_.PssrSession()) return Control::TargetLines(s, Titles::kFullLines); // (a packet's output is 4K, but for a while in some titles: Pssr::GoodOutput)
-	if (!AtLastPassWith(s)) return static_cast<int>(Control::TargetSize(s, Output()).h);
+	const bool packets = title_.PssrSession(); // (a packet's output is 4K, but for a while in some titles: Pssr::GoodOutput)
+	if (packets && KeepsOutput(s)) return Titles::kFullLines;
+	if (!packets && !AtLastPassWith(s)) return static_cast<int>(Control::TargetSize(s, Output()).h);
 	const int lines = Control::TargetLines(s, Titles::kFullLines);
 	return lines < static_cast<int>(Titles::LevelSize(s.level).h) ? Titles::kFullLines : lines; // (Upscale::OutputNote::KeptForRender)
 }
 Control::Sizes Choices::SizesWith(const Control::Settings& s) const {
 	const auto level = Titles::LevelSize(s.level);
 	return {level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines, LinesWith(s)};
+}
+void Choices::OutputKept(const Control::Settings& of, bool kept) {
+	kept_.store(kept ? SizeChoice {of.level, of.output_h} : SizeChoice {});
+}
+bool Choices::KeepsOutput(const Control::Settings& s) const {
+	return s.output_h != 0 && kept_.load() == SizeChoice {s.level, s.output_h};
 }
 int Choices::PassLines() const {
 	const auto seen = LastOutput();

@@ -4588,6 +4588,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	};
 	std::unique_ptr<Called> called;
 	bool                    in_call = false;
+	// Behind the check that let it in (take_call) nothing of a call may be left out, held on the processor or handed to the tracker: its later commands count on it. Should
+	// that come up all the same, the walk leaves the call at the end of that command's step, the first reason counts, and what stands in for a refused call follows.
+	const char* call_stopped = nullptr;
+	const auto  stop_call    = [&](const char* why) {
+        if (call_stopped == nullptr) call_stopped = why;
+	};
 	enum class CallPlace : uint8_t {
 		None,    // the packet comes after what the boundary puts in, and its step cannot be taken up again
 		AtEnd,   // nothing of the packet's own comes after that
@@ -5001,6 +5007,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	auto label_gpu = [&](uint64_t addr, uint64_t bytes) -> bool {
 		if (addr == 0 || bytes == 0 || m_labels == nullptr || !m_labels->GpuWritable(addr) ||
 		    !m_labels->GpuWritable(addr + bytes - 1)) {
+			if (in_call) stop_call("the GPU can no longer write the memory it was given");
 			return false;
 		}
 		add_ref(addr, bytes, false);
@@ -6612,13 +6619,17 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// With SetDropRefused a packet the GPU must not get is left out and named once, instead of the whole buffer going to
 	// Kyty's command processor, which has not run a title since the native backend took over.
 	auto drop_refused = [&](uint32_t op, uint32_t at, RefuseWhy why) {
+		if (in_call) { // (alone it is not left out, nor is the title's buffer refused for it)
+			stop_call("the translator cannot run one of its commands");
+			return true;
+		}
 		if (!m_drop_refused) {
 			return false;
 		}
 		note_refusal(op, at, why);
 		if (m_dropped_seen.insert((op << 8u) | static_cast<uint32_t>(why)).second && m_dropped_seen.size() <= 64) {
 			std::fprintf(stderr, "native shadow: left out a packet the GPU cannot run: op 0x%02x (%s):", op, RefuseWhyName(why));
-			for (uint32_t i = at; !in_call && i < dcb.size() && i < at + 8u; i++) {
+			for (uint32_t i = at; i < dcb.size() && i < at + 8u; i++) {
 				std::fprintf(stderr, " 0x%08x", dcb[i]);
 			}
 			std::fprintf(stderr, "\n");
@@ -6628,6 +6639,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// A packet with no translation (yet): the walk goes on, so one refused buffer names every such packet, and the
 	// buffer is refused at its end.
 	auto soft_unknown = [&](uint32_t op, uint32_t dw) {
+		if (in_call) return (void)drop_refused(op, dw, RefuseWhy::Unknown);
 		if (r.unknown_ops.empty()) {
 			r.unknown_op = op;
 			r.unknown_dw = dw;
@@ -7262,6 +7274,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					NoteOnce(10, "guest WAIT_REG_MEM already met (barrier)");
 					break;
 				case LabelOracle::Plan::Split:
+					if (in_call) { // (the next piece would begin with the title's registers)
+						stop_call("one of its waits would be held on the processor");
+						break;
+					}
 					split_at_wait(w);
 					NoteOnce(9, "guest WAIT_REG_MEM held on the CPU (no known writer yet)");
 					break;
@@ -7340,8 +7356,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		called         = std::move(next);
 		return true;
 	};
-	// What follows a boundary's work: `after` and its marks, and the title's registers.
-	auto emit_boundary_end = [&](const NativeUpscaler::Boundary& upscaler) {
+	// What follows a boundary's work: `after` and its marks, and the title's registers. `stopped`: behind a call that was left before its end.
+	auto emit_boundary_end = [&](const NativeUpscaler::Boundary& upscaler, bool stopped = false) {
 		const auto insert = [&](const std::vector<uint32_t>& work) {
 			if (work.empty()) return;
 			body.insert(body.end(), work.begin(), work.end());
@@ -7349,7 +7365,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			body.push_back((4u << 8u) | 7u);
 			emit_barrier_raw(true);
 		};
-		if (upscaler.call != nullptr && upscaler.call->answer.kind == Picture::Gpu::CallAnswer::Kind::Taken) insert(upscaler.call->behind);
+		if (stopped) insert(upscaler.call->instead);
+		else if (upscaler.call != nullptr && upscaler.call->answer.kind == Picture::Gpu::CallAnswer::Kind::Taken) insert(upscaler.call->behind);
 		insert(upscaler.after);
 		(void)emit_stamp_words(); // (KYTY_FRAME_LEDGER=stamp: the picture is made, and what follows reads it)
 		// (KYTY_NATIVE_PSSR=hlx-hdr) The unpack above is the last GPU read of HLX's output: its tables and the helper's imports
@@ -7716,7 +7733,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			lib_here = true;
 		}
 	};
-	// Behind its last packet: its work is done and visible, and every register it set has the title's value again, on the GPU and in the copy. In a direct session
+	// Behind its last packet, or the one it was stopped at: its work is done and visible, and every register it set has the title's value again, on the GPU and in the copy. In a direct session
 	// the copy has the title's values of kTouchedSh, for the scan hands over what the spans set there (ScanShadow::FeatureSh); any other comes from S.
 	const auto leave_call = [&]() __attribute__((noinline)) {
 		if (lib_here) (void)lib_marks(~0ull, ~0ull);
@@ -7751,7 +7768,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		}
 		physical_base_valid = false;
 		seg_effects         = true;
-		emit_boundary_end(done->boundary);
+		const char* const stopped = std::exchange(call_stopped, nullptr);
+		if (stopped != nullptr) done->call->answer = {.kind = Picture::Gpu::CallAnswer::Kind::Refused, .reason = stopped};
+		emit_boundary_end(done->boundary, stopped != nullptr);
 		Picture::StampDrop();
 	};
 #endif
@@ -8391,6 +8410,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						}
 						sel = 0;
 					} else if ((sel == 1 || sel == 2) && !label_gpu(dst, sel == 1 ? 4ull : 8ull)) {
+						if (in_call) break; // (label_gpu has stopped it)
 						cpu.kind  = TrackerPoint::Kind::CpuWrite;
 						cpu.addr  = dst;
 						cpu.data  = sel == 1 ? std::vector<uint32_t> {bptr[4]} : std::vector<uint32_t> {bptr[4], bptr[5]};
@@ -9183,6 +9203,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					// only write it after the whole segment. KYTY_NATIVE_GPU_TRACKER_WRITES=1 leaves it to
 					// the tracker as before.
 					const bool gpu = (engine <= 1 || m_compute_ring || !m_tracker_writes) && label_gpu(dst, bytes);
+					if (in_call && !gpu) break;
 					if (gpu && m_compute_ring && ((bptr[0] >> 8u) & 0xfu) == 1u) {
 						if (drop_refused(op, dw, RefuseWhy::WriteDataOnMec)) {
 							break;
@@ -10607,6 +10628,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			default:
 				// A packet with no translation (yet), not a CP limit: the buffer is refused to Kyty's command
 				// processor. Keep walking so one refused DCB names every packet the translator lacks.
+				if (in_call) {
+					soft_unknown(op, dw);
+					break;
+				}
 				if (r.unknown_ops.empty()) {
 					r.unknown_op = op;
 					r.unknown_dw = dw;
@@ -10726,7 +10751,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		if (called != nullptr) [[unlikely]] {
 			if (!in_call) {
 				enter_call();
-			} else if (dw >= dcb.size()) {
+			} else if (dw >= dcb.size() || call_stopped != nullptr) {
 				leave_call();
 			}
 		}

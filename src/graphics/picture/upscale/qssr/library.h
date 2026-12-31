@@ -81,6 +81,7 @@ struct Loaded {
 	uint32_t                      dispatch_rule = 0; // Ready: what ContextSizes::dispatch_rule was the last time
 	uint32_t                      resize_rule   = 0; // the same of ContextSizes::resize_rule
 	std::string                   looked;            // Ready: which Kyty has looked by the rules of today and will not do so again (BeginLook); "": none
+	std::string                   look_failed;       // Ready, and `looked` never got an answer: what became of the last look
 };
 
 // The rule by which LookAtDispatch (dispatchLook.h) says yes; the store keeps the number with the yes, and the host takes no other. Raise it when the rule changes.
@@ -130,11 +131,13 @@ public:
 	// Of these answers the one about its own resizing alone; the others stay as they are.
 	[[nodiscard]] std::string KeepResizeRule(const std::string& checksum, const std::string& kyty, uint32_t rule) const;
 
-	// Whether Kyty has to look at the best copy by itself (lookByItself.h): a yes is missing, and this build of Kyty (`kyty`) has not looked by the rules of today. Each
-	// Yes counts as a try, and there are kMostTries: a look that ends the program that makes it is not made at each start of a game.
+	// Whether Kyty has to look at the best copy by itself (lookByItself.h): a yes is missing, and this build of Kyty (`kyty`) has not looked by the rules of today, nor
+	// come to a bad end at it kMostTries times. What is not written here cannot keep an answer either: then there is no look.
 	enum class Look { No, Yes, Unknown };
 	static constexpr uint32_t kMostTries = 3;
-	[[nodiscard]] Look BeginLook(const std::string& kyty, std::string* error) const; // Unknown: `error` says why
+	[[nodiscard]] Look        BeginLook(const std::string& kyty, std::string* error) const; // Unknown: `error` says why
+	// That look has come to a bad end of its own, `why`, and counts. Not one that the game's end has cut short: nobody calls this then. Empty: done.
+	[[nodiscard]] std::string LookFailed(const std::string& kyty, const std::string& why) const;
 
 	// The mark of a run. Mark returns only when it is on the disk; empty: done, else what went wrong. Like the rest it is one for the folder: two games at a
 	// time with QSSR are not told apart.

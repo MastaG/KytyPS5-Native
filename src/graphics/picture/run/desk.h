@@ -38,14 +38,16 @@ bool     UpscalerAvailable(UpscalerKind u);
 bool     UpscalerLibraryMissing(UpscalerKind u); // Upscale::LibraryMissing
 // The upscaler that was asked for at the start and whose library is missing (Upscale::Description::stand_in runs, G47 A3). Game: none.
 UpscalerKind ChosenUpscaler(); // the player's choice (Choices::Chosen). CurrentSettings has what runs in its place, or what Kyty has picked where this is Game
+UpscalerKind KeptUpscaler();   // Choices::Kept: the one for the menu file
 bool         PicksUpscaler();  // Choices::Picks
 void         TryUpscalerAgain(); // Changes::TryAgain
+std::string  QssrAgain();        // Choices::AlthoughKept: KYTY_QSSR_AGAIN of the menu file, "": no line
 
 // One that works in the game's own frame, for its line in the row (Upscale::Server::InFrame).
 struct InFrameOffer {
 	bool           on = false;  // its switch
 	Control::Cause place, copy; // why this start of the game has no place for it (Choices::NoPlaceInFrame), and what is the matter with its library
-	bool           last_pass = false; // its place is the game's last pass: with images of Kyty's, and only in HDR
+	uint32_t       last_pass = 0; // its place is the game's last pass, which takes a scene of this format: with images of Kyty's, and only in HDR
 };
 InFrameOffer UpscalerInFrame();
 

@@ -1,6 +1,7 @@
 #include "graphics/presentation/link/appPad.h"
 
 #include "graphics/presentation/linkStatus.h"
+#include "graphics/presentation/menuPause.h"
 
 #include "transport/sleeper.h"
 
@@ -139,6 +140,7 @@ Controller::FarPadState AppPad::Look() {
 		m_moved_before = s.motion->at_us;
 		out.motion     = {.at_us = m_moved_us, .gyro = s.motion->gyro, .acceleration = s.motion->acceleration};
 	}
+	out.taken = Graphics::MenuPause::g_covered_there;
 	m_battery = s.battery ? s.battery->percent : -1;
 	m_heard   = pad.heard_us;
 	m_last    = out;
@@ -223,6 +225,11 @@ Controller::FarPad::Facts AppPad::Now() const {
 bool AppPad::MayLeave() const {
 	const auto may = Vr::g_app_may_leave.load();
 	return may == nullptr || may();
+}
+
+// There is one app at a time, so what is said of the app is said of this pad.
+bool AppPad::Intercepted() const {
+	return Graphics::MenuPause::Covers(false);
 }
 
 bool AppPad::Play(Port port, const void* source, std::span<const float> piece, uint32_t rate) {

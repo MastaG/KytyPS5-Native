@@ -38,6 +38,7 @@ public:
 	// ---- The start ----
 	// What the menu file and the environment ask for, as far as it goes here; the first call does it. Not before the title's files are read.
 	void Load();
+	[[nodiscard]] bool Loaded() const { return start_.There() != nullptr; }
 	// Whether Kyty knows this game's way to be upscaled, or to have frames made between; from then on the choices are loaded.
 	bool                      Offered();
 	Control::AutomaticStart&  Automatic() { return automatic_; }
@@ -46,6 +47,9 @@ public:
 	[[nodiscard]] bool        Picks() const;
 	// The player's choice, whatever runs. Game: none, or the game's own.
 	[[nodiscard]] Control::UpscalerKind Chosen() const;
+	// What the menu file keeps as his choice: it, where Kyty picks or a switch does not let it run, for that passes; else what runs, which his choice is set to.
+	[[nodiscard]] Control::UpscalerKind Kept() const;
+	void                      ForgetSwitchedOff() { switched_off_ = Control::UpscalerKind::Game; } // (he has chosen another)
 	void                      PlayerChose(Control::UpscalerKind upscaler) { player_ = static_cast<int>(upscaler); } // (while Kyty picks)
 	[[nodiscard]] bool        PlayerKnown() const { return player_ >= 0; }
 	void                      ForgetStandIn() { stood_in_for_ = Control::UpscalerKind::Game; }
@@ -76,6 +80,9 @@ public:
 	// The run that did not end in order after which it may start all the same: "" for none, the player's word (TryAgain) or KYTY_QSSR_AGAIN.
 	[[nodiscard]] std::string          Although() const;
 	void                               TryAgain();
+	void                               InFrameRan() { in_frame_ran_ = true; } // it has started in this run
+	// That word where it still counts, for the menu file and the next start: until it has run, or another run did not end in order.
+	[[nodiscard]] std::string          AlthoughKept() const;
 	// Such a one at a last pass that shows SDR: how those colours are encoded is not something it can be told yet.
 	[[nodiscard]] bool                 RefusesSdr() const;
 	// The height of the picture that Kyty's upscaler would make with these settings, as far as the game's frames have shown their output; 4K where none has come.
@@ -85,6 +92,11 @@ public:
 	[[nodiscard]] Control::Sizes       SizesWith(const Control::Settings& s) const;
 	// Whether a height of the Render resolution row, applied now, is that size: the table is mapped, or the upscaler follows the game to it (Frames::FollowRenderSize).
 	[[nodiscard]] bool                 RowSizesUpscaler() const { return title_.Profile().render_sizes || title_.FollowsSize() || title_.WritesInPlay(); }
+	// On the packets' route: the game's pictures are, or have just been, larger than the "Upscale to" of `of`, so the upscaler makes the whole output with it
+	// (Upscale::OutputNote::KeptForRender). It is said of these choices alone: another size, of the picture or of the render size, is tried anew. Who says it takes it back
+	// too (Upscaler::OutputFreed).
+	void                               OutputKept(const Control::Settings& of, bool kept);
+	[[nodiscard]] bool                 KeepsOutput(const Control::Settings& s) const;
 	// The height that the game's own upscaling pass writes, where Kyty's takes that pass's place and "Upscale to" therefore changes nothing: the pass writes less than 4K.
 	// 0: another way, or no frame has shown it yet.
 	[[nodiscard]] int                  PassLines() const;
@@ -111,11 +123,18 @@ private:
 	Control::PlayerChoices   choices_;
 	Control::AutomaticStart  automatic_;
 	std::atomic<Control::UpscalerKind> stood_in_for_ {Control::UpscalerKind::Game};
+	std::atomic<Control::UpscalerKind> switched_off_ {Control::UpscalerKind::Game}; // Control::StartChoices::refused, his choice all the same
 	std::atomic<uint32_t>    output_ {0}; // (w << 16) | h
+	struct SizeChoice {
+		int         level, output_h;
+		friend bool operator==(const SizeChoice&, const SizeChoice&) = default;
+	};
+	std::atomic<SizeChoice>  kept_ {}; // OutputKept; all 0: nothing ("Upscale to" is 0 for 4K, which nothing keeps)
 	std::atomic<int>         player_ {-1}; // his choice while Kyty picks; < 0: not taken from the start yet
 	mutable std::mutex       copy_mutex_; // for what follows
 	Upscale::Qssr::CopyFacts copy_;
 	bool                     tried_again_ = false;
+	std::atomic<bool>        in_frame_ran_ {false};
 	std::atomic<bool>        copy_off_ {true}; // AgainstInFrame has something
 	Late<Control::Start>     start_;
 	mutable std::array<Late<const bool>, static_cast<size_t>(Control::UpscalerKind::Count)> library_missing_;

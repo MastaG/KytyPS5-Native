@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_LIBS_AUDIOTAP_H_
 #define EMULATOR_SRC_LIBS_AUDIOTAP_H_
 
+#include "libs/audioBeside.h"
 #include "libs/audioMix.h"
 
 #include <SDL3/SDL_audio.h>
@@ -17,8 +18,9 @@
 // the output says when it opens and closes; nothing is touched while nobody listens. Header only, as audioHeadphones.h.
 namespace Libs::Audio::Tap {
 
-// Gets every period of the mix, stereo, on the audio thread. True: it is played there, so this machine is silent.
-using Listener = std::function<bool(std::span<const float> stereo, int rate)>;
+// Gets every period of the mix, on the audio thread: stereo, or in 8 channels in SDL's order while Surround::App() has loudspeakers for them. True: it is played there, so this
+// machine is silent.
+using Listener = std::function<bool(std::span<const float> mix, int rate, int channels)>;
 
 struct State {
 	std::mutex                    list; // streams, listening. Taken before SDL's device lock, never inside a callback
@@ -27,6 +29,7 @@ struct State {
 	std::mutex                    mix; // the callback's side
 	StreamMixer                   mixer;
 	Listener                      listener;
+	std::vector<std::pair<const void*, Surround::Beside*>> beside; // with the stream each is the second one of
 	std::atomic_bool              elsewhere {false}; // the listener's last answer
 	std::atomic_bool              both {false};      // the player's choice: here as well
 };
@@ -39,8 +42,19 @@ inline void SDLCALL OnMix(void* stream, const SDL_AudioSpec* spec, float* buffer
 		if (!s.listener) {
 			return;
 		}
-		s.mixer.Add(stream, buffer, static_cast<size_t>(bytes) / sizeof(float) / static_cast<size_t>(std::max(spec->channels, 1)), spec->channels, spec->freq, SDL_GetTicksNS() / 1000u,
-		            [&](std::span<const float> stereo, int rate) { s.elsewhere = s.listener(stereo, rate); });
+		const size_t frames   = static_cast<size_t>(bytes) / sizeof(float) / static_cast<size_t>(std::max(spec->channels, 1));
+		const int    out      = Surround::App() != 0 ? Surround::CHANNELS : 2;
+		const float* in       = buffer;
+		int          channels = spec->channels;
+		if (out != 2) {
+			for (const auto& [first, beside]: s.beside) {
+				if (first == stream) {
+					in       = beside->Take(static_cast<SDL_AudioStream*>(stream), frames, spec->freq);
+					channels = Surround::CHANNELS;
+				}
+			}
+		}
+		s.mixer.Add(stream, in, frames, channels, spec->freq, SDL_GetTicksNS() / 1000u, [&](std::span<const float> mix, int rate) { s.elsewhere = s.listener(mix, rate, s.mixer.Channels()); }, out);
 	}
 	if (s.elsewhere && !s.both) {
 		std::fill_n(buffer, static_cast<size_t>(bytes) / sizeof(float), 0.0f);
@@ -59,6 +73,15 @@ inline void Opened(SDL_AudioStream* stream) {
 inline void Closing(SDL_AudioStream* stream) {
 	std::lock_guard lock(g_state.list);
 	std::erase(g_state.streams, stream);
+}
+
+// The stream's second one, or none any more: then nobody uses the one before when this returns.
+inline void SetBeside(SDL_AudioStream* stream, Surround::Beside* beside) {
+	std::lock_guard mix(g_state.mix);
+	std::erase_if(g_state.beside, [stream](const auto& one) { return one.first == stream; });
+	if (beside != nullptr) {
+		g_state.beside.emplace_back(stream, beside);
+	}
 }
 
 inline void Listen(Listener listener) {

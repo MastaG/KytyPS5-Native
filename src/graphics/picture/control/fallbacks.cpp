@@ -44,8 +44,9 @@ Cause AgainstCopy(const Upscale::Qssr::CopyFacts& facts, const std::string& agai
 		case Damaged: return {Because::QssrDamaged};
 		case Encrypted: return {Because::QssrEncrypted};
 		case Unusable: return {Because::QssrUnusable, facts.detail};
-		case Unchecked: return {Because::QssrUnchecked};
+		case Unchecked: return facts.detail.empty() ? Cause {Because::QssrUnchecked} : Cause {Because::QssrNoAnswer, facts.detail};
 		case Refused: return {Because::QssrRefused};
+		case LookFailed: return {Because::QssrLookFailed, facts.detail};
 		case Ready: break;
 	}
 	return facts.bad_end.empty() || facts.bad_end == again ? Cause {} : Cause {Because::BadEnd};
@@ -153,17 +154,17 @@ FallbackNews NewsOf(const Fallback& f) {
 	return {(k == RowKey::Count ? f.row : std::string(RowLabel(k))) + ": " + Capital(f.running), asked + (asked.empty() || why.empty() ? "" : " ") + why};
 }
 
-UpscalerOffer OfferOf(const Fallback& f, bool on_pssr) {
+UpscalerOffer OfferOf(const Fallback& f, bool on_pssr, UpscalerKind now) {
 	static constexpr Because kFailed[] = {Because::BadEnd, Because::Stopped, Because::StoppedFor, Because::NoStart, Because::NoStartFor, Because::NoMemory};
 	if (f.row != RowName(RowKey::Upscaler) || f.source != "kyty" || !FallbackLasting(f) || !f.keeps || std::find(std::begin(kFailed), std::end(kFailed), f.code) == std::end(kFailed)) return {};
-	return {.again = true, .fsr3 = on_pssr && f.asked != UpscalerName(UpscalerKind::Fsr3)};
+	return {.again = true, .fsr3 = on_pssr && now != UpscalerKind::Fsr3 && f.asked != UpscalerName(UpscalerKind::Fsr3)};
 }
 
 bool FallbackLasting(const Fallback& f) {
 	return f.state == FallbackState::Off;
 }
 bool ComesBack(const Fallback& f) {
-	static constexpr Because kPasses[] = {Because::Memory, Because::NoAnswer, Because::QssrChecking};
+	static constexpr Because kPasses[] = {Because::Memory, Because::NoAnswer, Because::QssrChecking, Because::RenderLarger};
 	return FallbackLasting(f) && f.keeps && std::find(std::begin(kPasses), std::end(kPasses), f.code) != std::end(kPasses);
 }
 
@@ -202,7 +203,8 @@ const char* StateWord(FallbackState s) {
 }
 } // namespace
 RowState RowStateOf(const Fallback& f) {
-	return {.word = f.asked.empty() ? "not confirmed" : StateWord(f.state), .below = Capital(!f.brief.empty() ? f.brief : Nothing(f) ? std::string() : Said(f, f.running)), .why = f.why};
+	const bool other = f.row == RowName(RowKey::Output) && FallbackLasting(f) && !Nothing(f); // (it is not off: the picture has another size)
+	return {.word = f.asked.empty() ? "not confirmed" : other ? "makes " + f.running : StateWord(f.state), .below = Capital(!f.brief.empty() ? f.brief : Nothing(f) ? std::string() : Said(f, f.running)), .why = f.why};
 }
 
 std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all) {

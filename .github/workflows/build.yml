@@ -59,6 +59,9 @@ jobs:
       - name: Check the shell scripts and the Python inside them
         run: python3 tools/kytyps5-native/tests/embedded-python-test.py
 
+      - name: Check how the shipped patch file is made
+        run: python3 tools/kytyps5-native/tests/merge-patches-test.py
+
       - name: Install build dependencies
         shell: bash
         run: |

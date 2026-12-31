@@ -2,6 +2,8 @@
 #ifndef EMULATOR_TESTS_LINKSTEAMWORLD_H_
 #define EMULATOR_TESTS_LINKSTEAMWORLD_H_
 
+#include "link_steam/capture.h"
+
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/buffers.h>
@@ -10,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -26,8 +29,10 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <thread>
+#include <utility>
 #include <unistd.h>
 #include <vector>
 
@@ -58,14 +63,15 @@ bool Within(int ms, const std::function<bool()>& is) {
 	return is();
 }
 
-// ---- The made-up gamescope: `gamescope LOG [hdr] [one] [still]`. SIGUSR1: HDR is switched. Each picture has its number in its first four bytes.
+// ---- The made-up gamescope: `gamescope LOG [hdr] [one] [still] [slow]`. SIGUSR1: HDR is switched. Each picture has its number in its first four bytes.
 // one: only the pictures of now, HDR or SDR, so that each switch makes those that were agreed on impossible.
+// slow: its thread that draws is at the last picture for up to 4 s after it was told to rest.
 // still: as the real one it draws only when a window has changed since the last picture that went out, to whomever that was (its paint_pipewire). SIGUSR2: one has.
 
 class MadeUp {
 public:
 	MadeUp(const char* log, const std::vector<std::string>& is)
-	    : m_log(std::fopen(log, "a")), m_hdr(std::ranges::count(is, "hdr") != 0), m_one(std::ranges::count(is, "one") != 0), m_still(std::ranges::count(is, "still") != 0) { std::setvbuf(m_log, nullptr, _IOLBF, 0); }
+	    : m_log(std::fopen(log, "a")), m_hdr(std::ranges::count(is, "hdr") != 0), m_one(std::ranges::count(is, "one") != 0), m_still(std::ranges::count(is, "still") != 0), m_draws_us(std::ranges::count(is, "slow") != 0 ? 4000000 : 200000) { std::setvbuf(m_log, nullptr, _IOLBF, 0); }
 
 	int Run() {
 		pw_init(nullptr, nullptr);
@@ -163,7 +169,7 @@ private:
 	}
 	// What gamescope can crash by: its buffers are taken away while pictures flow, or right behind them.
 	void Remove(pw_buffer* buffer) {
-		const bool bad = m_flows || NowUs() < m_paused_at + 200000;
+		const bool bad = m_flows || NowUs() < m_paused_at + m_draws_us;
 		std::fprintf(m_log, bad ? "taken-while-it-flows\n" : "taken-at-rest\n");
 		munmap(buffer->user_data, static_cast<size_t>(Bytes()));
 		close(static_cast<int>(buffer->buffer->datas[0].fd));
@@ -198,6 +204,7 @@ private:
 	std::FILE*    m_log;
 	bool          m_hdr;
 	const bool    m_one, m_still;
+	const uint64_t m_draws_us;
 	uint32_t      m_changes = 1, m_drawn = 0;
 	bool          m_card = false, m_flows = false;
 	uint64_t      m_paused_at = 0;
@@ -205,6 +212,90 @@ private:
 	pw_main_loop* m_loop      = nullptr;
 	pw_stream*    m_stream    = nullptr;
 };
+
+// ---- The part of a session program (WirePlumber) that puts gamescope's node to sleep: what is agreed on goes, and its buffers with it. It hears from PipeWire when the node is idle, and when it is not any
+// more, and its order goes out in the same moment: one that comes by a program of its own arrives when pictures flow again.
+
+class Sleeper {
+public:
+	static constexpr uint64_t AFTER_US = 1000000; // (WirePlumber: 5 seconds)
+
+	explicit Sleeper(const std::atomic<bool>& may): m_may(may) {
+		pw_init(nullptr, nullptr);
+		static constexpr pw_registry_events registry_events {.version = PW_VERSION_REGISTRY_EVENTS, .global = OnGlobal};
+		m_loop    = pw_thread_loop_new("sleeper", nullptr);
+		m_context = pw_context_new(pw_thread_loop_get_loop(m_loop), nullptr, 0);
+		m_core    = pw_context_connect(m_context, nullptr, 0);
+		CHECK(m_core != nullptr);
+		m_registry = pw_core_get_registry(m_core, PW_VERSION_REGISTRY, 0);
+		pw_registry_add_listener(m_registry, &m_registry_hook, &registry_events, this);
+		auto*          timer = pw_loop_add_timer(pw_thread_loop_get_loop(m_loop), [](void* d, uint64_t) { static_cast<Sleeper*>(d)->Look(); }, this);
+		timespec       every {0, 20000000};
+		pw_loop_update_timer(pw_thread_loop_get_loop(m_loop), timer, &every, &every, false);
+		CHECK(pw_thread_loop_start(m_loop) == 0);
+	}
+	~Sleeper() {
+		pw_thread_loop_stop(m_loop);
+		if (m_node != nullptr) {
+			spa_hook_remove(&m_node_hook);
+			pw_proxy_destroy(m_node);
+		}
+		spa_hook_remove(&m_registry_hook);
+		pw_proxy_destroy(reinterpret_cast<pw_proxy*>(m_registry));
+		pw_core_disconnect(m_core);
+		pw_context_destroy(m_context);
+		pw_thread_loop_destroy(m_loop);
+	}
+	Sleeper(const Sleeper&)            = delete;
+	Sleeper& operator=(const Sleeper&) = delete;
+
+private:
+	static void OnGlobal(void* d, uint32_t id, uint32_t, const char* type, uint32_t, const spa_dict* words) {
+		auto&       me   = *static_cast<Sleeper*>(d);
+		const char* name = words != nullptr ? spa_dict_lookup(words, PW_KEY_NODE_NAME) : nullptr;
+		if (me.m_node != nullptr || std::strcmp(type, PW_TYPE_INTERFACE_Node) != 0 || name == nullptr || std::strcmp(name, "gamescope") != 0) {
+			return;
+		}
+		static constexpr pw_node_events node_events {.version = PW_VERSION_NODE_EVENTS, .info = OnInfo};
+		me.m_node = static_cast<pw_proxy*>(pw_registry_bind(me.m_registry, id, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, 0));
+		pw_node_add_listener(reinterpret_cast<pw_node*>(me.m_node), &me.m_node_hook, &node_events, &me);
+	}
+	static void OnInfo(void* d, const pw_node_info* info) {
+		if ((info->change_mask & PW_NODE_CHANGE_MASK_STATE) != 0) {
+			static_cast<Sleeper*>(d)->m_idle_at = info->state == PW_NODE_STATE_IDLE ? NowUs() : 0;
+		}
+	}
+	void Look() {
+		if (m_idle_at != 0 && m_may && NowUs() - m_idle_at > AFTER_US) {
+			m_idle_at          = 0;
+			const auto suspend = SPA_NODE_COMMAND_INIT(SPA_NODE_COMMAND_Suspend);
+			pw_node_send_command(reinterpret_cast<pw_node*>(m_node), &suspend);
+		}
+	}
+
+	const std::atomic<bool>& m_may;
+	uint64_t                 m_idle_at = 0; // 0: it is not
+	pw_thread_loop*          m_loop     = nullptr;
+	pw_context*              m_context  = nullptr;
+	pw_core*                 m_core     = nullptr;
+	pw_registry*             m_registry = nullptr;
+	pw_proxy*                m_node     = nullptr;
+	spa_hook                 m_registry_hook {}, m_node_hook {};
+};
+
+// ---- Somebody who takes the pictures, until he is ended. `consumer`
+
+[[maybe_unused]] int Consumer() {
+	Libs::LinkSteam::Capture capture;
+	std::string              why;
+	CHECK(capture.Begin(why));
+	capture.Want(true);
+	for (Libs::LinkSteam::Capture::Picture p; true;) {
+		if (capture.Take(p, 1000)) {
+			capture.GiveBack(p.buffer);
+		}
+	}
+}
 
 // ---- What the machine plays: 400 Hz on the left and 1000 Hz on the right, until it is ended. `player`
 
@@ -243,6 +334,43 @@ constexpr double LEFT_HZ = 400, RIGHT_HZ = 1000;
 	const spa_pod*            format = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &stereo);
 	(void)pw_stream_connect(tone.stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), &format, 1);
 	return pw_main_loop_run(loop);
+}
+
+// ---- Threads that do not get on for a while: each one of this name in that program stands in a signal's handler. (SIGSYS: the only one that Mesa leaves to its threads)
+
+constexpr int HELD_MS = 1500;
+
+[[maybe_unused]] void CanBeHeld() {
+	struct sigaction is {};
+	is.sa_flags     = SA_RESTART | SA_SIGINFO;
+	is.sa_sigaction = [](int, siginfo_t* info, void*) {
+		const int before = errno;
+		const int ms     = info->si_value.sival_int;
+		timespec  left {ms / 1000, ms % 1000 * 1000000};
+		while (nanosleep(&left, &left) != 0 && errno == EINTR) {
+		}
+		errno = before;
+	};
+	CHECK(sigaction(SIGSYS, &is, nullptr) == 0);
+}
+std::string Read(const fs::path& file);
+[[maybe_unused]] bool HoldOne(pid_t program, pid_t thread, int ms) {
+	siginfo_t info {};
+	info.si_signo           = SIGSYS;
+	info.si_code            = SI_QUEUE;
+	info.si_pid             = getpid();
+	info.si_uid             = getuid();
+	info.si_value.sival_int = ms;
+	return syscall(SYS_rt_tgsigqueueinfo, program, thread, SIGSYS, &info) == 0;
+}
+// How many there are.
+[[maybe_unused]] int Hold(pid_t program, const char* name, int ms = HELD_MS) {
+	int             count = 0;
+	std::error_code error;
+	for (fs::directory_iterator it("/proc/" + std::to_string(program) + "/task", error), end; !error && it != end; it.increment(error)) {
+		count += Read(it->path() / "comm").starts_with(name) && HoldOne(program, std::atoi(it->path().filename().c_str()), ms) ? 1 : 0;
+	}
+	return count;
 }
 
 // ---- Programs around it
@@ -305,8 +433,14 @@ public:
 		m_server = Start({"pipewire"});
 		return Within(5000, [&] { return fs::exists(folder / "pipewire-0"); }) && Wait(Start({"pw-link", "-o"})) == 0;
 	}
+	void ServerHangs(bool is) const { kill(m_server, is ? SIGSTOP : SIGCONT); }
+	void ServerEnds() {
+		if (m_server > 0) {
+			::End(std::exchange(m_server, -1));
+		}
+	}
 	void End() {
-		::End(m_server);
+		ServerEnds();
 		fs::remove_all(folder);
 	}
 
@@ -319,21 +453,19 @@ public:
 		return child;
 	}
 	// What a session program does: it joins the consumer with the node that it has asked for. `nth`: of those that are there, from 1, by age.
-	void Join(int nth = 1) const {
+	void Join(int nth = 1, int consumer = 1) const {
 		std::string from, to;
-		CHECK(Within(5000, [&] { return Ports(from, to, nth); }));
+		CHECK(Within(5000, [&] { return Ports(from, to, nth, consumer); }));
 		CHECK(Wait(Start({"pw-link", from, to})) == 0);
 	}
 	// The same, when there is something to be joined: for whoever does it again and again.
 	bool JoinIfThere() const {
 		std::string from, to;
-		return Ports(from, to, 1) && Wait(Start({"pw-link", from, to})) == 0;
-	}
-	// gamescope's node is put to sleep: what is agreed on goes, and its buffers with it.
-	void Suspend() const {
-		if (const auto id = Node("gamescope"); !id.empty()) {
-			(void)Wait(Start({"pw-cli", "send-command", id, "Suspend", "{}"})); // (without the last it only writes how it is used, and gives 0)
+		bool        any = false;
+		for (int consumer = 1; Ports(from, to, 1, consumer); consumer++) {
+			any = Wait(Start({"pw-link", from, to})) == 0 || any;
 		}
+		return any;
 	}
 	// The same for the sound: left to left, right to right.
 	bool JoinSoundIfThere() const {
@@ -380,9 +512,9 @@ private:
 		}
 		return {};
 	}
-	bool Ports(std::string& from, std::string& to, int nth) const {
+	bool Ports(std::string& from, std::string& to, int nth, int consumer = 1) const {
 		from = Line("-o", "gamescope:", nth);
-		to   = Line("-i", "KytyLink:input", 1);
+		to   = Line("-i", "KytyLink:input", consumer);
 		return !from.empty() && !to.empty();
 	}
 	// The number of a port, for several have the same name.

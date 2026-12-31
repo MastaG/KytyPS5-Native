@@ -70,6 +70,7 @@ struct TaaSwitches {
 	bool     jitter_order  = true;  // KYTY_TAA_JITTER_ORDER=0: the game's own order of its jitters stays (loader/taaJitterOrder.h)
 	uint32_t jitter_round  = 0;     // KYTY_TAA_JITTER_ROUND=1..72, for a trial: so many steps in that order, whatever the sizes; 0: by them (adapters/taa/jitterRound.h)
 	bool     fade_pattern  = true;  // KYTY_FADE_PATTERN_ORDER=0: the pattern of see-through objects that fade stays in its place (loader/fadePattern.h)
+	bool     noise_order   = true;  // KYTY_NOISE_ORDER=0: the title's noise changes in its own order (loader/noiseOrder.h)
 	uint32_t glint_rank    = 0;     // KYTY_HLX_GLINT_RANK=1..4: the colour is capped at a pixel's n-th brightest neighbour; 0: not at all
 	Size     jitter_measured_at {1920, 1080}; // KYTY_HLX_JITTER_CAL_SIZE=<w>x<h>: the render size the image-measured jitter scale is for
 };
@@ -149,9 +150,13 @@ Switches ReadSwitches();
 bool HlxVulkanAsked();
 // Switches::qssr alone, of this process: for the start of a game, and for a command without one.
 QssrSwitches QssrOfThisProcess();
+// Why its switches do not let QSSR run, on neither of its two ways; None: they do.
+Cause QssrNotAllowed(const QssrSwitches& qssr);
 // StartChoices::upscaler, Switches::taa and TitleSwitches::profile alone, of this process: before the game's code runs.
 UpscalerKind StartUpscalerOfThisProcess();
-// Whether Kyty picks one on a game's PSSR path where the start names none (upscalerPick.h).
+// Whether Kyty may pick one on a game's PSSR path (upscalerPick.h) ...
+bool MayPickUpscaler();
+// ... and whether it does there with what this start has asked for: not where that is the game's own, a choice too, for which the path stays closed.
 bool PicksUpscalerOfThisProcess();
 TaaSwitches  TaaOfThisProcess();
 std::string  ProfileOfThisProcess();

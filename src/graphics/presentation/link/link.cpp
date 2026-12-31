@@ -69,9 +69,9 @@ void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& schedu
 	}
 }
 
-void Shown(uint64_t serial) {
+void Shown(uint64_t serial, double at) {
 	if (auto* host = g_host.load(); host != nullptr) {
-		host->Pictures().Shown(serial);
+		host->Pictures().Shown(serial, at);
 	}
 }
 

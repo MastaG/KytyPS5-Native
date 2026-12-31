@@ -486,6 +486,7 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	const auto  check = [&] { return Said([&](std::FILE* out) { return Check(store, Functions(), &Libs::Graphics::NativeGpu::WalkCall, "abc123", out); }); };
 
 	EXPECT_EQ(check(), std::pair(0, std::string("skipped: no copy\n")));
+	EXPECT_EQ(WhyNoAnswer(check().second), "no copy");
 	std::ofstream(place.root / "game" / kLibraryName, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 	ASSERT_EQ(store.TakeFrom(place.root / "game", How::GameStart).step, Taken::Step::Stored);
 
@@ -500,6 +501,14 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	                             "its own resizing: it lacks the functions for that\n"
 	                             "end: done\nanswers in state.json: kept\n";
 	for (int turn = 0; turn < 20; turn++) EXPECT_EQ(check(), std::pair(0, expected)); // (it leaves nothing behind that a next start minds)
+	{ // An answer that cannot be kept is none, and it says so.
+		const auto in_the_way = place.root / "qssr" / "state.json.tmp";
+		std::filesystem::create_directories(in_the_way / "x");
+		const auto lost = check();
+		EXPECT_EQ(lost.first, 1);
+		EXPECT_TRUE(WhyNoAnswer(lost.second).starts_with("answers in state.json: ")) << lost.second;
+		std::filesystem::remove_all(in_the_way);
+	}
 	std::ifstream     state(place.root / "qssr" / "state.json");
 	const std::string kept {std::istreambuf_iterator<char>(state), {}};
 	EXPECT_NE(kept.find("\"bytes\": 3686400"), std::string::npos) << kept;

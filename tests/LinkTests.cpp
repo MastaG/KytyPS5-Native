@@ -4,6 +4,7 @@
 #include "graphics/presentation/link/atService.h"
 #include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/devices.h"
+#include "graphics/presentation/link/dueTimes.h"
 #include "graphics/presentation/link/headset.h"
 #include "graphics/presentation/link/homeAddress.h"
 #include "graphics/presentation/link/overlayEnd.h"
@@ -87,10 +88,10 @@ void Switches() {
 	CHECK(!with({}).on && !with({{"KYTY_KYTYLINK", "0"}}).on && !with({{"KYTY_KYTYLINK", ""}}).on && !with({{"KYTY_KYTYLINK", "yes"}}).on);
 	auto s = with({{"KYTY_KYTYLINK", "1"}, {"HOME", "/home/x"}});
 	CHECK(s.fine && with({{"KYTY_KYTYLINK_BITS", "10"}}).fine && !with({{"KYTY_KYTYLINK_BITS", "8"}}).fine && with({{"KYTY_KYTYLINK_BITS", ""}}).fine);
-	CHECK(s.on && s.sound && s.menu && s.eyes && s.pads && s.hdr && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
-	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_HDR", "0"}, {"KYTY_KYTYLINK_RATE", "0"}, {"KYTY_KYTYLINK_COLOUR", "0"}, {"KYTY_KYTYLINK_BITS", "8"}, {"KYTY_KYTYLINK_PASS", "1"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
-	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && !s.hdr && !s.rate && !s.colour && !s.fine && s.by_pass && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
-	CHECK(s.secret.empty() && s.tells_at.empty());
+	CHECK(s.on && s.due && s.sound && !s.surround && s.menu && s.eyes && s.pads && s.hdr && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
+	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_HDR", "0"}, {"KYTY_KYTYLINK_RATE", "0"}, {"KYTY_KYTYLINK_COLOUR", "0"}, {"KYTY_KYTYLINK_DUE", "0"}, {"KYTY_KYTYLINK_BITS", "8"}, {"KYTY_KYTYLINK_PASS", "1"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
+	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && !s.hdr && !s.rate && !s.colour && !s.due && !s.fine && s.by_pass && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
+	CHECK(s.secret.empty() && s.tells_at.empty() && !s.surround && !with({{"KYTY_KYTYLINK_SURROUND", "0"}}).surround && with({{"KYTY_KYTYLINK_SURROUND", "1"}}).surround);
 	s = with({{"KYTY_KYTYLINK_SECRET", "/a/b"}, {"KYTY_KYTYLINK_TELLS_AT", "127.0.0.1:5"}});
 	CHECK(s.secret == "/a/b" && s.tells_at == "127.0.0.1:5" && s.service && !s.goes_on);
 	s = with({{"KYTY_KYTYLINK_SERVICE", "0"}, {"KYTY_KYTYLINK_GOES_ON", "1"}});
@@ -99,6 +100,21 @@ void Switches() {
 		CHECK(with({{"KYTY_KYTYLINK_PORT", port}}).wrong == std::string("KYTY_KYTYLINK_PORT=") + port + ": no port from 1024 to 65535");
 	}
 	CHECK(s.wrong.empty() && with({{"KYTY_KYTYLINK_PORT", "1024"}}).wrong.empty() && with({{"KYTY_KYTYLINK_PORT", ""}}).wrong.empty());
+}
+
+// A frame's time is the first one after it was taken for the app, and that of no other frame.
+void WhenDue() {
+	DueTimes due;
+	CHECK(!due.Of(0) && !due.Of(5) && !due.Of(DueTimes::ROOM));
+	due.Note(5, 0x700000010u);
+	due.Note(5, 0x700000020u); // drawn once more
+	CHECK(due.Of(5) == 0x10u && !due.Of(5 + DueTimes::ROOM) && !due.Of(6));
+	due.Forget(5);
+	CHECK(!due.Of(5));
+	due.Note(5, 0x30);
+	CHECK(due.Of(5) == 0x30u);
+	due.Note(5 + DueTimes::ROOM, 0x40);
+	CHECK(!due.Of(5) && due.Of(5 + DueTimes::ROOM) == 0x40u);
 }
 
 void HowLarge() {
@@ -594,7 +610,8 @@ void WhatIsHeard() {
 		return period;
 	};
 	{
-		Sound sound([&] { return heard; }, [&] { return beside; }, [&](std::span<const uint8_t> samples) {
+		Sound sound([&] { return heard; }, [&] { return beside; }, [&](std::span<const uint8_t> samples, int channels) {
+			CHECK(channels == 2);
 			const auto* first = reinterpret_cast<const int16_t*>(samples.data());
 			sent.insert(sent.end(), first, first + samples.size() / 2);
 		});
@@ -621,6 +638,19 @@ void WhatIsHeard() {
 	}
 	sent.clear();
 	CHECK(play(48000, 512)[0] == 0.5f && play(48000, 512)[0] == 0.5f && sent.empty()); // nobody is there
+}
+
+void WhomItIsFor() {
+	using Libs::Link::SoundIsFor, Libs::Link::WhomTheSoundIsFor;
+	for (const bool watches: {false, true}) { // without the switch: only ever headphones, as before
+		for (const int takes: {0, 2, 6, 8}) {
+			CHECK((WhomTheSoundIsFor(false, takes, true, watches, true) == SoundIsFor {.headphones = !watches}) && WhomTheSoundIsFor(false, takes, true, watches, false) == SoundIsFor {});
+		}
+	}
+	CHECK((WhomTheSoundIsFor(true, 8, true, false, false) == SoundIsFor {8, 8, false}) && (WhomTheSoundIsFor(true, 6, true, false, false) == SoundIsFor {6, 6, false}));
+	CHECK((WhomTheSoundIsFor(true, 8, true, false, true) == SoundIsFor {8, 8, false}) && (WhomTheSoundIsFor(true, 2, true, false, true) == SoundIsFor {0, 0, true})); // a headset
+	CHECK((WhomTheSoundIsFor(true, 8, true, true, false) == SoundIsFor {8, 0, false}));                                                                       // somebody who watches
+	CHECK(WhomTheSoundIsFor(true, 8, false, false, true) == SoundIsFor {} && WhomTheSoundIsFor(true, 2, true, false, false) == SoundIsFor {});       // taken off; two loudspeakers
 }
 
 // Both ends of the library's on the loopback.
@@ -675,7 +705,10 @@ void Menu() {
 	CHECK(end.Show(menu.data(), SIZE, true, bytes) && Within(2000, look)); // all of it again
 	// Another app has nothing of it.
 	p.app.Disconnect();
-	CHECK(Within(5000, [&] { return p.host.Status().connection == 0; }) && !end.Show(menu.data(), {160, 90}, true, bytes));
+	CHECK(Within(5000, [&] { // the menu's way ends a moment after the status says that nobody is there; what was handed over in between must not count as shown
+		end.Forget();
+		return p.host.Status().connection == 0 && !end.Show(menu.data(), {160, 90}, true, bytes);
+	}));
 	p.app.Connect(p.host.Door(0), p.secret, {});
 	CHECK(Within(8000, [&] { return p.host.Status().connection != 0; }));
 	seen.clear();
@@ -1754,9 +1787,9 @@ void ATitleAtTheService() {
 constexpr SideBySide::Case<void (*)()> CASES[] = {
 	CASE(PadThatGoes), CASE(PadOfTheApp), CASE(WhoeverListensLast), CASE(NoRoomOnTheDisk), CASE(ATitleAtTheService), CASE(Locked), CASE(Watched),
 	CASE(PairedByACode), CASE(ThePluginAsks), CASE(WhoMayStart), CASE(TooManyWrong), CASE(KeepsCount), CASE(PadKinds), CASE(Pieces), CASE(Mixed),
-	CASE(WhoIsPaired), CASE(AllowedOrBlocked), CASE(TurnedAway), CASE(WhoseFiles), CASE(Switches), CASE(HowLarge), CASE(HowOften), CASE(InTurn),
+	CASE(WhoIsPaired), CASE(AllowedOrBlocked), CASE(TurnedAway), CASE(WhoseFiles), CASE(Switches), CASE(WhenDue), CASE(HowLarge), CASE(HowOften), CASE(InTurn),
 	CASE(AskedAgain), CASE(Where), CASE(Secret), CASE(WhoIsToBlame), CASE(Controllers), CASE(HandsOfANewerApp),
-	CASE(WhatIsHeard), CASE(Menu)};
+	CASE(WhatIsHeard), CASE(WhomItIsFor), CASE(Menu)};
 #undef CASE
 
 } // namespace

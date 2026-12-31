@@ -46,9 +46,12 @@ bool Changes::Available(UpscalerKind upscaler) const {
 
 void Changes::Apply(const Control::Change& asked) {
 	std::lock_guard lock(mutex_);
-	if (asked.upscaler == UpscalerKind::Qssr) choices_.TryAgain(); // (chosen by hand: his word on a last run that did not end in order)
 	if (choices_.Picks() && (!asked.upscaler || Available(*asked.upscaler))) return ApplyPicking(asked);
 	ApplyNow(asked);
+	if (asked.upscaler && choices_.Now().upscaler == *asked.upscaler) { // (it is taken, also where it ran already in the place of one that a switch holds back)
+		choices_.ForgetSwitchedOff();
+		refusal_.Forget();
+	}
 }
 void Changes::TryAgain() {
 	std::lock_guard lock(mutex_);
@@ -76,7 +79,8 @@ void Changes::ApplyNow(const Control::Change& asked) {
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
 		return;
 	}
-	const auto facts  = choices_.Facts();
+	auto facts            = choices_.Facts();
+	facts.any_render_size = upscaler_.TakesAnyRenderSize();
 	const auto decide = [&](const Control::Choices& now) { return Control::ChangeTo(now, asked.Of(now), facts); };
 	auto       to     = decide(choices_.Now());
 	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
@@ -85,7 +89,7 @@ void Changes::ApplyNow(const Control::Change& asked) {
 		frames_.EndRefusals();
 	}
 	// A helper goes, running or still starting, when the choice is no longer the one it was started for: another network gets a
-	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes. Asked for
+	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes (but any_render_size). Asked for
 	// before the new choice is stored (no frame of it goes to the old helper) and after (for a start in between that has read the
 	// old one). At worst one restart too many.
 	const auto stop_old = [&] {
@@ -134,6 +138,14 @@ void Changes::PlayerChooses(UpscalerKind upscaler) {
 	choices_.PlayerChose(upscaler);
 	pick_.Choose(upscaler);
 }
+bool Changes::TakeStartsChoice() {
+	if (choices_.PlayerKnown()) return true;
+	choices_.Load();
+	if (!choices_.Loaded()) return false;
+	PlayerChooses(choices_.Chosen());
+	choices_.ForgetStandIn();
+	return true;
+}
 void Changes::TellPick() {
 	const auto now  = choices_.Now();
 	const auto told = pick_.ToTell(PickFacts(now), now.upscaler);
@@ -151,7 +163,12 @@ Control::UpscalerPick::Told Changes::Told() const {
 }
 // The sizes as they were asked for, and with them the upscaler that is to run: one change, so that what runs is stopped once.
 void Changes::ApplyPicking(Control::Change asked) {
-	if (asked.upscaler) PlayerChooses(*asked.upscaler);
+	if (!TakeStartsChoice() && !asked.upscaler) return ApplyNow(asked); // (Settle picks, once it is known)
+	if (asked.upscaler) {
+		PlayerChooses(*asked.upscaler);
+		choices_.ForgetSwitchedOff();
+		refusal_.Forget();
+	}
 	if (asked.render || asked.output_h) pick_.OtherSize();
 	const bool again = asked.upscaler.has_value();
 	asked.upscaler   = Pick(asked.Of(choices_.Now()));
@@ -169,10 +186,7 @@ bool Changes::Settle(const Control::UpscalerFacts& seen) {
 	const auto run = upscaler_.Session().Now();
 	const auto now = choices_.Now();
 	if (!choices_.Picks() || seen.upscaler != now.upscaler || Upscale::StopAhead(run)) return false;
-	if (!choices_.PlayerKnown()) { // (what the start has asked for)
-		PlayerChooses(choices_.Chosen());
-		choices_.ForgetStandIn();
-	}
+	if (!TakeStartsChoice()) return false;
 	if (run.kind == now.upscaler && run.phase == Upscale::Phase::Running) pick_.Runs(now.upscaler);
 	if (const auto gone = Control::WhyGone(seen); gone && run.kind == now.upscaler && run.failed != Upscale::FailedAt::None && !seen.gpu_stuck) {
 		pick_.Failed(now.upscaler, gone->why, gone->passes, NeedOf(now.upscaler, now)); // (stuck: no other could start either)

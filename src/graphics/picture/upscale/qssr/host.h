@@ -54,7 +54,7 @@ public:
 	void                   Passed(uint64_t frame, bool ran) override;
 	// When all is given back but the library, the run's mark is gone.
 	[[nodiscard]] bool         Stop() override;
-	void                       EndsWithTheGpuIdle() override { ClearMark(); }
+	void                       EndsWithTheGpuIdle() override;
 	[[nodiscard]] const Reach& MayTouch() const override { return reach_; }
 	[[nodiscard]] const Makes& Leaves() const override { return leaves_; }
 
@@ -63,7 +63,8 @@ public:
 
 private:
 	std::string Begin(const Ask& ask, const std::function<std::string(uint64_t bytes)>& room);
-	std::string LoadLibrary();
+	static std::string AgainstCopy(const Loaded& copy); // why it is not loaded
+	std::string LoadLibrary(const Loaded& copy);
 	using Room = std::function<std::string(uint64_t bytes)>;
 	enum class Way : uint8_t { Whole, Own, Kyty }; // to the output: at once, or by one of the two above
 	struct Refusal {

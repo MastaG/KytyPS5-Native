@@ -542,7 +542,7 @@ POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
 SWITCHES = {'KYTY_QSSR': False}  # what each is where nobody has set it
 IMAGE_ROWS = {
     "KYTY_RENDER_RESOLUTION": ("game", "scale", "fixed"),
-    "KYTY_UPSCALER": ("game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e", "qssr"),
+    "KYTY_UPSCALER": ("game", "qssr", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),
     "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
     "KYTY_SHARPEN": ("game", "off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"),
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
@@ -696,9 +696,9 @@ def _qssr(tid, menu, env):
     end in order, so that it waits for the player's word), "again" (he has given it, for that run)."""
     every_game = _keys_read(ENV_DEFAULT)
 
-    def on(name, usual):
-        value = env.get(name) or every_game.get(name)
-        return value != "0" if usual and value else value == "1" if value else usual
+    def on(name, usual):  # (the first character counts, as in Kyty and the run script)
+        value = env.get(name) or every_game.get(name) or ""
+        return not value.startswith("0") if usual else value.startswith("1")
 
     starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
     switched_on = on("KYTY_QSSR", SWITCHES["KYTY_QSSR"])
@@ -2855,7 +2855,8 @@ def _link_steam_turn(on):
         raise _LinkError("Not in this Kyty")
     _audio_write(LINK_STEAM, "on" if on else None)
     if not on:  # who is in there is sent out by the program itself, which looks at that file. This is for one that does not get to it
-        _as_user("systemctl", "--user", "--no-block", "stop", LINK_STEAM_UNIT, timeout=30)
+        # (not "stop": that kills it after some seconds, and one that is killed while gamescope hangs can take gamescope and the game with it (src/link_steam/capture.h))
+        _as_user("systemctl", "--user", "kill", "--kill-whom=main", "--signal=TERM", LINK_STEAM_UNIT, timeout=30)
     return {**_link_state(), "steam": _link_steam()}
 
 

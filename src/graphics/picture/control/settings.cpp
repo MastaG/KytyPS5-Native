@@ -205,7 +205,7 @@ Changed ChangeTo(const Choices& now, const Settings& asked, const ChangeFacts& f
 	if (facts.written_level > 0) c.level = facts.written_level;
 	c.preset          = sized_by_row ? PresetOfLevel(c.level, target, facts.sizing) : asked.preset;
 	to.other_upscaler = c.upscaler != now.upscaler;
-	to.other_images   = to.other_upscaler || (c.upscaler != UpscalerKind::Game && (c.level != now.level || c.output_h != now.output_h));
+	to.other_images   = to.other_upscaler || (c.upscaler != UpscalerKind::Game && ((c.level != now.level && !facts.any_render_size) || c.output_h != now.output_h));
 	return to;
 }
 
