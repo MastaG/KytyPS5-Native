@@ -542,14 +542,14 @@ TEST_F(QssrHost, AYesThatComesLaterCountsAtTheNextStart) {
 TEST_F(QssrHost, KytyLooksByItselfOnce) {
 	const std::string checksum = store_->Load().library->build.checksum;
 	int               runs     = 0;
-	const auto        look     = [&](const std::string& kyty, const std::function<std::string()>& run, long available = 8000) { // the line of the log; empty: none
+	const auto        look     = [&](const std::string& kyty, const std::function<LookEnd()>& run, long available = 8000) { // the line of the log; empty: none
         Logged logged;
         runs = 0;
         LookByItself(*store_, kyty, available, [&] { return runs++, run(); });
         return LineOf("qssr_look");
 	};
-	const auto dies = [] { return std::string("its process was ended by signal 11"); };
-	const auto says = [&](uint32_t rule) { return [this, checksum, rule] { return store_->KeepResizeRule(checksum, "abc123", rule); }; };
+	const auto dies = [] { return LookEnd {"it crashed (signal 11)", true}; };
+	const auto says = [&](uint32_t rule) { return [this, checksum, rule] { return LookEnd {store_->KeepResizeRule(checksum, "abc123", rule)}; }; };
 	EXPECT_EQ(look("abc123", dies), "");
 	EXPECT_EQ(runs, 0) << "both yeses are there";
 
@@ -559,13 +559,19 @@ TEST_F(QssrHost, KytyLooksByItselfOnce) {
 	std::string is = look("another", dies, 1000);
 	EXPECT_TRUE(Has(is, "\"step\":\"put off\"")) << is;
 	EXPECT_EQ(runs, 0);
+	for (uint32_t i = 0; i < 2 * Store::kMostTries; i++) { // the game ends first, and with it both processes; or something else ends that one
+		std::string error;
+		ASSERT_EQ(store_->BeginLook("another", &error), Store::Look::Yes) << i << " " << error;
+		is = look("another", [] { return LookEnd {"its process was ended by signal 9"}; });
+		EXPECT_TRUE(Has(is, "\"why\":\"its process was ended by signal 9\"") && runs == 1) << is;
+	}
 	for (uint32_t i = 0; i < Store::kMostTries; i++) {
 		is = look("another", dies);
-		EXPECT_TRUE(Has(is, "\"step\":\"failed\",\"why\":\"its process was ended by signal 11\"") && Has(is, "\"dispatch\":1,\"own_resizing\":0}")) << is;
+		EXPECT_TRUE(Has(is, "\"step\":\"failed\",\"why\":\"it crashed (signal 11)\"") && Has(is, "\"dispatch\":1,\"own_resizing\":0}")) << is;
 		EXPECT_EQ(runs, 1);
 	}
 	EXPECT_EQ(look("another", dies), "");
-	EXPECT_EQ(runs, 0) << "it has ended its process often enough";
+	EXPECT_EQ(runs, 0) << "it has crashed often enough";
 	is = look("abc123", says(kResizeRule));
 	EXPECT_TRUE(Has(is, "\"step\":\"done\",\"why\":\"\"") && Has(is, "\"dispatch\":1,\"own_resizing\":1}")) << is;
 	EXPECT_EQ(look("another", dies), "");
@@ -577,6 +583,13 @@ TEST_F(QssrHost, KytyLooksByItselfOnce) {
 	EXPECT_TRUE(Has(is, "\"step\":\"done\"") && Has(is, "\"dispatch\":0,\"own_resizing\":0}")) << is;
 	EXPECT_EQ(look("abc123", says(0)), "");
 	EXPECT_EQ(runs, 0);
+	EXPECT_EQ(store_->Facts("abc123"), (CopyFacts {.copy = Copy::Refused}));
+	for (uint32_t i = 0; i < Store::kMostTries; i++) {
+		EXPECT_EQ(store_->Facts("silent").copy, Copy::Unchecked);
+		is = look("silent", [] { return LookEnd {}; });
+		EXPECT_TRUE(Has(is, "\"step\":\"failed\",\"why\":\"it ended without an answer\"")) << is;
+	}
+	EXPECT_EQ(store_->Facts("silent"), (CopyFacts {.copy = Copy::LookFailed, .detail = "it ended without an answer"})) << "nothing was refused";
 	std::filesystem::remove_all(place_.root / "qssr");
 	EXPECT_EQ(look("abc123", dies), "") << "no copy, nothing to look at";
 	EXPECT_EQ(runs, 0);
@@ -590,12 +603,14 @@ TEST(QssrLook, IsAnotherProcess) {
         std::filesystem::permissions(path, std::filesystem::perms::owner_all);
         return LookInAnotherProcess(path.string());
 	};
-	EXPECT_EQ(program("echo \"$*\" > " + (place.root / "words").string() + "; exit 1"), ""); // (a no is an answer)
+	EXPECT_EQ(program("echo \"$*\" > " + (place.root / "words").string() + "; exit 1").why, ""); // (a no is an answer)
 	std::string words;
 	std::getline(std::ifstream(place.root / "words"), words);
 	EXPECT_EQ(words, "--qssr-check missing");
-	EXPECT_EQ(program("kill -9 $$"), "its process was ended by signal 9");
-	EXPECT_EQ(LookInAnotherProcess((place.root / "none").string()).rfind("its process could not be started: ", 0), 0u);
+	const auto killed = program("kill -9 $$"), crashed = program("kill -11 $$"), none = LookInAnotherProcess((place.root / "none").string());
+	EXPECT_TRUE(killed.why == "its process was ended by signal 9" && !killed.failed) << killed.why;
+	EXPECT_TRUE(crashed.why == "it crashed (signal 11)" && crashed.failed) << crashed.why;
+	EXPECT_TRUE(none.why.starts_with("its process could not be started: ") && !none.failed) << none.why;
 }
 
 // Too little memory is no refusal of the library's: the start waits for memory, as any other.

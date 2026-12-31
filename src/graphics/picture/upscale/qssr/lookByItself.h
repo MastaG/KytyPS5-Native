@@ -14,10 +14,14 @@ namespace Picture::Upscale::Qssr {
 // The word behind --qssr-check with which that process is started (Check's `missing`).
 inline constexpr const char* kMissingOnly = "missing";
 
-// One line of the log when a look was made, or could not be. `run` makes it and waits; not empty: why there was none. `kyty`: this build. `available_mib`: of memory, now.
-void LookByItself(const Store& store, const std::string& kyty, long available_mib, const std::function<std::string()>& run);
+struct LookEnd {
+	std::string why;            // there was no look, or not a whole one; empty: it has ended by itself
+	bool        failed = false; // by its own doing, a crash or no end: after a few of these nobody looks again (Store::LookFailed)
+};
+// One line of the log when a look was made, or could not be. `run` makes it and waits. `kyty`: this build. `available_mib`: of memory, now.
+void LookByItself(const Store& store, const std::string& kyty, long available_mib, const std::function<LookEnd()>& run);
 // `run` for a game: `program`, which is Kyty's own, as another process, two minutes at most.
-std::string LookInAnotherProcess(const std::string& program);
+LookEnd LookInAnotherProcess(const std::string& program);
 // That process, about itself, before it does anything: the last to get the processor and the first to go when memory runs out, under a name of its own (tools take a
 // process with the program's name for a game).
 void BecomeTheLook();

@@ -841,6 +841,11 @@
       "text": "Its file did not pass Kyty's check"
     },
     {
+      "code": "qssr_look_failed",
+      "short": "check broke off",
+      "text": "Kyty began to check its file three times and never got an answer: {x}"
+    },
+    {
       "code": "qssr_unknown",
       "short": "unknown version",
       "text": "This QSSR version ({x}) is not known to this version of Kyty yet"

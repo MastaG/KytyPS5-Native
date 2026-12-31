@@ -503,13 +503,15 @@ Taken Store::TakeFrom(const fs::path& game, How how) const {
 }
 
 namespace {
-// "looked" in a copy's entry: which Kyty has looked, by which rules, how often it has begun, and whether it got to an answer.
-Json LookedBy(const std::string& kyty, uint32_t tries, bool done) {
-	return {{"kyty", kyty}, {"rules", {kDispatchRule, kResizeRule}}, {"tries", tries}, {"done", done}};
+// "looked" in a copy's entry: which Kyty has looked, by which rules, how often that came to a bad end and to which, and whether it got to an answer.
+Json LookedBy(const std::string& kyty, uint64_t tries, bool done, const std::string& why = "") {
+	return {{"kyty", kyty}, {"rules", {kDispatchRule, kResizeRule}}, {"tries", tries}, {"done", done}, {"why", why}};
 }
 struct LookSoFar {
-	uint64_t tries = 0;
-	bool     over  = false; // there was an answer, or there have been tries enough
+	uint64_t           tries = 0;
+	bool               done  = false; // there was an answer
+	std::string        why;
+	[[nodiscard]] bool Over() const { return done || tries >= Store::kMostTries; }
 };
 // Of that Kyty, by the rules of today.
 LookSoFar LooksOf(const Json* entry, const std::string& kyty) {
@@ -519,12 +521,16 @@ LookSoFar LooksOf(const Json* entry, const std::string& kyty) {
 	if (looked == nullptr || !looked->is_object() || JStr(JGet(looked, "kyty")) != kyty || JGet(looked, "rules") == nullptr || *JGet(looked, "rules") != now["rules"]) return so_far;
 	const Json* const done = JGet(looked, "done");
 	(void)JU64(JGet(looked, "tries"), &so_far.tries);
-	so_far.over = (done != nullptr && done->is_boolean() && done->get<bool>()) || so_far.tries >= Store::kMostTries;
+	so_far.done = done != nullptr && done->is_boolean() && done->get<bool>();
+	so_far.why  = JStr(JGet(looked, "why"));
 	return so_far;
 }
-std::string LookedOver(const Json* entry) {
-	const std::string kyty = JStr(JGet(entry != nullptr ? JGet(entry, "looked") : nullptr, "kyty"));
-	return LooksOf(entry, kyty).over ? kyty : "";
+void TakeLooks(const Json* entry, Loaded* out) {
+	const std::string kyty   = JStr(JGet(entry != nullptr ? JGet(entry, "looked") : nullptr, "kyty"));
+	const LookSoFar   so_far = LooksOf(entry, kyty);
+	if (!so_far.Over()) return;
+	out->looked = kyty;
+	if (!so_far.done) out->look_failed = so_far.why;
 }
 } // namespace
 
@@ -550,7 +556,7 @@ Loaded Store::Load() const {
 			};
 			out.dispatch_rule = rule("dispatch_checked");
 			out.resize_rule   = rule("resize_checked");
-			out.looked        = LookedOver(entry);
+			TakeLooks(entry, &out);
 			return out;
 		}
 		out.state = Is::Unusable;
@@ -609,12 +615,22 @@ Store::Look Store::BeginLook(const std::string& kyty, std::string* error) const 
 	bool wanted = false;
 	*error      = ChangeEntry(folder_, builds_, copy.library->build.checksum, [&](Json& with) {
 		const LookSoFar so_far = LooksOf(&with, kyty);
-		if (so_far.over) return false;
+		if (so_far.Over()) return false;
 		wanted         = true;
-		with["looked"] = LookedBy(kyty, static_cast<uint32_t>(so_far.tries) + 1, false);
+		with["looked"] = LookedBy(kyty, so_far.tries, false, so_far.why);
 		return true;
 	});
 	return !error->empty() ? Look::Unknown : wanted ? Look::Yes : Look::No;
+}
+std::string Store::LookFailed(const std::string& kyty, const std::string& why) const {
+	const Loaded copy = Load();
+	if (!copy.library) return copy.reason;
+	return ChangeEntry(folder_, builds_, copy.library->build.checksum, [&](Json& with) {
+		const LookSoFar so_far = LooksOf(&with, kyty);
+		if (so_far.Over()) return false; // (there was an answer after all)
+		with["looked"] = LookedBy(kyty, so_far.tries + 1, false, why);
+		return true;
+	});
 }
 
 CopyFacts Store::Facts(const std::string& kyty) const {
@@ -627,7 +643,8 @@ CopyFacts Store::Facts(const std::string& kyty) const {
 		return facts;
 	}
 	if (copy.state == Loaded::State::Ready) {
-		facts.copy = copy.dispatch_rule == kDispatchRule ? Copy::Ready : copy.looked == kyty ? Copy::Refused : Copy::Unchecked;
+		facts.copy = copy.dispatch_rule == kDispatchRule ? Copy::Ready : copy.looked != kyty ? Copy::Unchecked : copy.look_failed.empty() ? Copy::Refused : Copy::LookFailed;
+		if (facts.copy == Copy::LookFailed) facts.detail = copy.look_failed;
 		return facts;
 	}
 	facts.copy = Copy::None;

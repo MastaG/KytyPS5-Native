@@ -64,7 +64,7 @@ void TakeAndLog(const fs::path& game, const std::string& folder, const Tell& tel
 	Qssr::LookByItself(store, KYTY_GIT_HASH, Memory::ReadSystemMemory(false).available, [] {
 		std::error_code ec;
 		const auto      self = fs::read_symlink("/proc/self/exe", ec);
-		return ec ? std::string("Kyty does not find its own program") : Qssr::LookInAnotherProcess(self.string());
+		return ec ? Qssr::LookEnd {"Kyty does not find its own program"} : Qssr::LookInAnotherProcess(self.string());
 	});
 	if (facts.copy == Qssr::Copy::BeingChecked) TellAndLog(tell, found());
 }

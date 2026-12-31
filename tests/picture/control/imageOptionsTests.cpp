@@ -271,7 +271,7 @@ PICTURE_TEST(OptionsQssrGreyedWithItsReason) {
 	CHECK(with_copy({.copy = Copy::Ready, .in_game = true}) == "This game has QSSR in its own menu");
 	CHECK(with_copy({.copy = Copy::Ready, .bad_end = "2025-12-31T00:00:00Z"}) == "The last run with it did not end cleanly");
 	CHECK(with_copy({.copy = Copy::Ready, .bad_end = "2026-01-01T00:00:00Z"}) == "ok"); // (KYTY_QSSR_AGAIN)
-	for (const auto copy: {Copy::NotKnownYet, Copy::Unusable, Copy::BeingChecked, Copy::Unchecked, Copy::Refused}) CHECK(with_copy({.copy = copy}) != "ok" && !with_copy({.copy = copy}).empty());
+	for (const auto copy: {Copy::NotKnownYet, Copy::Unusable, Copy::BeingChecked, Copy::Unchecked, Copy::Refused, Copy::LookFailed}) CHECK(with_copy({.copy = copy}) != "ok" && !with_copy({.copy = copy}).empty());
 
 	const auto with_place = [&](Because why, auto change) {
 		auto q                = whole;

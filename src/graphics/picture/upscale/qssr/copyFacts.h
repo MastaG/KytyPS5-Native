@@ -16,6 +16,7 @@ enum class Copy : uint8_t {
 	BeingChecked, // Kyty looks at it now
 	Unchecked,    // nobody has: there was too little memory for it, say
 	Refused,      // the look has said no
+	LookFailed,   // it has come to a bad end every time, and is not made again: `detail` says to which
 	Ready
 };
 struct CopyFacts {
@@ -27,7 +28,7 @@ struct CopyFacts {
 };
 
 constexpr const char* Name(Copy copy) { // for the log
-	constexpr const char* kNames[] = {"not known yet", "none", "unknown build", "damaged", "encrypted", "unusable", "being checked", "unchecked", "refused", "ready"};
+	constexpr const char* kNames[] = {"not known yet", "none", "unknown build", "damaged", "encrypted", "unusable", "being checked", "unchecked", "refused", "look failed", "ready"};
 	return kNames[static_cast<uint8_t>(copy)];
 }
 

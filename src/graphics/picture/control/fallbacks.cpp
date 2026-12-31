@@ -46,6 +46,7 @@ Cause AgainstCopy(const Upscale::Qssr::CopyFacts& facts, const std::string& agai
 		case Unusable: return {Because::QssrUnusable, facts.detail};
 		case Unchecked: return {Because::QssrUnchecked};
 		case Refused: return {Because::QssrRefused};
+		case LookFailed: return {Because::QssrLookFailed, facts.detail};
 		case Ready: break;
 	}
 	return facts.bad_end.empty() || facts.bad_end == again ? Cause {} : Cause {Because::BadEnd};

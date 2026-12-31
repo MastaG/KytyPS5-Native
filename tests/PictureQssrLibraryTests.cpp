@@ -500,7 +500,7 @@ PICTURE_TEST(QssrContextSizes) {
 	fs::remove_all(game);
 	CHECK(store.KeepContextSizes(build.checksum, asked).empty() && kept("\"bytes\": 5000000000") && kept(build.checksum.c_str()));
 }
-// Whether Kyty has to look by itself: once for each Kyty, and no more than so many tries without an answer.
+// Whether Kyty has to look by itself: once for each Kyty, and no more than so many that ended badly. One that its game's end cut off says nothing about the copy.
 PICTURE_TEST(QssrLookOfItsOwn) {
 	using Look = Store::Look;
 	const Place place;
@@ -511,7 +511,9 @@ PICTURE_TEST(QssrLookOfItsOwn) {
 	const auto  look = [&](const char* kyty) { return store.BeginLook(kyty, &error); };
 	CHECK(look("a") == Look::No && error.empty() && !fs::exists(place.Folder())); // no copy
 	CHECK(store.TakeFrom(Game(place, "game", library), How::GameStart).step == Step::Stored);
-	for (uint32_t i = 0; i < Store::kMostTries; i++) CHECK(look("a") == Look::Yes);
+	for (uint32_t i = 0; i < 2 * Store::kMostTries; i++) CHECK(look("a") == Look::Yes);
+	CHECK(store.Facts("a").copy == Copy::Unchecked);
+	for (uint32_t i = 0; i < Store::kMostTries; i++) CHECK(look("a") == Look::Yes && store.LookFailed("a", "signal 11").empty());
 	CHECK(look("a") == Look::No && look("b") == Look::Yes);
 	ContextSizes no {1, 0, "b", {}};
 	CHECK(store.KeepContextSizes(build.checksum, no).empty() && look("b") == Look::No && look("a") == Look::Yes);
