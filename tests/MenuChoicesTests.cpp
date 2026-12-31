@@ -35,6 +35,7 @@ static struct Run {
 	bool                           profile  = true;
 	bool                           on_pssr  = false;
 	Picture::Run::PacketSize       packets; // PacketRenderSize
+	int                            scene_lines = 0;
 	Loader::RenderFixedTier::Info  tier;
 	bool                           picks    = false; // Kyty picks the upscaler that he has not chosen: `pick`
 	Picture::Control::UpscalerKind chosen   = Picture::Control::UpscalerKind::Game, pick = Picture::Control::UpscalerKind::Fsr3;
@@ -91,6 +92,7 @@ InFrameOffer                  UpscalerInFrame() { return {.on = g_run.picks, .co
 std::pair<uint32_t, uint32_t> OutputSize() { return {3840, 2160}; }
 int                           PassLines() { return 0; }
 int                           MadeLines() { return 0; }
+int                           SceneLines() { return g_run.scene_lines; }
 bool                          OutputUnused() { return false; }
 PacketSize                    PacketRenderSize() { return g_run.packets; }
 bool                          RenderTableMapped() { return false; }
@@ -769,6 +771,34 @@ static void SizeOfThePackets() {
 	g_run.packets.goes_below = true;
 	CHECK(PictureOf(image()).render_h == 1368 && PictureOf(image()).up_to && line().starts_with("Up to 1368p") && RrStatus(RrViewNow()).ends_with("now up to 1368p"));
 	g_run.on_pssr = false, g_run.packets = {}, g_run.tier = {};
+
+	// The overlay has the size of the game's last picture beside the most, where the size changes at all.
+	const auto shows = [&](int now, int most, bool up_to) {
+		const auto p = PictureOf(image());
+		return p.now_h == now && p.render_h == most && p.up_to == up_to;
+	};
+	g_run.on_pssr = true;
+	g_run.packets = {.lines = 1080, .goes_below = true, .now = 864};
+	CHECK(shows(864, 1080, true));
+	g_run.packets = {.lines = 1080, .now = 1080};
+	CHECK(shows(0, 1080, false)); // (it stays)
+	g_run.packets.varies = true;
+	CHECK(shows(1080, 1080, false)); // (for the moment)
+	g_run.bounds = {.status = 1, .ready = true, .min = 20.8, .max = 60};
+	CHECK(shows(1080, 1296, true)); // (an engine's limit is known: it may go higher at any time)
+	g_run.packets = {.lines = 1296, .goes_below = true, .now = 1296};
+	CHECK(shows(1296, 1296, true));
+	g_run.packets = {};
+	CHECK(shows(0, 0, false)); // (no packets: the picture is made another way, and what of that is not known)
+	g_run.on_pssr = false;
+	CHECK(shows(0, 1296, true)); // (its own way, which is not read)
+	g_run.scene_lines = 900;
+	CHECK(shows(900, 1296, true));
+	g_run.scene_lines = 1440; // (more than there should be: what is seen counts)
+	CHECK(shows(1440, 1440, true));
+	g_run.bounds = {}, g_run.scene_lines = 720;
+	CHECK(PictureOf(image()).now_h == 0); // (one size, which the line has already)
+	g_run.scene_lines = 0;
 
 	// Each mode of the title has a size, written at this start: the line has both, and "now" once, for what runs.
 	const auto status = [] { return RrStatus(RrViewNow()); };

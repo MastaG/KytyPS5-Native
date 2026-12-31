@@ -147,6 +147,7 @@ public:
 		uint32_t render = 0, output = 0;
 	};
 	[[nodiscard]] OwnMade                       Own() const { return own_made_.load(std::memory_order_relaxed); } // what the game's TAA had and wrote in its last run that could be read, shown or not; 0: none yet
+	[[nodiscard]] uint32_t                      SceneLines() const { return scene_lines_.At(GameSec()); } // of the last frame read from the game's own FSR 3 or TAA; 0: none yet, or none any more
 	[[nodiscard]] double                        OwnTaaSeconds() const; // on a base console's PSSR route: for how long the game has run its own TAA all the same. 0: it does not
 	// The height that the game's PSSR packets are rendered at, for a line that the player reads. None once they have stopped and the game's pictures go on without
 	// them, for as long as the row takes to say so, or at once where the game is seen to make its picture another way: at what height, nothing here knows.
@@ -286,6 +287,7 @@ private:
 	GameTime                                game_time_;
 	RunsFor                                 own_taa_; // on a base console's PSSR route (PacketDispatch)
 	std::atomic<OwnMade>                    own_made_ {OwnMade {}}; // (TaaDispatch)
+	LastLines                               scene_lines_; // (TakeJob, NoteOwn)
 	std::atomic<bool>                       packet_since_flip_ {false}, packets_come_ {false}; // the second: the frame before the last flip had one, or this one has
 	Adapters::Taa::UpscaledSizes            upscaled_; // under mutex_
 	bool                                    history_ends_ = false; // frames that the upscaler was to get were thrown away for good

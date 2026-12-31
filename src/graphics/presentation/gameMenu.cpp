@@ -913,6 +913,9 @@ struct V2Image {
 	IP::ImageSettings run;       // what runs: this start's source, output and render size, not the next one's
 	IP::DisplayState  disp;
 	IP::Plan          plan_now, plan, plan_run;
+	int               render_now  = 0; // the height of the game's last picture; 0: not seen
+	int               render_most = 0; // and the most it may have now; 0: not known
+	bool              render_varies = false; // it goes with the load
 };
 std::string V2Strip(std::string v); // (below)
 
@@ -1110,6 +1113,12 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 		im.run.render_h   = size.lines;
 		c.size_by_packets = true;
 		c.size_moves      = size.goes_below;
+		im.render_now     = size.now;
+		im.render_varies  = size.varies;
+		im.render_most    = v.backend == RrBackend::Bounds && size.lines > 0 ? std::max(v.now_h, size.lines) : size.lines; // (that limit is in place on either path)
+	} else {
+		im.render_now  = NativeUpscaler::SceneLines();
+		im.render_most = IP::RenderHeight(c, im.run);
 	}
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, room);
 	auto fallbacks        = FallbacksNow();
@@ -5985,8 +5994,12 @@ OverlayLive::PictureNow PictureOf(const V2Image& now) {
 	const auto asked    = offered ? now.run.upscaler : Picture::Upscale::Kind::Game;
 	const auto fallback = IP::FallbackOf(now.plan_run.fallbacks, IP::RowKey::Upscaler);
 	OverlayLive::PictureNow p;
-	p.render_h = IP::RenderHeight(now.caps, now.run);
-	p.up_to    = now.caps.RendersUpTo();
+	p.render_h = now.render_most;
+	p.up_to    = now.caps.RendersUpTo() || (now.caps.size_by_packets && now.render_now > 0 && now.render_now < now.render_most);
+	if ((p.up_to || now.render_varies) && now.render_now > 0) {
+		p.render_h = std::max(p.render_h, now.render_now);
+		p.now_h    = now.render_now;
+	}
 	p.upscaler = OverlayRules::UpscalerThatRuns(asked, fallback);
 	p.output_h = now.plan_run.output_h;
 	p.feature  = OverlayRules::UpscalerFeature(asked, fallback);

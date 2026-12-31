@@ -625,6 +625,15 @@ void Sizes() {
 	is({1440, true, "", 2160}, "up to 1440p → 4K"); // the game's own upscales
 	is({720, false, "", 2160, true}, "720p → stretched → 4K"); // it does not: the game's last pass stretches the picture
 	is({2160, false, "", 2160, true}, "4K");
+	is({1296, true, "QSSR", 2160, false, 864}, "864p (up to 1296p) → QSSR → 4K"); // it changes, and the last picture's is known
+	is({1296, true, "", 2160, false, 1296}, "1296p → 4K");
+	const auto width = [](int now, int most = 1296) {
+		Figures f;
+		f.picture = Figures::Picture {most, true, "FSR 4 Lite", 1440, false, now};
+		return Arrange(Judge {}, f, Level::Full, [](std::string_view text, float size) { return static_cast<float>(text.size()) * size / 2; }).width;
+	};
+	g_cases++;
+	Expect(width(864) == width(1296) && width(864) > width(0) && width(864, 2160) == width(1440, 2160) && width(864, 2160) == width(2160, 2160), "the panel's width goes with the size that the game renders at");
 }
 
 void Print(const std::string& file) {

@@ -93,15 +93,19 @@ public:
 	// below that for a few frames again and again. One that kHeld in a row have is the scene's own, and what was before it is forgotten.
 	class RenderLines {
 	public:
+		static constexpr int kVaries = 8;
 		static constexpr int kHeld = 120; // (2 s at 60 a second; in a run of PPSA21564 the size was left again after as few as 6)
 		void                   See(uint32_t lines);
 		[[nodiscard]] uint32_t Largest() const { return std::max(before_, now_); } // 0: none yet
+		[[nodiscard]] uint32_t Last() const { return last_; } // the last packet's; 0: none yet
 		[[nodiscard]] bool     GoesBelow() const { return below_; } // some were smaller, since that is the largest
+		[[nodiscard]] bool     Varies() const { return changes_ >= kVaries; } // it goes with the load: more changes than a player's choice makes
 
 	private:
 		uint32_t now_ = 0, before_ = 0; // the largest of the last up to 300, and of the 300 before them
 		uint32_t last_  = 0;
 		int      count_ = 0, held_ = 0; // in now_; as the last one, in a row
+		int      changes_ = 0;          // up to kVaries
 		bool     below_ = false;
 	};
 	struct Status {

@@ -242,14 +242,21 @@ void PictureRows(Rows& rows, const Figures& f) {
 	const auto& upscaler = f.running.upscaler;
 	if (f.picture) {
 		const auto& p    = *f.picture;
-		std::string text = p.render_h != 0 ? (p.up_to ? "up to " : "") + Lines(p.render_h) : std::string();
+		const auto  size = [&p](int now) { return Lines(now) + " (up to " + Lines(p.render_h) + ")"; };
+		std::string text = p.render_h == 0 ? "" : p.now_h == 0 ? (p.up_to ? "up to " : "") + Lines(p.render_h) : p.now_h == p.render_h ? Lines(p.now_h) : size(p.now_h);
+		const auto  head = text.size();
 		const bool  same = p.stretched && p.render_h >= p.output_h; // (nothing to stretch)
 		for (const auto& part: {p.stretched && !same ? "stretched" : p.upscaler, !same && p.output_h != 0 ? Lines(p.output_h) : std::string()}) {
 			if (!part.empty()) {
 				text += (text.empty() ? "" : " → ") + part;
 			}
 		}
-		rows.Fact("Picture", Tint::Upscaler, text);
+		auto* const row = rows.Fact("Picture", Tint::Upscaler, text);
+		if (row != nullptr && p.now_h != 0) { // (or the panel's width goes with the load)
+			row->widest       = size(1440) + text.substr(head);
+			row->brief        = Lines(p.now_h) + text.substr(head);
+			row->brief_widest = Lines(1440) + text.substr(head);
+		}
 	}
 	const bool        runs = upscaler.state == State::AsAsked || upscaler.state == State::Instead;
 	const std::string took = runs && f.upscaler_ms > 0 ? Text("%.1f ms", f.upscaler_ms) : std::string();
@@ -571,7 +578,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 				for (const auto& v: row.values) {
 					have += wide(v.text);
 				}
-				value = std::max(value, have);
+				value = std::max({value, have, row.widest.empty() ? 0 : wide(row.widest)});
 			}
 		}
 		a.values = label + 20;
@@ -588,6 +595,12 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	const float largest = DISPLAY_WIDTH * DISPLAY_HEIGHT / static_cast<float>(LargestPart(size)) / (size * size);
 	const float lowest  = DISPLAY_HEIGHT / size - Arranged::SHADOW - Arranged::SHADOW_DOWN - 1;
 	while (a.Area() >= largest || a.y + a.height > lowest) {
+		if (const auto longer = std::ranges::find_if(a.rows, [](const Row& row) { return !row.brief.empty(); }); longer != a.rows.end()) {
+			longer->values[0].text = std::exchange(longer->brief, {});
+			longer->widest         = longer->brief_widest;
+			fit();
+			continue;
+		}
 		const auto most = std::max_element(a.rows.rbegin(), a.rows.rend(), [](const Row& l, const Row& r) { return l.goes < r.goes; }); // of the same, the last
 		if (most != a.rows.rend() && most->goes > 0) {
 			a.rows.erase(std::next(most).base());

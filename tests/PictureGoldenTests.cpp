@@ -222,6 +222,9 @@ struct Fsr3Game {
 			return Translate(f);
 		});
 		Record(n);
+		if (const int seen = Picture::Run::SceneLines(); seen != static_cast<int>(render_h)) {
+			Step("WRONG: the game is said to render " + std::to_string(seen) + " lines", [] {});
+		}
 		Step(FrameName(n, "the check has passed"), [&] { Translate(n); });
 		Inside::GameMemoryLocated(own_mib);
 		Starts();
@@ -698,7 +701,7 @@ struct TaaPass {
 	}
 	void Start(bool compute_ring = false) {
 		const uint64_t n = WarmUp([&](uint64_t f) { return Dispatch(f, compute_ring); });
-		if (const auto own = Picture::Run::GameMade(); own.render != static_cast<int>(h) || (own.output != static_cast<int>(out_h) && (own.output != 0 || !Inside::Profile().last_pass))) {
+		if (const auto own = Picture::Run::GameMade(); own.render != static_cast<int>(h) || Picture::Run::SceneLines() != own.render || (own.output != static_cast<int>(out_h) && (own.output != 0 || !Inside::Profile().last_pass))) {
 			Step("WRONG: the TAA is said to make " + std::to_string(own.output) + " lines of " + std::to_string(own.render), [] {});
 		}
 		Step(FrameName(n, "the check has passed"), [&] { Dispatch(n, compute_ring); });

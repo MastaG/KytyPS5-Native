@@ -46,7 +46,7 @@ Figures Usual(const Series& s) {
 	}
 	f.frame_ms       = ms;
 	f.gpu_ms         = ms * 0.93;
-	f.picture        = Figures::Picture {1440, true, "FSR 4 Lite", 2160};
+	f.picture        = Figures::Picture {1440, true, "FSR 4 Lite", 2160, false, 1008};
 	f.upscaler_ms    = 2.4;
 	f.running        = {As("FSR 4"), {}};
 	f.generator      = "FSR 3.1";
@@ -192,6 +192,10 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	}
 	if (level == Level::Full && c.name == "fg_even" && percent <= 100) {
 		CHECK(std::ranges::any_of(a.rows, [](const Row& row) { return row.label == "Threads" && row.values.size() == 3; }), of);
+	}
+	if ((level == Level::Panel || level == Level::Full) && c.name == "smooth" && percent <= 100) { // the size now, and beside it the most where no row has to go for that
+		const auto row = std::ranges::find(a.rows, "Picture", &Row::label);
+		CHECK(row != a.rows.end() && row->values[0].text.starts_with("1008p ") && row->values[0].text.ends_with(" → FSR 4 Lite → 4K") && (percent > 75 || row->values[0].text.starts_with("1008p (up to 1440p)")), of);
 	}
 	if (level == Level::Full && c.name == "smooth" && percent <= 100) { // all of it has room there
 		for (const char* label: {"Cores", "Threads", "Kyty", "GPU memory", "1 % low", "Longest", "Build"}) {

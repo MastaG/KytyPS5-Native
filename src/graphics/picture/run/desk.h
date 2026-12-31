@@ -71,8 +71,13 @@ bool                          OutputUnused();
 struct PacketSize {
 	int  lines      = 0;     // 0: none has come, or they have stopped
 	bool goes_below = false; // it is the most, and some are smaller
+	int  now        = 0;     // the last packet's
+	bool varies     = false; // it goes with the load
 };
 PacketSize                    PacketRenderSize();
+// The height of the last picture of the game that was read on its way through its own FSR 3 or TAA. 0: none has been, or none for
+// a second of the game's time.
+int                           SceneLines();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
 bool                          RenderTableMapped();
 // The profile knows that table, and this start does not get at it: Kyty holds it through the title's own FSR 3, which does not run on the title's PSSR route.

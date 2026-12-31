@@ -133,13 +133,14 @@ PICTURE_TEST(PssrStatus) {
             return std::pair(render.Largest(), render.GoesBelow());
 		};
 		using Says = std::pair<uint32_t, bool>;
-		CHECK(packets(720, 3, Outcome::None) == Says(0, false)); // (nothing took them)
+		const auto now = [&] { return std::pair(sizes.Now().render.Last(), sizes.Now().render.Varies()); };
+		CHECK(packets(720, 3, Outcome::None) == Says(0, false) && now() == Says(0, false)); // (nothing took them)
 		// PPSA21564 as it was played: its title screen, then play, with a few frames smaller now and then.
-		CHECK(packets(2160, 26) == Says(2160, false) && packets(1872, 17) == Says(2160, true));
-		CHECK(packets(1368, 119) == Says(2160, true) && packets(1368, 1) == Says(1368, false) && packets(1368, 3700) == Says(1368, false));
+		CHECK(packets(2160, 26) == Says(2160, false) && packets(1872, 17) == Says(2160, true) && now() == Says(1872, false));
+		CHECK(packets(1368, 119) == Says(2160, true) && packets(1368, 1) == Says(1368, false) && packets(1368, 3700) == Says(1368, false) && now() == Says(1368, false)); // (two changes are no load)
 		for (int i = 0; i < 200; i++) CHECK(packets(1080, 6 + i % 60) == Says(1368, true) && packets(1368, 6 + i % 130) == Says(1368, true)); // (no flicker)
 		CHECK(packets(1080, 119) == Says(1368, true) && packets(1080, 1) == Says(1080, false)); // it stays there
-		CHECK(packets(1368, 200) == Says(1368, false));
+		CHECK(packets(1368, 200) == Says(1368, false) && now() == Says(1368, true));
 		// One that takes another size each frame: the largest of the last while, which a size that comes no more is out of after 600.
 		CHECK(packets(2088, 1) == Says(2088, false));
 		for (int i = 0; i < 100; i++) CHECK(packets(1296, 1) == Says(2088, true) && packets(1224, 1) == Says(2088, true));

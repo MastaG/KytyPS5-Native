@@ -189,7 +189,7 @@ private:
 			f.running.upscaler = picture->feature;
 			f.game_upscaler    = GameUpscalerText(NativeUpscaler::GameUpscalerLabel(), NativeUpscaler::PssrRoute(), find("upscaler"));
 			f.upscaler_ms      = picture->upscaler.empty() ? 0 : static_cast<double>(NativeUpscaler::UpscalerMs());
-			f.picture          = Figures::Picture {picture->render_h, picture->up_to, picture->upscaler, picture->output_h, picture->stretched};
+			f.picture          = Figures::Picture {picture->render_h, picture->up_to, picture->upscaler, picture->output_h, picture->stretched, picture->now_h};
 		}
 	}
 

@@ -366,8 +366,9 @@ int MadeLines() { return g_run.upscaler.MadeLines(); }
 bool OutputUnused() { return g_run.choices.OutputUnused(); }
 PacketSize PacketRenderSize() {
 	const auto render = g_run.frames.PacketLines();
-	return {.lines = static_cast<int>(render.Largest()), .goes_below = render.GoesBelow()};
+	return {.lines = static_cast<int>(render.Largest()), .goes_below = render.GoesBelow(), .now = static_cast<int>(render.Last()), .varies = render.Varies()};
 }
+int SceneLines() { return static_cast<int>(g_run.frames.SceneLines()); }
 bool RenderTableMapped() { return g_run.choices.TableMapped(); }
 bool RenderTableOutOfReach() { return g_run.title.PssrRoute() && g_run.title.Profile().render_sizes && !g_run.choices.TableMapped(); }
 RenderResolutionInfo RenderResolutionState() {

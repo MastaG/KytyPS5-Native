@@ -1622,6 +1622,15 @@ Env WithPackets(const char* upscaler, const char* guard = "1") {
 
 // The game's packets stop, and its pictures go on: they are its own from then on, whether anybody knows its TAA or not. A TAA that is a draw is known by the
 // dispatch that reads its picture. The next packet ends it.
+PICTURE_TEST(RunSaysNoSizeOfAPictureLongGone) {
+	Run::LastLines lines;
+	CHECK(lines.At(0) == 0 && lines.At(5) == 0);
+	lines.Seen(864, 100);
+	CHECK(lines.At(100) == 864 && lines.At(100.9) == 864 && lines.At(101.1) == 0);
+	lines.Seen(900, 200);
+	CHECK(lines.At(200.5) == 900);
+}
+
 PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 	static std::atomic<double> later;
 	later = 0;
@@ -1648,7 +1657,7 @@ PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 	run.frames.StartWorker();
 	CHECK(game.Until([&] { return run.upscaler.Session().Running() && RowOfUpscaler(run).empty(); }, 14000));
 	const auto lines = [&] { return run.frames.PacketLines().Largest(); }; // what the overlay, the status line and the menu say the game renders at
-	CHECK(lines() == 1080);
+	CHECK(lines() == 1080 && run.frames.PacketLines().Last() == 1080);
 	plays(8, false);
 	CHECK(differs() && lines() == 1080); // (a moment)
 	plays(4, false);

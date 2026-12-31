@@ -180,6 +180,7 @@ void Frames::NoteOwn(const Adapters::CapturedFrame& s) {
 	if (level.w != 0 && s.n.render != level && (title_.SizedAtStart() || s.n.output == Titles::kFullOutput)) return;
 	const auto& title = title_.Profile();
 	const bool  told  = s.n.output == s.n.render || !title.last_pass || (title.taa && title.taa->numbers.output_size.Valid());
+	scene_lines_.Seen(s.n.render.h, GameSec());
 	own_made_.store({s.n.render.h, told ? s.n.output.h : 0}, std::memory_order_relaxed);
 }
 void Frames::TaaDispatch(const Taa::Pass& pass, WrittenNow written) {

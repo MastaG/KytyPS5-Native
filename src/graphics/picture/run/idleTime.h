@@ -82,4 +82,23 @@ private:
 	std::atomic<double> last_ {-1e9}, since_ {0};
 };
 
+// The height that the game's last picture was rendered at, for a line that the player reads, in GameTime: one that no picture has had for a second is not said to
+// be so now. RECORD tells of it; any thread asks.
+class LastLines {
+public:
+	void                   Seen(uint32_t lines, double now) { last_.store({lines, static_cast<float>(now)}, std::memory_order_relaxed); }
+	[[nodiscard]] uint32_t At(double now) const { // 0: none yet, or none any more
+		const auto last = last_.load(std::memory_order_relaxed);
+		return now - static_cast<double>(last.at) > kGap ? 0 : last.lines;
+	}
+
+private:
+	static constexpr double kGap = 1.0;
+	struct Last {
+		uint32_t lines = 0;
+		float    at    = 0;
+	};
+	std::atomic<Last> last_ {Last {}};
+};
+
 } // namespace Picture::Run

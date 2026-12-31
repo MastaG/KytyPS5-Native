@@ -124,6 +124,7 @@ int PassLines() { return 0; }
 int MadeLines() { return 0; }
 bool OutputUnused() { return false; }
 PacketSize PacketRenderSize() { return {}; }
+int SceneLines() { return 0; }
 bool RenderTableMapped() { return false; }
 bool RenderTableOutOfReach() { return false; }
 RenderResolutionInfo RenderResolutionState() { return {}; }
