@@ -16,6 +16,14 @@ bool WwatchArmed() { return false; }
 void WwatchPick(uint64_t /*ident*/, uint64_t /*data*/, uint32_t /*fflags*/) {}
 } // namespace Libs::Graphics::NativeGpu
 
+#ifdef __linux__
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 namespace {
 
 namespace EventQueue = Libs::LibKernel::EventQueue;
@@ -106,6 +114,59 @@ void TestLevelEventWakesEveryWaiter() {
 	second.join();
 	Check(EventQueue::KernelDeleteEqueue(queue) == OK, "delete the level-waiters queue");
 }
+
+#ifdef __linux__
+// Wait until the thread is actually asleep, not just about to enter KernelWaitEqueue.
+std::thread StartBlocked(auto wait) {
+	std::atomic<pid_t> tid {0};
+	std::thread thread([&tid, wait] {
+		tid = gettid();
+		wait();
+	});
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < end) {
+		long number = -1;
+		if (tid != 0 && std::ifstream("/proc/self/task/" + std::to_string(tid.load()) + "/syscall") >> number &&
+		    number == SYS_futex) {
+			return thread;
+		}
+		std::this_thread::yield();
+	}
+	Check(false, "waiter reached its futex");
+	return thread;
+}
+
+// Two indefinite waiters plus a periodic timer catch single-notification wakes regardless of scheduler pick.
+void TestTimerWakesIndefiniteWaiter(bool update) {
+	EventQueue::KernelEqueue queue {};
+	Check(EventQueue::KernelCreateEqueue(&queue, "timer-waiters") == OK, "create timer waiters queue");
+	if (update) {
+		Check(EventQueue::KernelAddTimerEvent(queue, 7, 10'000'000, nullptr) == OK, "schedule distant periodic timer");
+	}
+	std::atomic<int> delivered {0};
+	const auto       wait_for_timer = [&] {
+		EventQueue::KernelEvent event {};
+		int                     out = 0;
+		Check(EventQueue::KernelWaitEqueue(queue, &event, 1, &out, nullptr) == OK && out == 1 &&
+		          event.ident == 7 && event.filter == EventQueue::KERNEL_EVFILT_TIMER && event.data >= 1,
+		      "indefinite wait returns the periodic timer");
+		delivered.fetch_add(1, std::memory_order_acq_rel);
+	};
+	auto first  = StartBlocked(wait_for_timer);
+	auto second = StartBlocked(wait_for_timer);
+	Check(EventQueue::KernelAddTimerEvent(queue, 7, 50'000, nullptr) == OK, "insert or advance periodic deadline");
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (delivered.load(std::memory_order_acquire) < 2 && std::chrono::steady_clock::now() < end) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	Check(delivered.load(std::memory_order_acquire) == 2,
+	      "both indefinite waiters learned of the timer deadline without another signal");
+	first.join();
+	second.join();
+	Check(EventQueue::KernelDeleteEvent(queue, 7, EventQueue::KERNEL_EVFILT_TIMER) == OK, "delete periodic timer");
+	Check(EventQueue::KernelDeleteEqueue(queue) == OK, "delete timer waiters queue");
+}
+#endif
 
 void TestPeriodicTimerEvents() {
 	using namespace std::chrono_literals;
@@ -584,6 +645,12 @@ void TestConcurrentDelete() {
 int main() {
 	TestLevelUserEventDelivery();
 	TestLevelEventWakesEveryWaiter();
+#ifdef __linux__
+	if (const char* all = std::getenv("KYTY_EQUEUE_WAKE_ALL"); all != nullptr && all[0] == '1') { // (one wake is not enough for two that sleep without an end)
+		TestTimerWakesIndefiniteWaiter(false);
+		TestTimerWakesIndefiniteWaiter(true);
+	}
+#endif
 	TestPeriodicTimerEvents();
 	TestDuplicateAddPreservesEventState();
 	TestCallbackStateOutlivesPort();

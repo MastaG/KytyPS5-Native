@@ -2249,6 +2249,7 @@ void KeepResolve(bool keep) {
 		g_user_set.store(k.user_set);
 		g_fb_over.store(k.fb_over);
 		SaveMenuChoice();
+		g_plan_dirty.store(true); // (the plan file for Decky says what runs again)
 	}
 	std::fprintf(stderr, "game menu: %s\n", keep ? "kept" : "reverted");
 	SetState(k.after);
@@ -6032,8 +6033,8 @@ void PlanFileTick() {
 	std::filesystem::create_directories(std::filesystem::path(to).parent_path(), ec);
 	const std::string tmp = to + ".new";
 	if (FILE* f = std::fopen(tmp.c_str(), "w")) {
-		std::fputs(IP::PlanJson(im.plan, im.caps, im.want, im.disp, static_cast<long long>(std::time(nullptr)), &status).c_str(), f);
-		if (std::fclose(f) == 0 && std::rename(tmp.c_str(), to.c_str()) == 0) written = content;
+		const bool whole = std::fputs(IP::PlanJson(im.plan, im.caps, im.want, im.disp, static_cast<long long>(std::time(nullptr)), &status).c_str(), f) >= 0;
+		if (std::fclose(f) == 0 && whole && std::rename(tmp.c_str(), to.c_str()) == 0) written = content;
 	}
 }
 
