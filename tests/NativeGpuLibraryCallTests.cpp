@@ -1,5 +1,5 @@
 // An upscaler's own commands in the title's frame (Boundary::call): the check of the buffer (native_gpu/libraryCall.h), and what the translator makes of it at the
-// place of a PSSR packet (nativePm4.cpp), run on a made-up command processor. All words, addresses and programs are made up; the rest of the upscaler's side is
+// place of a PSSR packet and in front of a draw (nativePm4.cpp), run on a made-up command processor. All words, addresses and programs are made up; the rest of the upscaler's side is
 // FrameLedgerStampTests.cpp's.
 #include "FrameLedgerUpscaler.h"
 #include "graphics/native_gpu/hostCallTimes.h"
@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace Libs::Graphics::NativeGpu;
@@ -25,6 +26,7 @@ using Words = std::vector<uint32_t>;
 
 constexpr uint64_t kTracker = 0x400000fff410ull, kFence = 0x2000001000ull, kShadow = 0x400000800000ull, kStamps = 0x400000001000ull;
 constexpr uint64_t kTitleProgram = 0x7654300, kInstead = 0x999900, kBehind = 0x777700, kGuides = 0x888800, kRetire = 77;
+constexpr uint64_t kLastPassTable = 0x7'0000'1230ull, kImagesDone = 0x5550000;
 constexpr uint32_t kFlipMarker = 0x68750777u; // in a NOP of the title's it is a flip
 
 void Check(bool ok, const std::string& what) {
@@ -50,6 +52,7 @@ Words Nop(uint32_t body, uint32_t first = 0) {
 	return w;
 }
 const Words kPssr = {Pkt(0x10, 4) | (0x1Bu << 2u), 1, 2, 3, 4};
+const Words kDraw = {Pkt(0x2D, 2), 3, 2}; // three vertices
 
 // ---- The library's side
 
@@ -274,12 +277,12 @@ void TestWrites() {
 
 // ---- In the title's frame
 
-constexpr uint32_t kRegs[] = {0x204, 0x205, 0x206, 0x207, 0x208, 0x209, 0x20c, 0x20d, 0x212, 0x213, 0x215, 0x228, 0x22a, 0x240, 0x241, 0x242, 0x243, 0x244, 0x245, 0x246, 0x24f};
+constexpr uint32_t kRegs[] = {0x00c, 0x00d, 0x204, 0x205, 0x206, 0x207, 0x208, 0x209, 0x20c, 0x20d, 0x212, 0x213, 0x215, 0x228, 0x22a, 0x240, 0x241, 0x242, 0x243, 0x244, 0x245, 0x246, 0x24f};
 uint32_t           TitleValue(uint32_t reg) { return reg == 0x20c ? Lo(kTitleProgram >> 8u) : (reg == 0x20d ? 0u : 0x1000u + reg); }
 
 // A command processor of the packets that count here, with CP shadowing: a register written while it is on goes to S as well.
 struct Machine {
-	enum Kind { Group, Drain, Barrier, Clock };
+	enum Kind { Group, Drain, Barrier, Clock, Draw, Passed /* the tracker's word */, ImagesDone };
 	struct Step {
 		Kind     kind;
 		uint64_t at = 0; // the program; the clock's address
@@ -317,6 +320,7 @@ struct Machine {
 					if ((b[2] & (1u << 20u)) == 0) Run(reinterpret_cast<const uint32_t*>(b[0] | (static_cast<uint64_t>(b[1]) << 32u)), b[2] & 0xfffffu);
 					break;
 				case 0x15: steps.push_back({Group, (static_cast<uint64_t>(regs[0x20c]) << 8u) | (static_cast<uint64_t>(regs[0x20d] & 0xffu) << 40u), b[0], regs}); break;
+				case 0x2D: steps.push_back({Draw, regs[0x00c] | static_cast<uint64_t>(regs[0x00d]) << 32u, 0, regs}); break;
 				case 0x46:
 					if (b[0] == 0x407u) steps.push_back({Drain});
 					break;
@@ -324,6 +328,8 @@ struct Machine {
 					const uint64_t at = b[2] | (static_cast<uint64_t>(b[3]) << 32u);
 					if (at == kFence) steps.push_back({Barrier});
 					if ((b[1] >> 29u) == 3u) steps.push_back({Clock, at});
+					if (at == kTracker) steps.push_back({Passed});
+					if (at == kImagesDone) steps.push_back({ImagesDone, b[4]});
 					break;
 				}
 				default: break;
@@ -368,28 +374,29 @@ struct Title {
 	~Title() { SetCpShadowValidation(0); }
 	[[nodiscard]] bool Shadowed() const { return way == Way::Shadowed || way == Way::Session; }
 
-	// `front`, a PSSR packet if `asks`, `back`: words that have to stay where they are until the machine has run them.
-	Pm4TranslateResult Translate(Pm4Translator& with, const Words& all, size_t front, bool asks) const {
+	// `front`, the packet that asks (or none), `back`: words that have to stay where they are until the machine has run them.
+	Pm4TranslateResult Translate(Pm4Translator& with, const Words& all, size_t front, const Words& asks) const {
 		const uint64_t va = Va(all.data());
 		if (way != Way::Session) {
 			with.SetSource({SourcePiece {0, static_cast<uint32_t>(all.size()), va}});
 			return with.Translate(all);
 		}
-		const auto              pssr = static_cast<uint32_t>(asks ? kPssr.size() : 0), before = static_cast<uint32_t>(front);
+		const auto              packet = static_cast<uint32_t>(asks.size()), before = static_cast<uint32_t>(front);
 		std::vector<DirectSpan> spans;
 		std::vector<DirectReg>  regs; // the scan tells of these alone: the copy knows no other of the title's
 		if (before != 0) {
 			for (const uint32_t reg: Picture::Gpu::kTouchedSh) regs.push_back({1, reg, TitleValue(reg)});
+			for (const uint32_t reg: {0x00cu, 0x00du}) regs.push_back({1, reg, TitleValue(reg)}); // (what the draw reads its table by)
 			spans.push_back({0, before, va, 0, 0, 0, static_cast<uint32_t>(regs.size())});
 		}
-		if (all.size() > front + pssr) spans.push_back({pssr, static_cast<uint32_t>(all.size()) - before - pssr, va + 4ull * (front + pssr)});
+		if (all.size() > front + packet) spans.push_back({packet, static_cast<uint32_t>(all.size()) - before - packet, va + 4ull * (front + packet)});
 		with.SetDirectSpans(spans, {}, {}, regs);
-		return with.Translate(asks ? kPssr : Words {});
+		return with.Translate(asks);
 	}
-	Pm4TranslateResult Frame(const Words& front, bool asks, const Words& back) {
+	Pm4TranslateResult Frame(const Words& front, const Words& asks, const Words& back) {
 		static Words all; // (its memory is what the machine reads)
-		all = Cat({front, asks ? kPssr : Words {}, back});
-		if (asks && !g_library_ranges.On()) { // One that is thrown away: the next asks for the same call again, and gets the same words.
+		all = Cat({front, asks, back});
+		if (!asks.empty() && !g_library_ranges.On()) { // One that is thrown away: the next asks for the same call again, and gets the same words.
 			const auto thrown = t.Clone(), again = t.Clone();
 			const auto a = Translate(*thrown, all, front.size(), asks), b = Translate(*again, all, front.size(), asks);
 			Check(a.ok && a.ib == b.ib, "the same buffer once more");
@@ -413,6 +420,12 @@ bool TitleRegisters(const std::array<uint32_t, 0x400>& regs) {
 	return std::ranges::all_of(kRegs, [&](uint32_t reg) { return regs[reg] == TitleValue(reg); });
 }
 bool OfLibrary(const Machine::Step& s) { return s.kind == Machine::Group && s.at >= Va(g_library) && s.at < Va(g_library) + sizeof(g_library); }
+// The last pass that ran. (Behind it comes the tracker's word.)
+const Machine::Step& LastGroup(const Machine& m) {
+	const auto last = std::find_if(m.steps.rbegin(), m.steps.rend(), [](const Machine::Step& s) { return s.kind == Machine::Group; });
+	Check(last != m.steps.rend(), "a pass ran");
+	return *last;
+}
 size_t Count(const Machine& m, uint64_t program) {
 	return static_cast<size_t>(std::ranges::count_if(m.steps, [&](const Machine::Step& s) { return s.kind == Machine::Group && s.at == program; }));
 }
@@ -436,7 +449,8 @@ void Goes(const Machine& m, const std::string& name) {
 		n++;
 	}
 	Check(n == kDispatches && last - first == n - 1, name + ": all of its work, and nothing amid it");
-	Check(first >= 3 && m.steps[first - 3].kind == Machine::Drain && m.steps[first - 2].kind == Machine::Barrier && m.steps[first - 1].kind == Machine::Drain, // (its own)
+	const size_t marks = first >= 2 && m.steps[first - 2].kind == Machine::Passed ? 1 : 0; // (of a boundary with a frame's number)
+	Check(first >= 3 + marks && m.steps[first - 3 - marks].kind == Machine::Drain && m.steps[first - 2 - marks].kind == Machine::Barrier && m.steps[first - 1].kind == Machine::Drain, // (its own)
 	      name + ": the title's work is done and visible before it");
 	Check(last + 2 < m.steps.size() && m.steps[last + 1].kind == Machine::Drain && m.steps[last + 2].kind == Machine::Barrier, name + ": it is done and visible behind it");
 	const auto behind = static_cast<size_t>(std::ranges::find_if(m.steps, [](const Machine::Step& s) { return s.kind == Machine::Group && s.at == kBehind; }) - m.steps.begin());
@@ -456,17 +470,17 @@ void TestPlaces(Way way, bool fast, bool split) {
 			const std::string name = how + ", at the " + p.name + (guides ? " behind guide copies" : "");
 			Title             title(way, fast, split);
 			title.cp.regs.fill(0xdead), title.cp.s.fill(0);
-			title.Frame(front, false, {}); // the registers come from an earlier buffer, too
+			title.Frame(front, {}, {}); // the registers come from an earlier buffer, too
 			const auto call = MakeCall(whole);
 			Ask(call, guides ? Cat({Sh(0x20c, {Lo(kGuides >> 8u), 0}), Sh(0x204, {5, 5, 5, 8, 8, 1}), Sh(0x240, {9, 9, 9, 9, 9, 9}), Dispatch(60)}) : Words {});
-			const auto r = title.Frame(p.front ? front : Words {}, true, p.back ? back : Words {});
+			const auto r = title.Frame(p.front ? front : Words {}, kPssr, p.back ? back : Words {});
 			Check(call->answer.kind == CallAnswer::Kind::Taken, name + ": " + call->answer.Text());
 			Goes(title.cp, name);
 			Check(Count(title.cp, kGuides) == (guides ? 1u : 0u) && Count(title.cp, kInstead) == 0, name + ": the copies, and nothing instead of it");
 			Check(TitleRegisters(title.cp.regs), name + ": the title's registers are back");
 			if (p.back) {
-				const auto& s = title.cp.steps.back();
-				Check(s.kind == Machine::Group && s.at == kTitleProgram && s.groups == 9 && TitleRegisters(s.regs), name + ": the title's next pass has them");
+				const auto& s = LastGroup(title.cp);
+				Check(s.at == kTitleProgram && s.groups == 9 && TitleRegisters(s.regs), name + ": the title's next pass has them");
 			}
 			Check(!title.Shadowed() || (title.cp.shadowing && TitleRegisters(title.cp.s)), name + ": S has them, and shadowing is on again");
 			const auto& points = r.segments[0].points;
@@ -479,8 +493,8 @@ void TestPlaces(Way way, bool fast, bool split) {
 			Check(std::ranges::none_of(r.shader_addrs, [](uint64_t at) { return at >= Va(g_library) && at < Va(g_library) + sizeof(g_library); }) &&
 			          (!p.front || way == Way::Session || std::ranges::find(r.shader_addrs, kTitleProgram) != r.shader_addrs.end()),
 			      name + ": its programs are not among those that are logged and dumped, the title's are");
-			title.Frame({}, false, back); // and the next buffer begins with them
-			Check(title.cp.steps.back().at == kTitleProgram && TitleRegisters(title.cp.steps.back().regs), name + ": the next buffer has them");
+			title.Frame({}, {}, back); // and the next buffer begins with them
+			Check(LastGroup(title.cp).at == kTitleProgram && TitleRegisters(LastGroup(title.cp).regs), name + ": the next buffer has them");
 		}
 	}
 }
@@ -490,10 +504,10 @@ void TestRefusedInFrame() {
 	const Words front = Cat({TitleSets(), Dispatch(7)}), back = Dispatch(9);
 	const auto  goes  = [&](const std::shared_ptr<Call>& call, const char* reason, Title& title) {
         Ask(call);
-        title.Frame(front, true, back);
+        title.Frame(front, kPssr, back);
         Check(call->answer.kind == CallAnswer::Kind::Refused && std::string(call->answer.reason) == reason, call->answer.Text());
         Check(std::ranges::none_of(title.cp.steps, OfLibrary) && Count(title.cp, kInstead) == 1 && Count(title.cp, kBehind) == 0, std::string(reason) + ": the other commands in its place, and nothing behind it");
-        Check(TitleRegisters(title.cp.regs) && title.cp.steps.back().groups == 9, std::string(reason) + ": the title goes on");
+        Check(TitleRegisters(title.cp.regs) && LastGroup(title.cp).groups == 9, std::string(reason) + ": the title goes on");
 	};
 	for (const Way way: kWays) {
 		Title title(way, true, false);
@@ -515,7 +529,7 @@ void TestRefusedInFrame() {
 		title.oracle.writable = true;
 		const auto good = MakeCall(Whole());
 		Ask(good);
-		title.Frame(front, true, back);
+		title.Frame(front, kPssr, back);
 		Check(good->answer.kind == CallAnswer::Kind::Taken, "the next one goes in");
 		Goes(title.cp, "after refusals");
 	}
@@ -550,17 +564,70 @@ void TestFrameByFrame() {
 				const std::string name = std::string(kWayNames[static_cast<int>(way)]) + ", picture " + std::to_string(i) + " with a wrong command in " + std::to_string(wrong);
 				const auto        call = MakeCall(i == wrong ? Cat({frames[i], draw}) : frames[i]);
 				Ask(call);
-				title.Frame(front, true, back);
+				title.Frame(front, kPssr, back);
 				Check((call->answer.kind == CallAnswer::Kind::Refused) == (i == wrong), name + ": " + call->answer.Text());
 				const auto work = std::ranges::count_if(title.cp.steps, OfLibrary);
 				Check(work == (i == wrong ? 0 : i == 1 ? 2 : 1) && Count(title.cp, kInstead) == (i == wrong ? 1u : 0u) && Count(title.cp, kBehind) == (i == wrong ? 0u : 1u), name + ": its work, or what stands in for it");
-				Check(TitleRegisters(title.cp.regs) && TitleRegisters(title.cp.steps.back().regs) && title.cp.steps.back().groups == 9, name + ": the title goes on");
+				Check(TitleRegisters(title.cp.regs) && TitleRegisters(LastGroup(title.cp).regs) && LastGroup(title.cp).groups == 9, name + ": the title goes on");
 			}
 		}
 	}
 }
 
-// At a pass that runs behind what the boundary puts in, a call has no place.
+// In front of the title's last pass, a draw that reads the picture: the call, what follows it, and the draw, once, with the table that it is given. Behind the draw
+// the title's registers and the mark that lets go of the images it has read; the one that lets go of the commands comes before it. A refused call: what stands in
+// for it, and the same draw.
+void TestBeforeADraw(Way way, bool fast, bool split) {
+	const Words front = Cat({TitleSets(), Dispatch(7)}), back = Dispatch(9), whole = Whole();
+	Words       wrong = whole;
+	std::copy(kDraw.begin(), kDraw.end(), wrong.begin()); // (a kind of command that it may not have)
+	uint32_t commands = 0;
+	for (size_t i = 0; i < whole.size(); i += CommandSize(whole[i])) commands++;
+	const auto at = [](const Machine& m, const auto& is) { return static_cast<size_t>(std::ranges::find_if(m.steps, is) - m.steps.begin()); };
+	for (const bool taken: {true, false}) {
+		for (const auto& [name, before, behind]: {std::tuple {"middle", true, true}, std::tuple {"end", true, false}, std::tuple {"alone", false, false}}) {
+			const std::string what = std::string(kWayNames[static_cast<int>(way)]) + (fast ? ", fast" : "") + (split ? ", split" : "") + ", before a draw at the " + name + (taken ? "" : ", refused");
+			Title             title(way, fast, split);
+			title.cp.regs.fill(0xdead), title.cp.s.fill(0);
+			g_up             = {};
+			const auto plain = title.Frame(front, {}, {}).stats.packets; // (the registers come from an earlier buffer, too)
+			const auto call  = MakeCall(taken ? whole : wrong);
+			Ask(call);
+			g_up.last_pass = kLastPassTable, g_up.images_done = kImagesDone;
+			g_up.boundary.id = 5, g_up.boundary.reads_later = true;
+			const auto  r = title.Frame(before ? front : Words {}, kDraw, behind ? back : Words {});
+			const auto& m = title.cp;
+			Check((call->answer.kind == CallAnswer::Kind::Taken) == taken, what + ": " + call->answer.Text());
+			Check(g_up.asked == 3, what + ": asked once in each of the three translations");
+			if (taken) Goes(m, what);
+			Check(Count(m, kInstead) == (taken ? 0u : 1u) && Count(m, kBehind) == (taken ? 1u : 0u) && (taken || std::ranges::none_of(m.steps, OfLibrary)), what + ": it, or what stands in for it");
+			const auto   is_draw = [](const Machine::Step& s) { return s.kind == Machine::Draw; };
+			const size_t draw = at(m, is_draw), work = at(m, [&](const Machine::Step& s) { return s.kind == Machine::Group && s.at == (taken ? kBehind : kInstead); });
+			Check(std::ranges::count_if(m.steps, is_draw) == 1 && r.stats.draws == 1 && r.stats.ops[0x2D] == 1, what + ": the draw is there once");
+			Check(draw > work + 2 && m.steps[work + 1].kind == Machine::Drain && m.steps[work + 2].kind == Machine::Barrier, what + ": behind the picture, which is done and visible");
+			auto regs = m.steps[draw].regs;
+			Check(m.steps[draw].at == kLastPassTable, what + ": it reads the table that it was given");
+			regs[0x00c] = TitleValue(0x00c), regs[0x00d] = TitleValue(0x00d);
+			Check(TitleRegisters(regs) && TitleRegisters(m.regs), what + ": everything else is the title's, and behind it that too");
+			const auto   is_mark = [](const Machine::Step& s) { return s.kind == Machine::Passed; };
+			const size_t passed = static_cast<size_t>(std::find_if(m.steps.begin() + static_cast<ptrdiff_t>(work), m.steps.end(), is_mark) - m.steps.begin()), done = at(m, [](const Machine::Step& s) { return s.kind == Machine::ImagesDone; });
+			Check(done < m.steps.size() && done > draw && m.steps[done].at == 5, what + ": the images are let go behind the draw");
+			const auto& points = r.segments[0].points;
+			Check(std::ranges::count_if(points, [](const TrackerPoint& t) { return t.kind == TrackerPoint::Kind::UpscalerOutput && t.addr == kRetire; }) == 1 && passed < draw, what + ": and the commands before it");
+			if (behind) Check(LastGroup(m).at == kTitleProgram && LastGroup(m).groups == 9 && TitleRegisters(LastGroup(m).regs), what + ": the title goes on");
+			if (way == Way::Walk) {
+				const uint32_t title_packets = (before ? plain : 0u) + 1u + (behind ? 1u : 0u);
+				Check(r.stats.packets == title_packets + (taken ? commands : 0u), what + ": each packet counts once: " + std::to_string(r.stats.packets));
+			}
+			Check(!title.Shadowed() || TitleRegisters(m.s), what + ": S has the title's registers");
+			g_up = {};
+			title.Frame({}, {}, back);
+			Check(LastGroup(m).at == kTitleProgram && TitleRegisters(LastGroup(m).regs), what + ": the next buffer has them");
+		}
+	}
+}
+
+// At a pass that runs behind what the boundary puts in, and whose step cannot be taken up again, a call has no place.
 void TestOtherPlace() {
 	Title       title(Way::Walk, true, false);
 	const auto  call = MakeCall(Whole());
@@ -579,9 +646,9 @@ void TestClocks() {
 		Ask(call);
 		if (way == Way::Walk) { // a buffer that is refused behind the call, and comes again
 			const Words wrong = Cat({kPssr, {0x12345678u}});
-			Check(!title.Translate(title.t, wrong, 0, true).ok, "no buffer for the GPU");
+			Check(!title.Translate(title.t, wrong, 0, kPssr).ok, "no buffer for the GPU");
 		}
-		title.Frame(Cat({TitleSets(), Dispatch(7)}), true, Dispatch(9));
+		title.Frame(Cat({TitleSets(), Dispatch(7)}), kPssr, Dispatch(9));
 		std::vector<size_t> clocks, work;
 		for (size_t i = 0; i < title.cp.steps.size(); i++) {
 			if (title.cp.steps[i].kind == Machine::Clock) clocks.push_back(i);
@@ -613,7 +680,7 @@ int HeldWaits() {
 			title.t.SetWaitsVerbatim(as_written);
 			const auto call = MakeCall(Cat({Program0(), Dispatch(1), Release(Label(), 3), more, Dispatch(2)}));
 			Ask(call);
-			title.Frame(Cat({TitleSets(), Dispatch(7)}), true, Dispatch(9));
+			title.Frame(Cat({TitleSets(), Dispatch(7)}), kPssr, Dispatch(9));
 			Check(call->answer.Text() == (as_written ? "taken" : "refused: a diagnostic switch holds its waits on the processor"), "waits that are held: " + call->answer.Text());
 			Check(Count(title.cp, kInstead) == (as_written ? 0u : 1u) && TitleRegisters(title.cp.regs), "waits that are held: the title goes on");
 		}
@@ -632,7 +699,7 @@ int main(int argc, char** argv) {
 	TestWrites();
 	for (const Way way: kWays) {
 		for (const bool fast: {false, true}) {
-			for (const bool split: {false, true}) TestPlaces(way, fast, split);
+			for (const bool split: {false, true}) TestPlaces(way, fast, split), TestBeforeADraw(way, fast, split);
 		}
 	}
 	TestRefusedInFrame();

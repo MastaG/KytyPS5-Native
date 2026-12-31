@@ -4572,6 +4572,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// A buffer of commands of Kyty's own that the title's frame gets at the packet the walk is at (NativeUpscaler::Boundary::call; take_call checks it). From the
 	// end of that packet's step the walk goes through it as through one the title called (enter_call): `dcb` and `dw` are the call's until its last packet is
 	// done, and then the title's again (leave_call).
+	//
+	// A call can also go in front of a packet that still has to run (CallPlace::InFront). The packet's step ends then with what the boundary puts in, and the walk
+	// comes to the packet a second time behind the call. Everything was asked the first time: the answers wait in `answered`, and the second step begins with them.
 	struct Called {
 		std::shared_ptr<Picture::Gpu::Call> call;
 		std::vector<uint32_t>               words; // a copy, which nobody writes: those that were checked are those that are translated
@@ -4585,6 +4588,18 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	};
 	std::unique_ptr<Called> called;
 	bool                    in_call = false;
+	enum class CallPlace : uint8_t {
+		None,    // the packet comes after what the boundary puts in, and its step cannot be taken up again
+		AtEnd,   // nothing of the packet's own comes after that
+		InFront, // the packet does, in a second step
+	};
+	struct DrawAnswers { // what a full-screen draw of the title's reads in the place of its own
+		NativeUpscaler::EffectsDraw effects;
+		uint64_t                    last_pass = 0; // the last pass's table (TakeComposite); 0: its own
+		uint32_t                    user      = 0; // the pair of user data registers that points to it
+		uint64_t                    frame     = 0; // whose picture is in it
+	};
+	std::optional<DrawAnswers> answered;
 	// By packet: each span takes its own packets' writes, and a buffer can hold thousands of both.
 	const auto by_packet = [](const DirectWrite& a, const DirectWrite& b) { return a.va < b.va; };
 	if (!std::is_sorted(dwrites.begin(), dwrites.end(), by_packet)) {
@@ -7291,16 +7306,16 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	auto emit_stamp = [&]() {
 		if (emit_stamp_words()) restore_touched_sh();
 	};
-	// Whether the call goes into the stream, behind the step of this packet; the answer says why not. `at_end`: nothing of this packet's own comes after what the
-	// boundary puts in. A refused one leaves nothing in the stream but references to its memory.
-	const auto take_call = [&](const NativeUpscaler::Boundary& upscaler, bool at_end) __attribute__((noinline)) {
+	// Whether the call goes into the stream, behind the step of this packet; the answer says why not. A refused one leaves nothing in the stream but references to
+	// its memory.
+	const auto take_call = [&](const NativeUpscaler::Boundary& upscaler, CallPlace place) __attribute__((noinline)) {
 		Picture::Gpu::Call& call   = *upscaler.call;
 		const auto          refuse = [&](const char* why) {
 			call.answer = {.kind = Picture::Gpu::CallAnswer::Kind::Refused, .reason = why};
 			return false;
 		};
 		if (m_compute_ring || m_compute_queue) return refuse("the packet is on a compute queue");
-		if (!at_end) return refuse("the title's packet at this place runs after it");
+		if (place == CallPlace::None) return refuse("the title's packet at this place runs after it");
 		if (cond.active) return refuse("the packet is in a range that the GPU may skip");
 		if (!labels || m_fence_va == 0) return refuse("nothing could wait for the work before it (no fence address)");
 		if (!m_skip_ops.empty() || !m_force_refuse.empty()) return refuse("a diagnostic switch leaves packets out");
@@ -7359,8 +7374,13 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		}
 		restore_touched_sh();
 	};
-	auto emit_upscaler_boundary = [&](const NativeUpscaler::Boundary& upscaler, bool at_end = false) { // at_end: as take_call's
-		const bool refused = upscaler.call != nullptr && !take_call(upscaler, at_end);
+	// The images that a call reads may come from draws: their colour and depth metadata leaves the CB's and DB's caches before the texture unit reads it (as for a
+	// display copy), then the boundary's full barriers.
+	const auto flush_drawn_metadata = [&]() {
+		body.insert(body.end(), {Pkt3(IT_EVENT_WRITE, 1, false), 0x2eu, Pkt3(IT_EVENT_WRITE, 1, false), 0x2cu}); // FLUSH_AND_INV_CB_META, FLUSH_AND_INV_DB_META
+	};
+	auto emit_upscaler_boundary = [&](const NativeUpscaler::Boundary& upscaler, CallPlace place = CallPlace::None) {
+		const bool refused = upscaler.call != nullptr && !take_call(upscaler, place);
 		if (ledger != nullptr && upscaler.id != 0) LedgerRecord(LedgerCall::Other)->Named(upscaler.id);
 		physical_base_valid = false;
 		// Drain the accumulate waves and make every producer's writes visible to the pack's image loads.
@@ -8027,7 +8047,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 		}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-		if (ledger != nullptr && !in_call) ledger_packet();
+		if (ledger != nullptr && !in_call && !answered) ledger_packet();
 #endif
 		if (lib_here) [[unlikely]] {
 			uint32_t left = 0;
@@ -8072,7 +8092,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		cur_op                     = op;
 		const uint32_t body_count  = size - 1u;
 		const uint32_t* const bptr = dcb.data() + dw + 1;
-		stats.packets++;
+		stats.packets += answered && !in_call ? 0 : 1; // (else the second step of one)
 		if (physical_base_valid && proof_seg != segs_before) {
 			physical_base_valid = false;
 		}
@@ -8540,13 +8560,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						ScanShadowFeature(kScanFeatPssr);
 						static_assert(std::ranges::equal(NativeUpscaler::kTouchedSh, kScanFeatSh));
 						ScanShadowFeatureSite(source_va(static_cast<uint32_t>(dw), &left), m_compute_ring, [&](uint32_t off) { return sh.Find(off); });
-						// The colour may come from draws: their colour/depth metadata leaves the CB/DB caches before the
-						// texture unit reads it (as for a display copy), then the boundary's full barriers.
-						body.push_back(Pkt3(IT_EVENT_WRITE, 1, false));
-						body.push_back(0x2eu); // FLUSH_AND_INV_CB_META
-						body.push_back(Pkt3(IT_EVENT_WRITE, 1, false));
-						body.push_back(0x2cu); // FLUSH_AND_INV_DB_META
-						emit_upscaler_boundary(pssr, true);
+						flush_drawn_metadata();
+						emit_upscaler_boundary(pssr, CallPlace::AtEnd);
 					}
 					if (called == nullptr) Picture::StampDrop(); // (else leave_call)
 #endif
@@ -9747,86 +9762,95 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				break;
 			}
 			case IT_DRAW_INDEX_AUTO: { // a non-indexed draw: no index buffer to reference
-				log_draw(op, body_count >= 1 ? bptr[0] : 0, 0, false);
-				bool skipped = skip_draw();
+				bool skipped = false;
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-				uint64_t composite_ud = 0;
-				uint32_t composite_user = 0;
-				uint64_t composite_id = 0;
 				const uint64_t raster_ps = (static_cast<uint64_t>(reg(sh, 0x008)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009) & 0xffu) << 40u);
-                // Native 4K uses a raster postprocess consumer instead of the lower-resolution compute pass.
-                if (!skipped && !cond.active && body_count >= 1 && bptr[0] == 3 && NativeUpscaler::TaaRasterConsumerMatch(raster_ps) && labels && inserts()) {
-                    uint32_t ud[32] {}, have=0, left=0;
-                    for (uint32_t i=0; i<32; ++i) if (const auto* v=sh.Find(0x00Cu+i)) { ud[i]=*v; have|=1u<<i; }
-                    const uint64_t packet=source_va(static_cast<uint32_t>(dw), &left);
-                    NativeUpscaler::TaaCapture(packet,raster_ps,ud,have,false);
-                    NativeUpscaler::Boundary consumer;
-                    if (NativeUpscaler::TakeBoundary(packet,raster_ps,false,&consumer)) { ScanShadowFeature(kScanFeatTaa); emit_upscaler_boundary(consumer); }
-                    else emit_stamp(); // (this draw is the first reader of the title's own TAA)
-                }
-				if (!skipped && !cond.active && body_count >= 1 && bptr[0] == 3 && NativeUpscaler::TaaRasterShaderMatch(raster_ps) && labels && inserts()) {
-					uint32_t ud[32] {}, have = 0;
-					for (uint32_t i = 0; i < 32; ++i) if (const auto* v = sh.Find(0x00Cu + i)) { ud[i] = *v; have |= 1u << i; }
-					const uint64_t ps = (static_cast<uint64_t>(reg(sh, 0x008)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009) & 0xffu) << 40u);
-					auto target = [&](uint32_t i) { return (static_cast<uint64_t>(reg(cx, kCbColor0Base + i * kCbColorStride)) << 8u) |
-					    (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u); };
-					const uint32_t a2 = reg(cx, kCbColor0Attrib2);
-					NativeUpscaler::Boundary raster;
-					uint32_t left = 0;
-					if (NativeUpscaler::TakeRasterBoundary(source_va(static_cast<uint32_t>(dw), &left), ps, ud, have, target(0), target(1),
-					    ((a2 >> 14u) & 0x3fffu) + 1u, (a2 & 0x3fffu) + 1u, &raster)) {
-						ScanShadowFeature(kScanFeatTaa);
-						if (!raster.skip_dispatch) Picture::StampDrop(); // (the title's draw comes behind it and writes the picture)
-						emit_upscaler_boundary(raster);
-						skipped = raster.skip_dispatch;
+				const bool     second    = answered.has_value();
+				DrawAnswers    answers   = std::exchange(answered, std::nullopt).value_or(DrawAnswers {});
+				if (!second) { // (else a call has gone in front of this draw, and all of this was asked then)
+#endif
+					log_draw(op, body_count >= 1 ? bptr[0] : 0, 0, false);
+					skipped = skip_draw();
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+					// Native 4K uses a raster postprocess consumer instead of the lower-resolution compute pass.
+					if (!skipped && !cond.active && body_count >= 1 && bptr[0] == 3 && NativeUpscaler::TaaRasterConsumerMatch(raster_ps) && labels && inserts()) {
+						uint32_t ud[32] {}, have=0, left=0;
+						for (uint32_t i=0; i<32; ++i) if (const auto* v=sh.Find(0x00Cu+i)) { ud[i]=*v; have|=1u<<i; }
+						const uint64_t packet=source_va(static_cast<uint32_t>(dw), &left);
+						NativeUpscaler::TaaCapture(packet,raster_ps,ud,have,false);
+						NativeUpscaler::Boundary consumer;
+						if (NativeUpscaler::TakeBoundary(packet,raster_ps,false,&consumer)) { ScanShadowFeature(kScanFeatTaa); emit_upscaler_boundary(consumer); }
+						else emit_stamp(); // (this draw is the first reader of the title's own TAA)
 					}
-					Picture::StampDrop();
-				}
+					if (!skipped && !cond.active && body_count >= 1 && bptr[0] == 3 && NativeUpscaler::TaaRasterShaderMatch(raster_ps) && labels && inserts()) {
+						uint32_t ud[32] {}, have = 0;
+						for (uint32_t i = 0; i < 32; ++i) if (const auto* v = sh.Find(0x00Cu + i)) { ud[i] = *v; have |= 1u << i; }
+						const uint64_t ps = (static_cast<uint64_t>(reg(sh, 0x008)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009) & 0xffu) << 40u);
+						auto target = [&](uint32_t i) { return (static_cast<uint64_t>(reg(cx, kCbColor0Base + i * kCbColorStride)) << 8u) |
+						    (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u); };
+						const uint32_t a2 = reg(cx, kCbColor0Attrib2);
+						NativeUpscaler::Boundary raster;
+						uint32_t left = 0;
+						if (NativeUpscaler::TakeRasterBoundary(source_va(static_cast<uint32_t>(dw), &left), ps, ud, have, target(0), target(1),
+						    ((a2 >> 14u) & 0x3fffu) + 1u, (a2 & 0x3fffu) + 1u, &raster)) {
+							ScanShadowFeature(kScanFeatTaa);
+							if (!raster.skip_dispatch) Picture::StampDrop(); // (the title's draw comes behind it and writes the picture)
+							emit_upscaler_boundary(raster);
+							skipped = raster.skip_dispatch;
+						}
+						Picture::StampDrop();
+					}
 
-				// keep_taa_shader_hashes: a post pass of a state whose chain needs the title's resolved TAA (the open-world title's
-				// focus view, its pause/loading blur)
-				if (labels && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 4 && NativeUpscaler::TaaWanted()) {
-					NativeUpscaler::NoteKeepTaaShader(raster_ps, false);
-				}
-				// The pass that puts the scene and the effects made from the title's TAA together: it reads the raw scene (adapters/composite/effectsPass.h).
-				NativeUpscaler::EffectsDraw effects;
-				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && (bptr[0] == 3 || bptr[0] == 4) && NativeUpscaler::TaaWanted()) {
-					uint32_t ud[16] {}, have = 0;
-					for (uint32_t i = 0; i < 16; ++i) {
-						if (const uint32_t* v = sh.Find(0x00Cu + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
+					// keep_taa_shader_hashes: a post pass of a state whose chain needs the title's resolved TAA (the open-world title's
+					// focus view, its pause/loading blur)
+					if (labels && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 4 && NativeUpscaler::TaaWanted()) {
+						NativeUpscaler::NoteKeepTaaShader(raster_ps, false);
 					}
-					if (NativeUpscaler::TakeEffectsPass(raster_ps, ud, have, &effects)) {
-						ScanShadowFeature(kScanFeatComposite);
-						EmitSet(body, IT_SET_SH_REG, 0x00Cu + effects.user_data, static_cast<uint32_t>(effects.table), false);
-						EmitSet(body, IT_SET_SH_REG, 0x00Du + effects.user_data, static_cast<uint32_t>(effects.table >> 32u), false);
-					}
-				}
-				if (!skipped && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 6 && NativeUpscaler::TaaWanted() &&
-				    NativeUpscaler::CompositeDrawCount(bptr[0]) && labels && inserts()) {
-					uint32_t ud[16] {}, have = 0;
-					for (uint32_t i = 0; i < 16; ++i) {
-						if (const uint32_t* v = sh.Find(0x00Cu + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
-					}
-					const uint64_t ps = (static_cast<uint64_t>(reg(sh, 0x008u)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009u) & 0xffu) << 40u);
-					uint32_t left = 0;
-					NativeUpscaler::Boundary composite;
-					if (NativeUpscaler::TakeComposite(source_va(static_cast<uint32_t>(dw), &left), ps, ud, have, &composite, &composite_ud)) {
-						ScanShadowFeature(kScanFeatComposite);
-						for (uint32_t i = 0; i < 8; ++i) {
-							const uint64_t base = (static_cast<uint64_t>(reg(cx, kCbColor0Base + i * kCbColorStride)) << 8u) |
-							                      (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u);
-							if (base != 0) NativeUpscaler::FgNoteDisplayWrite(base);
+					// The pass that puts the scene and the effects made from the title's TAA together: it reads the raw scene (adapters/composite/effectsPass.h).
+					auto& effects = answers.effects;
+					if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && (bptr[0] == 3 || bptr[0] == 4) && NativeUpscaler::TaaWanted()) {
+						uint32_t ud[16] {}, have = 0;
+						for (uint32_t i = 0; i < 16; ++i) {
+							if (const uint32_t* v = sh.Find(0x00Cu + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
 						}
-						if (composite_ud == 0) Picture::StampDrop(); // (the draw keeps the title's scene and does not read the upscaler's picture)
-						emit_upscaler_boundary(composite);
-						composite_id   = composite.id;
-						composite_user = NativeUpscaler::CompositeUserData(); // (DeS 0, the open-world title 2)
-						if (composite_ud != 0) { // (0: guide copies alone, the draw keeps the title's table)
-							EmitSet(body, IT_SET_SH_REG, 0x00Cu + composite_user, static_cast<uint32_t>(composite_ud), false);
-							EmitSet(body, IT_SET_SH_REG, 0x00Du + composite_user, static_cast<uint32_t>(composite_ud >> 32u), false);
+						if (NativeUpscaler::TakeEffectsPass(raster_ps, ud, have, &effects)) {
+							ScanShadowFeature(kScanFeatComposite);
+							EmitSet(body, IT_SET_SH_REG, 0x00Cu + effects.user_data, static_cast<uint32_t>(effects.table), false);
+							EmitSet(body, IT_SET_SH_REG, 0x00Du + effects.user_data, static_cast<uint32_t>(effects.table >> 32u), false);
 						}
 					}
-					Picture::StampDrop();
+					if (!skipped && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 6 && NativeUpscaler::TaaWanted() &&
+					    NativeUpscaler::CompositeDrawCount(bptr[0]) && labels && inserts()) {
+						uint32_t ud[16] {}, have = 0;
+						for (uint32_t i = 0; i < 16; ++i) {
+							if (const uint32_t* v = sh.Find(0x00Cu + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
+						}
+						const uint64_t ps = (static_cast<uint64_t>(reg(sh, 0x008u)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009u) & 0xffu) << 40u);
+						uint32_t left = 0;
+						NativeUpscaler::Boundary composite;
+						if (NativeUpscaler::TakeComposite(source_va(static_cast<uint32_t>(dw), &left), ps, ud, have, &composite, &answers.last_pass)) {
+							ScanShadowFeature(kScanFeatComposite);
+							for (uint32_t i = 0; i < 8; ++i) {
+								const uint64_t base = (static_cast<uint64_t>(reg(cx, kCbColor0Base + i * kCbColorStride)) << 8u) |
+								                      (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u);
+								if (base != 0) NativeUpscaler::FgNoteDisplayWrite(base);
+							}
+							if (answers.last_pass == 0) Picture::StampDrop(); // (the draw keeps the title's scene and does not read the upscaler's picture)
+							if (composite.call != nullptr) flush_drawn_metadata();
+							emit_upscaler_boundary(composite, CallPlace::InFront);
+							answers.frame = composite.id;
+							answers.user  = NativeUpscaler::CompositeUserData();
+							if (called != nullptr) { // the call goes in here, and then this draw comes once more
+								answered = answers;
+								break;
+							}
+						}
+						Picture::StampDrop();
+					}
+				}
+				if (answers.last_pass != 0) { // (0: guide copies alone, the draw keeps the title's table)
+					EmitSet(body, IT_SET_SH_REG, 0x00Cu + answers.user, static_cast<uint32_t>(answers.last_pass), false);
+					EmitSet(body, IT_SET_SH_REG, 0x00Du + answers.user, static_cast<uint32_t>(answers.last_pass >> 32u), false);
 				}
 #endif
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
@@ -9977,19 +10001,20 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					                                      (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u),
 					                                  (reg(cx, kCbColor0Info) >> 2u) & 0x1fu);
 				}
-				if (effects.table != 0) { // (the title's table again)
+				if (const auto& effects = answers.effects; effects.table != 0) { // (the title's table again)
 					EmitSet(body, IT_SET_SH_REG, 0x00Cu + effects.user_data, PatchSh(0x00Cu + effects.user_data, reg(sh, 0x00Cu + effects.user_data)), false);
 					EmitSet(body, IT_SET_SH_REG, 0x00Du + effects.user_data, PatchSh(0x00Du + effects.user_data, reg(sh, 0x00Du + effects.user_data)), false);
 					if (const uint64_t ref = effects.images_of != 0 ? NativeUpscaler::EffectsDrawDoneAddr(effects.images_of) : 0; ref != 0) { // (it has read the upscaler's image)
 						EmitRelease32(body, ref, static_cast<uint32_t>(effects.images_of), m_compute_ring);
 					}
 				}
-				if (composite_ud != 0) {
-					EmitSet(body, IT_SET_SH_REG, 0x00Cu + composite_user, PatchSh(0x00Cu + composite_user, reg(sh, 0x00Cu + composite_user)), false);
-					EmitSet(body, IT_SET_SH_REG, 0x00Du + composite_user, PatchSh(0x00Du + composite_user, reg(sh, 0x00Du + composite_user)), false);
-					// KYTY_HLX_DEFER_FREE: at end of pipe, the composite draw that sampled HLX's output has finished.
-					if (const uint64_t ref = NativeUpscaler::RefDoneAddr(composite_id); ref != 0) {
-						EmitRelease32(body, ref, static_cast<uint32_t>(composite_id), m_compute_ring);
+				if (answers.last_pass != 0) {
+					const uint32_t first = 0x00Cu + answers.user;
+					EmitSet(body, IT_SET_SH_REG, first, PatchSh(first, reg(sh, first)), false);
+					EmitSet(body, IT_SET_SH_REG, first + 1u, PatchSh(first + 1u, reg(sh, first + 1u)), false);
+					// At end of pipe: the draw that read the upscaler's picture has finished.
+					if (const uint64_t ref = NativeUpscaler::RefDoneAddr(answers.frame); ref != 0) {
+						EmitRelease32(body, ref, static_cast<uint32_t>(answers.frame), m_compute_ring);
 					}
 				}
 #endif
@@ -10622,6 +10647,14 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		if (in_place && (!same_seg || body.size() != body_before)) {
 			return fail(op, dw, RefuseWhy::InPlace); // a packet run in place has nothing of ours around it
 		}
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+		if (answered && !in_call) [[unlikely]] { // a call goes in front of this packet: what is in the stream so far is no copy of it
+			end_run();
+			end_cut_run();
+			enter_call();
+			continue;
+		}
+#endif
 		const bool same = in_place || (known_same && same_seg) ||
 		                  (same_seg && body.size() - body_before == size &&
 		                   std::memcmp(body.data() + body_before, dcb.data() + dw, size * 4u) == 0);
