@@ -61,6 +61,25 @@ Arrival Read(const uint32_t* body, uint32_t dwords, const Place& place, const Ba
 	return p;
 }
 
+void PacketRoute::BeginsAtCut(Arrival& p, const BaseSession& session) {
+	constexpr uint32_t kBoth = Packet::kHasMotionOffset | Packet::kHasPreviousJitter;
+	if (!session.Older() || !p.extended || !p.form.jitter_in_motion || (p.r.flags & Packet::kReset) != 0 || (p.e.present & kBoth) != kBoth ||
+	    !Packet::Finite2(p.e.motion_offset) || OffsetIsTheChange(p.r, p.e)) {
+		return;
+	}
+	{
+		std::lock_guard lock(mutex_);
+		const uint64_t  before = std::exchange(offset_unfit_, p.number);
+		if (before != 0 && p.number - before < kCutsApart) return;
+	}
+	p.r.flags |= Packet::kReset;
+	p.trouble  = UpscalerTrouble(p.r, p.e, p.verdict, session);
+	if (tell_cut_()) {
+		LogJson("{\"event\":\"pssr_cut\",\"seq\":%llu,\"jitter\":[%.5f,%.5f],\"previous_jitter\":[%.5f,%.5f],\"motion_offset\":[%.5f,%.5f]}", Ull(p.number), p.r.jitter[0],
+		        p.r.jitter[1], p.e.previous_jitter[0], p.e.previous_jitter[1], p.e.motion_offset[0], p.e.motion_offset[1]);
+	}
+}
+
 void PacketRoute::ProjectionSeen(const float (&projection)[16]) {
 	std::lock_guard lock(mutex_);
 	std::copy(std::begin(projection), std::end(projection), projection_);
@@ -113,7 +132,7 @@ void PacketRoute::HandedOver(const Step& step, To to) {
 
 PacketRoute::State PacketRoute::All() const {
 	std::lock_guard lock(mutex_);
-	return {seen_.load(), plain_.load(), unwritten_.load(), upscaled_.load(), last_, projection_new_, status_, unwritten_since_ms_};
+	return {seen_.load(), plain_.load(), unwritten_.load(), upscaled_.load(), last_, projection_new_, status_, unwritten_since_ms_, offset_unfit_};
 }
 void PacketRoute::PutBack(const State& state) {
 	std::lock_guard lock(mutex_);
@@ -126,6 +145,7 @@ void PacketRoute::PutBack(const State& state) {
 	projection_new_     = projection_new_ || state.projection_new;
 	status_             = state.status;
 	unwritten_since_ms_ = state.unwritten_since_ms;
+	offset_unfit_       = state.offset_unfit;
 }
 
 void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now) {

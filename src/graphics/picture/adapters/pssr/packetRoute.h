@@ -57,6 +57,12 @@ public:
 	// Gives the packet its number.
 	void Count(Arrival& packet) { packet.number = seen_.fetch_add(1) + 1; }
 
+	// A game whose motion offset is the change of its jitter counts from its own picture before. After a cut that is not the one of the packet before: the offset does
+	// not fit, and neither does the motion lead to that packet's picture. So the packet begins a new history (kReset), which has no use for either. Only one that
+	// stands alone: when the offset did not fit within the last kCutsApart packets either, it is not what the route file says, and the packet stays refused.
+	static constexpr uint64_t kCutsApart = 16;
+	void                      BeginsAtCut(Arrival& packet, const BaseSession& session);
+
 	// The projection of the scene, read from the pass that draws it, and used by the next packet.
 	void ProjectionSeen(const float (&projection)[16]);
 	// The vertical field of view of the camera of this packet, when a projection was seen since the last one and matches it; else 0.
@@ -98,6 +104,7 @@ public:
 		bool     projection_new = false;
 		Status   status;
 		int64_t  unwritten_since_ms = 0;
+		uint64_t offset_unfit = 0;
 	};
 	State All() const;
 	void  PutBack(const State& state);
@@ -118,7 +125,7 @@ private:
 
 	std::atomic<uint64_t> seen_ {0}, plain_ {0}, unwritten_ {0};
 	std::atomic<int>      upscaled_ {0};
-	FirstFew              tell_not_compressed_ {1};
+	FirstFew              tell_not_compressed_ {1}, tell_cut_ {20};
 
 	mutable std::mutex mutex_; // over all below
 	LogGate            gate_;
@@ -129,6 +136,7 @@ private:
 	Status             status_;
 	int64_t            unwritten_since_ms_ = 0; // 0: the last one was written
 	int                told_pack_          = -1;
+	uint64_t           offset_unfit_       = 0; // the last packet whose motion offset was not the change of its jitter; 0: none
 };
 
 } // namespace Picture::Adapters::Pssr

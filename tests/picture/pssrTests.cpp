@@ -180,6 +180,34 @@ PICTURE_TEST(PssrFollows) {
 	CHECK(next(p, 1.08).reset);
 }
 
+// For every upscaler, and for frame generation: a packet at a cut is a sound one that begins a history. What was thrown away is judged once more as it was.
+PICTURE_TEST(PssrBeginsAtACut) {
+	const BaseSession session {.on = true, .form = {.source = Packet::Source::PsmlLegacy, .jitter_in_motion = true}};
+	PacketRoute       r;
+	const auto        cut = [&](uint64_t number, float offset, BaseSession as) {
+		Arrival p              = Sent(number);
+		p.extended             = true;
+		p.form                 = as.form;
+		p.e.source             = static_cast<uint32_t>(Packet::Source::PsmlLegacy);
+		p.e.present           |= Packet::kHasMotionOffset | Packet::kHasPreviousJitter;
+		p.e.previous_jitter[0] = p.r.jitter[0], p.e.previous_jitter[1] = p.r.jitter[1];
+		p.e.motion_offset[0]   = offset;
+		p.r.flags             &= ~static_cast<uint32_t>(Packet::kReset);
+		r.BeginsAtCut(p, as);
+		return (p.r.flags & Packet::kReset) != 0;
+	};
+	const auto kept = r.All();
+	CHECK(!cut(1, 0, session) && cut(2, 0.5f, session));
+	r.PutBack(kept);
+	CHECK(cut(2, 0.5f, session));
+	for (uint64_t n = 3; n < 60; n++) CHECK(!cut(n, 0.5f, session)); // it lasts
+	CHECK(!cut(59 + PacketRoute::kCutsApart - 1, 0.5f, session) && cut(59 + 2 * PacketRoute::kCutsApart, 0.5f, session));
+	CHECK(!cut(200, std::numeric_limits<float>::quiet_NaN(), session));
+	auto other = session;
+	other.form.jitter_in_motion = false; // (an offset that the file does not name is no cut)
+	CHECK(!cut(300, 0.5f, other) && !cut(301, 0.5f, {}));
+}
+
 // A title with a dynamic resolution of its own changes the size every few frames, inside images that stay as they are.
 PICTURE_TEST(PssrKeepsItsHistoryOverSizes) {
 	using To = PacketRoute::To;

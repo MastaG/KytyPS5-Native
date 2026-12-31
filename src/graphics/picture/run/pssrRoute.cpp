@@ -198,6 +198,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 		}
 		return false;
 	}
+	packets_.BeginsAtCut(p, emulator_.pssr_session());
 	AskedInFrame                 asked;
 	Reason                       reason = p.verdict.LinearReady() ? Reason::Probe : Reason::Unsafe;
 	std::optional<Gpu::TableRef> plain; // plain scaling writes the output, with this table

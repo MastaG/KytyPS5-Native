@@ -86,6 +86,8 @@ std::atomic<int>      g_rounds {0};   // how often the run has changed it
 std::atomic<int>      g_by_kyty {-1}; // who makes the picture, as the run has told the loader; -1: not yet
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
+std::atomic<bool>     g_older {false}; // it is the older library's, with the camera's jitter in its motion
+constexpr Libs::Graphics::Pssr::PacketForm kOlderForm {.source = Libs::Graphics::Pssr::Source::PsmlLegacy, .jitter_in_motion = true};
 std::atomic<bool>     g_exposed {false}; // and the game takes its output for exposed
 std::atomic<bool>     g_own_sizes {false}; // and the game sets its render size itself, up to this many lines
 std::atomic<uint32_t> g_largest_lines {0};
@@ -140,7 +142,7 @@ constexpr Run::Emulator kEmulator {
     .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return g_mode_sizes; },
-    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_own_sizes.load(), .output = {3840, 2160}, .form = {.output_exposed = g_exposed.load()}}; },
+    .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_own_sizes.load(), .output = {3840, 2160}, .form = g_older ? kOlderForm : Libs::Graphics::Pssr::PacketForm {.output_exposed = g_exposed.load()}}; },
     .pssr_largest_render = [] { return Size {g_largest_lines.load() * 16 / 9, g_largest_lines.load()}; },
     .pssr_undecided      = [] { return false; },
     .want_upsampling     = [](bool) {},
@@ -1993,6 +1995,43 @@ PICTURE_TEST(RunInFrameTakesItsCommandsBack) {
 	CHECK(g.upscaler.Owed() == 1 && g.upscaler.never.back() == lost.retire_id);
 	g.game.Passes(next);
 	CHECK(g.upscaler.Owed() == 0);
+}
+
+// A game whose motion offset is the change of its jitter. One packet whose offset does not fit is a cut: its picture is made, without a past, and the next one has it
+// for its own. An offset that goes on not to fit is refused, and ends the run.
+PICTURE_TEST(RunInFrameBeginsAnewAtACut) {
+	namespace P = Libs::Graphics::Pssr;
+	InFrameGame g;
+	g_older           = true;
+	float      before = 0;
+	int        n      = 0;
+	const auto send   = [&](bool fits) { // the commands of a history's first picture, its second, its third; 0: plain scaling
+		g.game.change = [&, fits](P::Request& r, P::Extension& e) {
+			r.jitter[0]          = n++ % 2 == 0 ? 0.25f : -0.375f;
+			e.source             = static_cast<uint32_t>(P::Source::PsmlLegacy);
+			e.title_flags        = P::kReverseDepth << 15u;
+			e.present           |= P::kHasMotionOffset | P::kHasPreviousJitter;
+			e.previous_jitter[0] = before;
+			e.motion_offset[0]   = r.jitter[0] - before + (fits ? 0.0f : 0.125f);
+			before               = r.jitter[0];
+		};
+		const auto     out   = g.Take();
+		const uint32_t words = out.call != nullptr ? InFrameGame::First(out) : 0;
+		g.game.Passes(out);
+		return words;
+	};
+	(void)send(true);
+	CHECK(Soon([&] { return g.Session().Running(); }));
+	for (const uint32_t words: {1u, 2u, 3u}) CHECK(send(true) == words);
+	CHECK(send(false) == 1 && send(true) == 2 && send(true) == 3);
+	for (int i = 0; i < 20; i++) CHECK(send(true) == 3);
+	CHECK(send(false) == 1 && send(true) == 2);
+	CHECK(send(false) == 0 && g.Reason() == "contract" && send(true) == 1); // (too soon for another cut)
+	for (int i = 0; i < 20; i++) CHECK(send(true) != 0);
+	CHECK(send(false) == 1); // it does not stop to misfit
+	for (int i = 0; i < 8; i++) CHECK(send(false) == 0);
+	CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && RowOfUpscaler(g.run).find("is not the change of its jitter") != std::string::npos);
+	g_older = false;
 }
 
 // The translator lets none of a call's commands in: the next picture begins anew. Refused once it is only that, by the translator, the upscaler or the packet's own
