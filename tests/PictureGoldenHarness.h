@@ -278,6 +278,9 @@ void SetRound(Picture::Facts::JitterSteps steps, const std::string& why) {
 namespace FadePattern {
 void Follow(bool) { Golden::NotUnderTheLock("the pattern of what fades"); }
 } // namespace FadePattern
+namespace NoiseOrder {
+void Follow(bool) { Golden::NotUnderTheLock("the order of the noise"); }
+} // namespace NoiseOrder
 namespace RenderModeTable {
 Info State() {
 	Golden::NotUnderTheLock("the table of modes");

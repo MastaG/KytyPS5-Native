@@ -47,6 +47,39 @@ private:
 	uint64_t                shortest_ = 2;
 };
 
+// The jitters of a title that has its steps, their order and Halton's places from Kyty (loader/taaJitterOrder.h). These can be calculated, so nobody has to wait for two rounds of
+// up to 72: one that was read says where in the round the title is, and so all behind it. Which way the title counts an axis is seen from the first two. A title that goes on with
+// a sequence of its own, or none, does not fit, and nothing is said here: JitterSequence stands in as for every title.
+class CalculatedJitter {
+public:
+	// The title is about to get these steps, the first place being `first` of Halton's. Nothing: its own ones, which are not known here.
+	void Begins(std::optional<Facts::JitterSteps>, uint32_t first);
+	// In render pixels; `call` as JitterSequence has it.
+	void                  Add(uint64_t call, Jitter pixels);
+	std::optional<Jitter> At(uint64_t call);
+
+private:
+	static constexpr uint64_t kOnTheirWay = 8;      // calls behind Begins that can still be of the former steps
+	static constexpr uint64_t kLongest    = Facts::JitterOrder::kLongest; // calls behind the last one that fitted: then a title that has left out frames is likely elsewhere
+	static constexpr float    kNear       = 0.002f; // pixels. Two places of a round are 1/128 apart sideways, or more
+	struct Seen {
+		uint64_t call = 0;
+		uint32_t at   = 0; // in the round
+		Jitter   pixels;
+	};
+
+	[[nodiscard]] bool                    TooEarly(uint64_t call);
+	[[nodiscard]] std::optional<uint32_t> Find(Jitter pixels, Jitter sign) const;
+	[[nodiscard]] Jitter                  Place(uint64_t at, Jitter sign) const;
+
+	std::mutex                   mutex_;
+	std::array<Jitter, kLongest> places_ {}; // of a round, in the order of the frames
+	uint32_t                     frames_ = 0; // 0: not known here
+	uint64_t                     from_   = 0; // the first call that counts; 0: none has come yet
+	std::optional<Seen>          last_;       // that fitted; while the signs are not known: the last one
+	std::optional<Jitter>        sign_;       // 1 or -1 for each axis
+};
+
 // A path to the jitter that leads elsewhere (a table laid out in another way) gives values of many pixels, frame after frame. The TAA then
 // stays the game's.
 class JitterGuard {

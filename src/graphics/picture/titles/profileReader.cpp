@@ -187,20 +187,22 @@ Facts::CalibrationInputs ReadCalibration(Fields& taa) {
 std::optional<Facts::JitterOrder> ReadJitterOrder(Fields& taa) {
 	Fields f = taa.In("jitter_order");
 	if (!f.Present()) return std::nullopt;
+	constexpr size_t   kJump = 5; // bytes that a jump takes
+	constexpr uint8_t  kRcx = 1, kRdx = 2; // the numbers of these registers
 	Facts::JitterOrder o;
 	auto&              code  = o.code;
 	const bool         at    = f.Number("at", 0, kOffset, &code.rva);
 	const bool         steps = f.Number("game", 1, o.kLongest, &o.own);
 	code.len                 = Loader::PatchBytes(f.Text("from"), code.from);
-	if (at && steps && code.len >= 5 && std::equal(std::begin(o.kDivision), std::end(o.kDivision), code.from + code.len - sizeof(o.kDivision))) {
+	if (at && steps && code.len >= kJump && std::equal(std::begin(o.kDivision), std::end(o.kDivision), code.from + code.len - sizeof(o.kDivision))) {
 		Fields p = f.In("places");
 		if (!p.Present()) return o;
 		auto&      places = o.places.emplace();
 		const bool found  = p.Number("at", 0, kOffset, &places.code.rva);
-		const bool kinds  = p.Number("kind_at", 0, Loader::BytePatch::kMost - 1, &places.kind_at) && p.Number("halton", 0, 255, &places.halton) && p.Number("first", 0, 1, &places.first);
+		const bool kinds  = p.Number("own", 0, 127, &places.own) && p.Number("halton", 0, 127, &places.halton) && p.Number("first", 0, 1, &places.first) && places.own != places.halton;
+		const bool object = p.Number("object", 0, 15, &places.object) && places.object != kRdx && p.Number("kind_at", 0, kOffset, &places.kind_at);
 		places.code.len   = Loader::PatchBytes(p.Text("from"), places.code.from);
-		const auto to     = Loader::PatchBytes(p.Text("to"), places.code.to);
-		if (found && kinds && places.code.len != 0 && to == places.code.len && places.kind_at < to && places.code.to[places.kind_at] != places.halton) return o;
+		if (found && kinds && object && places.code.len >= kJump && places.code.from[0] == 0x8b && (places.code.from[1] >> 3 & 7) == kRcx) return o;
 	}
 	taa.Note("jitter_order");
 	return std::nullopt;
@@ -227,6 +229,18 @@ std::optional<Facts::FadePattern> ReadFadePattern(Fields& taa) {
 	p.thread_flags    = static_cast<int32_t>(flags);
 	if (table && frame && thread && !p.reads.empty() && p.reads.size() <= p.kMostReads && p.after_read.len != 0 && p.frame.len >= kJump) return p;
 	taa.Note("fade_pattern");
+	return std::nullopt;
+}
+
+std::optional<Facts::NoiseStep> ReadNoiseStep(Fields& taa) {
+	constexpr size_t kJump = 5; // bytes that a jump takes
+	Fields           f     = taa.In("noise_step");
+	if (!f.Present()) return std::nullopt;
+	Facts::NoiseStep n;
+	const bool       at = f.Number("at", 0, kOffset, &n.at.rva);
+	n.at.len            = Loader::PatchBytes(f.Text("from"), n.at.from);
+	if (at && n.at.len >= kJump) return n;
+	taa.Note("noise_step");
 	return std::nullopt;
 }
 
@@ -396,6 +410,7 @@ bool ReadTaa(Fields& runtime, bool found_only, TitleProfile* p) {
 	taa.Number("hlx_flags", 0, kAny32, &t.creation_flags);
 	t.jitter_order = ReadJitterOrder(taa);
 	t.fade_pattern = ReadFadePattern(taa);
+	t.noise_step   = ReadNoiseStep(taa);
 	ReadCamera(taa, p);
 	if (found_only) p->calibration = ReadCalibration(taa);
 	p->last_pass = ReadLastPass(taa);

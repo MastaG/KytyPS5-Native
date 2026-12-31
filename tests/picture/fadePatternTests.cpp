@@ -1,5 +1,6 @@
 // loader/fadePattern: the order in which the pattern moves, and the shipped entries on the code of both versions, run as the title runs it: every level, both draws,
 // every frame of the order, both ways of picking a record; what stands in the way; and that no frame gets two patterns while the upscaler changes.
+#include "loader/codeRoom.h"
 #include "loader/fadePattern.h"
 
 #include "graphics/picture/titles/profileReader.h"
@@ -139,6 +140,7 @@ public:
 		return {.text      = text_,
 		        .bytes     = bytes_,
 		        .spare     = spare,
+		        .room      = &room,
 		        .image     = image,
 		        .read_file = [this](uint32_t at, uint8_t* to, uint32_t n) {
 			        for (uint32_t i = 0; i < n; i++) to[i] = InFile(at + i);
@@ -162,7 +164,7 @@ public:
 	// ---- What the title does ----
 	// It writes the record of a frame: true, when that is what its own code does and nothing else.
 	bool Begins(int record, uint64_t seed) {
-		uint8_t* const to = text_ + pattern_.records[record];
+		uint8_t* const to = text_ + pattern_.records[record]; // (the frame's number, in rdx, comes of `seed`)
 		std::memset(to, 0, 76);
 		Registers in                 = Some(seed);
 		in.r[Registers::kRsi]        = reinterpret_cast<uint64_t>(to);
@@ -211,6 +213,7 @@ private:
 
 public:
 	uint64_t spare = kSpare, image = image_;
+	CodeRoom room;
 };
 
 // The shipped profiles with such an entry, by their file's name.
@@ -313,6 +316,19 @@ PICTURE_TEST(FadePatternOfTheShippedTitles) {
 		for (int i = 0; i < 3; i++) begins(false), check();
 		CHECK(!r.follower.Follow(true).empty());
 		begins(true), check();
+		// The record is written again in the same frame, also after the upscaler has changed: the frame keeps its pattern, and the next one is the next in the order.
+		const auto again = [&] { return title.Begins(static_cast<int>(frame % 2), frame); };
+		CHECK(again()), check();
+		CHECK(!r.follower.Follow(false).empty() && again()), check();
+		begins(false), check();
+		CHECK(!r.follower.Follow(true).empty() && again()), check();
+		begins(true), check();
+		for (int i = 0; i < 3; i++) { // the number stands still, and the records take turns
+			frame++;
+			CHECK(title.Begins(static_cast<int>(frame % 2), 5));
+			in_record[frame % 2] = frame;
+			check();
+		}
 		CHECK(std::memcmp(title.At(p.table), table.data(), sizeof(table)) == 0 && title.flushes == 4); // the title's own table is never written
 		// Another object of that kind is no record of a frame.
 		title.Index(0, 0), title.Index(1, 1);
@@ -321,8 +337,8 @@ PICTURE_TEST(FadePatternOfTheShippedTitles) {
 		was                      = other;
 		Call()(&other, title.At(p.frame.rva));
 		CHECK(other == was);
-		frame++; // (it is counted, and the two keep what they have)
-		check();
+		check(); // (the two keep what they have)
+		begins(true), check(); // (and it was no frame)
 	}
 }
 
@@ -388,6 +404,7 @@ PICTURE_TEST(FadePatternAndOtherBytes) {
 		stays([](Title& t) { *t.At(t.Bytes() + 200) = 1; }, "no room behind its code");
 		stays([](Title& t) { t.spare = 1000; }, "no room behind its code");
 		stays([](Title& t) { t.spare = 0; }, "no room behind its code");
+		stays([](Title& t) { CHECK(t.room.TakeForPlayer()); }, "a patch of the player's uses the room behind its code");
 		stays([&p](Title& t) { t.image = p.indexes[0]; }, "not in the executable");
 
 		Title off(p);

@@ -899,6 +899,8 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(Soon([&] { return session.Running(); }) && run.upscaler.GameMemory().Away()); // (lent meanwhile)
 	run.changes.SetFrameGen(FrameGenMode::Fsr3);
 	CHECK(Soon([&] { (void)stage.GuidesFor({3840, 2160}); return stage.Runs(); }));
+	UpscaledOf(run.frames) = {{1920, 1080}, {3840, 2160}, session.Now().generation};
+	CHECK(RowOfUpscaler(run).empty() && g_round == 32 && g_spread && g_by_kyty == 1);
 
 	MemoryIs({.available = 20, .swappable = 110}); // (at the first look; what lasts for 3 s is tested in picture_tests)
 	CHECK(Soon([&] { return !stage.Runs(); }) && stage.Now().state == FrameGen::State::Paused);
@@ -908,6 +910,7 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }));
 	CHECK(session.Now().no_room && FakeBoard::g_images == 0 && FakeBoard::g_server.ended == FakeBoard::g_server.started);
 	CHECK(RowOfUpscaler(run).empty()); // it is not known yet what runs instead
+	CHECK(g_round == 8 && !g_spread && g_by_kyty == 0); // but it is not Kyty's: the title's TAA has its own jitters and pattern at once
 
 	auto& own = run.upscaler.GameMemory();
 	MemoryIs({.available = 224 + 63});

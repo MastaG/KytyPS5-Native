@@ -41,7 +41,8 @@ struct Emulator {
 	// The round of the jitters of the game's TAA, in frames (loader/taaJitterOrder.h): the game's own, 0 where Kyty does not change it; and another. `why`: for the log.
 	uint32_t (*own_jitter_round)()                               = nullptr;
 	void (*set_jitter_round)(Facts::JitterSteps, const std::string& why) = nullptr;
-	// Whether one of Kyty's upscalers makes the picture, or is about to; else it is the game's own. The pattern of what fades in it follows (loader/fadePattern.h).
+	// Whether one of Kyty's upscalers makes the picture, or is about to; else it is the game's own. The pattern of what fades in it and
+	// the order of its noise follow (loader/fadePattern.h, loader/noiseOrder.h).
 	void (*picture_by_kyty)(bool on) = nullptr;
 
 	// ---- The presenter ----
