@@ -291,6 +291,10 @@ void TestTheRoomBehindTheCode(Game& game) {
 		CHECK(Patch::TakeNotice() == "One" && Patch::TakeNotice().empty()); // (the player is told, once)
 		CHECK(game.Apply(File({{kOnce, kLoad, kNew}}, more)) && Applied()); // one that does not need it
 	}
+	// With a block of Kyty's own (codeRoom.h) a patch has the room, and Kyty's fixes are there too.
+	game.Room() = {};
+	game.Room().GiveOwn(0x8000, 0xc000);
+	CHECK(game.Apply(File({{kOnce, kLoad, kNew}, {room + 0x1000, zeros, code}})) && Applied() && game.Has(room + 0x1000, code) && game.Room().Players() && Patch::TakeNotice().empty());
 	// CodeRoom="written": the patch has the pages from its first byte there on, Kyty what lies before them, whoever comes first.
 	const auto xml = [&](const char* says, const char* at) {
 		return std::string(R"(<Patch><TitleID><ID>PPSA00001</ID></TitleID><Metadata Name="One" AppVer="01.000.000" AppElf="eboot.bin")") + says + "><PatchList><Line Type=\"bytes\" Address=\"" + at +
