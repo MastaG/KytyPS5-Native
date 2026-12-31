@@ -1818,12 +1818,12 @@ PICTURE_TEST(RunInFrameTakesItsCommandsBack) {
 // check; after eight in a row it stops, and the player reads why.
 PICTURE_TEST(RunInFrameStopsAfterEight) {
 	using Answer = Upscale::Recorded::Answer;
-	for (const int who: {0, 1, 2}) {
+	for (const int who: {0, 1, 2, 3}) { // (3: it has no commands free, for the GPU does not get through its frames)
 		InFrameGame g;
 		CHECK(g.Runs());
 		uint32_t   words = 0; // of the last call
 		const auto send  = [&](bool well) {
-			g.upscaler.says = who == 1 && !well ? Answer::Refused : Answer::Ready;
+			g.upscaler.says = well ? Answer::Ready : who == 1 ? Answer::Refused : who == 3 ? Answer::Busy : Answer::Ready;
 			g.game.change   = nullptr;
 			if (who == 2 && !well) g.game.change = [](auto&, auto& e) { e.title_flags |= 4u; };
 			const auto out  = g.Take(who == 0 && !well ? "a made-up check" : nullptr);
@@ -1832,24 +1832,32 @@ PICTURE_TEST(RunInFrameStopsAfterEight) {
 			return out;
 		};
 		for (int i = 0; i < 7; i++) CHECK((send(false).call != nullptr) == (who == 0));
-		if (who != 0) CHECK(g.Reason() == (who == 1 ? "refused" : "contract"));
+		if (who != 0) CHECK(g.Reason() == (who == 1 ? "refused" : who == 2 ? "contract" : "busy"));
 		const auto well = send(true);
 		CHECK(well.call != nullptr && g.Session().Running() && words == 1); // (packets that were not handed over are missing, whoever is to blame)
 		for (int i = 0; i < 8; i++) (void)send(false);
 		if (who == 0) (void)send(true); // (the translator's answer is read at the next packet)
 		CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && g.upscaler.stops == 1);
-		const std::string row = RowOfUpscaler(g.run), why = who == 0 ? "a made-up check" : who == 1 ? "a made-up reason" : "motion data is at output size";
+		const std::string row = RowOfUpscaler(g.run), why = who == 0 ? "a made-up check" : who != 2 ? "a made-up reason" : "motion data is at output size";
 		CHECK(row.starts_with(std::string(Control::kPlainScaling) + ": It stopped: it could not make 8 pictures in a row") && row.find(why) != std::string::npos);
 		const int starts = g.upscaler.starts;
 		for (int i = 0; i < 20; i++) CHECK(send(true).call == nullptr);
 		CHECK(g.upscaler.starts == starts && g.Reason() == "unavailable");
 	}
-	// One that did what it should not is over at once; one that has no commands free leaves out a picture.
+	// The frames that it waits for never end: it cannot stop either, and the player reads why all the same.
+	InFrameGame stuck;
+	CHECK(stuck.Runs());
+	(void)stuck.Take();
+	stuck.upscaler.says = Answer::Busy;
+	for (int i = 0; i < 8; i++) (void)stuck.Take();
+	CHECK(Upscale::StopAhead(stuck.Session().Now()) && stuck.upscaler.Owed() == 1);
+	std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (the notices look twice a second)
+	const std::string row = RowOfUpscaler(stuck.run);
+	CHECK(row.starts_with(std::string(Control::kPlainScaling) + ": It stopped: it could not make 8 pictures in a row") && row.ends_with("(a made-up reason)") && stuck.upscaler.stops == 0);
+
+	// One that did what it should not is over at once.
 	InFrameGame g;
 	CHECK(g.Runs());
-	g.upscaler.says = Answer::Busy;
-	for (int i = 0; i < 20; i++) g.game.Passes(g.Take());
-	CHECK(g.Reason() == "busy" && g.Session().Running());
 	g.upscaler.says = Answer::Broken;
 	g.game.Passes(g.Take());
 	CHECK(Soon([&] { return g.Session().Now().phase == Upscale::Phase::Failed; }) && RowOfUpscaler(g.run).ends_with("a made-up reason"));

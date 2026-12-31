@@ -57,7 +57,7 @@ Adapters::Pssr::Reason CallsInFrame::Take(const Upscale::Recorded& recorded, uin
 	server.Passed(frame, false); // (a translation that was thrown away may have left the frame commands)
 	switch (recorded.answer) {
 		case Answer::Ready:
-		case Answer::Busy: return Reason::Busy;
+		case Answer::Busy: Refused(recorded.error); return Reason::Busy; // (once is a slow GPU; again and again its frames' ends do not come, and nothing else would say so)
 		case Answer::Refused: Refused(recorded.error); return Reason::Refused;
 		case Answer::Broken: upscaler_.Session().EndInFrame(recorded.error); break;
 		case Answer::NotRunning: break; // (a stop has come between)

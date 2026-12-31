@@ -196,13 +196,16 @@ void Notices::Tick() {
 	if (const auto& taa = title_.Profile().taa; taa && !taa->upscaling_shaders.empty()) emulator_.want_upsampling(up != UpscalerKind::Game);
 	TellGuides();
 	TellBackend();
-	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
-	if (const auto run = upscaler_.Session().Now(); run.failed != Upscale::FailedAt::None) {
+	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that. One that works in the game's frame has said why before
+	// it stops, and that can take for ever: while the GPU owes it a frame. Nothing else can start until then.)
+	const auto run   = upscaler_.Session().Now();
+	const bool stops = run.failed != Upscale::FailedAt::None && Upscale::StopAhead(run);
+	if (run.failed != Upscale::FailedAt::None) {
 		// (nor is what runs instead, until the game's own upscaler has its memory back or there was none for it)
-		if (Upscale::StopAhead(run) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return;
+		if ((stops && Upscale::Of(run.kind).server != Upscale::Server::InFrame) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return;
 	}
 	auto facts = Facts();
-	if (changes_.Settle(facts)) facts = Facts();
+	if (!stops && changes_.Settle(facts)) facts = Facts();
 	else if (facts.picks) facts.asked = changes_.Told().asked, facts.asked_why = changes_.Told().why; // (it may have learned why)
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
