@@ -231,8 +231,10 @@ void Unheard(World& world) {
 }
 
 // Wanted and not any more in one moment, and gamescope takes its time to answer: its rest begins with that answer, and not with the pause.
-void AnswersLate(World& world) {
-	const pid_t gamescope = world.Gamescope("late");
+// Not in time: it takes longer than it is waited for, and loses its buffers. It has not been told to draw by then, and never is.
+void AnswersLate(World& world, bool in_time) {
+	const auto  log       = world.folder / (in_time ? "late" : "later");
+	const pid_t gamescope = world.Gamescope(log.filename().c_str());
 	Capture     capture;
 	std::string why;
 	CHECK(capture.Begin(why));
@@ -246,6 +248,20 @@ void AnswersLate(World& world) {
 	capture.Want(true);
 	kill(gamescope, SIGSTOP);
 	capture.Want(false);
+	if (!in_time) {
+		const auto from = NowUs();
+		CHECK(capture.Rest(2 * Capture::CLOSES_US));
+		capture.End();
+		CHECK(NowUs() - from < 8000000);
+		std::this_thread::sleep_for(std::chrono::microseconds(from + 8000000 - NowUs()));
+		CHECK(Count(Read(log), "taken") == 0); // it has heard of nothing
+		kill(gamescope, SIGCONT);
+		CHECK(Within(3000, [&] { return Count(Read(log), "taken-at-rest") > 0; }));
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		CHECK(Count(Read(log), "flows\n") == 1 && Count(Read(log), "taken-while-it-flows") == 0); // (the one time is that before)
+		End(gamescope);
+		return;
+	}
 	std::this_thread::sleep_for(std::chrono::milliseconds(3000));
 	const auto answers_at = NowUs();
 	kill(gamescope, SIGCONT);
@@ -347,7 +363,8 @@ int main(int count, char** words) {
 	run("killed", [&] { Killed(world); });
 	run("hangs", [&] { Hangs(world, false); });
 	run("unheard", [&] { Unheard(world); });
-	run("answers late", [&] { AnswersLate(world); });
+	run("answers late", [&] { AnswersLate(world, true); });
+	run("answers too late", [&] { AnswersLate(world, false); });
 	run("breaks", [&] { Breaks(world); });
 	run("beside another", [&] { BesideAnother(world); });
 	run("the other goes", [&] { TheOtherGoes(world); });

@@ -296,6 +296,9 @@ struct Capture::Inside {
 		if (HasCompany()) {
 			return NowUs() >= paused_at + RESTS_US;
 		}
+		// A start that gamescope has not heard of yet is not waited for, and cannot be: PipeWire says nothing after one that comes to nothing (no link is ready yet, or the node runs already), so that whoever waited for
+		// its word could wait for ever. It need not be: gamescope drives its own graph, and such a node is told to start in the same moment as PipeWire says that it runs (node_update_state, impl-node.c), which
+		// is heard before the answer to the pause. Without that word gamescope has not been told to draw, and may lose its buffers.
 		return !node_runs && NowUs() >= std::max(paused_at, node_rested_at) + (buffers.empty() ? RESTS_US : CLOSES_US);
 	}
 	// A question that did not get out (no memory for it) is asked again: without an answer this could never go.
