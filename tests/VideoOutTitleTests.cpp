@@ -413,6 +413,7 @@ struct Presenter::Frame {
 struct Presenter::Impl {};
 Presenter::Presenter(WindowContext&): m_impl(std::make_unique<Impl>()) {}
 Presenter::~Presenter() = default;
+void Presenter::Capture(CommandBuffer&, Frame&) {} // (no title asks for a screenshot here)
 void Presenter::Mark(CommandBuffer&, Frame&) {} // (nothing is marked here)
 bool Presenter::SourceOnGpu(const ImageInfo&) const { return true; }
 HeadsetPicture    g_headset_frame = HeadsetPicture::None;
