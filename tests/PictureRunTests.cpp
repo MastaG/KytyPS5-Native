@@ -656,6 +656,31 @@ PICTURE_TEST(RunTakesFramesBack) {
 	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && FakeBoard::g_images == 0); // (not the 30 s of a lost end mark)
 }
 
+// The route is open, and the game runs its own TAA instead, for longer than a moment: the row says so. Its TAA is not taken for an upscaling meanwhile.
+PICTURE_TEST(RunSaysWhenTheGameSkipsItsPssr) {
+	Run::RunsFor own;
+	CHECK(own.Seconds(10) == 0);
+	for (double t = 10; t < 13; t += 0.5) own.Seen(t);
+	CHECK(own.Seconds(13) == 2.5 && own.Seconds(14) == 0);
+	own.Seen(20);
+	CHECK(own.Seconds(20) == 0); // begun again
+
+	static std::atomic<double> later;
+	later = 0;
+	MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + later; });
+	const uint64_t taa = PictureTests::FakeShader(1, 0x95523d71c04a6522ull); // (the profile's)
+	g_pssr             = true;
+	auto& run          = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_UPSCALER", "fsr3"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}}, "PPSA01341", false);
+	for (int i = 0; i < 12; i++) later = later + 0.5, run.frames.PacketDispatch(taa, 0);
+	CHECK(run.frames.OwnTaaSeconds() > 5);
+	CHECK(RowOfUpscaler(run).find("Game: The game doesn't use PSSR") == 0);
+	g_pssr = false; // without the route nobody looks
+	later  = later + 60;
+	run.frames.PacketDispatch(taa, 0);
+	CHECK(run.frames.OwnTaaSeconds() == 0);
+	MonoSetSource(nullptr);
+}
+
 // The upscaler's server is up and the game goes on without giving it a frame: the player does not read that it runs, nor what it costs.
 PICTURE_TEST(RunTellsThatNoFrameComes) {
 	static std::atomic<double> later;

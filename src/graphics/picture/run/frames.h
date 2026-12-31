@@ -142,6 +142,7 @@ public:
 	void                                        EndRefusals() { render_size_.EndRefusals(); }
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
 	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler. Not on the way of the packets, which tell themselves (Packets)
+	[[nodiscard]] double                        OwnTaaSeconds() const; // on a base console's PSSR route: for how long the game has run its own TAA all the same. 0: it does not
 	[[nodiscard]] bool                          JitterRefused() { return Taa().JitterRefused(); } // for so long that the player is told
 	[[nodiscard]] Adapters::Taa::UpscaledSizes  Upscaled(); // the last frame that the present run of the upscaler has taken from the game's TAA
 	void                                        JitterRoundEnds() { Taa().JitterRoundEnds(); } // the game's jitters are about to come in another round
@@ -273,6 +274,7 @@ private:
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 	IdleTime                                idle_;
+	RunsFor                                 own_taa_; // on a base console's PSSR route (PacketDispatch)
 	Adapters::Taa::UpscaledSizes            upscaled_; // under mutex_
 	bool                                    history_ends_ = false; // frames that the upscaler was to get were thrown away for good
 	std::vector<uint64_t>                   withdrawn_;            // or may be: until the buffer is through

@@ -165,7 +165,10 @@ void Frames::PacketDispatch(uint64_t shader, uint64_t table) {
 	float projection[16] {};
 	auto& scene = scene_projection_.Get([this] { return Pssr::SceneProjection(title_.Profile().pssr.scene_pass); });
 	if (LiveFovWanted() && scene.Read(shader, table, projection)) packets_.ProjectionSeen(projection);
+	const auto& taa = title_.Profile().taa;
+	if (taa && !taa->IsDraw() && emulator_.pssr_session().on && Taa().RoleOf(shader) == Adapters::Taa::Adapter::Role::Taa) own_taa_.Seen(MonoSec());
 }
+double Frames::OwnTaaSeconds() const { return own_taa_.Seconds(MonoSec()); }
 
 void Frames::Prepare() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)

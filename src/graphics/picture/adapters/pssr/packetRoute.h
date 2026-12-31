@@ -82,6 +82,7 @@ public:
 		int64_t     plain_since_ms = 0; // plain scaling has written every frame since then; 0: the last was upscaled
 		const char* plain_reason   = nullptr;
 		int64_t     unwritten_ms   = -1; // for how long nothing has written the output; -1: no packet has come yet
+		int64_t     last_ms        = 0;       // when the last packet came; 0: none has
 	};
 	struct Last { // the last packet handed over
 		History  packet;

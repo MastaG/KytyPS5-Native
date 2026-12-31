@@ -44,6 +44,7 @@ private:
 	void                        LogBackend();
 	void                        SharpenWith(bool title_stands_in);
 	void                        LogIdle(bool idle);
+	void                        LogOwnWay(bool own);
 	void                        FollowJitterRound(bool title_stands_in);
 
 	const Title&      title_;
@@ -59,7 +60,7 @@ private:
 	double      last_ = -1;           // when Tick did something
 	bool        title_sharpens_ = false;
 	std::string backend_told_;        // why the last one fell back
-	bool        idle_told_ = false;
+	bool        idle_told_ = false, own_way_told_ = false;
 	Adapters::Taa::JitterRound jitter_round_;
 };
 

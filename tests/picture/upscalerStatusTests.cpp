@@ -277,6 +277,25 @@ PICTURE_TEST(StatusOfPackets) {
 	CHECK(Is(Plain("contract", 5), plain, "can't use this game's PSSR picture"));
 	CHECK(Is(Plain("layout", 5), plain, "restarting", Lasts::Waits) && Is(Plain("unavailable", 5), plain, "restarting", Lasts::Waits));
 
+	// The game goes its own way with the route open: at a setting or in a scene of its own its TAA runs, and no packet comes.
+	f                         = RunsWithPssr();
+	f.packets.unwritten_ms    = -1;
+	f.packets.own_taa_seconds = 5;
+	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits) && GoesItsOwnWay(f.packets));
+	f.no_place = {Because::QssrUnknown}; // (what an upscaler lacks is not the reason)
+	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits));
+	f                         = RunsWithPssr();
+	f.packets.own_taa_seconds = 60;
+	f.packets.quiet_seconds   = 4.9;
+	CHECK(UpscalerState(f).AsAsked()); // both: a TAA of another picture beside it
+	f.packets.quiet_seconds = 5;
+	CHECK(Is(f, "Game", "doesn't use PSSR", Lasts::Waits));
+	f.packets.own_taa_seconds = 0; // a menu without a scene
+	CHECK(UpscalerState(f).AsAsked());
+	f.packets.own_taa_seconds = 60;
+	f.upscaler                = UpscalerKind::Game;
+	CHECK(UpscalerState(f).AsAsked());
+
 	f          = Plain("own", 5);
 	f.upscaler = UpscalerKind::Game; // no upscaler at all: that lasts until one is chosen
 	CHECK(Is(f, plain, "Choose another"));

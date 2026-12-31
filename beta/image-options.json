@@ -771,6 +771,11 @@
       "text": "Kyty doesn't know this game's PSSR picture"
     },
     {
+      "code": "pssr_not_used",
+      "short": "game skips PSSR",
+      "text": "The game doesn't use PSSR here. It makes the picture its own way"
+    },
+    {
       "code": "only_pssr",
       "short": "only with PS5 Pro",
       "text": "It works only with Upscaling mode PS5 Pro"

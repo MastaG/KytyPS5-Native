@@ -130,6 +130,7 @@ void PacketRoute::PutBack(const State& state) {
 void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now) {
 	if (outcome != Outcome::None && written_ != nullptr) written_(packet.r.output);
 	std::unique_lock lock(mutex_);
+	status_.last_ms = Milliseconds(now);
 	if (outcome == Outcome::Upscaled) {
 		upscaled_.fetch_add(1);
 		status_.plain_since_ms = 0;

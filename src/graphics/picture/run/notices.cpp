@@ -72,6 +72,8 @@ Control::UpscalerFacts Notices::Facts() {
 		if (now.plain_since_ms != 0) f.packets.plain_seconds = std::max(0.0, MonoSec() - static_cast<double>(now.plain_since_ms) / 1e3);
 		f.packets.unwritten_ms = now.unwritten_ms;
 		f.packets.taken        = frames_.Packets().Upscaled().load();
+		f.packets.own_taa_seconds = frames_.OwnTaaSeconds();
+		if (now.last_ms != 0) f.packets.quiet_seconds = std::max(0.0, MonoSec() - static_cast<double>(now.last_ms) / 1e3);
 		return f;
 	}
 	f.title_supported  = choices_.Offered();
@@ -161,6 +163,13 @@ void Notices::LogBackend() {
 	        nlohmann::json(why).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
 }
 
+// On the PSSR route, and the game smooths its picture itself: a setting or a scene of its own decides so (the counters of the route: pssr_packet).
+void Notices::LogOwnWay(bool own) {
+	if (own == std::exchange(own_way_told_, own)) return;
+	const auto facts = Facts().packets;
+	LogJson("{\"event\":\"pssr_not_used\",\"on\":%d,\"own_taa_seconds\":%.1f,\"last_packet_seconds\":%.1f}", own ? 1 : 0, facts.own_taa_seconds, facts.quiet_seconds);
+}
+
 // The upscaler gets no frame: whether the game does not ask, or asks for something it does not get (the adapter's counters: taa_dispatches).
 void Notices::LogIdle(bool idle) {
 	if (idle == std::exchange(idle_told_, idle)) return;
@@ -207,6 +216,7 @@ void Notices::Tick() {
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
 	LogIdle(!facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
+	LogOwnWay(facts.pssr && Control::GoesItsOwnWay(facts.packets));
 	const bool title_stands_in = state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between;
 	SharpenWith(title_stands_in); // (between: the next scene's picture is Kyty's at once)
 	up                  = choices_.Now().upscaler;

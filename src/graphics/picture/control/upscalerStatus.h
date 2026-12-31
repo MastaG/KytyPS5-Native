@@ -47,6 +47,8 @@ struct UpscalerFacts {
 		const char* plain_reason  = nullptr; // the code of the last packet
 		int64_t     unwritten_ms  = -1;      // how long nothing has written them; < 0: none has come yet
 		int         taken         = 0;       // by the upscaler, so far
+		double      quiet_seconds   = -1;    // how long ago the last one came; < 0: none has
+		double      own_taa_seconds = 0;     // how long the game has run its own TAA, which PSSR takes the place of; 0: it does not
 	};
 	bool    pssr = false;
 	Packets packets;
@@ -68,6 +70,10 @@ struct UpscalerFacts {
 	bool calibration_waits = false;  // for memory
 	bool calibrating       = false;  // the game's TAA is still being measured
 };
+// The route is open, and the game does not take it: no packet comes, and its own TAA makes the picture. (With neither it shows no scene.)
+inline bool GoesItsOwnWay(const UpscalerFacts::Packets& p) {
+	return p.own_taa_seconds >= kLastsSeconds && (p.quiet_seconds < 0 || p.quiet_seconds >= kLastsSeconds);
+}
 struct UpscalerAnswer: Shortfall {
 	bool               starting = false; // it has not run yet
 	bool               between  = false; // it can run, and there is nothing for it at the moment

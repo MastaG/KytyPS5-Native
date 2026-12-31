@@ -41,4 +41,21 @@ private:
 	std::atomic<bool>     runs_ {false};          // at the last flip
 };
 
+// For how long the game has been running a pass of its own, frame after frame. RECORD tells of it; any thread asks.
+class RunsFor {
+public:
+	void Seen(double now) {
+		if (now - last_.exchange(now, std::memory_order_relaxed) > kGap) since_.store(now, std::memory_order_relaxed);
+	}
+	[[nodiscard]] double Seconds(double now) const { // 0: it does not run now
+		const double last = last_.load(std::memory_order_relaxed);
+		return now - last > kGap ? 0 : last - since_.load(std::memory_order_relaxed);
+	}
+
+private:
+	static constexpr double kGap = 1.0;
+
+	std::atomic<double> last_ {-1e9}, since_ {0};
+};
+
 } // namespace Picture::Run
