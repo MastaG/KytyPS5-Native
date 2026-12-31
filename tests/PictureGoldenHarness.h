@@ -275,6 +275,9 @@ void SetRound(uint32_t length, const std::string& why) {
 	Golden::Line("  the game's jitters: a round of %u frames, %s", length, why.c_str());
 }
 } // namespace TaaJitterOrder
+namespace FadePattern {
+void Follow(bool) { Golden::NotUnderTheLock("the pattern of what fades"); }
+} // namespace FadePattern
 namespace RenderModeTable {
 Info State() {
 	Golden::NotUnderTheLock("the table of modes");

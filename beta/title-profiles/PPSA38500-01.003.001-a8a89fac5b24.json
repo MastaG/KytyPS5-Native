@@ -427,6 +427,28 @@
     "number_at": 1,
     "game": 8
    },
+   "fade_pattern_note": "See-through objects between two detail levels are drawn twice, each with a part of every block of 2x2 pixels: 32 words by (fade >> 3), a nibble a pixel (x + 2y), F: drawn. Levels: none, a quarter, a half, three quarters, all; the partner has the inverted word. The table never changes in the game, so an upscaler sees the same pixels for ever and shows a mesh; the solid objects' masks beside it do change, by a phase of four. reads: lea rax, [rip + table], in the two copies of the function that makes the constants; after_read: neg edi; xor di, [rax + rsi * 2]. frame_at: vmovups [rsi], xmm0; mov [rsi + 72], edx, where the game writes the jitter and the phase of a frame, once a frame; records: the two of them, 76 bytes apart. indexes, thread_flags and thread_mask: how the game's own code picks the record for the solid masks, in the same functions.",
+   "fade_pattern": {
+    "table": 165144496,
+    "table_hash": "1abe397360aa56e9",
+    "reads": [
+     2772484,
+     39159098
+    ],
+    "after_read": "f7df66333c70",
+    "frame_at": 9934263,
+    "frame_code": "c5f81106895648",
+    "records": [
+     199668264,
+     199668340
+    ],
+    "indexes": [
+     240989928,
+     240989932
+    ],
+    "thread_flags": -240,
+    "thread_mask": 38
+   },
    "guide_lines": 1080,
    "hudless": {
     "composite_shader_hash": "ff9ad6962ce37a33",

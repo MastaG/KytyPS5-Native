@@ -68,6 +68,7 @@ struct TaaSwitches {
 	bool     steady_effects = true; // KYTY_UPSCALER_EFFECTS_FROM_TAA=0: the game's TAA is dropped, and its glow is made from the raw scene (adapters/composite/effectsPass.h)
 	bool     jitter_order  = true;  // KYTY_TAA_JITTER_ORDER=0: the game's own order of its jitters stays (loader/taaJitterOrder.h)
 	uint32_t jitter_round  = 0;     // KYTY_TAA_JITTER_ROUND=1..73, for a trial: so many frames in that order, whatever the sizes; 0: by them (adapters/taa/jitterRound.h)
+	bool     fade_pattern  = false; // KYTY_FADE_PATTERN_ORDER=1: the pattern of see-through objects that fade moves with the frame (loader/fadePattern.h)
 	uint32_t glint_rank    = 0;     // KYTY_HLX_GLINT_RANK=1..4: the colour is capped at a pixel's n-th brightest neighbour; 0: not at all
 	Size     jitter_measured_at {1920, 1080}; // KYTY_HLX_JITTER_CAL_SIZE=<w>x<h>: the render size the image-measured jitter scale is for
 };
@@ -104,6 +105,7 @@ struct Diagnostics {
 	bool                                         stall      = false; // KYTY_NATIVE_UPSCALER_STALL=1: measure how long a frame waits at its gate
 	std::string                                  dump_folder;        // KYTY_NATIVE_UPSCALER_DUMP_DIR: the copied images as files, too
 	unsigned                                     dump_count = 0;     // KYTY_NATIVE_UPSCALER_DUMP_COUNT: of this many frames, at most 8
+	std::string                                  dump_when;          // KYTY_NATIVE_UPSCALER_DUMP_WHEN: a file; none before it is there, it is removed, and each time that many
 	unsigned                                     dump_every = 60;    // KYTY_NATIVE_UPSCALER_DUMP_EVERY: one frame in this many
 	bool                                         fill_staging = false;   // KYTY_NATIVE_UPSCALER_STAGING_FILL: shows what no copy has written
 	bool                                         fsr3_resources = false; // KYTY_NATIVE_UPSCALER_FSR3_RESOURCES: what the game's FSR 3 binds

@@ -166,6 +166,7 @@ TaaSwitches ReadTaa(const Variables& v) {
 	s.steady_effects = v.NotOff("KYTY_UPSCALER_EFFECTS_FROM_TAA");
 	s.jitter_order = v.NotOff("KYTY_TAA_JITTER_ORDER");
 	s.jitter_round = static_cast<uint32_t>(std::min<uint64_t>(Facts::JitterOrder::kLongest, v.Number("KYTY_TAA_JITTER_ROUND").value_or(0)));
+	s.fade_pattern = v.On("KYTY_FADE_PATTERN_ORDER");
 	s.glint_rank   = static_cast<uint32_t>(std::min<uint64_t>(4, v.Number("KYTY_HLX_GLINT_RANK").value_or(0)));
 	if (const auto text = v.Text("KYTY_HLX_JITTER_CAL_SIZE")) {
 		Size size;
@@ -224,6 +225,7 @@ Diagnostics ReadDiagnostics(const Variables& v) {
 	s.ab_seconds     = std::strtod(v.TextOr("KYTY_NATIVE_UPSCALER_AB", "").c_str(), nullptr);
 	s.stall          = v.On("KYTY_NATIVE_UPSCALER_STALL");
 	s.dump_folder    = v.TextOr("KYTY_NATIVE_UPSCALER_DUMP_DIR", "");
+	s.dump_when      = v.TextOr("KYTY_NATIVE_UPSCALER_DUMP_WHEN", "");
 	s.dump_count     = std::min(8u, static_cast<unsigned>(v.Number("KYTY_NATIVE_UPSCALER_DUMP_COUNT").value_or(0)));
 	s.dump_every     = std::max(1u, static_cast<unsigned>(v.Number("KYTY_NATIVE_UPSCALER_DUMP_EVERY").value_or(s.dump_every)));
 	s.fill_staging   = v.IsSet("KYTY_NATIVE_UPSCALER_STAGING_FILL");
