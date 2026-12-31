@@ -17,9 +17,9 @@ const char* Last(const MenuLines& lines, const char* key) { // the last line of 
 	}
 	return v;
 }
-RR::Choice RenderOfPreset(const std::string& preset, int ps5_h) {
+RR::Choice RenderOfPreset(const std::string& preset) {
 	if (preset == "dynamic") return {RR::Kind::Game, 0}; // (no size of Kyty's: what the game renders by itself)
-	return PresetChoice(preset, ps5_h, {std::begin(RR::kScaleSteps), std::end(RR::kScaleSteps)});
+	return PresetChoice(preset);
 }
 } // namespace
 
@@ -40,7 +40,7 @@ bool MigrateMenu(MenuLines* lines, int ps5_h) {
 	// A preset line stays where the PS5 render height is not known, or the preset is not: the engine still reads that line.
 	const char*      preset       = ps5_h > 0 ? Last(*lines, "KYTY_UPSCALE_PRESET") : nullptr;
 	const bool       sized        = Last(*lines, "KYTY_RENDER_RESOLUTION") != nullptr;
-	const RR::Choice render       = preset != nullptr ? RenderOfPreset(preset, ps5_h) : RR::Choice {};
+	const RR::Choice render       = preset != nullptr ? RenderOfPreset(preset) : RR::Choice {};
 	const bool       preset_moves = preset != nullptr && (sized || render.kind != RR::Kind::Default);
 	if (up_sharpness == nullptr && postfx == nullptr && !preset_moves) return false;
 	MenuLines add;

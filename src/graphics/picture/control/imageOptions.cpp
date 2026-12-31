@@ -139,17 +139,19 @@ void RenderRows(const Ask& a, Plan& p) {
 	// PSSR takes its render size at start (pssrUnlockInstall.h writes the scale before the game runs), unless the live scale works on it.
 	const When     when = caps.backend_live && !(a.on_pssr && !caps.pssr_live) ? When::Apply : When::NextStart;
 	const RR::Kind kind = a.want.render.kind;
-	const int      sel  = kind == RR::Kind::Scale ? 1 : kind == RR::Kind::Fixed ? 2 : 0;
+	const bool     percent = caps.backend == Backend::Bounds; // (of the upper limit; everywhere else a former Scale line is a height)
+	const int      sel  = kind == RR::Kind::Scale && percent ? 1 : kind == RR::Kind::Fixed || kind == RR::Kind::Scale ? 2 : 0;
 	auto&          r    = SetRow(p, RowKey::Render, shown, when, sel);
 	if (caps.backend_unavailable) r.reason = "other_version";
-	if (caps.backend == Backend::Tier || presets) Off(Option(p, {RowKey::Render, "scale"}), "no_hook"); // (Fixed only)
+	if (auto& scale = Option(p, {RowKey::Render, "scale"}); !percent) {
+		Off(scale, "no_hook");
+		scale.hidden = true;
+	}
 	// The level table is the 4K output's: at another output the game's own choice stays (titles/resolutionTable.h).
 	if (caps.backend == Backend::Table && caps.output_h != 2160) {
-		Off(Option(p, {RowKey::Render, "scale"}), Needs(RowKey::Output, "game"));
 		Off(Option(p, {RowKey::Render, "fixed"}), Needs(RowKey::Output, "game"));
 	}
 	if (TableLeftToGame(a)) {
-		Off(Option(p, {RowKey::Render, "scale"}), NotWith(RowKey::Source, "pssr"));
 		Off(Option(p, {RowKey::Render, "fixed"}), NotWith(RowKey::Source, "pssr"));
 	}
 	SetRow(p, RowKey::RenderValue, shown && !caps.backend_unavailable && sel != 0 && !TableLeftToGame(a), when);
@@ -303,10 +305,9 @@ void FrameGenRow(const Ask& a, const OptionRoom& room, Plan& p) {
 }
 
 // A size in the game's mode table is written at the start. The upscaler works at the game's last pass, and so at an output of its own, only with one below 4K
-// (Titles::LevelsWritten); without one it takes the place of a pass that writes what it always does. A Scale of 100 % writes none (loader/renderModeTable.cpp).
+// (Titles::LevelsWritten); without one it takes the place of a pass that writes what it always does.
 bool PassKeepsItsSize(const TitleCaps& caps, const ImageSettings& s) {
 	if (caps.backend != Backend::Mode) return false;
-	if (s.render.kind == RR::Kind::Scale && s.render_h == caps.ps5_h) return true;
 	return !Titles::CanBeSet({static_cast<uint32_t>(RR::ModeTableWidth(s.render_h)), static_cast<uint32_t>(s.render_h)});
 }
 // The outputs below 4K: with a Kyty upscaler where the title takes them, with the game's own where that was checked (1080: it is told of such a screen).

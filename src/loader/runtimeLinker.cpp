@@ -389,7 +389,7 @@ void LiveRenderScaleSetup(const Program* program) {
 		// render preset beside it, which lays out the game's render memory and the upscaler; the size asked for is set here all the same, and the
 		// upscaler follows the game to it, as after a change in play (Picture::Run::Frames::FollowRenderSize).
 		const char* rr = std::getenv("KYTY_RENDER_RESOLUTION");
-		const auto  c  = RenderResolution::Parse(rr);
+		auto        c  = RenderResolution::Parse(rr);
 		if (c.kind == RenderResolution::Kind::Scale || c.kind == RenderResolution::Kind::Fixed) {
 			const char* up  = std::getenv("KYTY_UPSCALER");
 			const char* nu  = std::getenv("KYTY_NATIVE_UPSCALER");
@@ -402,12 +402,12 @@ void LiveRenderScaleSetup(const Program* program) {
 			for (const auto& e: Picture::Control::Catalog::kPresetHeights) {
 				if (pre != nullptr && std::strcmp(pre, e.preset) == 0) ph = e.height;
 			}
-			// A Scale the preset matches is no fallback: Scale is a percent of the PS5's own size here, not of the patched
-			// setter (gaps.md G61; Scale 50 % = 720p = ultra_performance).
+			// (a Scale line of before the table is a percent of the PS5's own size, not of the patched setter: gaps.md G61)
 			const char*  patch = std::getenv("KYTY_RENDER_PRESET_PATCH");
 			const double base  = RenderResolution::BaseScale(game, kLivePs5Scale, patch != nullptr && *patch != '\0');
+			c                  = RenderResolution::AsHeight(c, base * out, RenderResolution::HeightOf(top, out));
 			const double scale = RenderResolution::ScaleFor(c, base, top, out); // (no larger than what the preset laid the render memory out for)
-			const int    want  = c.kind == RenderResolution::Kind::Fixed ? c.value : RenderResolution::HeightOf(scale, out);
+			const int    want  = c.value;
 			// Another preset than the choice comes to is the env file's KYTY_UPSCALE_PRESET, which goes over it.
 			const char* follow = std::getenv("KYTY_UPSCALER_LIVE_FOLLOW");
 			const char* scaled = std::getenv("KYTY_RENDER_PRESET_SCALED"); // (its plan is for another output)
@@ -425,7 +425,7 @@ void LiveRenderScaleSetup(const Program* program) {
 			         taa ? "applied at start" : exact ? "applied at start, the upscaler follows" : "not applied: the start's preset decides", game, top, out);
 			// Said when it is not the size asked (gaps.md G47 B5).
 			if (!taa && want != ph) {
-				const std::string asked = c.kind == RenderResolution::Kind::Fixed ? std::to_string(c.value) + "p" : "Scale " + std::to_string(c.value) + " %";
+				const std::string asked = std::to_string(c.value) + "p";
 				::printf("render resolution: the start renders at %d lines (preset %s), %s was asked for\n", ph, pre != nullptr ? pre : "not set", asked.c_str());
 				const Picture::Control::Runs runs = ph > 0 ? Picture::Control::Runs {"fixed:" + std::to_string(ph), std::to_string(ph) + "p"} : Picture::Control::Runs {"", "the upscaler's own size"};
 				Picture::Control::ReportFallback("render", {.asked = asked, .runs = runs, .why = {Picture::Control::Because::NearestSize}});

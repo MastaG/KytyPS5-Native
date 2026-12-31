@@ -18,7 +18,7 @@ PICTURE_TEST(StatusLineAHeightWithoutThePs5sHasNoShare) {
 	s.render_h = 1080;
 	CHECK(StatusLine(Resolve(c, s, {}, {}), c, s, {}).starts_with("1080p \xe2\x86\x92"));
 	c.ps5_h = 1440;
-	CHECK(StatusLine(Resolve(c, s, {}, {}), c, s, {}).starts_with("1080p (75 %) \xe2\x86\x92"));
+	CHECK(StatusLine(Resolve(c, s, {}, {}), c, s, {}).starts_with("1080p \xe2\x86\x92"));
 }
 
 // The height in the line is the one that is written, whatever was asked for (G235: 2160p was said of a picture of 2560x1440).
@@ -167,24 +167,24 @@ PICTURE_TEST(StatusLinePictureOfTheOverlay) { // the sizes and what upscales, as
 	const ImageSettings s {.render_h = 1080, .upscaler = UpscalerKind::Hlx};
 	Plan                now = Resolve(c, s, {}, {});
 	const std::string   to  = " \xe2\x86\x92 ";
-	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + UpscalerName(UpscalerKind::Hlx) + to + "4K");
+	CHECK(PictureLine(now, c, s) == "1080p" + to + UpscalerName(UpscalerKind::Hlx) + to + "4K");
 	now.fallbacks = {Paused("upscaler", UpscalerName(UpscalerKind::Hlx), kGame, {Because::NoScene})};
 	now.output_h  = 2160;
-	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + "game's upscaler" + to + "4K");
+	CHECK(PictureLine(now, c, s) == "1080p" + to + "game's upscaler" + to + "4K");
 	// The same with the PSSR route open: "PSSR" only while the game calls it.
 	c.pssr_path        = true;
 	ImageSettings pssr = s;
 	pssr.source        = Source::Pssr;
-	CHECK(PictureLine(now, c, pssr) == "1080p (75 %)" + to + "game's upscaler" + to + "4K");
+	CHECK(PictureLine(now, c, pssr) == "1080p" + to + "game's upscaler" + to + "4K");
 	now.fallbacks.clear();
-	CHECK(PictureLine(now, c, pssr) == "1080p (75 %) \xc2\xb7 PSSR" + to + UpscalerName(UpscalerKind::Hlx) + to + "4K");
+	CHECK(PictureLine(now, c, pssr) == "1080p \xc2\xb7 PSSR" + to + UpscalerName(UpscalerKind::Hlx) + to + "4K");
 	c.backend = Backend::Step;
 	CHECK(PictureLine(now, c, s).starts_with("Up to 1080p"));
 	// The packets say the size: before the first one there is none, whatever the backend or the PS5's size is.
 	c.size_by_packets = true;
-	CHECK(PictureLine(now, c, pssr).starts_with("1080p (75 %)"));
+	CHECK(PictureLine(now, c, pssr).starts_with("1080p"));
 	c.size_moves = true;
-	CHECK(PictureLine(now, c, pssr).starts_with("Up to 1080p (75 %)"));
+	CHECK(PictureLine(now, c, pssr).starts_with("Up to 1080p"));
 	pssr.render_h = 0;
 	CHECK(RenderHeight(c, pssr) == 0 && PictureLine(now, c, pssr).starts_with("The game's size \xc2\xb7 PSSR"));
 }

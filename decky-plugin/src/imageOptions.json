@@ -31,7 +31,7 @@
       "label": "Render resolution",
       "group": "graphics",
       "menu_key": "KYTY_RENDER_RESOLUTION",
-      "description": "The size the game draws at. Scale: a share of the PS5's.",
+      "description": "The size the game draws at.",
       "options": [
         {
           "key": "game",
@@ -43,7 +43,7 @@
           "key": "scale",
           "value": "scale",
           "label": "Scale",
-          "description": "A share of the PS5 size."
+          "description": "A share of the game's upper limit."
         },
         {
           "key": "fixed",
@@ -55,8 +55,8 @@
     },
     {
       "key": "render_value",
-      "label": "Scale",
-      "alt_label": "Height",
+      "label": "Height",
+      "alt_label": "Scale",
       "group": "graphics",
       "menu_key": "KYTY_RENDER_RESOLUTION",
       "description": "Smaller: faster, softer.",

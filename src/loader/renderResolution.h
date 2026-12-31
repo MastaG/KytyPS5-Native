@@ -10,15 +10,19 @@
 #include <string>
 #include <vector>
 
-// The Home menu's "Render resolution" rows (Game / Scale / Fixed) and the Decky plugin's: one choice per game, kept in
-// the game's menu file as KYTY_RENDER_RESOLUTION (the run script passes it on; the env file's line wins):
+// The Home menu's "Render resolution" rows (Game / Fixed, and Scale for a game with limits to set) and the Decky plugin's: one choice per
+// game, kept in the game's menu file as KYTY_RENDER_RESOLUTION (the run script passes it on; the env file's line wins):
 //   game        what the game does on a PS5 (its own render size, or its own dynamic resolution)
-//   scale:<N>   N percent of the game's own size in its current graphics mode (kScaleSteps)
-//   fixed:<H>   a render height of H lines at the current output, in every mode (kFixedHeights)
+//   fixed:<H>   a render height of H lines at the current output, in every mode: a height of one table (kFixedHeights)
+//   scale:<N>   N percent (kScaleSteps) of the game's own upper limit, for a title whose engine moves its size between limits
+//               (loader/renderDrsBounds.h). Every other title had it too, until 2026-12-31: such a line comes to the nearest height of the
+//               table there (AsHeight), and stays in the file until the player chooses a height
 //   no line     the title default (Default): as before this choice existed
+// A percentage of anything is only a label (ShareLabel). An upscaler and a game's own half-size passes work with whole 128x72 blocks of
+// a 4K picture; at 1715x964 (67 % of 1440 lines, cut to whole pixels) PPSA38500 drew red over a blue door.
 // A game with dynamic resolution (DRS) takes the value as an upper limit: its mode can allow less.
 // A DRS title whose backend sets the lower limit too (PPSA07631: loader/renderDrsBounds.h) takes ",min:<H>" after any of
-// them ("game,min:720", "scale:75,min:540"): the lowest render height, one of kFloorHeights; without it the game's own.
+// them ("game,min:720", "scale:75,min:576"): the lowest render height, one of kFloorHeights; without it the game's own.
 // Other backends ignore it.
 // Backends: PPSA38500's live render scale (01.002.001, 01.003.001) (runtimeLinker.cpp, loader/liveRenderScale.h) and the
 // resolution table of a title whose profile maps it (picture/titles/resolutionTable.h). Pure logic here, shared by the menu, the backends and the unit test.
@@ -28,19 +32,18 @@ enum class Kind : int { Default = 0, Game = 1, Scale = 2, Fixed = 3 };
 
 struct Choice {
 	Kind kind  = Kind::Default;
-	int  value = 0; // Scale: percent; Fixed: height in lines
+	int  value = 0; // Scale: percent of the upper limit; Fixed: height in lines
 	int  floor = 0; // DRS lower limit, a height in kFloorHeights; 0: the game's own
 
 	bool operator==(const Choice& o) const { return kind == o.kind && value == o.value && floor == o.floor; }
 	bool operator!=(const Choice& o) const { return !(*this == o); }
 };
 
-// Percent of the game's own size, largest first. Above 100 only where the game's memory plan allows it (PPSA38500 with
-// its ultra-quality budget patch); a DRS title's mode caps it at 100 anyway.
+// Percent of a title's own upper limit, largest first. (Above 100 only up to the output.)
 constexpr int kScaleSteps[] = {150, 115, 100, 90, 85, 80, 75, 67, 60, 50};
-// Render heights, largest first. All are levels of Ghost of Yotei's 128x72 grid (2160 - 72 * level): 0, 5, 7, 10, 12,
-// 15, 20.
-constexpr int kFixedHeights[] = {2160, 1800, 1656, 1440, 1296, 1080, 720};
+// The table of render heights, largest first: 16:9 in whole pixels, each a whole number of kSizeStep.
+constexpr int kSizeStep       = 72; // lines, 128 pixels wide
+constexpr int kFixedHeights[] = {2160, 1800, 1656, 1440, 1296, 1152, 1080, 1008, 936, 864, 720};
 // The outputs below 4K that an upscaler of Kyty's can fill (the player's Upscale to, KYTY_UPSCALE_OUTPUT), largest first. The options of that row
 // (beta/image-options.json) are the same: image_pipeline_tests.
 constexpr int kReducedOutputs[] = {1800, 1440, 1080};
@@ -51,9 +54,10 @@ constexpr int ReducedOutput(int lines) {
 	}
 	return 0;
 }
-// Lower limits a DRS title's floor row offers, largest first (Saros: its PS5 floor is 900p; 450p is what Scale 50 %
-// gave it before the floor had a row of its own).
-constexpr int kFloorHeights[] = {1296, 1080, 900, 810, 720, 648, 540, 450};
+// Lower limits a DRS title's floor row offers, largest first, beside the game's own (PPSA07631: 900 lines). The former ones that were no
+// whole number of steps are still taken from a menu file, as the nearest one here.
+constexpr int kFloorHeights[]  = {1296, 1152, 1080, 936, 864, 720, 648, 576, 504, 432};
+constexpr int kFormerFloors[] = {900, 810, 540, 450};
 // Wolverine 01.001.005's resolution table (RVA 0x9b7e7d0, 20-byte rows: u32 width, u32 height, three floats), largest
 // first; its DRS step s renders row s + kStepRow. Fixed heights there are these rows' (a step table, below).
 constexpr int kStepWidths[]  = {3840, 3584, 3328, 3072, 2816, 2560, 2304, 2048, 1920, 1792, 1664};
@@ -74,14 +78,37 @@ inline bool InList(const int* list, size_t n, int v) {
 	return false;
 }
 
-// ",min:<H>" at the end of a value: H when it is one of kFloorHeights, else 0. `len` gets the length before it.
+// The height of `list` (largest first) nearest to `lines`, and of two as near the larger one; none of them above `most`: the smallest.
+inline int Nearest(const int* list, size_t n, double lines, int most = 2160) {
+	int best = 0;
+	for (size_t i = 0; i < n; i++) {
+		if (list[i] <= most && (best == 0 || std::fabs(list[i] - lines) < std::fabs(best - lines))) best = list[i];
+	}
+	return best != 0 ? best : list[n - 1];
+}
+// ... of the table.
+inline int NearestHeight(double lines, int most = 2160) {
+	return Nearest(kFixedHeights, std::size(kFixedHeights), lines, most);
+}
+// The height that a Scale line of a title without limits means: `base`, the size it was a percentage of. A game with two modes, each
+// with a size of its own, keeps both at 100 %, as it always did.
+inline Choice AsHeight(Choice c, double base, int most = 2160, bool two_modes = false) {
+	if (c.kind != Kind::Scale) return c;
+	if (two_modes && c.value == 100) return {Kind::Game, 0, c.floor};
+	return {Kind::Fixed, NearestHeight(base * c.value / 100.0, most), c.floor};
+}
+
+// ",min:<H>" at the end of a value: H when it is one of kFloorHeights, the nearest of them for a former one, else 0. `len` gets the length before it.
 inline int ParseFloor(const char* v, size_t* len) {
 	const char* m = v != nullptr ? std::strstr(v, ",min:") : nullptr;
 	if (len != nullptr) *len = v == nullptr ? 0 : m != nullptr ? static_cast<size_t>(m - v) : std::strlen(v);
 	if (m == nullptr) return 0;
 	char*      end = nullptr;
 	const long h   = std::strtol(m + 5, &end, 10);
-	return end != m + 5 && *end == '\0' && InList(kFloorHeights, std::size(kFloorHeights), static_cast<int>(h)) ? static_cast<int>(h) : 0;
+	if (end == m + 5 || *end != '\0') return 0;
+	const int lines = static_cast<int>(h);
+	if (InList(kFormerFloors, std::size(kFormerFloors), lines)) return Nearest(kFloorHeights, std::size(kFloorHeights), lines);
+	return InList(kFloorHeights, std::size(kFloorHeights), lines) ? lines : 0;
 }
 
 // "game", "scale:<N>" with N in kScaleSteps, "fixed:<H>" with H in kFixedHeights, kStepHeights or kTierHeights, each
@@ -138,8 +165,9 @@ inline const char* KindName(Kind k) {
 	return k == Kind::Scale ? "Scale" : k == Kind::Fixed ? "Fixed" : "Game";
 }
 
-// Left / Right on the first row: Game -> Scale -> Fixed -> Game (Default steps as from Game).
-inline Kind StepKind(Kind k, int step) {
+// Left / Right on the first row: Game -> Scale -> Fixed -> Game (Default steps as from Game); without Scale where a title has none.
+inline Kind StepKind(Kind k, int step, bool scale) {
+	if (!scale) return k == Kind::Fixed || k == Kind::Scale ? Kind::Game : Kind::Fixed;
 	const int at = k == Kind::Scale ? 1 : k == Kind::Fixed ? 2 : 0;
 	const int to = (at + (step < 0 ? 2 : 1)) % 3;
 	return to == 1 ? Kind::Scale : to == 2 ? Kind::Fixed : Kind::Game;
@@ -197,15 +225,15 @@ inline int LevelForHeight(int h) {
 	return l > kLevelLowest ? kLevelLowest : l;
 }
 // The level for a choice on a table whose current mode's best level is `best` (-1 unknown: 0), at an upscaler target
-// whose top level is `top` (0 at 4K): Scale is a percent of the mode's best size, Fixed a height. Never above the mode's
-// best (the game clamps to it anyway) nor the target. -1 for Game and Default (no override from this choice).
+// whose top level is `top` (0 at 4K): Fixed is a height, a former Scale line the table's height nearest to that percent of the mode's
+// best size. Never above the mode's best (the game clamps to it anyway) nor the target. -1 for Game and Default (no override from this choice).
 inline int LevelFor(const Choice& c, int best, int top) {
 	const int b = best < 0 ? 0 : best;
 	int       l = -1;
 	if (c.kind == Kind::Fixed) {
 		l = LevelForHeight(c.value);
 	} else if (c.kind == Kind::Scale) {
-		l = LevelForHeight(static_cast<int>(std::lround(LevelHeight(b) * c.value / 100.0)));
+		l = c.value >= 100 ? b : LevelForHeight(NearestHeight(LevelHeight(b) * c.value / 100.0));
 	} else {
 		return -1;
 	}
@@ -248,7 +276,7 @@ inline int StepForHeight(const StepMode& m, int h) {
 	}
 	return StepBottom(m);
 }
-// Scale: the mode's step nearest to `percent` (above 100 counts as 100) of its best height; a tie takes the larger.
+// A former Scale line: the mode's step nearest to `percent` (above 100 counts as 100) of its best height; a tie takes the larger.
 inline int StepForScale(const StepMode& m, int percent) {
 	if (!StepModeOk(m)) return -1;
 	const double want = StepHeight(m.base) * (percent > 100 ? 100 : percent) / 100.0;
@@ -283,11 +311,9 @@ inline int StepOfLevel(const StepMode& m, int level) {
 inline double BaseScale(double setter_scale, double ps5_scale, bool preset_patched) {
 	return preset_patched && ps5_scale > 0 ? ps5_scale : setter_scale;
 }
-// The scale for a choice: Scale is a percent of the game's start scale, Fixed a height at `output_h`; Game and Default
-// the game's start scale. Kept inside [0.2, max_scale].
+// The scale for a choice: Fixed a height at `output_h`; Game and Default the game's start scale. Kept inside [0.2, max_scale].
 inline double ScaleFor(const Choice& c, double game_scale, double max_scale, int output_h) {
 	double s = game_scale;
-	if (c.kind == Kind::Scale) s = game_scale * c.value / 100.0;
 	if (c.kind == Kind::Fixed && output_h > 0) s = static_cast<double>(c.value) / output_h;
 	if (s > max_scale) s = max_scale;
 	if (s < 0.2) s = 0.2;
@@ -296,36 +322,28 @@ inline double ScaleFor(const Choice& c, double game_scale, double max_scale, int
 inline int HeightOf(double scale, int output_h) {
 	return static_cast<int>(std::lround(scale * output_h));
 }
-// The largest percent of the game's scale the memory plan takes (max_scale / game_scale), as a step limit.
-inline int MaxPercent(double game_scale, double max_scale) {
-	return game_scale > 0 ? static_cast<int>(std::floor(max_scale / game_scale * 100.0 + 0.5)) : 100;
-}
-
 // ---- Labels ----
-// The DLSS ratio name for a render height at an upscaler target height (HLX labels), else nullptr. The ratios the
-// render presets use: 1.0, 1.3, 1.5, 1.7, 2.0, 3.0 (target / render), within 3 %.
-inline const char* DlssName(int render_h, int target_h) {
-	if (render_h <= 0 || target_h <= 0) return nullptr;
-	static constexpr struct {
-		double      ratio;
-		const char* name;
-	} kRatios[] = {{1.0, "DLAA"}, {1.3, "Ultra Quality"}, {1.5, "Quality"}, {1.7, "Balanced"}, {2.0, "Performance"}, {3.0, "Ultra Performance"}};
-	const double r = static_cast<double>(target_h) / render_h;
-	for (const auto& d: kRatios) {
-		if (std::fabs(r / d.ratio - 1.0) <= 0.03) return d.name;
-	}
-	return nullptr;
+// "4K", "1440p": as the menu names an output.
+inline std::string OutputName(int lines) {
+	return lines == 2160 ? "4K" : std::to_string(lines) + "p";
+}
+// What a render height is to the picture made of it: its share of the upscaler's output ("60 % of 1800p"), or that the game only stretches
+// it ("stretched to 4K"). "": nothing to say.
+inline std::string ShareLabel(int render_h, int output_h, bool stretched) {
+	if (render_h <= 0 || output_h <= 0) return "";
+	if (stretched) return render_h < output_h ? "stretched to " + OutputName(output_h) : "";
+	return std::to_string(static_cast<int>(std::lround(100.0 * render_h / output_h))) + " % of " + OutputName(output_h);
 }
 
-// The second row's value: always the resulting height. "75 % · 1350p", "1440p"; "up to " for a DRS title; " (PS5)"
-// when it is the game's own size; the DLSS ratio name with HLX.
-inline std::string ValueLabel(const Choice& c, int height, bool drs, int ps5_h, const char* dlss) {
+// The second row's value: always the resulting height. "1440p (PS5) · 67 % of 4K"; "up to " for a DRS title; " (PS5)" when it is the game's
+// own size; `share`: ShareLabel's. A Scale has its own percent: "75 % · up to 936p".
+inline std::string ValueLabel(const Choice& c, int height, bool drs, int ps5_h, const std::string& share) {
 	std::string s;
 	if (c.kind == Kind::Scale) s = std::to_string(c.value) + " % \xc2\xb7 ";
 	if (drs) s += "up to ";
 	s += std::to_string(height) + "p";
 	if (ps5_h > 0 && height == ps5_h) s += " (PS5)";
-	if (dlss != nullptr) s += std::string(" \xc2\xb7 ") + dlss;
+	if (c.kind != Kind::Scale && !share.empty()) s += " \xc2\xb7 " + share;
 	return s;
 }
 
@@ -354,8 +372,7 @@ inline int TierNow(int height, int patched_h) {
 }
 
 // ---- A render size written at start (loader/renderModeTable.h): Demon's Souls 01.007.000's display-mode table, Gran
-// Turismo 7 01.710.000's render-size immediates; no dynamic resolution. Scale is a percent of the game's own height
-// (Demon's Souls: its Performance mode's), Fixed one of kFixedHeights.
+// Turismo 7 01.710.000's render-size immediates; no dynamic resolution. Fixed is one of kFixedHeights.
 constexpr int kModeTableHeight = 1440; // the Performance mode's render height (2560x1440 -> 3840x2160 on a PS5)
 
 // 16:9 width for a height, a multiple of 8 (1440 -> 2560, 968 -> 1720).
@@ -366,13 +383,10 @@ inline int ModeTableWidth(int h) {
 inline int Gt7Width(int h) {
 	return static_cast<int>(std::lround(h * 16.0 / 9.0 / 16.0)) * 16;
 }
-// The render height a choice writes (0: none, the game's own sizes). Scale: N % of `base`, to a multiple of 8.
-// `game`: what it is without a choice, where that is known; `step`: what a Scale choice comes to a multiple of.
-inline int ModeTableHeight(const Choice& c, int base, int game = 0, int step = 8) {
+// The render height a choice writes (0: none, the game's own sizes). `game`: what it is without a choice, where that is known.
+inline int ModeTableHeight(const Choice& c, int game = 0) {
 	if (c.kind == Kind::Game || c.kind == Kind::Default) return game;
-	if (c.kind == Kind::Fixed) return InList(kFixedHeights, std::size(kFixedHeights), c.value) ? c.value : 0;
-	if (c.kind == Kind::Scale && c.value > 0) return static_cast<int>(std::lround(base * c.value / 100.0 / step)) * step;
-	return 0;
+	return c.kind == Kind::Fixed && InList(kFixedHeights, std::size(kFixedHeights), c.value) ? c.value : 0;
 }
 
 // The height of the start preset that stands for `lines`: the largest not above it, or the smallest (kytyps5-run.sh, rr_preset). `presets`: with a height each.

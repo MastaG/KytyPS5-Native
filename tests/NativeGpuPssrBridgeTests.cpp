@@ -426,9 +426,9 @@ void TestPssrFiles() {
 				std::memcpy(&a, code.data() + 2, 4), std::memcpy(&b, code.data() + 6, 4);
 				Check(code[0] == 0x48 && a == bytes && b == bytes && code[10] == 11 && code[11] == 12 && code[12] == 0x90, "the scale twice, and what lies between the pieces");
 			}
-			Check(U::RenderHeight(*scaled.title, nullptr, 0, 50) == 1080 && U::RenderHeight(*scaled.title, nullptr, 0, 75) == 1656 && U::RenderHeight(*scaled.title, nullptr, 1000, 0) == 1008 &&
-			          U::RenderHeight(*scaled.title, nullptr, 100, 0) == 720,
-			      "a percentage of the size it names, in steps, within the range");
+			Check(U::RenderHeight(*scaled.title, nullptr, 1080) == 1080 && U::RenderHeight(*scaled.title, nullptr, 1000) == 1008 &&
+			          U::RenderHeight(*scaled.title, nullptr, 100) == 720,
+			      "a height in its steps, within the range");
 			const auto refused = [&](const char* key, const Json& value, const char* field, const char* what) {
 				auto bad = out;
 				bad["scale_code"][key] = value;
@@ -542,16 +542,14 @@ void TestPssrUnlock() {
 	Check(std::memcmp(code.data(), want, 16) == 0, "scale load bytes as David's");
 	Check(!U::ScaleLoad(0, 0x1000, 0x2000, &code), "a resume out of reach is refused");
 	// The render height: Render resolution, else the HLX preset, else 1080p; 720..1440
-	Check(U::RenderHeight(*t, nullptr, 0, 0) == 1080, "default 1080p (David's Performance)");
-	Check(U::RenderHeight(*t, "performance", 0, 0) == 1080 && U::RenderHeight(*t, "quality", 0, 0) == 1440 &&
-	          U::RenderHeight(*t, "balanced", 0, 0) == 1270 && U::RenderHeight(*t, "ultra_performance", 0, 0) == 720,
+	Check(U::RenderHeight(*t, nullptr, 0) == 1080, "default 1080p (David's Performance)");
+	Check(U::RenderHeight(*t, "performance", 0) == 1080 && U::RenderHeight(*t, "quality", 0) == 1440 &&
+	          U::RenderHeight(*t, "balanced", 0) == 1270 && U::RenderHeight(*t, "ultra_performance", 0) == 720,
 	      "HLX presets by their ratio at 2160");
-	Check(U::RenderHeight(*t, "dlaa", 0, 0) == 1440 && U::RenderHeight(*t, "ultra_quality", 0, 0) == 1440,
+	Check(U::RenderHeight(*t, "dlaa", 0) == 1440 && U::RenderHeight(*t, "ultra_quality", 0) == 1440,
 	      "above 1440p is clamped (the title's pool)");
-	Check(U::RenderHeight(*t, "quality", 900, 0) == 900, "a Fixed Render resolution wins over the preset");
-	Check(U::RenderHeight(*t, nullptr, 0, 75) == 1080 && U::RenderHeight(*t, nullptr, 0, 50) == 720,
-	      "Scale is a percent of the base console's 1440p");
-	Check(U::RenderHeight(*t, nullptr, 540, 0) == 720, "below 720p is clamped");
+	Check(U::RenderHeight(*t, "quality", 900) == 900, "a Fixed Render resolution wins over the preset");
+	Check(U::RenderHeight(*t, nullptr, 540) == 720, "below 720p is clamped");
 	for (uint32_t h: {720u, 900u, 1080u, 1270u, 1296u, 1440u}) {
 		const float s = U::ScaleFor(*t, h);
 		Check(static_cast<uint32_t>(s * 2160.0f) == h || static_cast<uint32_t>(s * 2160.0f) + 1 == h, "scale gives the height back");
@@ -771,7 +769,7 @@ void TestPssrUnlockScaleCode() {
 		const double width = 3840.0 * static_cast<float>(static_cast<double>(h) / 2160.0);
 		Check(std::lround(width / 128.0) * 128 == static_cast<long>(h * 16 / 9) && U::RenderSizeOk(*t, h * 16 / 9, h), "the title's own rounding leaves the size as it is");
 	}
-	Check(U::RenderHeight(*t, "quality", 0, 0) == 1440 && U::RenderHeight(*t, nullptr, 0, 100) == 2160, "1440 without a choice");
+	Check(U::RenderHeight(*t, "quality", 0) == 1440 && U::RenderHeight(*t, nullptr, 2160) == 2160, "1440 without a choice");
 }
 
 // An output below the context's, which a title that sets its render size itself may ask for (a 2560x1440 one with a 3840x2160 context).
@@ -833,9 +831,9 @@ void TestPssrUnlockOlder() {
 	Check(0xa53721 + from == 0x237e77c && 0xa53721 + to == 0x237e6c8, "the comparison reads the program's 720.0 where it read 1080.0");
 	{
 		namespace RR = RenderResolution;
-		for (const int n: RR::kScaleSteps) {
-			const auto h = static_cast<uint32_t>(std::min(RR::ModeTableHeight({RR::Kind::Scale, n}, RR::kModeTableHeight), 2160));
-			Check(U::RenderSizeOk(*a, static_cast<uint32_t>(RR::ModeTableWidth(static_cast<int>(h))), h), "PPSA01341: PSSR runs at every Scale of the rows");
+		for (const int n: RR::kFixedHeights) {
+			const auto h = static_cast<uint32_t>(RR::ModeTableHeight({RR::Kind::Fixed, n}));
+			Check(U::RenderSizeOk(*a, static_cast<uint32_t>(RR::ModeTableWidth(static_cast<int>(h))), h), "PPSA01341: PSSR runs at every height of the rows");
 		}
 	}
 	Check(U::RenderSizeOk(*b, 2432, 1368) && U::RenderSizeOk(*b, 3328, 1872), "PPSA21564: the sizes it plays at");

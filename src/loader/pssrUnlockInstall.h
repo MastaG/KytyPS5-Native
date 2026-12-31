@@ -255,14 +255,13 @@ inline bool Install(Program* p) {
 		if (!ScaleCodeFits(*t, text + c.rva)) return refuse("the code of the render scale differs at ", at);
 	}
 	// The render size: the player's Render resolution choice, else the HLX preset's ratio, else the title's default.
-	uint32_t rr_fixed = 0, rr_percent = 0;
+	uint32_t rr_fixed = 0;
 	if (const char* rr = std::getenv("KYTY_RENDER_RESOLUTION"); rr != nullptr && *rr != '\0') {
-		const auto c = RenderResolution::Parse(rr);
+		const auto c = RenderResolution::AsHeight(RenderResolution::Parse(rr), t->scale_of, static_cast<int>(t->max_render_h));
 		if (c.kind == RenderResolution::Kind::Fixed) rr_fixed = static_cast<uint32_t>(c.value);
-		if (c.kind == RenderResolution::Kind::Scale) rr_percent = static_cast<uint32_t>(c.value);
 	}
 	// (title_render_size without a scale_code: the title's dynamic resolution, bounded by the Render resolution rows' backend; nothing here)
-	const uint32_t h     = t->title_render_size && !WritesScale(*t) ? 0 : RenderHeight(*t, std::getenv("KYTY_UPSCALE_PRESET"), rr_fixed, rr_percent);
+	const uint32_t h     = t->title_render_size && !WritesScale(*t) ? 0 : RenderHeight(*t, std::getenv("KYTY_UPSCALE_PRESET"), rr_fixed);
 	const float    scale = h == 0 ? 0.0f : ScaleFor(*t, h);
 	std::array<uint8_t, 16> load {};
 	if (!t->title_render_size && !ScaleLoad(reinterpret_cast<uint64_t>(&g_scale), t->scale_site, t->scale_resume, &load)) {

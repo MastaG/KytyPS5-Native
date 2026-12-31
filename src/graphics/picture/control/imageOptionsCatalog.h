@@ -68,7 +68,7 @@ inline constexpr Group kGroups[] = {
 };
 inline constexpr Option kOptions_render[] = {
     {"game", "game", "Game", "As on a PS5.", ""},
-    {"scale", "scale", "Scale", "A share of the PS5 size.", ""},
+    {"scale", "scale", "Scale", "A share of the game's upper limit.", ""},
     {"fixed", "fixed", "Fixed", "One height in every mode.", ""},
 };
 inline constexpr Option kOptions_upscaler[] = {
@@ -155,8 +155,8 @@ inline constexpr Option kOptions_pro_mode[] = {
     {"on", "1", "On", "As on a PS5 Pro.", ""},
 };
 inline constexpr Row kRows[] = {
-    {"render", "Render resolution", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The size the game draws at. Scale: a share of the PS5's.", kOptions_render, 3},
-    {"render_value", "Scale", "Height", "graphics", "KYTY_RENDER_RESOLUTION", "Smaller: faster, softer.", nullptr, 0},
+    {"render", "Render resolution", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The size the game draws at.", kOptions_render, 3},
+    {"render_value", "Height", "Scale", "graphics", "KYTY_RENDER_RESOLUTION", "Smaller: faster, softer.", nullptr, 0},
     {"lowest", "Lowest", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The smallest size in heavy scenes.", nullptr, 0},
     {"upscaler", "Upscaler", nullptr, "graphics", "KYTY_UPSCALER", "Makes the full picture from a smaller one.", kOptions_upscaler, 6},
     {"source", "Upscaling mode", nullptr, "graphics", "KYTY_IMAGE_SOURCE", "Graphics settings stay as on PS5.", kOptions_source, 2},

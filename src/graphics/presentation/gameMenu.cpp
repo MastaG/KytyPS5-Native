@@ -426,6 +426,7 @@ std::string RenderChoiceName(const std::string& p) {
 // No line (the title default) shows as what it is: the game's own size for PPSA38500 and Wolverine, Ghost of Yotei's
 // title-default preset as a Fixed height. A title with no backend has no such rows.
 namespace RR = RenderResolution;
+namespace IP = Picture::Control;
 enum class RrBackend : uint8_t { None, Live, Table, Step, Mode, Bounds, Tier };
 void SaveMenuChoice();
 
@@ -493,8 +494,8 @@ bool RrLive(RrBackend b) {
 // What a backend offers now, and what a choice comes to.
 struct RrView {
 	RrBackend        backend = RrBackend::None;
-	bool             live = false, drs = false, hlx = false;
-	std::vector<int> scales, heights; // the offered steps, largest first
+	bool             live = false, drs = false;
+	std::vector<int> scales, heights; // the offered steps, largest first (a percentage only of an engine's own upper limit: Bounds)
 	int              output_h = 2160, target_h = 2160;
 	int              ps5_h    = 0; // the game's own size (PPSA38500), the mode's best (a table, once seen); 0 unknown
 	double           game = 0, max = 0; // PPSA38500: the setter's scale at start, the memory plan's limit
@@ -536,19 +537,16 @@ RrView RrViewNow() {
 		v.game     = RR::BaseScale(Live::GameScale(), Live::Ps5Scale(), patch != nullptr && *patch != '\0');
 		v.max      = Live::MaxScale();
 		v.ps5_h    = RR::HeightOf(Live::Ps5Scale(), v.output_h);
-		v.scales   = RR::ScaleSteps(RR::MaxPercent(v.game, v.max));
 		v.heights  = RR::FixedHeights(RR::HeightOf(v.max, v.output_h));
 		v.now_h    = static_cast<int>(Live::RenderSize().second);
 	} else if (v.backend == RrBackend::Table) {
 		const auto s = NativeUpscaler::CurrentSettings();
 		v.drs        = true;
 		v.by_game    = NativeUpscaler::RenderTableOutOfReach();
-		v.hlx        = s.upscaler != NativeUpscaler::UpscalerKind::Game;
-		v.target_h   = v.hlx && RenderResolution::ReducedOutput(s.output_h) != 0 ? s.output_h : 2160;
+		v.target_h   = s.upscaler != NativeUpscaler::UpscalerKind::Game && RenderResolution::ReducedOutput(s.output_h) != 0 ? s.output_h : 2160;
 		v.top        = (2160 - v.target_h) / 72;
 		v.ps5_h      = NativeUpscaler::RenderResolutionState().mode_best_h;
 		v.best       = v.ps5_h > 0 ? RR::LevelForHeight(v.ps5_h) : -1;
-		v.scales     = RR::ScaleSteps(100); // the mode's best is the top
 		v.heights    = RR::FixedHeights(v.target_h);
 	} else if (v.backend == RrBackend::Step) {
 		const auto i  = Loader::RenderStepTable::State();
@@ -556,14 +554,12 @@ RrView RrViewNow() {
 		v.mode_known  = i.ready;
 		// Before the game has set its mode: every step it has (both modes' together: sel 0's 0..8).
 		v.steps   = i.ready ? RR::StepMode {i.base, i.count, i.offset} : RR::StepMode {0, RR::kStepCount, 0};
-		v.scales  = RR::ScaleSteps(100); // the mode's best step is the top
 		v.heights = RR::StepHeightsOf(v.steps);
 		v.ps5_h   = i.ready ? RR::StepHeight(i.base) : 0;
 		v.now_h   = RR::StepHeight(i.step);
 	} else if (v.backend == RrBackend::Mode) {
 		const auto i  = Loader::RenderModeTable::State();
 		v.unavailable = i.status != 1;
-		v.scales      = RR::ScaleSteps(i.max_scale);
 		v.heights     = RR::FixedHeights(i.max_h);
 		v.ps5_h       = i.base_h;
 		v.now_h       = i.height > 0 ? i.height : i.base_h; // (Demon's Souls: the Performance mode's, as started)
@@ -578,7 +574,7 @@ RrView RrViewNow() {
 	} else if (v.backend == RrBackend::Tier) {
 		const auto i  = Loader::RenderFixedTier::State();
 		v.unavailable = i.status != 1;
-		v.heights     = std::vector<int>(std::begin(RR::kTierOffered), std::end(RR::kTierOffered)); // (no Scale: v.scales empty)
+		v.heights     = std::vector<int>(std::begin(RR::kTierOffered), std::end(RR::kTierOffered));
 		v.ps5_h       = 1368; // the PS5's gameplay cap (tier 2)
 		v.patched_h   = i.patched_h;
 		v.now_h       = RR::TierHeight(i.tier, i.patched_h);
@@ -608,7 +604,7 @@ RrShown RrDefaultChoice(const RrView& v) {
 		const int   h      = patch != nullptr && patch[0] != '\0' && preset != nullptr ? PresetHeightOf(preset) : 0;
 		if (h > 0 && h != v.ps5_h) {
 			const char* player = std::getenv("KYTY_RENDER_PRESET_PLAYER");
-			s.c                = Picture::Control::PresetChoice(preset, v.ps5_h, v.scales);
+			s.c                = Picture::Control::PresetChoice(preset);
 			s.title_default    = player == nullptr || std::strcmp(player, "1") != 0;
 		}
 		return s;
@@ -628,9 +624,29 @@ RrShown RrDefaultChoice(const RrView& v) {
 	}
 	return s;
 }
+// The choice as the rows have it: a Scale line of a menu file from before there was one table of heights is the height it came to. (Where that
+// is a percentage of a size not seen yet, it stays one until then.) The file keeps the line until he chooses a size: what it comes to can go by the game's
+// mode and by the output of the moment.
+RR::Choice RrInTable(const RrView& v, const RR::Choice& c) {
+	if (c.kind != RR::Kind::Scale || v.unavailable || v.heights.empty()) return c;
+	if (v.backend == RrBackend::Live) return RR::AsHeight(c, v.game * v.output_h, v.heights.front());
+	if (v.backend == RrBackend::Mode) {
+		const auto i = Loader::RenderModeTable::State();
+		return RR::AsHeight(c, i.base_h, i.max_h, i.two_modes);
+	}
+	int lines = 0;
+	if (v.backend == RrBackend::Step && v.mode_known) lines = RR::StepHeight(RR::StepFor(c, v.steps));
+	if (v.backend == RrBackend::Table && v.best >= 0) lines = RR::LevelHeight(RR::LevelFor(c, v.best, v.top));
+	if (lines == 0) return c;
+	int above = v.heights.front(); // (the mode's best size may be no height of the table: the next one above it, which is held at the best)
+	for (const int h: v.heights) {
+		if (h >= lines) above = h;
+	}
+	return {RR::Kind::Fixed, above, c.floor};
+}
 RrShown RrShownChoice(const RrView& v) {
 	RrShown s;
-	s.c = RR::Parse(NextStartChoice().render.c_str());
+	s.c = RrInTable(v, RR::Parse(NextStartChoice().render.c_str()));
 	return s.c.kind != RR::Kind::Default ? s : RrDefaultChoice(v);
 }
 
@@ -650,7 +666,7 @@ int RrHeight(const RrView& v, const RR::Choice& c) {
 	if (v.backend == RrBackend::Step) return v.mode_known || c.kind == RR::Kind::Fixed ? RR::StepHeight(RR::StepFor(c, v.steps)) : 0;
 	if (v.backend == RrBackend::Mode) {
 		const auto i = Loader::RenderModeTable::State();
-		return RR::ModeTableHeight(c, v.ps5_h, i.game_h, i.step);
+		return RR::ModeTableHeight(RrInTable(v, c), i.game_h);
 	}
 	if (v.backend == RrBackend::Tier) return c.kind == RR::Kind::Fixed ? c.value : 0;
 	if (v.backend == RrBackend::Bounds) {
@@ -664,7 +680,7 @@ int RrHeight(const RrView& v, const RR::Choice& c) {
 }
 
 // The Lowest row (a DRS backend that sets the lower bound too: Saros). The upper limit's height a choice comes to (Game:
-// the game's own), the game's own lower limit, the floors offered under the upper limit (largest first), and the lower
+// the game's own), the game's own lower limit, the floors offered under the upper limit (largest first, the game's own among them), and the lower
 // limit a choice comes to (its floor, else the game's; never above the upper limit).
 int RrCeilingHeight(const RrView& v, const RR::Choice& c) {
 	const int h = RrHeight(v, c);
@@ -674,7 +690,13 @@ int RrGameFloorHeight() {
 	return static_cast<int>(std::lround(2160.0 * Loader::RenderDrsBounds::State().game_min / 100.0)); // PPSA07631 900, PPSA10112 1296
 }
 std::vector<int> RrFloorHeights(const RrView& v, const RR::Choice& c) {
-	return RR::Upto(RR::kFloorHeights, std::size(RR::kFloorHeights), RrCeilingHeight(v, c));
+	const int most = RrCeilingHeight(v, c), own = RrGameFloorHeight();
+	auto      list = RR::Upto(RR::kFloorHeights, std::size(RR::kFloorHeights), most);
+	if (own <= most && std::find(list.begin(), list.end(), own) == list.end()) {
+		list.push_back(own);
+		std::sort(list.begin(), list.end(), std::greater<>());
+	}
+	return list;
 }
 int RrFloorHeight(const RrView& v, const RR::Choice& c) {
 	return std::min(c.floor > 0 ? c.floor : RrGameFloorHeight(), RrCeilingHeight(v, c));
@@ -690,16 +712,20 @@ std::string RrFloorText(const RrView& v, const RrShown& s) {
 	return "< " + t + " >";
 }
 
-std::string RrValueText(const RrView& v, const RrShown& s) {
+// What a height is to the picture that `p` makes of it: its share, or that the game only stretches it.
+std::string RrShare(const RrView& v, const RR::Choice& c, const IP::Plan& p, const IP::TitleCaps& caps, const IP::ImageSettings& with) {
+	const bool games = with.upscaler == NativeUpscaler::UpscalerKind::Game && with.source != IP::Source::Pssr;
+	return RR::ShareLabel(RrHeight(v, c), p.output_h, games && caps.own_stretches);
+}
+std::string RrValueText(const RrView& v, const RrShown& s, const std::string& share) {
 	if (v.unavailable) return "Not available for this version";
 	const int h = RrHeight(v, s.c);
 	std::string t;
 	if (h == 0) {
 		t = std::to_string(s.c.value) + " % of the PS5 size";
 	} else {
-		t = RR::ValueLabel(s.c, h, v.drs, v.ps5_h, v.hlx ? RR::DlssName(h, v.target_h) : nullptr);
+		t = RR::ValueLabel(s.c, h, v.drs, v.ps5_h, share);
 	}
-	if (v.backend == RrBackend::Step && s.c.kind == RR::Kind::Scale && s.c.value > 100) t += " \xc2\xb7 the most this mode allows";
 	if (v.backend == RrBackend::Tier && s.c.kind == RR::Kind::Fixed && (v.plan_h > 0 ? s.c.value != v.plan_h : RR::TierNow(s.c.value, v.patched_h) < 0)) t += " \xc2\xb7 next start";
 	if (s.title_default) t += " \xc2\xb7 this game's default";
 	return "< " + t + " >";
@@ -777,30 +803,28 @@ void StepRenderResolution(UpscalingItem item, int step) {
 	const RrShown s  = RrDisplayChoice(v);
 	RR::Choice    to = s.c;
 	if (item == UpItemRenderMode) {
-		to.kind = RR::StepKind(s.c.kind, step);
-		if (to.kind == RR::Kind::Scale && v.scales.empty()) to.kind = RR::StepKind(to.kind, step); // (Astro Bot: Fixed only)
+		to.kind   = RR::StepKind(s.c.kind, step, !v.scales.empty());
 		int now_h = 0, now_pct = 100;
 		if (v.backend == RrBackend::Live) {
-			now_h   = RR::HeightOf(Live::Scale(), v.output_h);
-			now_pct = v.game > 0 ? static_cast<int>(std::lround(Live::Scale() / v.game * 100.0)) : 100;
+			now_h = RR::HeightOf(Live::Scale(), v.output_h);
 		} else if (v.backend == RrBackend::Step || v.backend == RrBackend::Mode || v.backend == RrBackend::Bounds ||
 		           v.backend == RrBackend::Tier) {
 			now_h   = v.now_h > 0 ? v.now_h : (v.heights.empty() ? 0 : v.heights.front());
 			now_pct = v.ps5_h > 0 && v.now_h > 0 ? static_cast<int>(std::lround(100.0 * v.now_h / v.ps5_h)) : 100;
 		} else {
 			const auto i = NativeUpscaler::RenderResolutionState();
-			// (the height the Scale in use comes to, not the measured one: while the mode's best size is looked for, that is the best)
-			const RR::Choice in_use = RrShownChoice(v).c;
-			const int        held   = in_use.kind == RR::Kind::Scale ? RrHeight(v, in_use) : 0;
-			now_h        = held > 0 ? held : i.now_h > 0 ? i.now_h : v.target_h;
-			now_pct      = i.mode_best_h > 0 && i.now_h > 0 ? static_cast<int>(std::lround(100.0 * i.now_h / i.mode_best_h)) : 100;
+			now_h        = i.now_h > 0 ? i.now_h : v.target_h;
 		}
 		to.value = to.kind == RR::Kind::Scale ? RR::Snap(v.scales, now_pct) : to.kind == RR::Kind::Fixed ? RR::Snap(v.heights, now_h) : 0;
 	} else if (item == UpItemRenderFloor) { // the lower limit shown now, one step; the game's own height is no floor line
 		const int f = RR::StepValue(RrFloorHeights(v, s.c), RrFloorHeight(v, s.c), step);
 		to.floor    = f == RrGameFloorHeight() ? 0 : f;
-	} else if (s.c.kind == RR::Kind::Scale) {
+	} else if (s.c.kind == RR::Kind::Scale && !v.scales.empty()) {
 		to.value = RR::StepValue(v.scales, s.c.value, step);
+	} else if (s.c.kind == RR::Kind::Scale && !v.heights.empty()) { // (a former line whose height is not known yet: from the size in use)
+		const int now_h = v.backend == RrBackend::Table ? NativeUpscaler::RenderResolutionState().now_h : v.now_h;
+		to.kind         = RR::Kind::Fixed;
+		to.value        = RR::Snap(v.heights, now_h > 0 ? now_h : v.heights.front());
 	} else if (s.c.kind == RR::Kind::Fixed) {
 		to.value = RR::StepValue(v.heights, s.c.value, step);
 	}
@@ -855,7 +879,7 @@ void V2SetupAsk(int what, int counts);
 // ---- menu V2: the image options of this title (graphics/picture/control/imageOptions.h) ----
 // The Graphics tab's rows, their greyed options with reasons, the memory and status lines come from
 // Picture::Control::Resolve over what Kyty knows of the title now. The engine still applies its own rules.
-namespace IP = Picture::Control;
+
 // MAKO FG's files on this PC: a package or program named, or the model the Decky plugin or the Graphics tab's MAKO FG
 // model row downloads (makoSwitches.h ModelFolder). The model is checked again after a download (MakoModel::Installed).
 bool MakoPackage() {
@@ -1029,7 +1053,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true, const Staged* as = n
 	// A row the env file sets shows the env file's value (G62); the menu file's line stays as it is.
 	const auto env_row    = [&](IP::RowKey k, const char* key) { return IP::EnvRowValue(n.env_set, k, std::getenv(key)); };
 	n.render              = RrShownChoice(v).c;
-	if (const char* e = env_row(IP::RowKey::Render, "KYTY_RENDER_RESOLUTION")) n.render = RR::Parse(e);
+	if (const char* e = env_row(IP::RowKey::Render, "KYTY_RENDER_RESOLUTION")) n.render = RrInTable(v, RR::Parse(e));
 	// (Game, with bounds of the engine's: the most its dynamic resolution goes to, which is what an upscaler is laid out for)
 	const auto size_of    = [&v](const RR::Choice& c) { return v.backend == RrBackend::Bounds ? RrCeilingHeight(v, c) : RrHeight(v, c); };
 	n.render_h            = v.backend != RrBackend::None ? size_of(n.render) : 0;
@@ -1101,7 +1125,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true, const Staged* as = n
 		if (v.now_h > 0) im.run.render_h = v.now_h; // (the upper limit in place: never above the output chosen)
 	} else if (v.backend == RrBackend::Table) {
 		const auto       i = RenderResolutionState();
-		const RR::Choice in_use = v.by_game ? RR::Choice {} : RR::Choice {static_cast<RR::Kind>(i.kind), i.value};
+		const RR::Choice in_use = v.by_game ? RR::Choice {} : RrInTable(v, {static_cast<RR::Kind>(i.kind), i.value});
 		im.run.render   = in_use.kind != RR::Kind::Default ? in_use : RrDefaultChoice(v).c; // (no line at the start: the title default's)
 		im.run.render_h = RrHeight(v, im.run.render);
 	} else if (c.preset_rows) {
@@ -1144,10 +1168,11 @@ V2Image V2ImageNow(bool staged = true, bool between = true, const Staged* as = n
 	if (v.backend != RrBackend::None && !v.unavailable) {
 		auto& rv = im.plan.rows[static_cast<size_t>(IP::RowKey::RenderValue)].values;
 		for (const int pct: v.scales) {
-			if (rv.size() < 32) rv.push_back({"scale:" + std::to_string(pct), V2Strip(RrValueText(v, RrShown {RR::Choice {RR::Kind::Scale, pct}}))});
+			if (rv.size() < 32) rv.push_back({"scale:" + std::to_string(pct), V2Strip(RrValueText(v, RrShown {RR::Choice {RR::Kind::Scale, pct}}, ""))});
 		}
 		for (const int h: v.heights) {
-			if (rv.size() < 32) rv.push_back({"fixed:" + std::to_string(h), V2Strip(RrValueText(v, RrShown {RR::Choice {RR::Kind::Fixed, h}}))});
+			const RR::Choice at {RR::Kind::Fixed, h};
+			if (rv.size() < 32) rv.push_back({"fixed:" + std::to_string(h), V2Strip(RrValueText(v, RrShown {at}, RrShare(v, at, im.plan, c, im.want)))});
 		}
 		auto& lo = im.plan.rows[static_cast<size_t>(IP::RowKey::Lowest)].values;
 		for (const int h: RrFloorHeights(v, im.want.render)) {
@@ -3085,7 +3110,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 					r.enabled = false;
 					r.desc    = IP::ReasonText("other_version") + ".";
 				} else {
-					const int sel = s.c.kind == RR::Kind::Scale ? 1 : s.c.kind == RR::Kind::Fixed ? 2 : 0;
+					const int sel = s.c.kind == RR::Kind::Scale && !v.scales.empty() ? 1 : s.c.kind == RR::Kind::Fixed || s.c.kind == RR::Kind::Scale ? 2 : 0;
 					r.value       = IP::OptionLabel(RowKey::Render, sel);
 					r.can_left    = sel > 0;
 					r.can_right   = sel < 2;
@@ -3103,12 +3128,13 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 				r.can_left      = RR::StepValue(list, f, -1) != f;
 				r.can_right     = RR::StepValue(list, f, 1) != f;
 			} else {
-				const auto& list = s.c.kind == RR::Kind::Scale ? v.scales : v.heights;
-				r.label          = s.c.kind == RR::Kind::Scale ? "Scale" : "Height";
+				const bool  former = s.c.kind == RR::Kind::Scale && v.scales.empty(); // (a percentage of a size not known yet)
+				const auto& list   = s.c.kind == RR::Kind::Scale && !former ? v.scales : v.heights;
+				r.label          = s.c.kind == RR::Kind::Scale && !former ? "Scale" : "Height";
 				r.desc           = IP::RowDescription(RowKey::RenderValue);
-				r.value          = V2Strip(RrValueText(v, s));
-				r.can_left       = RR::StepValue(list, s.c.value, -1) != s.c.value;
-				r.can_right      = RR::StepValue(list, s.c.value, 1) != s.c.value;
+				r.value          = V2Strip(RrValueText(v, s, RrShare(v, s.c, im.plan, im.caps, im.want)));
+				r.can_left       = former ? !list.empty() : RR::StepValue(list, s.c.value, -1) != s.c.value;
+				r.can_right      = former ? !list.empty() : RR::StepValue(list, s.c.value, 1) != s.c.value;
 			}
 			if (st.rr) {
 				RrShown in_use = RrShownChoice(v);
@@ -3118,8 +3144,8 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 					now = V2Strip(RrFloorText(v, in_use));
 				} else {
 					if (RrHeight(v, in_use.c) > 0) {
-						now = V2Strip(RrValueText(v, in_use));
-					} else if (in_use.c.kind == RR::Kind::Game) { // (its size changes with the scene; a Scale without one still waits)
+						now = V2Strip(RrValueText(v, in_use, RrShare(v, in_use.c, im.plan_run, im.caps, im.run)));
+					} else if (in_use.c.kind == RR::Kind::Game) { // (its size changes with the scene)
 						now = IP::OptionLabel(RowKey::Render, 0);
 					}
 					now = IP::RunningName(im.plan_run.fallbacks, RowKey::Render, now);
@@ -5796,7 +5822,7 @@ void MigrateMenuFile() {
 		lines.emplace_back(l.substr(0, eq), l.substr(eq + 1));
 	}
 	std::fclose(f);
-	// A former render preset becomes a Scale step only where the PS5 render height is known: from the title's profile (its
+	// A former render preset becomes a height only where the PS5 render height is known: from the title's profile (its
 	// startup_render_presets.game_lines), by the run script. Elsewhere it stays.
 	const char* own = std::getenv("KYTY_MENU_GAME_LINES");
 	if (!Picture::Control::MigrateMenu(&lines, own != nullptr ? std::atoi(own) : 0)) return;

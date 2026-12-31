@@ -22,13 +22,11 @@ bool AreLevels(int target, const Sizing& sizing, const int (&levels)[N]) {
 	}
 	return true;
 }
-Loader::RenderModeTable::Info Table(int w, int h, int cin_w = 0, int cin_h = 0) {
+Loader::RenderModeTable::Info Table(int w, int h) {
 	Loader::RenderModeTable::Info t;
 	t.status     = 1;
 	t.width      = w;
 	t.height     = h;
-	t.cin_width  = cin_w;
-	t.cin_height = cin_h;
 	return t;
 }
 } // namespace
@@ -132,12 +130,6 @@ PICTURE_TEST(RenderSizeWritten) {
 	CHECK(all.first == 15 && all.second == kNoLevel && *all.why == 0);
 	const auto one = LevelsWritten(true, false, Table(1920, 1080));
 	CHECK(one.first == 15 && why(one, "Performance mode only"));
-	const auto two = LevelsWritten(true, false, Table(1920, 1080, 2560, 1440));
-	CHECK(two.first == 15 && two.second == 10 && *two.why == 0);
-	const auto cinematic = LevelsWritten(true, false, Table(3840, 2160, 2560, 1440));
-	CHECK(cinematic.first == kNoLevel && cinematic.second == 10 && why(cinematic, "only the Cinematic one"));
-	const auto performance = LevelsWritten(true, false, Table(1920, 1080, 3840, 2160));
-	CHECK(performance.first == 15 && performance.second == kNoLevel && why(performance, "that mode keeps"));
 	const auto none = LevelsWritten(true, false, Table(3840, 2160));
 	CHECK(none.first == kNoLevel && none.second == kNoLevel && why(none, "not below 4K"));
 }

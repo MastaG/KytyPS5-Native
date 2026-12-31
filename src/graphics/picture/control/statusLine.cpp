@@ -22,17 +22,7 @@ constexpr const char* kDot = " \xc2\xb7 ", *kArrow = " \xe2\x86\x92 ";
 
 std::string RenderText(const TitleCaps& caps, const ImageSettings& s) {
 	const int h = RenderHeight(caps, s);
-	if (h > 0) {
-		std::string text = (caps.RendersUpTo() ? "up to " : "") + std::to_string(h) + "p";
-		if (caps.ps5_h <= 0) return text;
-		if (h == caps.ps5_h) return text;
-		return text + " (" + std::to_string(static_cast<int>(std::lround(100.0 * h / caps.ps5_h))) + " %)";
-	}
-	// A backend that has yet to find the size a Scale is taken of (PPSA26344: by a probe) renders the game's until then.
-	if (s.render.kind == RenderResolution::Kind::Scale && caps.backend != Backend::None) {
-		return "the game's size, Scale " + std::to_string(s.render.value) + " % soon";
-	}
-	return "the game's size";
+	return h > 0 ? (caps.RendersUpTo() ? "up to " : "") + std::to_string(h) + "p" : "the game's size"; // (a table whose best size has yet to be found renders that until then)
 }
 
 const Fallback* Find(const Plan& plan, const char* row) {

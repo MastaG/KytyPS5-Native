@@ -46,8 +46,7 @@ int         StartSharpen(const char* sharpen, const char* upscaler, const char* 
 const char* SharpenTarget(int step, bool kyty_upscaler);
 int         PostFxSharpen(int sharpen); // the CAS strength (0..100) of a step without a Kyty upscaler
 
-// The render choice a former render preset (KYTY_UPSCALE_PRESET) comes to: its height at the 4K output, as a Scale step of the PS5 render
-// height `ps5_h` where that is exact, else Fixed. Default for an unknown preset.
-RenderResolution::Choice PresetChoice(const std::string& preset, int ps5_h, const std::vector<int>& scales);
+// The render choice a former render preset (KYTY_UPSCALE_PRESET) comes to: its height at the 4K output. Default for an unknown preset.
+RenderResolution::Choice PresetChoice(const std::string& preset);
 
 } // namespace Picture::Control

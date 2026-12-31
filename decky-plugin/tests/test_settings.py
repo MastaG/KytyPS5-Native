@@ -752,8 +752,13 @@ class Launch(unittest.TestCase):
         self.assertFalse(main._launch_settings("PPSA38500", "01.002.001")["rr_supported"])  # older wrapper
         self.put("kyty/kytyps5-run.sh", "'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION')\n")
         s = main._launch_settings("PPSA38500", "01.002.001")
-        self.assertEqual((s["rr_supported"], s["rr_scales"][0], s["rr_scales"][-1], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
-                         (True, 100, 50, [1440, 1296, 1080, 720], 1440, False))
+        self.assertEqual((s["rr_supported"], s["rr_scales"], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
+                         (True, [], [1440, 1296, 1152, 1080, 1008, 936, 864, 720], 1440, False))
+        # A percentage of its size from before the table of heights: the nearest height, of two as near the larger one.
+        for line, rr in (("scale:100", "fixed:1440"), ("scale:85", "fixed:1296"), ("scale:75", "fixed:1080"), ("scale:67", "fixed:936"), ("scale:50", "fixed:720")):
+            self.put("menu/PPSA38500", "KYTY_RENDER_RESOLUTION=%s\n" % line)
+            self.assertEqual(main._launch_settings("PPSA38500", "01.002.001")["rr"], rr, line)
+        os.remove(os.path.join(self.root, "menu/PPSA38500"))
         self.assertEqual(main._launch_settings("PPSA38500", "01.003.000")["rr_backend"], "")
         self.put("env/PPSA38500", "KYTY_LIVE_RENDER_SCALE=0\n")
         self.assertEqual(main._launch_settings("PPSA38500", "01.002.001")["rr_backend"], "")
@@ -827,25 +832,28 @@ class Launch(unittest.TestCase):
         with open(emu, "wb") as f:
             f.write(b"\0" + main.RENDER_RES_MARK + b"%s\0" + main.RENDER_RES_MODE_MARK + b"%s\n\0")
         s = main._launch_settings("PPSA01341", "01.007.000")
-        self.assertEqual((s["rr_supported"], s["rr_scales"][0], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
-                         (True, 150, [2160, 1800, 1656, 1440, 1296, 1080, 720], 1440, False))
-        for v in ("fixed:1800", "scale:115", "game"):
+        self.assertEqual((s["rr_supported"], s["rr_scales"], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
+                         (True, [], [2160, 1800, 1656, 1440, 1296, 1152, 1080, 1008, 936, 864, 720], 1440, False))
+        for v, rr in (("scale:100", "game"), ("scale:150", "fixed:2160"), ("scale:67", "fixed:936"), ("scale:50", "fixed:720")):  # (100 %: each mode as it is)
+            self.assertTrue(run(p.set_render_resolution("PPSA01341", v))["ok"], v)
+            self.assertEqual(main._launch_settings("PPSA01341", "01.007.000")["rr"], rr, v)
+        for v in ("fixed:1800", "fixed:1152", "game"):
             self.assertTrue(run(p.set_render_resolution("PPSA01341", v))["ok"], v)
             self.assertEqual(main._launch_settings("PPSA01341", "01.007.000")["rr"], v)
         self.assertEqual(main._launch_settings("PPSA01341", "01.006.000")["rr_backend"], "")
         self.put("env/PPSA01341", "KYTY_RENDER_MODE_TABLE=0\n")
         self.assertEqual(main._launch_settings("PPSA01341", "01.007.000")["rr_backend"], "")
-        # GT7 01.710.000: the same backend; scale up to 100, its own 2160.
+        # GT7 01.710.000: the same backend, its own 2160.
         s = main._launch_settings("PPSA01317", "01.710.000")
-        self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_scales"][0], s["rr_ps5"], s["rr_drs"]), ("mode", True, 100, 2160, False))
-        # Its PSSR route renders at another size without a choice, and in steps of its own.
-        sizes = lambda: (lambda s: (s["rr_ps5"], s["rr_game"], s["rr_step"], s["rr_by_game"]))(main._launch_settings("PPSA01317", "01.710.000"))
+        self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_scales"], s["rr_ps5"], s["rr_drs"]), ("mode", True, [], 2160, False))
+        # Its PSSR route renders at another size without a choice, whatever the table has.
+        sizes = lambda: (lambda s: (s["rr_ps5"], s["rr_game"], s["rr_by_game"]))(main._launch_settings("PPSA01317", "01.710.000"))
         shutil.copy(os.path.join(REPO, "beta", "title-profiles", "PPSA01317-01.710.000.pssr.json"), os.path.join(self.root, "kyty/title-profiles"))
-        self.assertEqual(sizes(), (2160, 2160, 8, False))
+        self.assertEqual(sizes(), (2160, 2160, False))
         self.put("menu/PPSA01317", "KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALER=fsr3\n")
-        self.assertEqual(sizes(), (2160, 1440, 72, False))
+        self.assertEqual(sizes(), (2160, 1440, False))
         self.put("menu/PPSA01317", "KYTY_IMAGE_SOURCE=pssr\n")  # (no upscaler: Kyty picks one where it may)
-        self.assertEqual(sizes(), (2160, 1440, 72, False) if main.SWITCHES["KYTY_QSSR"] else (2160, 2160, 8, False))
+        self.assertEqual(sizes(), (2160, 1440, False) if main.SWITCHES["KYTY_QSSR"] else (2160, 2160, False))
         # Saros 01.005.002: "bounds", live, upper limits; only with a Kyty that has it.
         s = main._launch_settings("PPSA07631", "01.005.002")
         self.assertEqual((s["rr_backend"], s["rr_supported"]), ("bounds", False))
@@ -872,10 +880,10 @@ class Launch(unittest.TestCase):
                 self.assertIn(mark, text)
         # Saros's Lowest row: only with a Kyty that takes ",min:" (RENDER_RES_FLOOR_MARK); the value without it in "rr".
         self.assertEqual((s["rr_floor_supported"], s["rr_floor"], s["rr_game_floor"]), (False, 0, 900))
-        self.assertEqual(s["rr_floors"], [1296, 1080, 900, 810, 720, 648, 540, 450])
+        self.assertEqual(s["rr_floors"], [1296, 1152, 1080, 936, 900, 864, 720, 648, 576, 504, 432])
         with open(emu, "ab") as f:
             f.write(b"\0render drs bounds: %s: %s, min %.3f " + main.RENDER_RES_FLOOR_MARK + b"%.0fx%.0f)\0")
-        for v, rr, fl in (("scale:50,min:450", "scale:50", 450), ("game,min:720", "game", 720), ("fixed:1440,min:1080", "fixed:1440", 1080),
+        for v, rr, fl in (("scale:50,min:450", "scale:50", 432), ("scale:50,min:576", "scale:50", 576), ("game,min:720", "game", 720), ("fixed:1440,min:1080", "fixed:1440", 1080),
                           ("scale:75", "scale:75", 0)):
             self.assertTrue(run(p.set_render_resolution("PPSA07631", v))["ok"], v)
             s = main._launch_settings("PPSA07631", "01.005.002")
@@ -1089,13 +1097,13 @@ class Launch(unittest.TestCase):
             self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
             self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
             self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
-            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "cinematic_scale": False, "vrr_anchor": False, "vrr_tell": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "fallback_tick": False, "overlay_new": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "fg_hold": False, "fg_dynamic_real": False, "present_queue_high": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False, "dmem_range_2000000000": False})  # no helper or Kyty in the test's folder
+            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "vrr_anchor": False, "vrr_tell": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "fallback_tick": False, "overlay_new": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "fg_hold": False, "fg_dynamic_real": False, "present_queue_high": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False, "dmem_range_2000000000": False})  # no helper or Kyty in the test's folder
             helper = os.path.join(self.root, "hlx-helper.so")
             with open(helper, "wb") as fh:
                 fh.write(b"\0" * 100 + main.HLX_VULKAN_MARK + b" (HelixSR)\0")
             saved_helper, main.HLX_HELPER = main.HLX_HELPER, helper
             try:
-                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "cinematic_scale": False, "vrr_anchor": False, "vrr_tell": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "fallback_tick": False, "overlay_new": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "fg_hold": False, "fg_dynamic_real": False, "present_queue_high": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True, "dmem_range_2000000000": True})
+                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "vrr_anchor": False, "vrr_tell": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "fallback_tick": False, "overlay_new": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "fg_hold": False, "fg_dynamic_real": False, "present_queue_high": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True, "dmem_range_2000000000": True})
             finally:
                 main.HLX_HELPER = saved_helper
             emu = os.path.join(self.root, "kyty_emulator")
@@ -1489,7 +1497,7 @@ class RunScriptPresetTest(unittest.TestCase):
                 with open(path, "w") as f:
                     json.dump(prof, f)
             for line, told in (({"KYTY_RENDER_RESOLUTION": "game"}, ""), ({"KYTY_UPSCALE_PRESET": "dynamic"}, ""),  # it runs as asked
-                               ({"KYTY_RENDER_RESOLUTION": "scale:100"}, "render|Scale 100 %|" + own + "|" + why + "|off|game|own_size_only"),
+                               ({"KYTY_RENDER_RESOLUTION": "scale:100"}, "render|%s|" % ("1080p" if lines else "Scale 100 %") + own + "|" + why + "|off|game|own_size_only"),
                                ({"KYTY_RENDER_RESOLUTION": "fixed:1440"}, "render|1440p|" + own + "|" + why + "|off|game|own_size_only")):
                 with self.subTest(line=line, lines=lines):
                     s = self.start(**line)
@@ -1665,8 +1673,6 @@ class FlagTextTest(unittest.TestCase):
         self.assertNotIn("KYTY_RENDER_DRS_BOUNDS", rows("PPSA38500"))
         self.assertIn("KYTY_RENDER_MODE_TABLE", rows("PPSA01342"))
         self.assertIn("KYTY_RENDER_MODE_TABLE", rows("PPSA01317"))
-        self.assertIn("KYTY_RENDER_SCALE_CINEMATIC", rows("PPSA01341"))
-        self.assertNotIn("KYTY_RENDER_SCALE_CINEMATIC", rows("PPSA01317"))
         self.assertIn("KYTY_RENDER_STEP_TABLE", rows("PPSA03671"))
         self.assertIn("KYTY_RENDER_FIXED_TIER", rows("PPSA21564"))
         self.assertNotIn("KYTY_RENDER_FIXED_TIER", rows("PPSA21567"))  # (01.018: no backend)
@@ -1747,8 +1753,7 @@ class RegionTest(unittest.TestCase):
 
     # What another region's title defaults leave out of the title's, and why.
     REGION_LACKS = {
-        "PPSA01342": {"KYTY_DEMONS_SCREAM_ASSERT_RECOVERY",  # arms for PPSA01341's ID only
-                      "KYTY_RENDER_SCALE_CINEMATIC"},  # stubs in the code of PPSA01341, never seen on this copy
+        "PPSA01342": {"KYTY_DEMONS_SCREAM_ASSERT_RECOVERY"},  # arms for PPSA01341's ID only
     }
 
     def test_defaults_agree(self):
@@ -1898,6 +1903,23 @@ class RegionTest(unittest.TestCase):
             m = re.search(r"^PRESET_HEIGHTS = (\{[^}]*\})", f.read(), re.M)
         self.assertIsNotNone(m)
         self.assertEqual(ast.literal_eval(m.group(1)), cat)
+
+    def test_render_heights(self):
+        """One table of heights: Kyty's (loader/renderResolution.h), the run script's and this plugin's."""
+        import ast
+        import re
+        repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        with open(os.path.join(repo, "src", "loader", "renderResolution.h"), encoding="utf-8") as f:
+            header = f.read()
+        kyty = lambda name: tuple(int(n) for n in re.search(r"constexpr int %s\[\] *= \{([^}]*)\}" % name, header).group(1).split(","))
+        with open(os.path.join(repo, "tools", "kytyps5-native", "kytyps5-run.sh"), encoding="utf-8") as f:
+            script = ast.literal_eval(re.search(r"^RENDER_HEIGHTS = (\([^)]*\))", f.read(), re.M).group(1))
+        self.assertEqual((script, main.RENDER_RES_HEIGHTS), (kyty("kFixedHeights"),) * 2)
+        self.assertEqual(main.RENDER_RES_FLOOR_HEIGHTS, kyty("kFloorHeights"))
+        self.assertEqual(tuple(main.RENDER_RES_FORMER_FLOORS), kyty("kFormerFloors"))
+        self.assertEqual(main.RENDER_RES_SCALES, kyty("kScaleSteps"))
+        for h in main.RENDER_RES_HEIGHTS + main.RENDER_RES_FLOOR_HEIGHTS:
+            self.assertEqual((h % 72, h * 16 % 9), (0, 0), h)
 
     def test_profiles_list_the_regions(self):
         """A profile shipped for a title lists its regions' IDs (PPSA38500): those are in the table."""

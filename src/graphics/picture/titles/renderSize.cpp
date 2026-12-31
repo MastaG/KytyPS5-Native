@@ -128,18 +128,11 @@ WrittenLevels LevelsWritten(bool last_pass, bool start_plan, const Loader::Rende
 	if (!last_pass) return {.why = "the profile has no final composite"};
 	if (start_plan) return {.why = "a startup render preset plan decides the render size"};
 	if (table.status != 1 || table.height <= 0 || table.width <= 0) return {.why = "the render mode table wrote no render size at this start"};
-	const auto    level     = [](int w, int h) { return LevelToSet({static_cast<uint32_t>(w), static_cast<uint32_t>(h)}); };
-	const bool    cinematic = table.cin_height > 0;
 	WrittenLevels written;
-	written.first  = level(table.width, table.height);
-	written.second = cinematic ? level(table.cin_width, table.cin_height) : kNoLevel;
-	if (written.first < 0 && written.second < 0) {
+	written.first = LevelToSet({static_cast<uint32_t>(table.width), static_cast<uint32_t>(table.height)});
+	if (written.first < 0) {
 		written.why = "the written size is not below 4K";
-	} else if (written.first < 0) {
-		written.why = "the Performance size is not below 4K (only the Cinematic one is used)";
-	} else if (cinematic && written.second < 0) {
-		written.why = "the Cinematic size is not below 4K (that mode keeps the game's path)";
-	} else if (!table.every_mode && !cinematic) {
+	} else if (!table.every_mode) {
 		written.why = "Performance mode only (the Cinematic mode keeps the game's path)";
 	}
 	return written;

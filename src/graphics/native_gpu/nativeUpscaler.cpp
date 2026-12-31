@@ -108,7 +108,7 @@ std::optional<bool> DisplayMirrored() {
 std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 	const auto table = Loader::RenderModeTable::State();
 	if (!table.decided) return std::nullopt;
-	return Emulator::ModeSizes {Titles::LevelsWritten(last_pass, start_plan, table), table.width, table.height, table.cin_width, table.cin_height, table.live};
+	return Emulator::ModeSizes {Titles::LevelsWritten(last_pass, start_plan, table), table.width, table.height, 0, 0, table.live};
 }
 
 // ---- The presenter ----

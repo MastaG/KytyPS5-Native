@@ -203,7 +203,7 @@ void UpTick() {
 	if (g_sec_game < 0) g_sec_game = s[0] >= 0 && s[0] <= 100 ? s[0] : 0;
 	const int oh = OutH();
 	if (oh == static_cast<int>(kOutputH) && !g_sec_held) return;
-	const float sw = oh != static_cast<int>(kOutputH) ? static_cast<float>(100.0 * oh / kOutputH) : g_sec_game;
+	const float sw = oh != static_cast<int>(kOutputH) ? static_cast<float>(Under(100.0 * oh / kOutputH)) : g_sec_game;
 	if (s[0] != sw || s[1] != sw) {
 		const float w[2] = {sw, sw};
 		WriteGuest(sd, w, 8);
@@ -284,9 +284,9 @@ void Tick() {
 		}
 		return;
 	}
-	const Bounds b  = BoundsAtOutput(Wanted() ? BoundsFor(static_cast<int>(g_choice.kind), g_choice.value, g_lock, g_choice.floor, g_t->game_min, g_t->game_max)
-	                                          : Bounds {},
-	                                 g_t->game_min, g_t->game_max, OutH());
+	const Bounds b  = Under(BoundsAtOutput(Wanted() ? BoundsFor(static_cast<int>(g_choice.kind), g_choice.value, g_lock, g_choice.floor, g_t->game_min, g_t->game_max)
+	                                                : Bounds {},
+	                                       g_t->game_min, g_t->game_max, OutH()));
 	const auto   mn = static_cast<float>(b.min), mx = static_cast<float>(b.max);
 	if (n.v[0][0] != mn || n.v[0][1] != mn || n.v[1][0] != mx || n.v[1][1] != mx) {
 		const bool again = g_held;

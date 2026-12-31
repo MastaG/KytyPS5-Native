@@ -189,7 +189,11 @@ Info State() { return {}; }
 } // namespace RenderStepTable
 namespace RenderModeTable {
 Info State() { return g_run.modes; }
+void Request(int /*kind*/, int /*value*/) {}
 } // namespace RenderModeTable
+namespace GamePatch {
+std::string TakeNotice() { return {}; }
+} // namespace GamePatch
 namespace RenderFixedTier {
 Info State() { return g_run.tier; }
 } // namespace RenderFixedTier
@@ -449,6 +453,27 @@ static void MakoProgram() {
 }
 
 // A title whose engine takes the size itself.
+static void SavedPercentage() {
+	// A percentage of a menu file from before the table shows as a height. The file keeps it whatever else is changed: the height can go by the game's mode of
+	// the moment. A height that the player chooses takes its place.
+	g_run.modes = {.decided = true, .status = 1, .base_h = 1440, .max_h = 2160, .two_modes = true};
+	Write("KYTY_UPSCALER=game\nKYTY_RENDER_RESOLUTION=scale:67\n");
+	Start({{"KYTY_UPSCALER", "game"}, {"KYTY_RENDER_RESOLUTION", "scale:67"}});
+	Open();
+	SaveMenuChoice();
+	CHECK(RrShownChoice(RrViewNow()).c == (RR::Choice {RR::Kind::Fixed, 936}));
+	Choose(RowKey::Upscaler, "fsr3");
+	Apply();
+	Close();
+	CHECK(Has("KYTY_RENDER_RESOLUTION=scale:67") && !Has("KYTY_RENDER_RESOLUTION=fixed:936"));
+	Open();
+	StepRenderResolution(UpItemRenderValue, 1);
+	Close();
+	CHECK(Has("KYTY_RENDER_RESOLUTION=fixed:1008") && !Has("KYTY_RENDER_RESOLUTION=scale:67"));
+	unsetenv("KYTY_RENDER_RESOLUTION");
+	g_run.modes = {};
+}
+
 static void SizeOfTheEngine() {
 	g_run.bounds.status = 1;
 	g_run.bounds.target = true;
@@ -802,7 +827,7 @@ static void SizeOfThePackets() {
 
 	// Each mode of the title has a size, written at this start: the line has both, and "now" once, for what runs.
 	const auto status = [] { return RrStatus(RrViewNow()); };
-	g_run.modes       = {.decided = true, .status = 1, .base_h = 1440, .max_h = 2160, .max_scale = 150, .two_modes = true};
+	g_run.modes       = {.decided = true, .status = 1, .base_h = 1440, .max_h = 2160, .two_modes = true};
 	CHECK(status() == "As on a PS5: 1440p Performance, 4K Cinematic");
 	g_run.modes.width = 1280, g_run.modes.height = 720;
 	CHECK(status() == "Now 720p Performance, 4K Cinematic");
@@ -1239,6 +1264,7 @@ int main(int argc, char** argv) {
 		Libs::Graphics::SettingsOfTheGame();
 		Libs::Graphics::SizeOfThePackets();
 		Libs::Graphics::MakoProgram();
+		Libs::Graphics::SavedPercentage();
 		Libs::Graphics::SizeOfTheEngine();
 		Libs::Graphics::OneLineAKey();
 		Libs::Graphics::WhatStopped();
