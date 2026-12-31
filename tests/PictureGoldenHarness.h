@@ -79,6 +79,7 @@
 #include "graphics/shader/shaderBindings.h"
 #include "kernel/memory.h"
 #include "loader/renderDrsBounds.h"
+#include "loader/liveRenderScale.h"
 #include "loader/renderModeTable.h"
 #include "loader/systemContent.h"
 
@@ -293,6 +294,9 @@ Info State() {
 	return Golden::g_mode_table;
 }
 } // namespace RenderModeTable
+namespace LiveRenderScale {
+std::pair<uint32_t, uint32_t> SizeAsked() { return {0, 0}; } // (no title here changes its size in play)
+} // namespace LiveRenderScale
 } // namespace Loader
 namespace Picture::Memory {
 SystemMemory ReadSystemMemory(bool) {

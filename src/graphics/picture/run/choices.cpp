@@ -107,7 +107,7 @@ bool Choices::FollowWritten(int seen) {
 void Choices::RenderAt(int level) {
 	Change([&](Control::Choices& c) {
 		c.level  = level;
-		c.preset = level >= 0 ? Titles::PresetOfLevel(level, Control::LevelTarget(c), title_.Sizing()) : Titles::Preset::Dynamic;
+		c.preset = level >= 0 ? Titles::PresetOfLevel(level, Control::LevelTarget(c), title_.SizingNow()) : Titles::Preset::Dynamic;
 	});
 }
 void Choices::PassSharpenOn() {
@@ -128,10 +128,18 @@ void Choices::SayOnlyDynamic(FrameGenMode asked) {
 }
 
 Control::ChangeFacts Choices::Facts() const {
-	return {.sizing = title_.Sizing(), .written_level = title_.Written().Now(), .best_level = title_.Table().BestLevel()};
+	const Size live = title_.LiveSize(); // (once: another request can come)
+	return {.sizing = title_.SizingNow(), .written_level = title_.Written().Now(), .live_level = Titles::LevelToSet(live), .sized_live = live != Size {},
+	        .best_level = title_.Table().BestLevel()};
+}
+// With the game's own upscaler no level is kept of a size that is set in play: it is asked for when one of Kyty's is to start.
+Control::Settings Choices::Sized(Control::Settings s) const {
+	if (s.level < 0) s.level = title_.LiveLevel();
+	return s;
 }
 bool Choices::AtLastPassWith(const Control::Settings& s) const {
-	return title_.SizedAtStart() && title_.Profile().last_pass && s.level > 0 && !title_.PssrSession();
+	if (!title_.Profile().last_pass || title_.PssrSession()) return false;
+	return s.level < 0 ? title_.LiveLevel() > 0 : s.level > 0 && title_.SizeIsSet(); // (asked at every pass: the live size only where it counts)
 }
 bool Choices::UpscalesAtLastPass() const {
 	return AtLastPassWith(Now()) && Upscales();
@@ -142,7 +150,7 @@ Control::Cause Choices::NoPlaceInFrame() const {
 	if (title_.PssrSession()) return qssr.pssr ? Control::Cause {} : Control::Cause {Because::OffBy, "KYTY_QSSR_PSSR=0"};
 	if (!title_.Profile().last_pass || title_.ExactInputs() == nullptr) return {Because::NotHere};
 	if (!qssr.taa) return {Because::OffBy, "KYTY_QSSR_TAA=0"};
-	const auto now = Now();
+	const auto now = Sized(Now());
 	if (now.level == 0) return {Because::SizeRefused, "2160p"}; // (the game's last pass has nothing to gain there)
 	return AtLastPassWith(now) ? Control::Cause {} : Control::Cause {Because::NeedsFixed, Control::UpscalerName(now.upscaler)};
 }
@@ -207,10 +215,10 @@ int Choices::LinesWith(const Control::Settings& s) const {
 	if (packets && KeepsOutput(s)) return Titles::kFullLines;
 	if (!packets && !AtLastPassWith(s)) return static_cast<int>(Control::TargetSize(s, Output()).h);
 	const int lines = Control::TargetLines(s, Titles::kFullLines);
-	return lines < static_cast<int>(Titles::LevelSize(s.level).h) ? Titles::kFullLines : lines; // (Upscale::OutputNote::KeptForRender)
+	return lines < static_cast<int>(Titles::LevelSize(Sized(s).level).h) ? Titles::kFullLines : lines; // (Upscale::OutputNote::KeptForRender)
 }
 Control::Sizes Choices::SizesWith(const Control::Settings& s) const {
-	const auto level = Titles::LevelSize(s.level);
+	const auto level = Titles::LevelSize(Sized(s).level);
 	return {level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines, LinesWith(s)};
 }
 void Choices::OutputKept(const Control::Settings& of, bool kept) {
@@ -226,10 +234,10 @@ int Choices::PassLines() const {
 }
 int Choices::LevelOf(Titles::Preset preset) const {
 	const auto now = Now();
-	return preset == Titles::Preset::Custom && title_.Sizing().Known() ? now.level : Titles::LevelOfPreset(preset, Control::LevelTarget(now), title_.Sizing());
+	return preset == Titles::Preset::Custom && title_.SizingNow().Known() ? now.level : Titles::LevelOfPreset(preset, Control::LevelTarget(now), title_.SizingNow());
 }
 int Choices::RestartForSize() const {
-	if (!title_.Profile().start_sizes) return 0;
+	if (!title_.Profile().start_sizes || title_.LiveLevel() > 0) return 0;
 	return Titles::RestartForSize(title_.Plan().applied, title_.Switches().title.player_preset, Now().upscaler != UpscalerKind::Game);
 }
 bool Choices::OutputUnused() const {

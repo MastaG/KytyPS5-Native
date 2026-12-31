@@ -31,6 +31,9 @@ struct Emulator {
 		bool                  live = false; // they can change in play
 	};
 	std::optional<ModeSizes> (*mode_sizes)(bool last_pass, bool start_plan) = nullptr; // none: the loader has not got there yet
+	// The render size that the loader sets while the game runs, with whichever upscaler (loader/liveRenderScale.h): the one asked for last. {0, 0}: it sets none, or
+	// not known. Null: none.
+	Size (*live_render_size)() = nullptr;
 	// PSSR on a base console, where the game never asks for it by itself: opened by the loader, for executables that it knows (loader/pssrUnlock.h).
 	bool (*pssr_open)()                           = nullptr; // it is: BaseSession::on by itself, for what asks at each pass
 	Adapters::Pssr::BaseSession (*pssr_session)() = nullptr; // and all there is to know of it: for one packet, not for each pass

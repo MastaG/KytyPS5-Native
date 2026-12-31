@@ -222,6 +222,23 @@ void TestFrameCheck() {
 	}
 }
 
+// loader/liveRenderScale.h: the title's output from the size it renders at, and the size that a scale comes to.
+void TestOutputOfALiveScale() {
+	using namespace Loader::LiveRenderScale;
+	using S = std::pair<uint32_t, uint32_t>;
+	CHECK(SizeOf(0.6666667f, 3840, 2160) == S(2560, 1440) && SizeOf(1.0f / 3.0f, 3840, 2160) == S(1280, 720) && SizeOf(0.5f, 3840, 2160) == S(1920, 1080));
+	CHECK(SizeOf(0.6666667f * 0.67f, 3840, 2160) == S(1715, 964) && SizeOf(0.6666667f, 1920, 1080) == S(1280, 720));
+	// (a third is a hair under 720 lines without it; a scale that means a fraction stays)
+	using Loader::LiveRenderScale::SnapScale;
+	CHECK(SizeOf(SnapScale(0.3333333f), 3840, 2160) == S(1280, 720) && SnapScale(0.6666667f * 0.67f) == 0.6666667f * 0.67f);
+	struct Preset { int height; } constexpr kPresets[] = {{2160}, {1656}, {1440}, {1296}, {1080}, {720}};
+	const auto lines = [&](int h) { return RenderResolution::PresetLinesFor(kPresets, h); };
+	CHECK(lines(964) == 720 && lines(1080) == 1080 && lines(1439) == 1296 && lines(2160) == 2160 && lines(500) == 720);
+	CHECK(OutputOf({1280, 720}, 1.0f / 3.0f) == Output::Is4K && OutputOf({1280, 720}, 0.6666667f) == Output::Is1080);
+	// None yet, one half written, and the former one while a request waits: that says nothing of the output.
+	CHECK(OutputOf({0, 0}, 0.5f) == Output::NotSeen && OutputOf({1920, 720}, 0.5f) == Output::NotSeen && OutputOf({2560, 1440}, 0.5f) == Output::NotSeen);
+}
+
 // loader/renderFixedTier.h: the executable is the known one with each of its shipped start plans applied too, and the plan's height is read
 // from the code it leaves.
 void TestTierCodeWithPlans() {
@@ -292,6 +309,7 @@ int main() {
 	using namespace RenderResolution;
 	TestRouteSetsTheSize();
 	TestFrameCheck();
+	TestOutputOfALiveScale();
 	TestModeTableInPlay();
 	TestDirtyByteInPlay();
 	TestTierCodeWithPlans();

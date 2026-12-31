@@ -159,6 +159,7 @@ TaaSwitches ReadTaa(const Variables& v) {
 	s.keep_always  = v.On("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
 	s.keep_by_pass = v.On("KYTY_UPSCALER_KEEP_TAA_HASHES");
 	s.follow_size  = !v.Is("KYTY_UPSCALER_LIVE_FOLLOW", "0");
+	s.any_size     = v.NotOff("KYTY_UPSCALER_ANY_SIZE");
 	s.exact_inputs = v.FirstOf("KYTY_UPSCALER_EXACT_INPUTS", "KYTY_PPSA38500_TEMPORAL") != "0";
 	s.steady_effects = v.NotOff("KYTY_UPSCALER_EFFECTS_FROM_TAA");
 	s.jitter_order = v.NotOff("KYTY_TAA_JITTER_ORDER");

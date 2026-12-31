@@ -2,15 +2,67 @@
 
 #include "loader/renderModeTable.h"
 
+#include <array>
 #include <cmath>
 
 namespace Picture::Titles {
 
-int LevelOfSize(Size size) {
-	if (size.h == 0 || size.h >= static_cast<uint32_t>(kFullLines)) return kNoLevel;
-	const int level = LevelOfOutput(static_cast<int>(size.h));
-	return LevelSize(level) == size ? level : kNoLevel;
+namespace {
+static_assert(kLevelLowest + kSizesBetween < 127); // (Control::PlayerChoices keeps a level in eight bits)
+
+// The sizes between the steps that have a number.
+class NumberedSizes {
+public:
+	// Its place, -1: it has none. `add`: it gets one then, while there are any.
+	int PlaceOf(Size size, bool add) {
+		const uint64_t wanted = static_cast<uint64_t>(size.w) << 32u | size.h;
+		for (size_t i = 0; i < sizes_.size(); i++) {
+			uint64_t has = sizes_[i].load(std::memory_order_acquire);
+			if (has == 0 && (!add || sizes_[i].compare_exchange_strong(has, wanted, std::memory_order_acq_rel))) return add ? static_cast<int>(i) : -1;
+			if (has == wanted) return static_cast<int>(i); // (also where another thread was faster with it)
+		}
+		return -1;
+	}
+	void               Use(bool on) { on_.store(on, std::memory_order_relaxed); }
+	[[nodiscard]] bool Used() const { return on_.load(std::memory_order_relaxed); }
+	[[nodiscard]] Size At(size_t place) const {
+		const uint64_t size = sizes_[place].load(std::memory_order_acquire);
+		return {static_cast<uint32_t>(size >> 32u), static_cast<uint32_t>(size)};
+	}
+
+private:
+	std::atomic<bool>                                on_ {true};
+	std::array<std::atomic<uint64_t>, kSizesBetween> sizes_ {}; // width << 32 | height; filled from the front, and never changed again
+};
+NumberedSizes& Numbered() { // (one for the whole program: a number means the same size to everybody who is handed a level)
+	static constinit NumberedSizes sizes;
+	return sizes;
 }
+
+int LevelOf(Size size, bool add) {
+	if (size.w == 0 || size.h == 0 || size.h >= static_cast<uint32_t>(kFullLines)) return kNoLevel;
+	const int level = LevelOfOutput(static_cast<int>(size.h));
+	if (level <= kLevelLowest && LevelSize(level) == size) return level;
+	if (!Numbered().Used()) return kNoLevel;
+	const int between = Numbered().PlaceOf(size, add);
+	if (between >= 0) return kLevelLowest + 1 + between;
+	static FirstFew tell {1};
+	if (add && tell()) LogJson("{\"event\":\"render_sizes_full\",\"size\":[%u,%u],\"kept\":%d}", size.w, size.h, kSizesBetween);
+	return kNoLevel;
+}
+} // namespace
+
+Size SizeBetween(int level) {
+	const int i = level - kLevelLowest - 1;
+	if (i < 0 || i >= kSizesBetween) return {};
+	return Numbered().At(static_cast<size_t>(i));
+}
+int LevelOfSize(Size size) { return LevelOf(size, false); }
+int LevelToSet(Size size) { return LevelOf(size, true); }
+bool CanBeSet(Size size) {
+	return LevelOfSize(size) != kNoLevel || (Numbered().Used() && size.w != 0 && size.h != 0 && size.h < static_cast<uint32_t>(kFullLines));
+}
+void NumberSizesBetween(bool on) { Numbered().Use(on); }
 
 const char* PresetName(Preset preset) {
 	switch (preset) {
@@ -76,17 +128,17 @@ WrittenLevels LevelsWritten(bool last_pass, bool start_plan, const Loader::Rende
 	if (!last_pass) return {.why = "the profile has no final composite"};
 	if (start_plan) return {.why = "a startup render preset plan decides the render size"};
 	if (table.status != 1 || table.height <= 0 || table.width <= 0) return {.why = "the render mode table wrote no render size at this start"};
-	const auto    level     = [](int w, int h) { return LevelOfSize({static_cast<uint32_t>(w), static_cast<uint32_t>(h)}); };
+	const auto    level     = [](int w, int h) { return LevelToSet({static_cast<uint32_t>(w), static_cast<uint32_t>(h)}); };
 	const bool    cinematic = table.cin_height > 0;
 	WrittenLevels written;
 	written.first  = level(table.width, table.height);
 	written.second = cinematic ? level(table.cin_width, table.cin_height) : kNoLevel;
 	if (written.first < 0 && written.second < 0) {
-		written.why = "the written size is not a level below 4K";
+		written.why = "the written size is not below 4K";
 	} else if (written.first < 0) {
-		written.why = "the Performance size is not a level below 4K (only the Cinematic one is used)";
+		written.why = "the Performance size is not below 4K (only the Cinematic one is used)";
 	} else if (cinematic && written.second < 0) {
-		written.why = "the Cinematic size is not a level below 4K (that mode keeps the game's path)";
+		written.why = "the Cinematic size is not below 4K (that mode keeps the game's path)";
 	} else if (!table.every_mode && !cinematic) {
 		written.why = "Performance mode only (the Cinematic mode keeps the game's path)";
 	}

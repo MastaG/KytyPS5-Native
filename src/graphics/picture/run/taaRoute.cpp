@@ -177,7 +177,7 @@ void Frames::TaaDraw(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_
 // only what the TAA may write: where nothing says how much of a larger one it does and the title's last pass can stretch, the output is not known (0).
 void Frames::NoteOwn(const Adapters::CapturedFrame& s) {
 	const auto level = Titles::LevelSize(choices_.Now().level);
-	if (level.w != 0 && s.n.render != level && (title_.SizedAtStart() || s.n.output == Titles::kFullOutput)) return;
+	if (level.w != 0 && s.n.render != level && (title_.SizeIsSet() || s.n.output == Titles::kFullOutput)) return;
 	const auto& title = title_.Profile();
 	const bool  told  = s.n.output == s.n.render || !title.last_pass || (title.taa && title.taa->numbers.output_size.Valid());
 	scene_lines_.Seen(s.n.render.h, GameSec());

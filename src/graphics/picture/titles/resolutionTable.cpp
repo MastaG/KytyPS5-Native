@@ -17,6 +17,7 @@ int  LevelOfLines(uint32_t lines) {
 
 void ResolutionTable::Frame(const Place& place, int wanted, Size output, const OnBest& on_best) {
 	const bool at_4k = output == kFullOutput;
+	if (wanted > kLevelLowest) wanted = kNoLevel; // (a size between the steps is none that this game was seen to take)
 	if (!at_4k) { // the game uses another table then, which nobody has looked up
 		if (output != Size {} && wanted >= 0 && !told_other_output_) {
 			told_other_output_ = true;

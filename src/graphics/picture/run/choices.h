@@ -114,8 +114,9 @@ public:
 	[[nodiscard]] Size Target() const;     // that of the upscaler: "Upscale to" with a fixed size at 4K, else the game's
 
 private:
-	[[nodiscard]] Control::Start LoadNow();
-	[[nodiscard]] bool           AtLastPassWith(const Control::Settings& s) const;
+	[[nodiscard]] Control::Start    LoadNow();
+	[[nodiscard]] bool              AtLastPassWith(const Control::Settings& s) const;
+	[[nodiscard]] Control::Settings Sized(Control::Settings s) const;
 
 	Title&                   title_;
 	std::mutex               written_; // TakeWritten, FollowWritten

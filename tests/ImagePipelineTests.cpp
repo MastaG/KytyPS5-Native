@@ -440,7 +440,7 @@ void DesBlock() {
 		CHECK(why(RR::Kind::Game, 0, 0, "1080") == "needs:render=fixed" && why(RR::Kind::Game, 0, 0, "1800") == "needs:render=fixed" && why(RR::Kind::Game, 0, 0, "1440") == "");
 		CHECK(why(RR::Kind::Fixed, 1080, 1080, "1080") == "" && why(RR::Kind::Fixed, 720, 720, "1080") == "" && why(RR::Kind::Scale, 50, 720, "1800") == "");
 		CHECK(why(RR::Kind::Scale, 100, 1440, "1800") == "needs:render=fixed" && why(RR::Kind::Scale, 100, 1440, "1440") == "" && why(RR::Kind::Fixed, 1440, 1440, "1800") == "");
-		CHECK(why(RR::Kind::Scale, 67, 968, "1080") == "needs:render=fixed" && why(RR::Kind::Fixed, 1440, 1440, "1080") == "below_render");
+		CHECK(why(RR::Kind::Scale, 67, 968, "1080") == "" && why(RR::Kind::Scale, 67, 968, "1800") == "" && why(RR::Kind::Fixed, 1440, 1440, "1080") == "below_render");
 		CHECK(why(RR::Kind::Fixed, 2160, 2160, "1800") == "below_render" && ReasonText("needs:render=fixed") == "Needs Render resolution: Fixed");
 	}
 	s.upscaler = UpscalerKind::Game;

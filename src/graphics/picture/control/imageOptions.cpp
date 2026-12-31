@@ -174,7 +174,8 @@ std::string NoPlaceNow(const Ask& a, OptionState& o) {
 	}
 	if (code == Because::NeedsFixed || code == Because::SizeRefused) { // (a picture of 4K has nothing to gain at the last pass)
 		const bool fixed = a.want.render.kind == RR::Kind::Fixed || a.want.render.kind == RR::Kind::Scale, smaller = a.want.render_h > 0 && a.want.render_h < Titles::kFullLines;
-		if (fixed && smaller && !caps.backend_live) {
+		// (a size that is in use, and still none it can take here: the next start makes one of it. One that is only staged has to be applied first)
+		if (fixed && smaller && (!caps.backend_live || a.want.render_h == caps.render_now_h)) {
 			o.when = When::NextStart;
 			return "";
 		}
@@ -301,12 +302,12 @@ void FrameGenRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	}
 }
 
-// A size in the game's mode table is written at the start. The upscaler works at the game's last pass, and so at an output of its own, only with one that is a level
-// (Titles::LevelsWritten); with any other it takes the place of a pass that writes what it always does. A Scale of 100 % writes none (loader/renderModeTable.cpp).
+// A size in the game's mode table is written at the start. The upscaler works at the game's last pass, and so at an output of its own, only with one below 4K
+// (Titles::LevelsWritten); without one it takes the place of a pass that writes what it always does. A Scale of 100 % writes none (loader/renderModeTable.cpp).
 bool PassKeepsItsSize(const TitleCaps& caps, const ImageSettings& s) {
 	if (caps.backend != Backend::Mode) return false;
 	if (s.render.kind == RR::Kind::Scale && s.render_h == caps.ps5_h) return true;
-	return Titles::LevelOfSize({static_cast<uint32_t>(RR::ModeTableWidth(s.render_h)), static_cast<uint32_t>(s.render_h)}) == Titles::kNoLevel;
+	return !Titles::CanBeSet({static_cast<uint32_t>(RR::ModeTableWidth(s.render_h)), static_cast<uint32_t>(s.render_h)});
 }
 // The outputs below 4K: with a Kyty upscaler where the title takes them, with the game's own where that was checked (1080: it is told of such a screen).
 void OutputRow(const Ask& a, const OptionRoom& room, Plan& p) {

@@ -34,6 +34,7 @@ Title::Title(const Emulator& emulator, std::function<void()> proven)
       check_({.passed  = [this] { std::thread([this] { KeepCheckResult(), proven_(); }).detach(); },
               .gave_up = [this] { std::thread([this] { KeepCheckResult(); }).detach(); }}) {
 	LogSetFile(switches_.log_file.c_str());
+	Titles::NumberSizesBetween(switches_.taa.any_size);
 }
 
 const Facts::TitleProfile& Title::ReadProfile() const {
@@ -79,6 +80,15 @@ bool Title::ReadWritten() {
 }
 Titles::Sizing Title::Sizing() const {
 	return {.table = Profile().render_sizes.has_value(), .at_start = SizedAtStart(), .plan_lines = Plan().lines};
+}
+Titles::Sizing Title::SizingNow() const {
+	auto sizing     = Sizing();
+	sizing.at_start = sizing.at_start || SizedLive();
+	return sizing;
+}
+Size Title::LiveSize() const {
+	if (!Switches().taa.follow_size || Plan().applied || !Profile().last_pass) return {};
+	return SizeAsked();
 }
 
 // On the base console the loader decides, by the executable; Pro mode (--trinity) is never turned on from here.

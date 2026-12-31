@@ -43,6 +43,7 @@
 #include "graphics/presentation/vrInput.h"
 #include "kernel/memory.h"
 #include "loader/fadePattern.h"
+#include "loader/liveRenderScale.h"
 #include "loader/noiseOrder.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderDrsBounds.h"
@@ -130,6 +131,11 @@ constexpr Emulator kEmulator {
         },
     .pro_mode     = Loader::SystemContentIsTrinityMode,
     .mode_sizes   = ModeSizes,
+    .live_render_size =
+        [] {
+	        const auto size = Loader::LiveRenderScale::SizeAsked();
+	        return Size {size.first, size.second};
+        },
     .pssr_open    = Loader::PssrUnlock::Enabled,
     .pssr_session = PssrSessionNow,
     .pssr_largest_render =

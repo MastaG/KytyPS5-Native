@@ -1,6 +1,7 @@
 #ifndef KYTY_LOADER_RENDER_RESOLUTION_H_
 #define KYTY_LOADER_RENDER_RESOLUTION_H_
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -372,6 +373,17 @@ inline int ModeTableHeight(const Choice& c, int base, int game = 0, int step = 8
 	if (c.kind == Kind::Fixed) return InList(kFixedHeights, std::size(kFixedHeights), c.value) ? c.value : 0;
 	if (c.kind == Kind::Scale && c.value > 0) return static_cast<int>(std::lround(base * c.value / 100.0 / step)) * step;
 	return 0;
+}
+
+// The height of the start preset that stands for `lines`: the largest not above it, or the smallest (kytyps5-run.sh, rr_preset). `presets`: with a height each.
+template <class Presets>
+int PresetLinesFor(const Presets& presets, int lines) {
+	int below = 0, smallest = 0;
+	for (const auto& p: presets) {
+		if (p.height <= lines) below = std::max(below, p.height);
+		smallest = smallest == 0 ? p.height : std::min(smallest, p.height);
+	}
+	return below != 0 ? below : smallest;
 }
 
 // The status line under the rows, from what Kyty knows (0 / empty: unknown, left out):

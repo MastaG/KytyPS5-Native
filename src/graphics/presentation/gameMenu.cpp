@@ -947,11 +947,11 @@ bool GameStaysChosen(const NextStart& next) {
 bool KytyPicksNext(const NextStart& next) { return Picture::Control::MayPickUpscaler() && !GameStaysChosen(next); }
 
 // `staged` false: without the staged choices, which may never be applied (the plan file).
-V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with what runs instead only while the game shows no scene
+V2Image V2ImageNow(bool staged = true, bool between = true, const Staged* as = nullptr) { // `between`: with what runs instead only while the game shows no scene. `as`: staged were these
 	using namespace NativeUpscaler;
 	V2Image          im;
 	const RrView     v    = RrViewNow();
-	const Staged     st   = staged ? StagedNow() : Staged {};
+	const Staged     st   = as != nullptr ? *as : staged ? StagedNow() : Staged {};
 	const NextStart  next = NextStartChoice();
 	const auto&      t    = RunningTitle();
 	auto&            c    = im.caps;
@@ -1006,6 +1006,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	const auto in_frame   = UpscalerInFrame();
 	c.picks_upscaler      = KytyPicksNext(next);
 	c.in_frame_on         = in_frame.on;
+	c.render_now_h        = v.live ? v.now_h : 0;
 	c.in_frame_place      = in_frame.place;
 	c.in_frame_copy       = in_frame.copy;
 	c.in_frame_last_pass  = in_frame.last_pass;
@@ -2092,8 +2093,8 @@ void OutputLineBack(const KeepState& k) { // the menu file's line as it was: a c
 
 void ApplyStaged(MenuState after) {
 	using namespace NativeUpscaler;
-	const V2Image im = V2ImageNow(); // (while they are staged: they are judged together, as the rows show them)
-	Staged        st;
+	V2Image im = V2ImageNow(); // (while they are staged: they are judged together, as the rows show them)
+	Staged  st;
 	{
 		std::scoped_lock lock(g_stage_mutex);
 		st       = g_staged;
@@ -2113,9 +2114,15 @@ void ApplyStaged(MenuState after) {
 			st.variant = kept;
 		}
 	}
-	for (const auto& o: IP::LeaveOut(im.plan, &st)) { // (greyed; said on screen, not only in the log: G47 G3)
-		std::fprintf(stderr, "game menu: %s %s left out: %s\n", IP::RowName(o.row), IP::OptionValue(o.row, o.option), o.reason.c_str());
-		NotifySystemMessage("Not applied", std::string(IP::OptionLabel(o.row, o.option)) + ": " + IP::ReasonText(o.reason));
+	// Without a row that has gone the others are judged anew: a size that is there for that upscaler alone goes with it.
+	for (bool again = true; again;) {
+		const auto gone = IP::LeaveOut(im.plan, &st);
+		for (const auto& o: gone) { // (greyed; said on screen, not only in the log: G47 G3)
+			std::fprintf(stderr, "game menu: %s %s left out: %s\n", IP::RowName(o.row), IP::OptionValue(o.row, o.option), o.reason.c_str());
+			NotifySystemMessage("Not applied", std::string(IP::OptionLabel(o.row, o.option)) + ": " + IP::ReasonText(o.reason));
+		}
+		again = !gone.empty() && st.Count() != 0;
+		if (again) im = V2ImageNow(true, true, &st);
 	}
 	if (st.Count() == 0) {
 		SetState(after);

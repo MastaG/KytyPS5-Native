@@ -65,6 +65,7 @@ struct TaaSwitches {
 	bool     keep_always   = false; // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA runs, the upscaler takes its result
 	bool     keep_by_pass  = false; // KYTY_UPSCALER_KEEP_TAA_HASHES=1: the same while one of the profile's passes runs
 	bool     follow_size   = true;  // KYTY_UPSCALER_LIVE_FOLLOW=0: another render size than the preset's is not followed
+	bool     any_size      = true;  // KYTY_UPSCALER_ANY_SIZE=0: before the last pass only at a render size that is a step of 128x72 (titles/renderSize.h)
 	bool     exact_inputs  = true;  // KYTY_UPSCALER_EXACT_INPUTS=0 (or its former name, below): no mask, no live camera and looser checks on the route before the last pass
 	bool     steady_effects = true; // KYTY_UPSCALER_EFFECTS_FROM_TAA=0: the game's TAA is dropped, and its glow is made from the raw scene (adapters/composite/effectsPass.h)
 	bool     jitter_order  = true;  // KYTY_TAA_JITTER_ORDER=0: the game's own order of its jitters stays (loader/taaJitterOrder.h)
