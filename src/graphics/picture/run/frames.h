@@ -219,6 +219,7 @@ private:
 	void                         TakeRun(const Adapters::Taa::Run& run, Frame s, WrittenNow written);
 	void                         TakeConverted(const Adapters::Taa::Pass& pass, const Adapters::Resource& image);
 	void                         NoteRun(Size render, bool captured, WrittenNow written);
+	void                         NoteOwn(const Adapters::CapturedFrame& s);
 	// pssrRoute.cpp
 	bool                         LiveFovWanted();
 	bool                         KeepsHistoryOverSizes() const;

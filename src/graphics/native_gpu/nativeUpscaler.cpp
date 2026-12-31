@@ -336,6 +336,7 @@ bool TitleSupported() { return g_run.choices.Offered(); }
 bool CompositeSdrOnly() { return g_run.title.OnlySdrIsKnown(); }
 bool GameStretches() { return g_run.title.Profile().last_pass.has_value(); }
 Picture::Control::OwnMade GameMade() {
+	if (g_run.title.PssrRoute()) return {}; // (its TAA does not make the picture there)
 	const auto own = g_run.frames.Own();
 	return {static_cast<int>(own.render), static_cast<int>(own.output)};
 }
