@@ -146,6 +146,7 @@ constexpr Run::Emulator kEmulator {
     .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return g_mode_sizes; },
+    .pssr_open           = [] { return g_pssr.load(); },
     .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_largest.load() != Size {}, .output = {3840, 2160}, .form = g_older ? kOlderForm : Libs::Graphics::Pssr::PacketForm {.output_exposed = g_exposed.load()}}; },
     .pssr_largest_render = [] { return g_largest.load(); },
     .pssr_undecided      = [] { return false; },
@@ -1538,6 +1539,13 @@ PICTURE_TEST(RunSaysWhoseThePictureIsWithoutPackets) {
 	CHECK(RowOfUpscaler(run) == nothing);
 	game.Send();
 	CHECK(RowOfUpscaler(run).empty());
+	for (int i = 0; i < 8; i++) { // (a pass that looks like its TAA while packets come is nothing to anybody, and is not looked at)
+		game.Send(), run.frames.FlipPassed();
+		later = later + 0.9;
+		run.frames.PacketDispatch(reader, 0);
+	}
+	CHECK(run.frames.OwnTaaSeconds() == 0);
+	run.frames.FlipPassed();
 	plays(12, true);
 	CHECK(run.frames.OwnTaaSeconds() > 5 && RowOfUpscaler(run) == own);
 	g_refused_seconds = 6; // (Kyty's library has refused it, and that is why)

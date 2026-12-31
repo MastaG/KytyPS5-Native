@@ -18,6 +18,7 @@
 #include <ucontext.h>
 
 #include "graphics/native_gpu/nativeSafeForms.h"
+#include "loader/pssrUnlock.h"
 
 // ---- What is counted ----
 namespace {
@@ -196,6 +197,7 @@ struct Way {
 	bool        pro = false, framegen = false;
 	uint32_t    scan_bound = 0, translator_bound = 0; // instructions a pass
 	uint64_t    locks = 0; // of all passes
+	bool        route = false; // the loader has opened PSSR on a base console
 };
 constexpr const char* kTableTitle = "PPSA38500-01.003.001-a8a89fac5b24.json"; // (a TAA, a last pass with a table, PSSR on the Pro console)
 constexpr const char* kDepthTitle = "PPSA21564-01.019.000-869427fee21b.json"; // (its TAA reads no depth: every pass is looked at for one)
@@ -204,6 +206,7 @@ constexpr Way         kWays[]     = {
     {"nothing_on", kTableTitle, {}, false, false, 180, 700},
     {"taa", kTableTitle, {{"KYTY_UPSCALER", "hlx_fsr4"}}, false, false, 180, 700},
     {"pssr", kTableTitle, {{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_NATIVE_PSSR", "hlx-hdr"}}, true, false, 180, 500},
+    {"pssr_base", kTableTitle, {{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_NATIVE_PSSR", "hlx-hdr"}}, false, false, 180, 500, 0, true},
     {"framegen", kTableTitle, {{"KYTY_FRAMEGEN", "fsr3"}}, false, true, 270, 1200},
     {"taa_and_framegen", kTableTitle, {{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_FRAMEGEN", "fsr3"}}, false, true, 270, 1200},
     {"taa_without_depth", kDepthTitle, {{"KYTY_UPSCALER", "hlx_fsr4"}}, false, false, 420, 1000, kPasses / 64}, // (draws into the same depth are told together)
@@ -252,6 +255,11 @@ bool Costs(const char* way, const char* what, const F& body, unsigned times, uns
 int Run(const Way& way) {
 	g_title_id = std::string(way.profile, 9);
 	g_pro_mode = way.pro;
+	if (way.route) {
+		static const Loader::PssrUnlock::Title   title {};
+		static const Loader::PssrUnlock::Session session {.title = &title};
+		Loader::PssrUnlock::g_active.store(&session);
+	}
 	MakeWorld();
 	Picture::Gpu::SetGuestBacking({.copy = [](uint64_t, void*, size_t) { return g_count.reads += g_count.on ? 1 : 0, false; },
 	                               .try_copy = [](uint64_t, void*, size_t) { return g_count.reads += g_count.on ? 1 : 0, Picture::Gpu::GuestBacking::Try::NoBacking; },
@@ -280,6 +288,10 @@ int Run(const Way& way) {
 		};
 	};
 	scan(kPasses), translate(kPasses); // (each shader is looked at once, and the scanner has its storage)
+	if (way.route) { // (a packet of the game's comes in this frame, as in each one that is played)
+		NU::Boundary boundary;
+		(void)NU::PssrPacket(0x1000, nullptr, 0, false, false, true, &boundary);
+	}
 	buffers(unwanted, true)(2), buffers(unwanted, false)(2);
 	bool good = Costs(way.name, "a pass, scanned", scan, kPasses, kStepped, way.scan_bound, way.locks);
 	good      = Costs(way.name, "a pass, translated", translate, kPasses, kStepped, way.translator_bound, way.locks) && good;

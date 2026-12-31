@@ -506,6 +506,7 @@ bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud
 
 // ---- Whether the upscaler has anything to do ----
 void Frames::FlipPassed() {
+	packets_come_.store(packet_since_flip_.exchange(false, std::memory_order_relaxed), std::memory_order_relaxed);
 	if (title_.PssrSession()) return idle_.Flip(MonoSec(), true); // (its packets tell: TakePacket)
 	const bool runs = upscaler_.Session().Running();
 	if (runs || (choices_.Upscales() && title_.Verified() && upscaler_.Session().Off())) {

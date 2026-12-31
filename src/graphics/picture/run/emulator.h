@@ -32,7 +32,8 @@ struct Emulator {
 	};
 	std::optional<ModeSizes> (*mode_sizes)(bool last_pass, bool start_plan) = nullptr; // none: the loader has not got there yet
 	// PSSR on a base console, where the game never asks for it by itself: opened by the loader, for executables that it knows (loader/pssrUnlock.h).
-	Adapters::Pssr::BaseSession (*pssr_session)() = nullptr;
+	bool (*pssr_open)()                           = nullptr; // it is: BaseSession::on by itself, for what asks at each pass
+	Adapters::Pssr::BaseSession (*pssr_session)() = nullptr; // and all there is to know of it: for one packet, not for each pass
 	Size (*pssr_largest_render)()                 = nullptr; // that the game's own dynamic resolution allows now; {0, 0}: not known, or it has none
 	bool (*pssr_undecided)()                      = nullptr; // it was asked for, and the game's code is not in place yet
 	std::optional<bool> (*display_mirrored)()     = nullptr; // whether the game mirrors its picture on the way to the display, by its own setting. Null or none: the profile says it

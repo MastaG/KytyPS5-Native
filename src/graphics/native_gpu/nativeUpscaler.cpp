@@ -128,6 +128,7 @@ constexpr Emulator kEmulator {
         },
     .pro_mode     = Loader::SystemContentIsTrinityMode,
     .mode_sizes   = ModeSizes,
+    .pssr_open    = Loader::PssrUnlock::Enabled,
     .pssr_session = PssrSessionNow,
     .pssr_largest_render =
         [] {

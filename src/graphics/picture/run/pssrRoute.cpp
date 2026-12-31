@@ -101,7 +101,7 @@ Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, const FramePtr& s, Bo
 		return Reason::Layout;
 	}
 	if (!upscaler_.ReadyFor(*s)) return Reason::Layout;
-	if ((choices_.Offered() || emulator_.pssr_session().on) && Insert(s, p.compute_ring, false, out)) {
+	if ((choices_.Offered() || emulator_.pssr_open()) && Insert(s, p.compute_ring, false, out)) {
 		packets_.HandedOver(step);
 		if (s->fg_set >= 0) packets_.HandedOver(step, Pssr::PacketRoute::To::FrameGen);
 		return Reason::None;
@@ -183,7 +183,7 @@ void Frames::PacketDispatch(uint64_t shader, uint64_t table) {
 	auto& scene = scene_projection_.Get([this] { return Pssr::SceneProjection(title_.Profile().pssr.scene_pass); });
 	if (LiveFovWanted() && scene.Read(shader, table, projection)) packets_.ProjectionSeen(projection);
 	const auto& taa = title_.Profile().taa;
-	if (!taa || !emulator_.pssr_session().on) return;
+	if (packets_come_.load(std::memory_order_relaxed) || !taa || !emulator_.pssr_open()) return; // (with packets the picture is PSSR's: no pass is looked at)
 	using Role = Adapters::Taa::Adapter::Role; // (a TAA that is a draw: the dispatch that reads its picture stands for it)
 	if (Taa().RoleOf(shader) == (taa->IsDraw() ? Role::Reader : Role::Taa)) own_taa_.Seen(MonoSec());
 }
@@ -204,6 +204,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 	if (written && !written->packets) written->packets = packets_.All();
 	packets_.Count(p);
 	idle_.Taken();
+	packet_since_flip_.store(true, std::memory_order_relaxed), packets_come_.store(true, std::memory_order_relaxed);
 	if (mode == Pssr::Mode::Off) {
 		if (p.number == 1) {
 			LogJson("{\"event\":\"pssr_packet\",\"mode\":\"off\",\"seq\":1,\"action\":\"none\",\"note\":\"output not written natively\"}");

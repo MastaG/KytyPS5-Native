@@ -275,6 +275,7 @@ private:
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 	IdleTime                                idle_;
 	RunsFor                                 own_taa_; // on a base console's PSSR route (PacketDispatch)
+	std::atomic<bool>                       packet_since_flip_ {false}, packets_come_ {false}; // the second: the frame before the last flip had one, or this one has
 	Adapters::Taa::UpscaledSizes            upscaled_; // under mutex_
 	bool                                    history_ends_ = false; // frames that the upscaler was to get were thrown away for good
 	std::vector<uint64_t>                   withdrawn_;            // or may be: until the buffer is through
