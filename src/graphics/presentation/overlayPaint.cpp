@@ -186,19 +186,34 @@ Painting Compose(const Judge& judge, const Figures& figures, Level level, const 
 	Painting painting;
 	auto&    a = painting.arranged;
 	a          = Arrange(judge, figures, level, measure, place);
+	(void)MoveGraph(painting, judge, measure);
+	return painting;
+}
+
+bool MoveGraph(Painting& painting, const Judge& judge, const Measure& measure) {
+	const auto& a     = painting.arranged;
+	bool        moved = false;
 	for (const auto& group: a.head) {
 		if (std::ranges::any_of(group.pieces, [](const Piece& p) { return p.kind == Piece::Kind::Graph; })) {
 			painting.in_head = MakeGraph(judge, Arranged::GRAPH_WIDTH, Arranged::GRAPH_HEIGHT, false);
+			moved            = true;
 		}
 	}
 	for (const auto& row: a.rows) {
-		if (row.kind == Row::Kind::Graph) {
-			const bool apart = row.apart;
-			painting.in_rows = MakeGraph(judge, 0, GRAPH_HEIGHT, apart); // (its lines, whose names stand before it)
-			painting.in_rows = MakeGraph(judge, a.TextRight() - a.TextLeft() - Axis(painting.in_rows.lines_ms, measure), GRAPH_HEIGHT, apart);
+		if (row.kind != Row::Kind::Graph) {
+			continue;
 		}
+		auto lines = std::move(painting.in_rows.lines_ms);
+		if (lines.empty()) {
+			lines = MakeGraph(judge, 0, GRAPH_HEIGHT, row.apart).lines_ms;
+		}
+		painting.in_rows = MakeGraph(judge, a.TextRight() - a.TextLeft() - Axis(lines, measure), GRAPH_HEIGHT, row.apart);
+		if (lines.size() == painting.in_rows.lines_ms.size()) { // (their figures change with the others, not with each step)
+			painting.in_rows.lines_ms = std::move(lines);
+		}
+		moved = true;
 	}
-	return painting;
+	return moved;
 }
 
 ImVec2 Paint(ImDrawList* draw, const Painting& painting, ImFont* font, float scale) {

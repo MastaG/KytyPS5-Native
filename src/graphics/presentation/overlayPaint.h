@@ -14,6 +14,8 @@ struct Painting {
 	Rest::Off off;
 };
 [[nodiscard]] Painting Compose(const Judge& judge, const Figures& figures, Level level, const Measure& measure, const Place& place = {});
+// The graph alone as it is now, the rest of the painting as it was. False: it has none.
+bool MoveGraph(Painting& painting, const Judge& judge, const Measure& measure);
 
 [[nodiscard]] float TextWidth(ImFont* font, std::string_view text, float size); // `size`: the font's em
 // `scale`: pixels for one of 1080 lines. The lower right corner, without the shadow.

@@ -580,7 +580,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 Graph MakeGraph(const Judge& judge, float width, float height, bool apart) {
 	Graph        graph;
 	const auto&  all = judge.All();
-	const double now = judge.Seen(), top = std::max(2.3 * judge.Beat(), 1.5 * judge.LongestUsual());
+	const double now = std::max(judge.Seen(), all.End() != all.Begin() ? all[all.End() - 1].at : 0.0), top = std::max(2.3 * judge.Beat(), 1.5 * judge.LongestUsual());
 	if (top <= 0) {
 		return graph;
 	}

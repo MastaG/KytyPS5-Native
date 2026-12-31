@@ -154,9 +154,26 @@ int main() {
 	CHECK(Has("FSR 4 \xc2\xb7 FG 2x") && Has("GPU 80 %") && Has("78 \xc2\xb0""C") && Has("CPU 58 %") && Has("Free 2.0 GB") && Has("21:14") && !Has("Link"));
 	const auto corner = draw();
 	CHECK(corner.right > 500 && corner.right < 1700 && corner.bottom > 20 && corner.bottom < 50 && corner.Above(1800) == 0 && corner.Above(100) == corner.bottom);
-	const auto bar = ImGui::GetDrawData()->TotalVtxCount;
-	(void)draw();
-	CHECK(ImGui::GetDrawData()->TotalVtxCount == bar); // (between two refreshes it is the same)
+	// The graph moves 15 times a second. In between nothing does: the display's own image of the overlay is not drawn anew.
+	const auto painted = [&draw] {
+		(void)draw();
+		uint64_t hash = 0;
+		for (const auto* list: ImGui::GetDrawData()->CmdLists) {
+			for (const auto& v: list->VtxBuffer) {
+				hash = hash * 1000003 + std::hash<float>()(v.pos.x) + 3 * std::hash<float>()(v.pos.y) + v.col;
+			}
+		}
+		return hash;
+	};
+	int moves = 0;
+	const double from = Picture::MonoSec();
+	for (uint64_t last = painted(); Picture::MonoSec() < from + 0.8;) {
+		PerformanceOverlayRecordPresent(Picture::MonoSec(), PictureKind::Real, true);
+		moves += std::exchange(last, painted()) != last ? 1 : 0;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	std::fprintf(stderr, "the graph moved %d times in 0.8 s\n", moves);
+	CHECK(moves >= 6 && moves <= 14);
 
 	// Another scale is there with the next picture, not with the next refresh.
 	const auto asked = PerformanceOverlayRevision();
