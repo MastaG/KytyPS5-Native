@@ -121,7 +121,7 @@ struct FadePattern {
 	uint64_t              table_hash = 0; // FNV-1a 64 of its bytes
 	std::vector<uint32_t> reads;          // where the code takes its address: lea rax, [rip + table]
 	Loader::BytePatch     after_read;     // `from`: what follows each time; it sets the flags before it asks for them
-	Loader::BytePatch     frame;          // `from`: where the code writes a frame's record, whose address is in rsi. It runs at any place
+	Loader::BytePatch     frame;          // `from`: where the code writes a frame's record, whose address is in rsi, with its number in edx. It runs at any place
 	uint32_t              records[2] {};  // the two records, by their number
 	uint32_t              indexes[2] {};  // int32, the number of a thread's record: for most threads the first one,
 	int32_t               thread_flags = 0; // for those with one of the bits `thread_mask` in the byte here, from the thread's block, the second

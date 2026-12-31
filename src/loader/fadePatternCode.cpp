@@ -20,15 +20,27 @@ public:
 	Generated(const LoadedCode& title, const Pattern& pattern, const CodeRoom::Pieces& place)
 	    : CodeGenerator(kCodeBytes, title.text + place.code), title_(title.text), pattern_(pattern), work_(reinterpret_cast<Work*>(title.text + place.data)) {}
 
-	// Where the title writes a frame's record, with its address in rsi: what the title does there, and then the frame's table. Every register and flag stays.
+	// Where the title writes a frame's record, with its address in rsi and its number in edx: what the title does there, and then the frame's table. Every register and flag stays.
 	const uint8_t* AtFrame() {
 		const uint8_t* const begin = getCurr();
-		Xbyak::Label         own, chosen, second, done;
+		Xbyak::Label         ours, begins, own, chosen, has, second, done;
 		for (int i = 0; i < pattern_.frame.len; i++) db(pattern_.frame.from[i]);
 		pushfq();
 		push(rax);
 		push(rcx);
 		lea(rcx, ptr[rip + static_cast<const void*>(work_)]);
+		cmp(rsi, qword[rcx + offsetof(Work, record[0])]);
+		je(ours);
+		cmp(rsi, qword[rcx + offsetof(Work, record[1])]);
+		jne(done);
+		L(ours);
+		cmp(edx, dword[rcx + offsetof(Work, number)]); // the same frame again: it keeps the table that it has
+		jne(begins);
+		cmp(rsi, qword[rcx + offsetof(Work, last)]);
+		je(has);
+		L(begins);
+		mov(dword[rcx + offsetof(Work, number)], edx);
+		mov(qword[rcx + offsetof(Work, last)], rsi);
 		mov(eax, dword[rcx + offsetof(Work, frames)]);
 		inc(eax);
 		mov(dword[rcx + offsetof(Work, frames)], eax);
@@ -42,13 +54,14 @@ public:
 		L(own);
 		lea(rax, ptr[rip + static_cast<const void*>(title_ + pattern_.table)]);
 		L(chosen);
+		mov(qword[rcx + offsetof(Work, now)], rax);
+		L(has);
+		mov(rax, qword[rcx + offsetof(Work, now)]);
 		cmp(rsi, qword[rcx + offsetof(Work, record[0])]);
 		jne(second);
 		mov(qword[rcx + offsetof(Work, frame[0])], rax);
 		jmp(done);
 		L(second);
-		cmp(rsi, qword[rcx + offsetof(Work, record[1])]);
-		jne(done);
 		mov(qword[rcx + offsetof(Work, frame[1])], rax);
 		L(done);
 		pop(rcx);

@@ -17,6 +17,10 @@
 // writes one, generated code chooses the table for that frame, the switch between title and upscaler included; where the title takes the address of its table,
 // generated code gives the one of the record that the title itself would pick there. The title's own table is never written.
 //
+// A frame is known by its number, which the title puts into the record, and by the record. When it writes the record again in the same frame, that is no new frame, and
+// it keeps its table. The number alone does not tell: it can stand still over frames (01.003.001 has a way there without a new number, when its TAA has no jitter),
+// but the two records take turns.
+//
 // The generated code and what it works with lie in the room behind the title's code (codeRoom.h). The title's code is changed before it runs and not again. Where it is,
 // and the bytes there, is in the title's profile (`taa.fade_pattern`, beta/title-profiles). When one byte differs nothing is changed, and a line says why.
 
@@ -55,6 +59,9 @@ constexpr uint16_t Moved(uint16_t word, uint32_t shift) {
 struct Work {
 	uint64_t frame[2];  // for each record: the address of the table for its frame
 	uint64_t record[2]; // the addresses of the records
+	uint64_t last;      // the record written last
+	uint64_t now;       // the address of its frame's table
+	uint32_t number;    // its frame's number
 	uint32_t frames;    // that the title has written a record for
 	uint32_t moves;     // 0: the next frame gets the title's own table
 	alignas(64) uint16_t table[kShifts][Pattern::kLevels];
