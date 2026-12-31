@@ -530,7 +530,7 @@ void Upscaler::WatchFrom(const CapturedFrame& s) { // (a start's own thread)
 }
 void Upscaler::Watch() {
 	for (bool looks = false;;) {
-		if (looks) std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (memory/pressure.h)
+		if (looks) std::this_thread::sleep_for(MonoSpan(0.25)); // (memory/pressure.h)
 		{
 			std::unique_lock lock(watch_mutex_);
 			if (!looks) watch_wakes_.wait(lock, [this] { return begins_.has_value(); });

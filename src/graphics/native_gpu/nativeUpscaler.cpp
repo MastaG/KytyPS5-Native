@@ -357,7 +357,7 @@ int PassLines() { return g_run.choices.PassLines(); }
 int MadeLines() { return g_run.upscaler.MadeLines(); }
 bool OutputUnused() { return g_run.choices.OutputUnused(); }
 PacketSize PacketRenderSize() {
-	const auto render = g_run.frames.Packets().Now().render;
+	const auto render = g_run.frames.PacketLines();
 	return {.lines = static_cast<int>(render.Largest()), .goes_below = render.GoesBelow()};
 }
 bool RenderTableMapped() { return g_run.choices.TableMapped(); }

@@ -233,7 +233,7 @@ void Stage::Run() {
 		if (idle) {
 			wake_added_.wait(lock, is_due);
 		} else {
-			wake_added_.wait_for(lock, std::chrono::milliseconds(soon ? 20 : 250), is_due);
+			wake_added_.wait_for(lock, MonoSpan(soon ? 0.02 : 0.25), is_due);
 		}
 		woken_ = false;
 	}

@@ -305,6 +305,8 @@ A route is title data of the upscalers: one file as above, no C++ for the title,
 7. **`output` and render size.** `output` is the largest context the title makes; it may write a smaller picture of the same shape. For the render size: `"game"` where the
    title has a dynamic resolution, `"scale_load"` or `"scale_code"` where it has a fixed scale. A scale is never written as a patch: the menu, the log and the
    upscaler would not know the size. The range in `render_lines` is what the title's own checks and rounding allow.
+   Look for a smallest size in front of the PSSR call: the rows offer 720 lines, and a title that goes back to its own TAA there may write a picture of the render size
+   into the larger output.
 8. **Jitter.** The offset in the packet has to be the one that the scene, and every pass at another size, was drawn with. Where the title changes it in between,
    `jitter_order` puts that right.
 9. **Exposure.** Is an exposure image given, and is the pre-exposure the scene's or a constant? With a constant alone the file says `auto_exposure`.

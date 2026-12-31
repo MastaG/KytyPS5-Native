@@ -18,6 +18,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
+#include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/gpu/call.h"
 #include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/controlPage.h"
@@ -188,6 +189,12 @@ void Frames::PacketDispatch(uint64_t shader, uint64_t table) {
 	if (Taa().RoleOf(shader) == (taa->IsDraw() ? Role::Reader : Role::Taa)) own_taa_.Seen(MonoSec());
 }
 double Frames::OwnTaaSeconds() const { return own_taa_.Seconds(MonoSec()); }
+Pssr::PacketRoute::RenderLines Frames::PacketLines() const {
+	const bool come = packets_come_.load(std::memory_order_relaxed);
+	if (!come && (OwnTaaSeconds() > 0 || emulator_.pssr_not_in_headset())) return {}; // (seen: no need to wait)
+	if (Idle().seconds >= Control::kLastsSeconds) return {};
+	return packets_.Now().render;
+}
 
 void Frames::Prepare() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
