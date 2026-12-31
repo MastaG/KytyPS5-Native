@@ -27,7 +27,7 @@ using Json = nlohmann::json;
 namespace {
 constexpr Start kStart {.wanted = true, .pssr_route = false, .pro_mode = false};
 
-constexpr uint32_t kBytes = 8192 + 100, kSpare = 4096 - 100, kLine = (kBytes + 63) / 64 * 64; // where Kyty's piece comes to lie
+constexpr uint32_t kBytes = 8192 + 100, kSpare = 3 * 4096 - 100, kLine = (kBytes + 63) / 64 * 64, kWord = kBytes + kSpare - 64; // where Kyty's code comes to lie, and its word
 
 // An executable of zeros, but for the bytes that the change expects, with what a page has left behind them.
 struct Title {
@@ -78,16 +78,19 @@ public:
 		CHECK(page_ != MAP_FAILED);
 		text_           = static_cast<uint8_t*>(page_);
 		order_.code.rva = order.code.rva % 4096 + 4096;
-		if (order_.places) {
-			order_.places->code.rva = 64;
-			std::memcpy(text_ + 64, order_.places->code.from, order_.places->code.len);
+		if (order_.places) { // mov eax, esi; mov edx, [rdi + 0x1b0]; what the entry names; mov eax, edx; shl rax, 32; mov ecx, ecx; or rax, rcx; ret
+			std::vector<uint8_t> all = {0x89, 0xf0, 0x8b, 0x97, 0xb0, 1, 0, 0};
+			order_.places->code.rva  = 64 + static_cast<uint32_t>(all.size());
+			all.insert(all.end(), order_.places->code.from, order_.places->code.from + order_.places->code.len);
+			for (const uint8_t b: {0x89, 0xd0, 0x48, 0xc1, 0xe0, 0x20, 0x89, 0xc9, 0x48, 0x09, 0xc8, 0xc3}) all.push_back(b);
+			std::memcpy(text_ + 64, all.data(), all.size());
 		}
-		// push rbx; mov [rsp-16], rcx (in the red zone); mov rbx, rsp; mov r8, rdi; mov rax, r8; mov edi, esi; mov rsi, rdx; xor edx, edx
-		std::vector<uint8_t> all = {0x53, 0x48, 0x89, 0x4c, 0x24, 0xf0, 0x48, 0x89, 0xe3, 0x49, 0x89, 0xf8, 0x4c, 0x89, 0xc0, 0x89, 0xf7, 0x48, 0x89, 0xd6, 0x31, 0xd2};
+		// push rbx; push r14; mov r14, r8; mov [rsp-16], rcx (in the red zone); mov rbx, rsp; mov r8, rdi; mov rax, r8; mov edi, esi; mov rsi, rdx; xor edx, edx
+		std::vector<uint8_t> all = {0x53, 0x41, 0x56, 0x4d, 0x89, 0xc6, 0x48, 0x89, 0x4c, 0x24, 0xf0, 0x48, 0x89, 0xe3, 0x49, 0x89, 0xf8, 0x4c, 0x89, 0xc0, 0x89, 0xf7, 0x48, 0x89, 0xd6, 0x31, 0xd2};
 		begin_                   = text_ + order_.code.rva - all.size();
 		all.insert(all.end(), order.code.from, order.code.from + order.code.len);
-		// mov [rsi], r8; mov [rsi+8], rcx; mov rcx, [rsp-16]; mov [rsi+16], rcx; sub rbx, rsp; mov [rsi+24], rbx; mov eax, edx; pop rbx; ret
-		for (const uint8_t b: {0x4c, 0x89, 0x06, 0x48, 0x89, 0x4e, 0x08, 0x48, 0x8b, 0x4c, 0x24, 0xf0, 0x48, 0x89, 0x4e, 0x10, 0x48, 0x29, 0xe3, 0x48, 0x89, 0x5e, 0x18, 0x89, 0xd0, 0x5b, 0xc3}) all.push_back(b);
+		// mov [rsi], r8; mov [rsi+8], rcx; mov rcx, [rsp-16]; mov [rsi+16], rcx; sub rbx, rsp; mov [rsi+24], rbx; mov eax, edx; pop r14; pop rbx; ret
+		for (const uint8_t b: {0x4c, 0x89, 0x06, 0x48, 0x89, 0x4e, 0x08, 0x48, 0x8b, 0x4c, 0x24, 0xf0, 0x48, 0x89, 0x4e, 0x10, 0x48, 0x29, 0xe3, 0x48, 0x89, 0x5e, 0x18, 0x89, 0xd0, 0x41, 0x5e, 0x5b, 0xc3}) all.push_back(b);
 		std::memcpy(begin_, all.data(), all.size());
 		file_.assign(text_, text_ + kBytes);
 		if (!changes) return;
@@ -106,16 +109,28 @@ public:
 	Division& operator=(const Division&) = delete;
 
 	// The step of frame `n`. Whatever else the code uses is as the title left it, but for its count, which is one more.
-	uint32_t operator()(uint64_t n, uint32_t stored = 8) const {
+	uint32_t operator()(uint64_t n, uint32_t stored = 8, int32_t kind = 3) const {
+		const Object   taa {.kind = kind};
 		uint64_t       after[4] {};
 		constexpr auto kKept = 0x123456789abcdef0ull;
-		const auto     step  = reinterpret_cast<uint32_t (*)(uint64_t, uint32_t, uint64_t*, uint64_t)>(begin_)(n, stored, after, kKept);
+		const auto     step  = reinterpret_cast<uint32_t (*)(uint64_t, uint32_t, uint64_t*, uint64_t, const Object*)>(begin_)(n, stored, after, kKept, &taa);
 		CHECK(after[0] == n + 1 && after[1] == kKept && after[2] == kKept && after[3] == 0);
 		return step;
+	}
+	// Which sequence the title's function goes on with for a step of its object, and the step that it has for it.
+	std::pair<int32_t, uint32_t> PlaceOf(int32_t kind, uint32_t step) const {
+		const Object taa {.kind = kind, .steps = {~step, step}};
+		const auto   both = reinterpret_cast<uint64_t (*)(const Object*, uint32_t)>(text_ + 64)(&taa, 1);
+		return {static_cast<int32_t>(both >> 32), static_cast<uint32_t>(both)};
 	}
 	Round round;
 
 private:
+	struct Object { // the title's TAA, as far as this code reads it
+		uint8_t  before[0x1b0] {};
+		int32_t  kind = 0;
+		uint32_t steps[2] {};
+	};
 	Order                order_;
 	void*                page_;
 	uint8_t *            text_ = nullptr, *begin_ = nullptr;
@@ -160,7 +175,7 @@ PICTURE_TEST(StepsOfKytysOrder) {
 	}
 }
 
-// The title begins with its own steps. Then the number and the order, and nothing else, are what it is told, as often as that changes.
+// The title begins with its own steps. Then one word, and nothing else, has what it is told, as often as that changes.
 PICTURE_TEST(JitterOrderFollowsTheUpscaler) {
 	const auto order = SomeOrder();
 	Title      t(order);
@@ -168,13 +183,11 @@ PICTURE_TEST(JitterOrderFollowsTheUpscaler) {
 	CHECK(r.outcome == Outcome::Written && t.flushes == 2 && r.line.find("KYTY_TAA_JITTER_ORDER=0") != std::string::npos);
 	for (uint32_t at = 0; at < t.loaded.size(); at++) CHECK(t.loaded[at] == t.file[at] || (at >= order.code.rva && at < order.code.rva + order.code.len) || at >= kLine);
 	const auto first = t.loaded;
-	uint32_t   value = kLine;
-	const auto Told  = [&] { uint32_t v = 0; return std::memcpy(&v, t.loaded.data() + value, sizeof(v)), v; };
-	while (value < t.loaded.size() - 4 && Told() != 8) value += 4;
-	CHECK(Told() == 8);
+	const auto Told  = [&] { uint32_t v = 0; return std::memcpy(&v, t.loaded.data() + kWord, sizeof(v)), v; };
+	CHECK(Told() == Round::kOwn);
 	const auto apart = [&] { // from what it was, in those four bytes only
 		auto now = t.loaded;
-		std::memcpy(now.data() + value, first.data() + value, 4);
+		std::memcpy(now.data() + kWord, first.data() + kWord, 4);
 		return now == first;
 	};
 	CHECK(r.round.Own() == 8 && r.round.Set(Games(8), "why").empty() && t.loaded == first);
@@ -182,20 +195,20 @@ PICTURE_TEST(JitterOrderFollowsTheUpscaler) {
 		CHECK(r.round.Set(Kytys(frames), "for a trial") == std::to_string(frames) + " steps in Kyty's order, for a trial" && Told() == Round::Value(Kytys(frames)) && apart());
 		CHECK(r.round.Set(Kytys(frames), "for a trial").empty() && r.round.Set({}, "none").empty() && r.round.Set(Kytys(Round::kSpread), "").empty() && Told() == Round::Value(Kytys(frames)));
 	}
-	CHECK(r.round.Set(Games(8), "for the game's own TAA") == "8 steps in the game's order, for the game's own TAA" && t.loaded == first);
+	CHECK(r.round.Set(Games(8), "for the game's own TAA") == "the game's own steps, for the game's own TAA" && t.loaded == first);
 	CHECK(t.flushes == 2 && r.round.Own() == 8);
 
-	t.loaded[value] = 7; // by somebody else, while the title runs: it is his from then on
+	t.loaded[kWord] = 7; // by somebody else, while the title runs: it is his from then on
 	const auto his = t.loaded;
 	CHECK(!r.round.Set(Kytys(18), "").empty() && t.loaded == his && r.round.Own() == 0);
-	t.loaded[value] = 8;
+	t.loaded[kWord] = 0;
 	CHECK(r.round.Set(Kytys(18), "").empty() && t.loaded == first);
 }
 
-// With another sequence of places in the title's code: that byte goes with the number. What does not fit there stops all of it.
+// With another sequence of places in the title's code, there is a second jump, and the same word for both. What does not fit there stops all of it.
 PICTURE_TEST(JitterOrderWithOtherPlaces) {
 	auto order = SomeOrder();
-	order.places = Order::Places {.code = {.rva = 200, .len = 6, .from = {0x8b, 0x97, 0xb0, 1, 0, 0}, .to = {0xba, 3, 0, 0, 0, 0x90}}, .kind_at = 1, .halton = 2, .first = 1};
+	order.places = Order::Places {.code = {.rva = 200, .len = 6, .from = {0x8b, 0x8f, 0xb4, 1, 0, 0}}, .own = 3, .halton = 2, .first = 1, .object = 14, .kind_at = 0x1b0};
 	const auto title = [&] {
 		Title t(order);
 		std::memcpy(t.file.data() + 200, order.places->code.from, 6);
@@ -204,11 +217,10 @@ PICTURE_TEST(JitterOrderWithOtherPlaces) {
 	};
 	Title t = title();
 	auto  r = Apply(order, kStart, t.Code());
-	CHECK(r.outcome == Outcome::Written && t.loaded[200] == 0xba && t.loaded[201] == 3 && t.loaded[205] == 0x90);
-	CHECK(r.round.Set(Kytys(32), "why") == "32 steps in Kyty's order at Halton's places, why" && t.loaded[201] == 2);
-	CHECK(!r.round.Set(Kytys(18), "").empty() && t.loaded[201] == 2 && !r.round.Set(Games(8), "").empty() && t.loaded[201] == 3);
-	t.loaded[201] = 1; // by somebody else
-	CHECK(!r.round.Set(Kytys(32), "").empty() && t.loaded[201] == 1 && r.round.Own() == 0);
+	CHECK(r.outcome == Outcome::Written && t.loaded[200] == 0xe9 && t.loaded[205] == 0x90 && t.loaded[order.code.rva] == 0xe9 && t.flushes == 3);
+	const auto first = t.loaded;
+	CHECK(r.round.Set(Kytys(32), "why") == "32 steps in Kyty's order at Halton's places, why" && t.loaded != first && t.flushes == 3);
+	CHECK(!r.round.Set(Games(8), "").empty() && t.loaded == first);
 
 	Title other = title();
 	other.file[202] = other.loaded[202] = 9;
@@ -284,30 +296,43 @@ PICTURE_TEST(JitterOrderThatCannotBeFlushed) {
 	CHECK(t.Run(SomeOrder()).outcome == Outcome::Failed);
 }
 
-// PPSA38500, both versions: its code divides each frame's count by the number that it stored when its TAA was set up, 8 on this route. The changed code takes the step
-// that it is told to, from the next frame on, whatever is stored: the title does not set its TAA up again when an upscaler starts.
+// PPSA38500, both versions: its code divides each frame's count by the number that it stored when its TAA was set up, for which it chose a sequence of places too. With its own
+// TAA both are what they are without the change, whatever it stored. For an upscaler the changed code takes the step that it is told to, from the next frame on: the title
+// does not set its TAA up again when one starts. And Halton's places stand in for R2's (3) alone: a table of 8 (1) has none for more steps, and no jitter (-1) stays none.
 PICTURE_TEST(ShippedJitterOrders) {
 	int        without = 0;
 	const auto shipped = Shipped(&without);
 	CHECK(shipped.size() == 2 && shipped.contains("PPSA38500-01.002.001-4a8b2d1dc72d.json") && shipped.contains("PPSA38500-01.003.001-a8a89fac5b24.json"));
 	CHECK(without >= 6); // the other titles stay as they are
 	CHECK(shipped.begin()->second.code.rva == 0x62ecb68 && shipped.rbegin()->second.code.rva == 0x61fb688);
+	CHECK(shipped.begin()->second.places->code.rva == 0x62eabb6 && shipped.rbegin()->second.places->code.rva == 0x61f96d6);
 	constexpr uint64_t kLate = uint64_t {1} << 40;
 	for (const auto& [name, order]: shipped) {
 		CHECK(order.code.len == 6 && order.own == 8 && order.places);
-		// mov edx, [rdi + 0x1b0], and mov edx, 3; nop
-		const std::vector<uint8_t> from(order.places->code.from, order.places->code.from + 6), to(order.places->code.to, order.places->code.to + 6);
-		CHECK((from == std::vector<uint8_t> {0x8b, 0x97, 0xb0, 1, 0, 0} && to == std::vector<uint8_t> {0xba, 3, 0, 0, 0, 0x90}));
-		CHECK(order.places->code.len == 6 && order.places->kind_at == 1 && order.places->halton == 2 && order.places->first == 1);
-		const auto step = [](uint64_t n, Steps steps) { return Step(n, steps) + (steps.spread ? 1u : 0u); }; // (from 1 on, at Halton's places)
+		const std::vector<uint8_t> from(order.places->code.from, order.places->code.from + order.places->code.len);
+		CHECK((from == std::vector<uint8_t> {0x8b, 0x8c, 0x87, 0xb4, 1, 0, 0})); // mov ecx, [rdi + rax * 4 + 0x1b4]
+		CHECK(order.places->own == 3 && order.places->halton == 2 && order.places->first == 1 && order.places->object == 14 && order.places->kind_at == 0x1b0);
 		const Division own(order, false);
 		Division       now(order);
-		for (const uint64_t n: {uint64_t {0}, uint64_t {7}, uint64_t {33}, kLate + 5}) CHECK(own(n, 8) == n % 8 && own(n, 32) == n % 32 && now(n) == n % 8);
-		for (const Steps told: {Kytys(32), Games(8), Kytys(18), Kytys(72), Kytys(8), Kytys(19), Kytys(1), Games(32)}) {
-			CHECK(!now.round.Set(told, "").empty());
-			for (const uint32_t stored: {8u, 18u, 72u}) {
-				for (uint64_t n = 0; n < 150; n++) CHECK(now(n, stored) == step(n, told) && now(kLate + n, stored) == step(kLate + n, told));
+		for (const uint64_t n: {uint64_t {0}, uint64_t {7}, uint64_t {33}, kLate + 5}) CHECK(own(n, 8) == n % 8 && own(n, 32) == n % 32);
+		const auto check = [&](Steps told) {
+			for (const int32_t kind: {-1, 1, 2, 3}) {
+				const bool kytys = told.spread && kind == 3;
+				for (const uint32_t stored: {8u, 18u, 32u, 72u}) {
+					for (uint64_t n = 0; n < 150; n++) {
+						for (const uint64_t f: {n, kLate + n}) CHECK(now(f, stored, kind) == (kytys ? Step(f, told) + 1 : static_cast<uint32_t>(f % stored)));
+					}
+				}
+				for (uint32_t step = 0; step <= 72; step++) {
+					CHECK(own.PlaceOf(kind, step) == std::pair(kind, step));
+					CHECK(now.PlaceOf(kind, step) == std::pair(kytys && step != 0 ? 2 : kind, step)); // (0: from before, or of a set-up)
+				}
 			}
+		};
+		check(Games(8));
+		for (const Steps told: {Kytys(32), Games(8), Kytys(18), Kytys(72), Kytys(8), Kytys(19), Kytys(1), Games(8)}) {
+			CHECK(!now.round.Set(told, "").empty());
+			check(told);
 		}
 	}
 }

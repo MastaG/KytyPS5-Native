@@ -342,12 +342,14 @@ PICTURE_TEST(ProfileOfTheOrderOfJitters) {
 		}
 		for (const auto& other: {Json::array(), Json::object(), Json::array({good}), Json("c4")}) none(other);
 		Json two      = good; // with Halton's places
-		two["places"] = Parse(R"({"at": 70, "from": "8b97b0010000", "to": "ba0300000090", "kind_at": 1, "halton": 2, "first": 1})");
+		two["places"] = Parse(R"({"at": 70, "from": "8b8c87b4010000", "own": 3, "halton": 2, "first": 1, "object": 14, "kind_at": 432})");
 		taa["jitter_order"] = two;
 		const auto places   = Read(r).taa->jitter_order->places;
-		CHECK(places && places->code.rva == 70 && places->code.len == 6 && places->code.to[1] == 3 && places->kind_at == 1 && places->halton == 2 && places->first == 1 && WithoutEffect(r).empty());
-		for (const auto& [key, value]: {std::pair {"at", Json("70")}, {"from", Json("8b97")}, {"to", Json("ba03")}, {"to", Json(nullptr)}, {"kind_at", Json(6)}, {"kind_at", Json(-1)}, {"halton", Json(3)},
-		                                {"halton", Json(256)}, {"first", Json(2)}, {"first", Json(nullptr)}}) {
+		CHECK(places && places->code.rva == 70 && places->code.len == 7 && places->code.from[1] == 0x8c && places->own == 3 && places->halton == 2 && places->first == 1 && places->object == 14 &&
+		      places->kind_at == 432 && WithoutEffect(r).empty());
+		for (const auto& [key, value]: {std::pair {"at", Json("70")}, {"from", Json("8b0c87")}, {"from", Json("8b97b0010000")}, {"from", Json(nullptr)}, // (too short; another register)
+		                                {"own", Json(2)}, {"own", Json(-1)}, {"halton", Json(3)}, {"halton", Json(128)}, {"first", Json(2)}, {"first", Json(nullptr)}, {"object", Json(2)}, {"object", Json(16)},
+		                                {"object", Json(nullptr)}, {"kind_at", Json(-1)}, {"kind_at", Json(nullptr)}}) {
 			Json bad          = two;
 			bad["places"][key] = value;
 			none(bad);

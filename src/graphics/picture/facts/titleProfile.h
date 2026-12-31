@@ -93,19 +93,22 @@ struct JitterOrder {
 	// (adapters/taa/jitter.h), here 2.4 s at 60 frames a second, and a longer round would bring little: at five times the size the farthest sample of 200 places is
 	// 0.05 render pixels away, and that of 72 is 0.07.
 	static constexpr uint32_t kLongest = 72;
-	// div rdi, which the bytes end with: rax the frames counted, rdi the title's number of steps, and rdx the step after it.
+	// div rdi, which the bytes end with: rax the frames counted, rdi the title's number of steps, which nothing needs behind it, and rdx 0 and then the step.
 	static constexpr uint8_t kDivision[3] = {0x48, 0xf7, 0xf7};
 
-	// Where a title's code takes which sequence its places are of, and it has Halton's (2, 3) too: then an upscaler gets those. `to` has the title's own as a number.
+	// A title's code can have more than one sequence of places and Halton's (2, 3) among them: then an upscaler gets those in the place of the title's own. The code takes
+	// the number of the sequence into edx, from its TAA's object, and then a frame's step into ecx; behind that it asks for the flags only after setting them.
 	struct Places {
-		Loader::BytePatch code;
-		uint8_t           kind_at = 0; // in `to`, one byte
-		uint8_t           halton  = 0; // what it is for Halton's
-		uint8_t           first   = 0; // the number of the first place to use: 1, where the title's code gives a corner of the pixel for 0
+		Loader::BytePatch code;        // `from`: mov ecx, [the frame's step]. It runs at any place
+		uint8_t           own    = 0;  // the sequence that Halton's can stand in for: with another one, or with none, the title keeps its steps and its places
+		uint8_t           halton = 0;
+		uint8_t           first  = 0;  // the first step to use: 1, where the title's code gives a corner of the pixel for 0
+		uint8_t           object = 0;  // the register, by its number, that has the TAA's object at the division
+		uint32_t          kind_at = 0; // in the object: the number of the sequence, 32 bits
 	};
 
 	Loader::BytePatch     code; // (`to` is not used)
-	uint32_t              own = 0; // the number with the game's own TAA
+	uint32_t              own = 0; // the steps that the title sets its TAA up with on this route. It divides by what it has, not by this
 	std::optional<Places> places;
 };
 // The table of which pixels of a 2x2 block a fading see-through object has, and what moves it with the frame (loader/fadePattern.h). Places are offsets from the

@@ -119,16 +119,17 @@ PICTURE_TEST(CodeRoomOfTheShippedTitles) {
 		int         turn[] = {0, 1, 2};
 		do {
 			Title                    title(taa, bytes);
+			TaaJitterOrder::Round    round;
 			FadePattern::Follower    fade;
 			NoiseOrder::Follower     noise;
 			const std::function<bool()> changes[] = {
-			    [&] { auto r = TaaJitterOrder::Apply(taa.jitter_order, {}, title.Code()); return r.outcome == TaaJitterOrder::Outcome::Written; },
+			    [&] { auto r = TaaJitterOrder::Apply(taa.jitter_order, {}, title.Code()); return round = r.round, r.outcome == TaaJitterOrder::Outcome::Written; },
 			    [&] { auto r = FadePattern::Apply(taa.fade_pattern, true, title.Code()); return fade = r.follower, r.outcome == FadePattern::Outcome::Written; },
 			    [&] { auto r = NoiseOrder::Apply(taa.noise_step, true, title.Code()); return noise = r.follower, r.outcome == NoiseOrder::Outcome::Written; }};
 			for (const int i: turn) CHECK(changes[i]());
 			CHECK(title.pieces == 3 && title.room.Kytys());
 			const auto before = title.Behind();
-			CHECK(!fade.Follow(true).empty() && !noise.Follow(true, NoiseOrder::kLong).empty());
+			CHECK(!round.Set({.frames = 32, .spread = true}, "").empty() && !fade.Follow(true).empty() && !noise.Follow(true, NoiseOrder::kLong).empty());
 			const auto after = title.Behind();
 			int        written = 0;
 			for (size_t i = 0; i < after.size(); i++) {
@@ -136,7 +137,7 @@ PICTURE_TEST(CodeRoomOfTheShippedTitles) {
 				written++;
 				CHECK(!title.code_pages.contains(static_cast<uint32_t>((title.Bytes() + i) / kPage)) && (title.Bytes() + i) / kPage != title.Bytes() / kPage);
 			}
-			CHECK(written >= 2);
+			CHECK(written >= 3);
 			versions++;
 		} while (std::next_permutation(turn, turn + 3));
 
