@@ -31,6 +31,13 @@ constexpr uint64_t LATE_US     = 3000000; // the card is at one picture for so l
 constexpr uint64_t SETTLES_US  = 2000000; // for gamescope to come to rest while somebody looks
 constexpr uint64_t ANEW_US     = 30000000; // in that time the capture begins anew three times at most: each time gamescope is told to let go of its buffers
 
+// What the app hears when this ends.
+KytyLink::Close WordOf(const std::string& text) {
+	KytyLink::Close word {.reason = KytyLink::CloseReason::TitleEnded};
+	KytyLink::SetText(word.text, text.c_str());
+	return word;
+}
+
 } // namespace
 
 SteamEntry::SteamEntry(Settings settings): m_settings(std::move(settings)), m_still(m_settings.redraw), m_seen(m_settings.seen) {
@@ -127,15 +134,34 @@ bool SteamEntry::Run(int end) {
 }
 
 // The loop waits for others: gamescope's X server, the graphics card, the sound. When one of them hangs it does not hear that it is to end, and whoever loses patience then kills it, while gamescope draws for it.
-// So the capture is paused here as well, and once gamescope has come to rest the program goes, whatever the loop is at: what it leaves behind the system puts away.
+// So all that counts at once is done here as well: the app is sent away, its pads are unplugged, the sound ends and the capture is paused. Once gamescope has come to rest the program goes, whatever the loop is
+// at: what it leaves behind the system puts away. The same when the loop is on its way out by itself, for it can hang there, too.
 void SteamEntry::EndsBeside(const std::stop_token& stop, int end) {
-	pollfd wait {end, POLLIN, 0};
-	while (!stop.stop_requested() && poll(&wait, 1, ENDS_MS) <= 0) {
+	pollfd              wait {end, POLLIN, 0};
+	std::optional<Over> over;
+	while (!over) {
+		(void)poll(&wait, 1, ENDS_MS);
+		if (stop.stop_requested()) {
+			return;
+		}
+		{
+			const std::lock_guard lock(m_mutex);
+			over = m_finishes;
+		}
+		if (!over) {
+			over = MustEnd(end);
+		}
 	}
-	if (stop.stop_requested()) {
-		return;
+	m_session.SendAway(WordOf(over->text));
+	std::unique_ptr<AppPads> pads;
+	{
+		const std::lock_guard lock(m_mutex);
+		m_no_pads = true;
+		pads.swap(m_pads);
 	}
-	m_capture.Leave();
+	pads.reset();
+	m_sound.EndForGood();
+	m_capture.Leave(); // last: for a gamescope that hangs it waits for ever
 	for (const uint64_t left_at = NowUs(); NowUs() < left_at + FINISHES_US; std::this_thread::sleep_for(std::chrono::milliseconds(20))) {
 		if (stop.stop_requested()) {
 			return;
@@ -143,6 +169,20 @@ void SteamEntry::EndsBeside(const std::stop_token& stop, int end) {
 	}
 	Say("it does not get on, and ends all the same");
 	std::_Exit(1);
+}
+
+std::optional<SteamEntry::Over> SteamEntry::MustEnd(int end) const {
+	pollfd wait {end, POLLIN, 0};
+	if (!IsSwitchedOn(m_settings.choice)) { // first: who switches it off ends this program as well, and the player is to know which of the two it was
+		return Over {KytyLink::RunEnd::Stopped, "Switched off"};
+	}
+	if (poll(&wait, 1, 0) > 0) {
+		return Over {};
+	}
+	if (IsBusy(m_settings.busy)) {
+		return Over {KytyLink::RunEnd::Stopped, "System busy"};
+	}
+	return std::nullopt;
 }
 
 bool SteamEntry::IsOver(int end, uint64_t now_us) {
@@ -157,16 +197,15 @@ bool SteamEntry::IsOver(int end, uint64_t now_us) {
 		return false;
 	}
 	m_checked_at = now_us;
-	pollfd wait {end, POLLIN, 0};
-	if (!IsSwitchedOn(m_settings.choice)) { // first: who switches it off ends this program as well, and the player is to know which of the two it was
-		m_over = Over {KytyLink::RunEnd::Stopped, "Switched off"};
-	} else if (poll(&wait, 1, 0) > 0) {
-		m_over = Over {};
-	} else if (IsBusy(m_settings.busy)) {
-		m_over = Over {KytyLink::RunEnd::Stopped, "System busy"};
+	const auto has_failed = [this] {
+		const std::lock_guard lock(m_mutex);
+		return m_pads != nullptr && m_pads->HasFailed();
+	};
+	if (auto must = MustEnd(end)) {
+		m_over = std::move(must);
 	} else if (m_service.Now() != KytyLink::TitleAtService::State::Attached) { // it is gone or switched off: nobody could see who looks, or end it
 		m_over = Over {KytyLink::RunEnd::Stopped, "Connection lost"};
-	} else if (m_pads != nullptr && m_pads->HasFailed()) { // (the log says why)
+	} else if (has_failed()) { // (the log says why)
 		m_over = Over {KytyLink::RunEnd::Stopped, "No controllers"};
 	} else if (!m_looks && now_us >= m_away_at + WAITS_US) {
 		m_over = Over {};
@@ -252,7 +291,9 @@ void SteamEntry::Look(uint64_t now_us) {
 	{
 		auto                  pads = std::make_unique<AppPads>(m_session.Pads(), m_settings.pads);
 		const std::lock_guard lock(m_mutex);
-		m_pads = std::move(pads);
+		if (!m_no_pads) {
+			m_pads.swap(pads);
+		}
 	}
 	if (m_settings.sound && m_session.Status().agreed.sound && !m_sound.Begin([this](std::span<const uint8_t> samples) { m_session.SendSound(samples); })) {
 		Say("without sound");
@@ -395,10 +436,12 @@ void SteamEntry::Finish() {
 		return;
 	}
 	const Over over = *m_over;
+	{
+		const std::lock_guard lock(m_mutex);
+		m_finishes = over;
+	}
 	LookAway(NowUs());
-	KytyLink::Close word {.reason = KytyLink::CloseReason::TitleEnded};
-	KytyLink::SetText(word.text, over.text.c_str());
-	m_session.End(word);
+	m_session.End(WordOf(over.text));
 	KytyLink::Ending ending {.why = over.why};
 	KytyLink::SetText(ending.text, over.text.c_str());
 	m_service.End(ending);

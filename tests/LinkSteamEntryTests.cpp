@@ -526,6 +526,49 @@ void SlowCard(World& world) {
 	scene.HasEndedWell();
 }
 
+// The card never gets on: the app is told after 3 s, and the program goes all the same, once gamescope is at rest.
+void DeadCard(World& world) {
+	Scene  scene(world, "dead");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+	if (scene.Drawers() == 0) {
+		std::printf("  not forced: a graphics card draws\n");
+		return;
+	}
+	const auto from = NowUs();
+	CHECK(Hold(scene.entry, "llvmpipe", 60000) > 0);
+	CHECK(Within(6000, [&] { return !viewer.IsConnected(); }));
+	std::printf("  sent away after %.2f s\n", static_cast<double>(NowUs() - from) / 1e6);
+	CHECK(NowUs() - from > 2500000 && std::strcmp(viewer.session.Status().note.data(), "No pictures") == 0);
+	scene.HasSaid(RunEnd::Stopped, "No pictures");
+	int status = 0;
+	CHECK(Within(30000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }) && NowUs() - from < 55000000);
+	scene.entry = -1;
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1 && scene.Times("taken-at-rest") > 0 && scene.Times("taken-while-it-flows") == 0 && viewer.wrong == 0);
+}
+
+// It is switched off while its loop hangs and gamescope as well: the app, its pads and the sound are out at once all the same. The program goes when gamescope has come to rest, and not before.
+void OffWhileItHangs(World& world) {
+	Scene  scene(world, "hangs");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000));
+	viewer.session.Pads().Describe(Pad(0));
+	viewer.session.Pads().State(0, {});
+	CHECK(Within(3000, [&] { return Read(scene.pads).find("made") != std::string::npos && world.IsHeard(); }));
+	kill(scene.gamescope, SIGSTOP);
+	CHECK(HoldOne(scene.entry, scene.entry, 60000)); // the thread that the program began with
+	fs::remove(scene.choice);
+	CHECK(Within(1000, [&] { return Read(scene.pads).find("gone") != std::string::npos; }));
+	CHECK(Within(1000, [&] { return !viewer.IsConnected() && !world.IsHeard(); }) && std::strcmp(viewer.session.Status().note.data(), "Switched off") == 0);
+	std::this_thread::sleep_for(std::chrono::milliseconds(6000));
+	CHECK(waitpid(scene.entry, nullptr, WNOHANG) == 0 && world.IsTaken());
+	kill(scene.gamescope, SIGCONT);
+	int status = 0;
+	CHECK(Within(20000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }));
+	scene.entry = -1;
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1 && scene.Times("taken-at-rest") > 0 && scene.Times("taken-while-it-flows") == 0);
+}
+
 // Somebody else takes gamescope's pictures all the time, as Steam does for a recording: the entry can be opened again and again, and ends soon each time.
 void BesideARecording(World& world) {
 	Scene       scene(world, "recording");
@@ -816,6 +859,8 @@ int main(int count, char** words) {
 	run("title", TitleComes);
 	run("held up", HeldUp);
 	run("slow card", SlowCard);
+	run("dead card", DeadCard);
+	run("off while it hangs", OffWhileItHangs);
 	run("stuck", Stuck);
 	run("beside a recording", BesideARecording);
 	run("busy", Busy);

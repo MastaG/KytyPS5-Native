@@ -67,6 +67,7 @@ private:
 	};
 	static void Told(void* self, KytyLink::HostNews what);
 
+	[[nodiscard]] std::optional<Over> MustEnd(int end) const; // somebody at the machine wants it to. Any thread
 	[[nodiscard]] bool  IsOver(int end, uint64_t now_us);
 	void                Look(uint64_t now_us);      // somebody looks: all of it is there afterwards, or it is over
 	void                LookAway(uint64_t now_us);  // nobody does
@@ -89,6 +90,8 @@ private:
 	std::condition_variable m_news;
 	bool                    m_app_news = true;
 	std::unique_ptr<AppPads> m_pads;
+	bool                     m_no_pads = false; // from now on
+	std::optional<Over>      m_finishes;        // the loop is on its way out, by this
 
 	std::optional<Over>             m_over;
 	Capture                         m_capture;

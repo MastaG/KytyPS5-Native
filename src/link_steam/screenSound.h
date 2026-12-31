@@ -1,9 +1,11 @@
 #ifndef EMULATOR_SRC_LINK_STEAM_SCREENSOUND_H_
 #define EMULATOR_SRC_LINK_STEAM_SCREENSOUND_H_
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 
 namespace Libs::LinkSteam {
@@ -20,10 +22,15 @@ public:
 	// `send`: by a thread of PipeWire's; it must not wait. False: there is no sound.
 	bool Begin(std::function<void(std::span<const uint8_t>)> send);
 	void End();
+	void EndForGood(); // any thread, also while another one is at Begin or End: nothing is sent any more. If that one hangs, what is open stays so, unheard
 
 private:
 	struct Inside;
+	void Drop();
+
+	std::timed_mutex        m_mutex; // for it
 	std::unique_ptr<Inside> m_inside;
+	std::atomic_bool        m_over {false}; // for good
 };
 
 } // namespace Libs::LinkSteam
