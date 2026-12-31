@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno> // program_invocation_short_name
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -47,6 +48,8 @@ using namespace OverlayRules;
 constexpr double RESTS_2X = 2000, RESTS_DYNAMIC = 10000;
 constexpr int    GENERATES_FROM = 3;
 constexpr auto   LOOKS_EVERY   = std::chrono::milliseconds(static_cast<int>(Judge::TICK_MS));
+// The graph moves so often, in milliseconds; the figures stay as long as it takes to read them. Each step is a small drawing on the title's graphics queue.
+constexpr double GRAPH_EVERY = 1000.0 / 15;
 constexpr int    MEASURES      = 4; // every so many looks the machine is measured
 
 // The judge and what it is given. From the present thread, the one that flips, and the one below: a lock around each, and none of them waits for anything in it.
@@ -121,6 +124,18 @@ public:
 		f.cpu_percent    = host.system_cpu_percent;
 		f.cpu_celsius    = host.cpu_temp_c;
 		f.busiest_thread = host.busiest_threads.empty() ? std::nullopt : std::optional(host.busiest_threads[0].cpu_percent);
+		for (const double percent: host.core_percent) {
+			f.cores.push_back(static_cast<float>(percent / 100));
+		}
+		for (const auto& thread: host.busiest_threads) {
+			f.threads.push_back({thread.name == program_invocation_short_name ? "" : thread.name, thread.cpu_percent}); // (one without a name has the program's)
+		}
+		f.own_bytes     = host.process_resident;
+		const auto seen = Picture::Memory::ReadSystemMemory(level == Level::Full); // (the GPU's side is shown there alone)
+		if (seen.gpu >= 0) {
+			f.gpu_gb      = static_cast<double>(seen.gpu) / 1024;
+			f.gpu_gb_most = static_cast<double>(seen.gpu_limit) / 1024;
+		}
 		f.stall_percent  = host.memory_full_stall_percent.value_or(0);
 		if (host.disk_read_per_s) {
 			f.read_mb      = *host.disk_read_per_s / 1e6;
@@ -143,7 +158,7 @@ public:
 		machine.vrr            = f.vrr;
 		machine.busiest_thread = f.busiest_thread.value_or(0);
 		machine.stall_percent  = f.stall_percent;
-		machine.memory_rule    = Picture::Memory::Pressure::Short(Picture::Memory::ReadSystemMemory(false));
+		machine.memory_rule    = Picture::Memory::Pressure::Short(seen);
 		machine.memory_told    = f.running.upscaler.needs_memory || f.running.frame_generation.needs_memory;
 		f.memory               = MemoryWarn(machine);
 		f.heat                 = m_heat.Step(m_limits, f.gpu_celsius, f.gpu_mhz, f.gpu_ms && f.frame_ms ? std::optional(100 * *f.gpu_ms / *f.frame_ms) : std::nullopt);
@@ -360,7 +375,7 @@ Corner Draw(vk::Extent2D extent, Level level, int percent, Position position) {
 	static vk::Extent2D size;
 	static int          sized = 0;
 	static Position     placed = Position::TopLeft;
-	static double       at = -1e9, began = 0;
+	static double       at = -1e9, moved = -1e9, began = 0;
 	static float        scale = 1; // that it was composed for
 
 	auto&       fed   = TheFed();
@@ -369,20 +384,23 @@ Corner Draw(vk::Extent2D extent, Level level, int percent, Position position) {
 	{
 		std::scoped_lock lock(fed.mutex);
 		const double     now = fed.Ms(Picture::MonoSec());
-		// Twice a second for what moves in the panels, else once: between two of them the display's own image of it stays as it is.
+		const Measure    measure = [&](std::string_view text, float em) { return TextWidth(font, text, em * scale) / scale; };
+		// Twice a second for what moves in the panels, else once; the graph moves in between.
 		if (level != painted || extent != size || percent != sized || position != placed || began != fed.began || now - at >= (level >= Level::Panel ? 500 : 1000)) {
 			OfNow(fed.figures, fed.hdr);
 			const Place place {SizeOf(percent, fed.figures.link && fed.figures.link->headset), position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole, Fkat::On()};
 			scale                   = whole * place.size;
-			painting                = Compose(fed.judge, fed.figures, level, [&](std::string_view text, float em) { return TextWidth(font, text, em * scale) / scale; }, place);
+			painting                = Compose(fed.judge, fed.figures, level, measure, place);
 			painting.arranged.still = rest.Still(TextOf(painting.arranged.head), now);
 			painting.off            = Rest::Wander(now);
 			painted                 = level;
 			size                    = extent;
 			sized                   = percent;
 			placed                  = position;
-			at = fed.drawn = now;
-			began          = fed.began;
+			at = moved = fed.drawn = now;
+			began                  = fed.began;
+		} else if (now - moved >= GRAPH_EVERY && MoveGraph(painting, fed.judge, measure)) {
+			moved = now;
 		}
 	}
 	const auto corner = Paint(ImGui::GetBackgroundDrawList(), painting, font, scale);

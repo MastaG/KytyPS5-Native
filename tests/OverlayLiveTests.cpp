@@ -43,6 +43,7 @@ HostStats HostStatsSampler::Sample() {
 	s.gpu_percent = 80, s.gpu_temp_c = 78, s.gpu_clock_mhz = 1963, s.cpu_temp_c = 77, s.system_cpu_percent = 58;
 	s.system_memory_total = 16ull << 30, s.system_memory_used = 14ull << 30;
 	s.busiest_threads.push_back({"x", 61});
+	s.core_percent = {71, 12}, s.process_resident = 3ull << 30;
 	s.disk_read_per_s = g_samples == 1 ? 9e8 : 3e8; // (the first is the most)
 	return s;
 }
@@ -51,7 +52,7 @@ void HostStatsSampler::SetGpuLoadWanted(bool) {}
 namespace Picture {
 double MonoSec() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 namespace Memory {
-SystemMemory ReadSystemMemory(bool) { return {.available = 2000}; }
+SystemMemory ReadSystemMemory(bool with_gpu) { return {.available = 2000, .gpu = with_gpu ? 10240 : -1, .gpu_limit = with_gpu ? 14336 : -1}; }
 } // namespace Memory
 } // namespace Picture
 namespace Config {
@@ -154,9 +155,26 @@ int main() {
 	CHECK(Has("FSR 4 \xc2\xb7 FG 2x") && Has("GPU 80 %") && Has("78 \xc2\xb0""C") && Has("CPU 58 %") && Has("Free 2.0 GB") && Has("21:14") && !Has("Link"));
 	const auto corner = draw();
 	CHECK(corner.right > 500 && corner.right < 1700 && corner.bottom > 20 && corner.bottom < 50 && corner.Above(1800) == 0 && corner.Above(100) == corner.bottom);
-	const auto bar = ImGui::GetDrawData()->TotalVtxCount;
-	(void)draw();
-	CHECK(ImGui::GetDrawData()->TotalVtxCount == bar); // (between two refreshes it is the same)
+	// The graph moves 15 times a second. In between nothing does: the display's own image of the overlay is not drawn anew.
+	const auto painted = [&draw] {
+		(void)draw();
+		uint64_t hash = 0;
+		for (const auto* list: ImGui::GetDrawData()->CmdLists) {
+			for (const auto& v: list->VtxBuffer) {
+				hash = hash * 1000003 + std::hash<float>()(v.pos.x) + 3 * std::hash<float>()(v.pos.y) + v.col;
+			}
+		}
+		return hash;
+	};
+	int moves = 0;
+	const double from = Picture::MonoSec();
+	for (uint64_t last = painted(); Picture::MonoSec() < from + 0.8;) {
+		PerformanceOverlayRecordPresent(Picture::MonoSec(), PictureKind::Real, true);
+		moves += std::exchange(last, painted()) != last ? 1 : 0;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	std::fprintf(stderr, "the graph moved %d times in 0.8 s\n", moves);
+	CHECK(moves >= 6 && moves <= 14);
 
 	// Another scale is there with the next picture, not with the next refresh.
 	const auto asked = PerformanceOverlayRevision();
