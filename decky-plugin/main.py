@@ -2855,7 +2855,8 @@ def _link_steam_turn(on):
         raise _LinkError("Not in this Kyty")
     _audio_write(LINK_STEAM, "on" if on else None)
     if not on:  # who is in there is sent out by the program itself, which looks at that file. This is for one that does not get to it
-        _as_user("systemctl", "--user", "--no-block", "stop", LINK_STEAM_UNIT, timeout=30)
+        # (not "stop": that kills it after some seconds, and one that is killed while gamescope hangs can take gamescope and the game with it (src/link_steam/capture.h))
+        _as_user("systemctl", "--user", "kill", "--kill-whom=main", "--signal=TERM", LINK_STEAM_UNIT, timeout=30)
     return {**_link_state(), "steam": _link_steam()}
 
 

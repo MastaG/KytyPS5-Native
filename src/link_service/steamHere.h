@@ -33,7 +33,7 @@ public:
 	// TitlesHere's
 	KytyLink::RunAnswer                        Start(KytyLink::LibraryText& text) const;
 	std::optional<KytyLink::TitlesHere::Ended> HasEnded() const;
-	void                                       EndFromOutside() const; // so that it can leave gamescope in the right order
+	void                                       EndFromOutside() const; // asks it to: it leaves gamescope in the right order, however long that takes
 
 private:
 	[[nodiscard]] bool IsOn() const;

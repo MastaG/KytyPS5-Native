@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <string>
 #include <utility>
 
@@ -86,11 +87,19 @@ ScreenSound::~ScreenSound() {
 }
 
 bool ScreenSound::Begin(std::function<void(std::span<const uint8_t>)> send) {
-	End();
+	const std::lock_guard lock(m_mutex);
+	Drop();
+	if (m_over) {
+		return false;
+	}
 	std::string why;
 	auto        in = std::make_unique<Inside>();
 	in->pw         = PipeWire::Get(why);
-	in->send       = std::move(send);
+	in->send       = [this, send = std::move(send)](std::span<const uint8_t> samples) {
+		if (!m_over) {
+			send(samples);
+		}
+	};
 	if (in->pw == nullptr) {
 		return false;
 	}
@@ -103,6 +112,18 @@ bool ScreenSound::Begin(std::function<void(std::span<const uint8_t>)> send) {
 }
 
 void ScreenSound::End() {
+	const std::lock_guard lock(m_mutex);
+	Drop();
+}
+
+void ScreenSound::EndForGood() {
+	m_over = true;
+	if (const std::unique_lock lock(m_mutex, std::chrono::milliseconds(200)); lock.owns_lock()) {
+		Drop();
+	}
+}
+
+void ScreenSound::Drop() {
 	if (m_inside != nullptr) {
 		m_inside->Close();
 		m_inside.reset();

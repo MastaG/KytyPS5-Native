@@ -774,9 +774,12 @@ exit 0
 		    0755);
 		Put(stub / "systemctl", head + R"SH(say systemctl "$@"
 last=${@: -1}
+lives() { [ -f "$T/unit-$last" ] && ps -eo pgid=,stat= | awk -v g="$(cat "$T/unit-$last")" '$1 == g && $2 !~ /^Z/ {is = 1} END {exit !is}'; }
 case " $* " in
+*" show "*" kytylink-steam.service "*) if lives; then cat "$T/entry-is" 2>/dev/null || echo active; else echo inactive; fi ;;
 *" show "*) cat "$T/steam-is" 2>/dev/null || echo inactive ;;
-*" is-active "*) [ -f "$T/unit-$last" ] && ps -eo pgid=,stat= | awk -v g="$(cat "$T/unit-$last")" '$1 == g && $2 !~ /^Z/ {is = 1} END {exit !is}' ;;
+*" is-active "*) lives && [ "$(cat "$T/entry-is" 2>/dev/null || echo active)" = active ] ;;
+*" kill "*) [ -f "$T/unit-$last" ] && kill -TERM "$(cat "$T/unit-$last")" 2>/dev/null; true ;;
 *" stop "*) [ -f "$T/unit-$last" ] && kill -TERM -- -"$(cat "$T/unit-$last")" 2>/dev/null; true ;;
 esac
 )SH",
@@ -1257,10 +1260,14 @@ void TheEntrySteam() {
 	CHECK(m.Said().find("systemd-run [--user] [--collect] [--quiet] [--unit=kytylink-steam.service] [-p] [KillMode=mixed] [-p] [TimeoutStopSec=20] [-p] [MemoryHigh=768M] [-p] [MemoryMax=1G] ") != std::string::npos &&
 	      m.Said().find("[-E] [KYTY_KYTYLINK_SOUND=0]") != std::string::npos &&
 	      m.Said().find("[-E] [XDG_CONFIG_HOME=" + (m.at / "config").string() + "]") != std::string::npos && m.Said().find("[--] [" + program.string() + "] [--link-steam]\n") != std::string::npos);
-	CHECK(!steam.HasEnded() && steam.Start(text) == RunAnswer::NotYet); // the one before is still there
+	CHECK(!steam.HasEnded() && steam.Start(text) == RunAnswer::NotYet && std::string(text.data()) == "Still ending"); // the one before is still there
+	Put(m.at / "entry-is", "deactivating\n"); // and somebody has stopped its unit
+	CHECK(!steam.HasEnded() && steam.Start(text) == RunAnswer::NotYet && std::string(text.data()) == "Still ending");
+	fs::remove(m.at / "entry-is");
 	std::this_thread::sleep_for(std::chrono::milliseconds(200)); // (until it has its trap)
 	steam.EndFromOutside();
 	CHECK(Within(COMES, [&] { return fs::exists(ended); }) && Within(COMES, [&] { return steam.HasEnded().has_value(); })); // it was asked to, and not killed
+	CHECK(m.Said().find("systemctl [--user] [kill] [--kill-whom=main] [--signal=TERM] [kytylink-steam.service]\n") != std::string::npos && m.Said().find("[stop] [kytylink-steam.service]") == std::string::npos); // nor will it be
 
 	// A title of Kyty's that somebody starts at the machine is known from the first moment of its script on, before there is an emulator.
 	MachineTitles machine({.list = m.at / "none.json", .art = m.at / "art", .places = m.Where(), .may_start = [](const auto&) { return true; }, .steam = {.choice = choice, .program = program, .busy = busy}});

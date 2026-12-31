@@ -17,11 +17,12 @@
 namespace Libs::LinkSteam {
 
 // Makes the coded picture for the app out of gamescope's, on the graphics card: in the app's size, and in SDR where the app's screen shows no HDR. It has a Vulkan device of its own, and the coder one
-// beside it (link/coder.h). One thread. A picture is finished when Code returns, so that gamescope's buffer can go back.
+// beside it (link/coder.h). One thread. gamescope's buffer can go back when Code or Finish has said anything but Late.
 class ScreenCoder {
 public:
 	enum class Done : uint8_t {
 		Yes,
+		Late,   // the card is still drawing it
 		NoRoom, // no memory for pictures of this size: smaller ones may do
 		Cannot  // not on this machine
 	};
@@ -35,8 +36,12 @@ public:
 	void End();
 
 	// `coded` points into this object until the next call. `why`: a word or two for the player.
-	Done Code(const Capture::Picture& picture, const KytyLink::PictureWanted& wanted, KytyLink::PictureFacts& facts, KytyLink::CoderOutput& coded, std::string& why);
-	// gamescope has taken these buffers back.
+	// Waits for the card so long at most. After Late only Finish goes on, as often as it takes: until the card has said that it is done, nothing that it draws with is used again, and nobody reads the picture.
+	Done Code(const Capture::Picture& picture, const KytyLink::PictureWanted& wanted, int wait_ms, KytyLink::PictureFacts& facts, KytyLink::CoderOutput& coded, std::string& why);
+	Done Finish(int wait_ms, KytyLink::PictureFacts& facts, KytyLink::CoderOutput& coded, std::string& why);
+	// Nobody wants the late one any more. True: the card is done with it.
+	bool IsFree(int wait_ms);
+	// gamescope has taken these buffers back. (One that is being drawn from is kept until that is done.)
 	void Forget(const std::vector<uint32_t>& buffers);
 
 private:
@@ -52,7 +57,13 @@ private:
 		bool operator==(const Kind&) const = default;
 	};
 
-	bool    MakeDevice(std::string& why);
+	struct Drawing { // by the card, until m_fence says otherwise
+		KytyLink::PictureWanted wanted;
+		Link::Size              shown;
+	};
+
+	bool       MakeDevice(std::string& why);
+	vk::Result Wait(int wait_ms) const;
 	Buffer* Import(const Capture::Picture& picture);
 	void    Free(Buffer& buffer);
 	void    FreeTarget();
@@ -68,7 +79,9 @@ private:
 	vk::CommandPool                    m_pool;
 	vk::CommandBuffer                  m_command;
 	vk::Fence                          m_fence;
+	std::optional<Drawing>             m_drawing;
 	std::map<uint32_t, Buffer>         m_buffers;
+	std::vector<uint32_t>              m_forgotten; // of these
 	bool                               m_layouts = false; // the card can be told how the rows of an image lie
 };
 

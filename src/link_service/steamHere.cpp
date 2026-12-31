@@ -27,6 +27,12 @@ void Say(KytyLink::LibraryText& to, std::string_view text) {
 	text.copy(to.data(), to.size() - 1);
 }
 
+// The entry's program: also while systemd ends it, which takes as long as gamescope does ("deactivating": not "active", and another one cannot be begun yet).
+bool IsThere() {
+	std::string state;
+	return RunProgram({"systemctl", "--user", "show", "--property=ActiveState", "--value", UNIT}, COMMAND_MS, &state) == 0 && !state.empty() && !state.starts_with("inactive") && !state.starts_with("failed");
+}
+
 } // namespace
 
 bool SteamHere::Is(const KytyLink::TitleId& title) {
@@ -83,10 +89,11 @@ RunAnswer SteamHere::Start(KytyLink::LibraryText& text) const {
 	if (!IsInGamingMode()) {
 		return no("Desktop mode");
 	}
-	if (RunProgram({"systemctl", "--user", "--quiet", "is-active", UNIT}, COMMAND_MS) == 0) { // the one before leaves gamescope just now: that takes some seconds
+	if (IsThere()) { // the one before leaves gamescope just now: that takes some seconds, or longer with a gamescope that hangs. (The service tries for two minutes, and then says this to the app)
+		Say(text, "Still ending");
 		return RunAnswer::NotYet;
 	}
-	// A unit of its own. It is told to end long before it is killed, and is slowed down long before it is killed for its memory: a killed one can take gamescope with it (link_steam/capture.h).
+	// A unit of its own. When the session ends it is told to end long before it is killed, and it is slowed down long before it is killed for its memory: a killed one can take gamescope with it (link_steam/capture.h).
 	std::vector<std::string> words {"systemd-run", "--user",         "--collect", "--quiet",          std::string("--unit=") + UNIT, "-p", "KillMode=mixed",
 	                                "-p",          "TimeoutStopSec=20", "-p",        "MemoryHigh=768M", "-p", "MemoryMax=1G", "-p",                          "TasksMax=64"};
 	for (const char* const name: LinkSteam::READS) {
@@ -99,7 +106,7 @@ RunAnswer SteamHere::Start(KytyLink::LibraryText& text) const {
 }
 
 std::optional<KytyLink::TitlesHere::Ended> SteamHere::HasEnded() const {
-	if (RunProgram({"systemctl", "--user", "--quiet", "is-active", UNIT}, COMMAND_MS) == 0) {
+	if (IsThere()) {
 		return std::nullopt;
 	}
 	KytyLink::TitlesHere::Ended how {.why = KytyLink::RunEnd::Crashed};
@@ -107,7 +114,8 @@ std::optional<KytyLink::TitlesHere::Ended> SteamHere::HasEnded() const {
 }
 
 void SteamHere::EndFromOutside() const {
-	(void)RunProgram({"systemctl", "--user", "--no-block", "stop", UNIT}, COMMAND_MS);
+	// (not `stop`: that kills it after TimeoutStopSec, and it has to stay for as long as gamescope has not come to rest (link_steam/capture.h). So that time counts only when the session itself ends)
+	(void)RunProgram({"systemctl", "--user", "kill", "--kill-whom=main", "--signal=TERM", UNIT}, COMMAND_MS);
 }
 
 } // namespace Libs::LinkService
