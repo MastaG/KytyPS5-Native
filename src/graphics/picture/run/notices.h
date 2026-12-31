@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 
+#include "graphics/picture/adapters/taa/jitterRound.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/run/changes.h"
 #include "graphics/picture/run/choices.h"
@@ -42,6 +43,7 @@ private:
 	void                        LogBackend();
 	void                        SharpenWith(bool title_stands_in);
 	void                        LogIdle(bool idle);
+	void                        FollowJitterRound(bool title_stands_in);
 
 	const Title&      title_;
 	Choices&          choices_;
@@ -57,6 +59,7 @@ private:
 	bool        title_sharpens_ = false;
 	std::string backend_told_;        // why the last one fell back
 	bool        idle_told_ = false;
+	Adapters::Taa::JitterRound jitter_round_;
 };
 
 } // namespace Picture::Run

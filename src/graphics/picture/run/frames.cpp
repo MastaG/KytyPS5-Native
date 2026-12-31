@@ -193,6 +193,10 @@ OutputWay Frames::OutputOf(const Frame& s, const FrameFit& fit) const {
 	const bool          exposed = P.taa && (P.taa->IsDraw() || P.taa->numbers.output_scale.Valid() || title_.AppliesExposure()); // (its TAA applies the exposure)
 	return fit.stretched ? (exposed ? OutputWay::StretchTimesExposure : OutputWay::Stretch) : exposed ? OutputWay::TimesExposure : OutputWay::Copy;
 }
+Taa::UpscaledSizes Frames::Upscaled() {
+	const QuietLock lock(mutex_);
+	return upscaled_.run == upscaler_.Session().Now().generation ? upscaled_ : Taa::UpscaledSizes {};
+}
 // The images to the upscaler, and its picture to the game.
 void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, const FrameFit& fit, FrameTables& at, Boundary* out) {
 	const bool packet = s->stage == kPssrStage;
@@ -202,6 +206,8 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 	if (std::exchange(history_ends_, false)) s->n.reset = 1;
 	idle_.Taken();
 	choices_.OutputIs({s->dims[kOutput][0], s->dims[kOutput][1]});
+	const auto& made = upscaler_.Images().region[kOutput];
+	if (!packet) upscaled_ = {s->n.render, fit.stretched ? Size {made.w, made.h} : s->n.output, upscaler_.Session().Now().generation};
 	const InputPlan plan = InputsOf(*s);
 	if (plan.filter != SceneFilter::None && Gpu::CopyFor(upscaler_.Images().region[kColor].format) == Gpu::ProgramId::Copy4 && told_.filter()) {
 		LogJson("{\"event\":\"despeckle\",\"size\":[%u,%u],\"mode\":\"%s\"}", s->dims[kColor][0], s->dims[kColor][1],

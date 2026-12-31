@@ -51,7 +51,7 @@ struct Title {
 	bool                 flush_fails = false;
 };
 Order SomeOrder() {
-	return {.code = {.rva = 31, .len = 6, .from = {1, 2, 3, 4, 5, 6}, .to = {0xb8, 0, 0, 0, 0, 6}}, .number_at = 1, .upscaler = 19, .own = 8};
+	return {.code = {.rva = 31, .len = 6, .from = {1, 2, 3, 4, 5, 6}, .to = {0xb8, 0, 0, 0, 0, 6}}, .number_at = 1, .own = 8};
 }
 // The shipped profiles with such an entry, by their file's name; and how many have none.
 std::map<std::string, Order> Shipped(int* without = nullptr) {
@@ -104,38 +104,38 @@ Picture::Adapters::Taa::Jitter Place(uint64_t n, uint64_t round) {
 bool Same(const Picture::Adapters::Taa::Jitter& a, const Picture::Adapters::Taa::Jitter& b) { return a.x == b.x && a.y == b.y; }
 } // namespace
 
-// The title begins with its own round. Then the number, and nothing else, follows who makes the picture: both ways, as often as that changes.
+// The title begins with its own round. Then the number, and nothing else, is the one that it is told, as often as that changes.
 PICTURE_TEST(JitterOrderFollowsTheUpscaler) {
 	const auto order = SomeOrder();
 	Title      t(order);
 	auto       r = t.Run(order);
 	CHECK(r.outcome == Outcome::Written && t.flushes == 1 && r.line.find("KYTY_TAA_JITTER_ORDER=0") != std::string::npos && t.loaded == t.With(order, 8));
-	CHECK(r.round.Follow(false).empty() && t.loaded == t.With(order, 8));
-	for (int i = 0; i < 3; i++) {
-		CHECK(r.round.Follow(true) == "a round of 19 frames, for Kyty's upscaler" && t.loaded == t.With(order, 19));
-		CHECK(r.round.Follow(true).empty() && t.loaded == t.With(order, 19));
-		CHECK(r.round.Follow(false) == "a round of 8 frames, for the game's own TAA" && t.loaded == t.With(order, 8));
+	CHECK(r.round.Own() == 8 && r.round.Set(8, "why").empty() && t.loaded == t.With(order, 8));
+	for (const uint32_t length: {33u, 19u, 73u}) {
+		CHECK(r.round.Set(length, "for a trial") == "a round of " + std::to_string(length) + " frames, for a trial" && t.loaded == t.With(order, length));
+		CHECK(r.round.Set(length, "for a trial").empty() && r.round.Set(0, "none").empty() && t.loaded == t.With(order, length));
 	}
-	CHECK(t.flushes == 1);
+	CHECK(r.round.Set(8, "for the game's own TAA") == "a round of 8 frames, for the game's own TAA" && t.loaded == t.With(order, 8));
+	CHECK(t.flushes == 1 && r.round.Own() == 8);
 
 	t.loaded[32] = 7; // by somebody else, while the title runs: it is his from then on
 	const auto his = t.loaded;
-	CHECK(!r.round.Follow(true).empty() && t.loaded == his);
+	CHECK(!r.round.Set(19, "").empty() && t.loaded == his && r.round.Own() == 0);
 	t.loaded[32] = 8;
-	CHECK(r.round.Follow(true).empty() && t.loaded == t.With(order, 8));
+	CHECK(r.round.Set(19, "").empty() && t.loaded == t.With(order, 8));
 }
 
 PICTURE_TEST(JitterOrderWithoutAnEntry) {
 	Title t(SomeOrder());
 	auto  r = Apply(std::nullopt, kStart, t.Code());
-	CHECK(r.outcome == Outcome::Nothing && r.line.empty() && r.round.Follow(true).empty() && r.round.Follow(false).empty() && t.Untouched());
+	CHECK(r.outcome == Outcome::Nothing && r.line.empty() && r.round.Own() == 0 && r.round.Set(19, "").empty() && t.Untouched());
 }
 
 PICTURE_TEST(JitterOrderThatIsNotForThisStart) {
 	const auto why = [](Start start) {
 		Title t(SomeOrder());
 		auto  r = t.Run(SomeOrder(), start);
-		CHECK(r.outcome == Outcome::Own && r.round.Follow(true).empty() && t.Untouched() && r.line.starts_with("the game's own order stays: "));
+		CHECK(r.outcome == Outcome::Own && r.round.Own() == 0 && r.round.Set(19, "").empty() && t.Untouched() && r.line.starts_with("the game's own order stays: "));
 		return r.line.substr(r.line.find(": ") + 2);
 	};
 	CHECK(why({.wanted = false, .pssr_route = false, .pro_mode = false}) == "KYTY_TAA_JITTER_ORDER=0");
@@ -150,7 +150,7 @@ PICTURE_TEST(JitterOrderAndOtherBytes) {
 		const auto before = t.loaded;
 		auto       r      = t.Run(o);
 		CHECK(r.outcome == Outcome::Own && r.line == std::string("the game's own order stays: ") + why);
-		CHECK(r.round.Follow(true).empty() && r.round.Follow(false).empty() && t.loaded == before && t.flushes == 0);
+		CHECK(r.round.Own() == 0 && r.round.Set(19, "").empty() && t.loaded == before && t.flushes == 0);
 	};
 	Title other(order);
 	other.file[36] = other.loaded[36] = 9;
@@ -191,7 +191,7 @@ PICTURE_TEST(JitterOrderThatCannotBeFlushed) {
 }
 
 // PPSA38500, both versions: its code gives a round as long as the ratio of the sizes says, 8 on this route; the changed code gives 8 with the game's own TAA, as
-// that does, and 19 with one of Kyty's.
+// that does, and what it is told with one of Kyty's.
 PICTURE_TEST(ShippedJitterOrders) {
 	int        without = 0;
 	const auto shipped = Shipped(&without);
@@ -199,16 +199,16 @@ PICTURE_TEST(ShippedJitterOrders) {
 	CHECK(without >= 6); // the other titles stay as they are
 	CHECK(shipped.begin()->second.code.rva == 0x62e809f && shipped.rbegin()->second.code.rva == 0x61f6bbf);
 	for (const auto& [name, order]: shipped) {
-		CHECK(order.code.len == BytePatch::kMost && order.upscaler == 19 && order.own == 8);
+		CHECK(order.code.len == BytePatch::kMost && order.own == 8);
 		const Stored own(order.code.from, order.code.rva);
 		CHECK(own(8.0f) == 8 && own(32.5f) == 32);
 		auto changed = order.code;
 		std::memcpy(changed.to + order.number_at, &order.own, sizeof(order.own));
 		const Stored now(changed.to, order.code.rva);
-		Round        round(now.Code() + order.number_at, order.upscaler, order.own);
-		for (const bool upscaler: {false, true, false, true}) {
-			(void)round.Follow(upscaler);
-			for (const float length: {8.0f, 18.0f, 32.0f, 72.0f}) CHECK(now(length) == (upscaler ? 19u : 8u));
+		Round        round(now.Code() + order.number_at, order.own);
+		for (const uint32_t told: {8u, 33u, 8u, 73u, 9u}) {
+			(void)round.Set(told, "");
+			for (const float length: {8.0f, 18.0f, 32.0f, 72.0f}) CHECK(now(length) == told);
 		}
 	}
 }
@@ -219,14 +219,15 @@ PICTURE_TEST(JitterOrderChangesUnderTheRunningTitle) {
 	auto       changed = order.code;
 	std::memcpy(changed.to + order.number_at, &order.own, sizeof(order.own));
 	const Stored          code(changed.to, order.code.rva);
-	Round                 round(code.Code() + order.number_at, order.upscaler, order.own);
+	constexpr uint32_t    kUpscaled = 33;
+	Round                 round(code.Code() + order.number_at, order.own);
 	std::atomic<bool>     ends {false};
 	std::atomic<uint32_t> last {0}, others {0};
 	std::atomic<uint64_t> runs {0};
 	std::thread           title([&] {
         while (!ends) {
             const uint32_t stored = code(8.0f);
-            if (stored != order.own && stored != order.upscaler) others++;
+            if (stored != order.own && stored != kUpscaled) others++;
             last = stored;
             runs++;
         }
@@ -237,12 +238,12 @@ PICTURE_TEST(JitterOrderChangesUnderTheRunningTitle) {
 	};
 	CHECK(seen(order.own));
 	for (int i = 0; i < 200; i++) {
-		(void)round.Follow(true);
-		CHECK(seen(order.upscaler));
-		(void)round.Follow(false);
+		(void)round.Set(kUpscaled, "");
+		CHECK(seen(kUpscaled));
+		(void)round.Set(order.own, "");
 		CHECK(seen(order.own));
 	}
-	for (int i = 0; i < 200000; i++) (void)round.Follow(i % 2 == 0);
+	for (int i = 0; i < 200000; i++) (void)round.Set(i % 2 == 0 ? kUpscaled : order.own, "");
 	ends = true;
 	title.join();
 	CHECK(others == 0 && runs > 400);
@@ -269,9 +270,9 @@ PICTURE_TEST(ShippedJitterOrdersAreApartFromTheStartPlans) {
 	CHECK(seen == 12);
 }
 
-// The places of that round are the title's: each one comes in an even and in an odd frame, which it does not in a round of 8, and the one that could not be read is
-// known.
-PICTURE_TEST(JitterOfTheShippedOrder) {
+// The places of a calculated round are the title's: each one comes in an even and in an odd frame, which it does not in a round of 8, and the one that could not be read
+// is known, up to the longest round.
+PICTURE_TEST(JitterOfTheCalculatedRounds) {
 	const auto parities = [&](uint64_t round) { // of each place, as a sum: 1 even frames, 2 odd ones
 		std::map<std::pair<float, float>, std::set<uint64_t>> frames;
 		for (uint64_t f = 0; f < 2 * round; f++) frames[{Place(f, round).x, Place(f, round).y}].insert(f % 2);
@@ -280,19 +281,22 @@ PICTURE_TEST(JitterOfTheShippedOrder) {
 		for (const auto& [_, parity]: frames) kinds.insert(parity.size());
 		return kinds;
 	};
-	CHECK(parities(8) == std::set<size_t> {1} && parities(19) == std::set<size_t> {2});
-	Picture::Adapters::Taa::JitterSequence s;
-	for (uint64_t f = 0; f < 38; f++) s.Add(f, Place(f, 19));
-	CHECK(!s.Predict(38)); // the frame before the first is not known: two rounds, and one frame
-	s.Add(38, Place(38, 19));
-	for (uint64_t f = 39; f < 60; f++) {
-		const auto known = s.Predict(f);
-		CHECK(known && Same(*known, Place(f, 19)));
+	CHECK(parities(8) == std::set<size_t> {1});
+	for (const uint64_t round: {9, 19, 33, 51, 73}) {
+		CHECK(parities(round) == std::set<size_t> {2});
+		Picture::Adapters::Taa::JitterSequence s;
+		for (uint64_t f = 0; f < 2 * round; f++) s.Add(f, Place(f, round));
+		CHECK(!s.Predict(2 * round)); // the frame before the first is not known: two rounds, and one frame
+		s.Add(2 * round, Place(2 * round, round));
+		for (uint64_t f = 2 * round + 1; f < 4 * round; f++) {
+			const auto known = s.Predict(f);
+			CHECK(known && Same(*known, Place(f, round)));
+		}
 	}
 }
 
-// The round changes in play, in every frame of both, both ways. A jitter that could not be read is then the title's or not known, and never one of the former round
-// once a frame has shown the new one; two rounds later it is known again.
+// The title goes to another round by itself, in every frame of both, both ways. A jitter that could not be read is then the title's or not known, and never one of the
+// former round once a frame has shown the new one; two rounds later it is known again.
 PICTURE_TEST(JitterOverAChangeOfTheOrder) {
 	for (const auto& [from, to]: {std::pair {8u, 19u}, {19u, 8u}}) {
 		for (uint64_t change = 100; change < 100 + 8 * 19; change++) {
@@ -305,6 +309,28 @@ PICTURE_TEST(JitterOverAChangeOfTheOrder) {
 				const auto known = s.Predict(missing);
 				CHECK(!known || Same(*known, place(missing)));
 				CHECK(known.has_value() == (missing >= shown + 2 * to));
+			}
+		}
+	}
+}
+
+// Kyty changes the round, and the title's frames follow some later. The former one is forgotten before: a jitter that could not be read is never one of it, not in the
+// first frame of the new round either.
+PICTURE_TEST(JitterOverAChangeOfKytys) {
+	for (const auto& [from, to]: {std::pair {8u, 33u}, {33u, 19u}, {19u, 73u}, {73u, 9u}, {33u, 8u}}) {
+		for (const uint64_t later: {0, 1, 3}) { // frames that were on their way
+			for (uint64_t change = 400; change < 400 + from; change++) {
+				const auto place = [&](uint64_t f) { return Place(f, f < change + later ? from : to); };
+				for (const uint64_t missing: {change, change + later, change + later + 1, change + later + to, change + later + 2 * to + 1}) {
+					Picture::Adapters::Taa::JitterSequence s;
+					for (uint64_t f = change - 2 * from - 1; f < missing; f++) {
+						if (f == change) s.Forget();
+						s.Add(f, place(f));
+					}
+					if (missing == change) s.Forget();
+					const auto known = s.Predict(missing);
+					CHECK(known.has_value() == (missing == change + later + 2 * to + 1) && (!known || Same(*known, place(missing))));
+				}
 			}
 		}
 	}

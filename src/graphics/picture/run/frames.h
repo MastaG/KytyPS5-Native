@@ -43,6 +43,7 @@
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/pssr/scenePass.h"
 #include "graphics/picture/adapters/taa/adapter.h"
+#include "graphics/picture/adapters/taa/jitterRound.h"
 #include "graphics/picture/adapters/taa/keepTaa.h"
 #include "graphics/picture/adapters/taa/run.h"
 #include "graphics/picture/adapters/writerChoice.h"
@@ -142,6 +143,8 @@ public:
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
 	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler. Not on the way of the packets, which tell themselves (Packets)
 	[[nodiscard]] bool                          JitterRefused() { return Taa().JitterRefused(); } // for so long that the player is told
+	[[nodiscard]] Adapters::Taa::UpscaledSizes  Upscaled(); // the last frame that the present run of the upscaler has taken from the game's TAA
+	void                                        JitterRoundEnds() { Taa().JitterRoundEnds(); } // the game's jitters are about to come in another round
 
 private:
 	using Frame    = Adapters::CapturedFrame;
@@ -261,6 +264,7 @@ private:
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 	IdleTime                                idle_;
+	Adapters::Taa::UpscaledSizes            upscaled_; // under mutex_
 	bool                                    history_ends_ = false; // frames that the upscaler was to get were thrown away for good
 	std::vector<uint64_t>                   withdrawn_;            // or may be: until the buffer is through
 	std::atomic<bool>                       taken_back_ {false};   // something waits for another translation of its buffer

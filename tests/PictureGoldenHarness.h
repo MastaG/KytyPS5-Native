@@ -209,6 +209,8 @@ inline bool                         g_calibration_later = false; // the case has
 inline Picture::Memory::SystemMemory g_memory {6000, 500, 0.0, 5000, 14000};
 inline Loader::RenderModeTable::Info g_mode_table {.decided = true};
 inline Loader::RenderDrsBounds::Info g_drs_bounds;
+inline uint32_t                      g_own_jitter_round = 0; // 0: Kyty does not change the game's
+inline void                          Line(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 inline std::map<uint64_t, uint64_t> g_shader_hash; // shader address -> code hash
 
 } // namespace Golden
@@ -264,7 +266,14 @@ void WantUpsampling(bool) { Golden::NotUnderTheLock("the engine's upsampling"); 
 Info State() { return Golden::g_drs_bounds; }
 } // namespace RenderDrsBounds
 namespace TaaJitterOrder {
-void Follow(bool) { Golden::NotUnderTheLock("the order of the jitters"); }
+uint32_t OwnRound() {
+	Golden::NotUnderTheLock("the round of the jitters");
+	return Golden::g_own_jitter_round;
+}
+void SetRound(uint32_t length, const std::string& why) {
+	Golden::NotUnderTheLock("the round of the jitters");
+	Golden::Line("  the game's jitters: a round of %u frames, %s", length, why.c_str());
+}
 } // namespace TaaJitterOrder
 namespace RenderModeTable {
 Info State() {
@@ -285,7 +294,6 @@ namespace Golden {
 
 // ---- The text of a case ----
 inline std::string g_text;
-inline void        Line(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 inline void        Line(const char* fmt, ...) {
 	char    b[4096];
 	va_list ap;

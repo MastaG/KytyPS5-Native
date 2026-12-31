@@ -82,11 +82,14 @@ struct DrawHistory { // of a TAA that is a draw: it writes its result and a copy
 };
 // Another order of its jitters, for an upscaler (loader/taaJitterOrder.h): a change of its code that has the length of their round in it as a number.
 struct JitterOrder {
-	static constexpr uint32_t kLongest = 32; // frames in a round, as many as a jitter that could not be read is known from (adapters/taa/jitter.h)
+	// Frames in a round: what three times the size asks for (adapters/taa/jitterRound.h). A jitter that could not be read is known from two rounds before it
+	// (adapters/taa/jitter.h), here 2.4 s at 60 frames a second, and a longer round would bring little: at five times the size the farthest sample of 201 places is
+	// 0.05 render pixels away, and that of 73 is 0.07.
+	static constexpr uint32_t kLongest = 73;
 
 	Loader::BytePatch code;
 	uint8_t           number_at = 0; // in `code.to`: four bytes, aligned in memory; none is there yet
-	uint32_t          upscaler = 0, own = 0; // the lengths, with one of Kyty's and with the game's own
+	uint32_t          own       = 0; // the length with the game's own TAA
 };
 struct Taa {
 	uint64_t              shader = 0;

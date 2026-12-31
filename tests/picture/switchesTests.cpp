@@ -164,6 +164,11 @@ PICTURE_TEST(SwitchesOfThisProcess) {
 	CHECK(with("KYTY_UPSCALER", "auto", StartUpscalerOfThisProcess) == UpscalerKind::Game && with("KYTY_UPSCALER", "game", StartUpscalerOfThisProcess) == UpscalerKind::Game);
 }
 
+PICTURE_TEST(SwitchOfTheJitterRound) {
+	const auto round = [](const char* text) { return Read({{"KYTY_TAA_JITTER_ROUND", text}}).taa.jitter_round; };
+	CHECK(Read({}).taa.jitter_round == 0 && round("19") == 19 && round("33") == 33 && round("1000") == 73 && round("") == 0 && round("0") == 0 && round("many") == 0);
+}
+
 // A former name counts where the present one is not set, whoever starts Kyty: without the run script, or by one from before.
 PICTURE_TEST(SwitchesByAFormerName) {
 	const auto exact = [](const std::map<std::string, std::string>& environment) { return Read(environment).taa.exact_inputs; };

@@ -29,7 +29,7 @@ emulator, the run script and this folder go to a PC together.
 
 | Version | New in it |
 |---|---|
-| 4 | `taa.jitter_order` |
+| 4 | `taa.jitter_order`. Its field `upscaler`, a fixed length for Kyty's upscalers, was there for some days of December 2026: a file that still has it is used as the others, the field has no effect any more, and the log says so |
 | 3 | `pssr`, `framegen_depth`, `taa.exact_inputs`, `taa.draw_history`, `taa.hudless.ui`, `taa.hudless.hdr_ui_table`: until then Kyty knew these of single titles |
 | 1, 2 | the rest |
 
@@ -165,7 +165,7 @@ Without a field marked *needed* the profile is not usable.
 | `taa.hlx_flags` | FidelityFX's creation flags for this input: 1 HDR, 8 inverted depth, 16 no far plane, 32 automatic exposure, 64 dynamic resolution | sum | 89; frame generation: `framegen_depth` |
 | `taa.jitter_order.at`, `taa.jitter_order.from`, `taa.jitter_order.to` | a change of the game's code that gives its jitters another order while one of Kyty's upscalers works at its TAA (`src/loader/taaJitterOrder.h` says what for): it has the length of their round in it as a number. Made at every start, before the game runs; where the bytes differ, or another patch has changed them, the game's own order stays. The log says what came of it (`[taa-jitter]`). `KYTY_TAA_JITTER_ORDER=0`, the PSSR route and Pro mode leave the game's code as it is. All of `taa.jitter_order` or nothing of it | rva; the bytes there and those in their place, 4 to 8, as many as there were, as hex digits | the game's own order |
 | `taa.jitter_order.number_at` | where that number is in `to`: four bytes, 0 in the file. In the game's memory they begin at a multiple of four, so that the number can change while the game runs | bytes from the first of `to` | the game's own order |
-| `taa.jitter_order.upscaler`, `taa.jitter_order.game` | the length while one of Kyty's upscalers makes the picture, and with the game's own: that is the one its code would give. The number follows within half a second when the player or the automatic start changes the upscaler | frames, 1 to 32 | the game's own order |
+| `taa.jitter_order.game` | the length with the game's own TAA: the one its code would give. While one of Kyty's upscalers makes the picture Kyty calculates it, 8 x (output / render size)^2 and always odd (`src/graphics/picture/adapters/taa/jitterRound.h`). The number follows within half a second when the upscaler or the output changes, and with the render size as that settles. `KYTY_TAA_JITTER_ROUND=<frames>` sets it for a trial | frames, 1 to 73 | the game's own order |
 
 ### What is measured, for `taa_static_v1`
 

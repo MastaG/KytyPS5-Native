@@ -31,9 +31,13 @@ bool Setup(Program* program, bool pssr_route) {
 	return result.outcome != Outcome::Failed;
 }
 
-void Follow(bool upscaler) {
+uint32_t OwnRound() {
 	const std::scoped_lock lock(g_mutex);
-	Say(g_round.Follow(upscaler));
+	return g_round.Own();
+}
+void SetRound(uint32_t length, const std::string& why) {
+	const std::scoped_lock lock(g_mutex);
+	Say(g_round.Set(length, why));
 }
 
 } // namespace Loader::TaaJitterOrder

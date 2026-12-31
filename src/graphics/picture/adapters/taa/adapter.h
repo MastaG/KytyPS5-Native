@@ -66,6 +66,7 @@ public:
 	// ---- what other parts ask ----
 	[[nodiscard]] bool     OutputKnown() const { return taa_.images.outputs.size() != 2 || outputs_.Decided(); }
 	[[nodiscard]] bool     JitterRefused() const { return jitter_guard_.Lasting(); } // for so long that the player is told
+	void                   JitterRoundEnds() { jitter_.Forget(); }
 	[[nodiscard]] uint64_t Runs() const;
 	void                   CompositeReused() { Count(Counter::CompositeReused); } // the last pass took the frame before's table
 	DepthDonor&            Depth() { return depth_; }

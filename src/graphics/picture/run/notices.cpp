@@ -164,6 +164,21 @@ void Notices::LogIdle(bool idle) {
 	LogJson("{\"event\":\"upscaler_idle\",\"on\":%d,\"seconds\":%.1f,\"flips\":%u,\"asked\":%u}", idle ? 1 : 0, now.seconds, now.flips, now.asked);
 }
 
+// The round of the jitters goes by who makes the picture, and of what size. What is known of the old round ends before the game gets the new one.
+void Notices::FollowJitterRound(bool title_stands_in) {
+	const uint32_t own = emulator_.own_jitter_round();
+	if (own == 0) return;
+	const uint32_t forced = title_.Switches().taa.jitter_round;
+	const auto     now    = title_stands_in ? Adapters::Taa::UpscaledSizes {} : frames_.Upscaled();
+	const auto     length = title_stands_in ? jitter_round_.GamesOwn(own) : jitter_round_.Upscaling(now, own, forced);
+	if (!length) return;
+	frames_.JitterRoundEnds();
+	if (title_stands_in) return emulator_.set_jitter_round(*length, "for the game's own TAA");
+	const auto text = [](Size size) { return std::to_string(size.w) + "x" + std::to_string(size.h); };
+	emulator_.set_jitter_round(*length, "for Kyty's upscaler, " + text(now.render) + " to " + text(now.output) +
+	                                        (forced != 0 ? " (KYTY_TAA_JITTER_ROUND)" : ""));
+}
+
 void Notices::Tick() {
 	const std::unique_lock lock(ticks_, std::try_to_lock);
 	if (!lock) return;
@@ -188,7 +203,7 @@ void Notices::Tick() {
 	LogIdle(!facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
 	const bool title_stands_in = state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between;
 	SharpenWith(title_stands_in); // (between: the next scene's picture is Kyty's at once)
-	emulator_.picture_by_kyty(up != UpscalerKind::Game && !title_stands_in);
+	FollowJitterRound(up == UpscalerKind::Game || title_stands_in);
 }
 
 } // namespace Picture::Run

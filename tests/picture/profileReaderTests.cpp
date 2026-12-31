@@ -323,11 +323,11 @@ PICTURE_TEST(ProfileOfTheOrderOfJitters) {
 	for (auto r: {Studied(), Found()}) {
 		auto& taa = r["taa"];
 		CHECK(!Read(r).taa->jitter_order);
-		const Json good = Parse(R"({"at": 4099, "from": "c4e1fa2cc041", "to": "b80000000041", "number_at": 1, "upscaler": 19, "game": 8})");
+		const Json good = Parse(R"({"at": 4099, "from": "c4e1fa2cc041", "to": "b80000000041", "number_at": 1, "game": 8})");
 		taa["jitter_order"] = good;
 		const auto order    = Read(r).taa->jitter_order;
 		CHECK(order && order->code.rva == 4099 && order->code.len == 6 && order->code.from[0] == 0xc4 && order->code.to[0] == 0xb8 && order->code.to[5] == 0x41);
-		CHECK(order->number_at == 1 && order->upscaler == 19 && order->own == 8 && WithoutEffect(r).empty());
+		CHECK(order->number_at == 1 && order->own == 8 && WithoutEffect(r).empty());
 		// One field that cannot be used, and there is no order: not the half of it. The rest of the profile stays.
 		const auto none = [&](const Json& entry) {
 			taa["jitter_order"] = entry;
@@ -337,12 +337,16 @@ PICTURE_TEST(ProfileOfTheOrderOfJitters) {
 		for (const auto& [key, value]: {std::pair {"at", Json("0x1003")}, {"at", Json(-1)}, {"at", Json(4096)}, {"at", Json(4100)}, // (the last two: the number is not aligned)
 		                                {"from", Json("9")}, {"from", Json("9G")}, {"from", Json("")}, {"from", Json(90)}, {"from", Json("909090909090909090")},
 		                                {"to", Json("b800000000")}, {"to", Json("b81300000041")}, {"to", Json(nullptr)}, {"number_at", Json(5)}, {"number_at", Json(3)}, {"number_at", Json(-3)},
-		                                {"upscaler", Json(0)}, {"upscaler", Json(33)}, {"upscaler", Json("19")}, {"game", Json(0)}, {"game", Json(33)}, {"game", Json(nullptr)}}) {
+		                                {"game", Json(0)}, {"game", Json(74)}, {"game", Json("8")}, {"game", Json(nullptr)}}) {
 			Json bad = good;
 			bad[key] = value;
 			none(bad);
 		}
 		for (const auto& other: {Json::array(), Json::object(), Json::array({good}), Json("c4")}) none(other);
+		Json fixed        = good; // of a file from some days of December 2026: a length for Kyty's upscalers, which is calculated since
+		fixed["upscaler"] = 19;
+		taa["jitter_order"] = fixed;
+		CHECK(Read(r).taa->jitter_order && (WithoutEffect(r) == Names {"taa.jitter_order.upscaler"}));
 	}
 }
 

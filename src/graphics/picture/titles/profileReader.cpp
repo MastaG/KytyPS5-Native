@@ -193,9 +193,9 @@ std::optional<Facts::JitterOrder> ReadJitterOrder(Fields& taa) {
 	const uint8_t      to     = Loader::PatchBytes(f.Text("to"), code.to);
 	code.len                  = Loader::PatchBytes(f.Text("from"), code.from);
 	const bool         number = f.Number("number_at", 0, code.kMost - sizeof(uint32_t), &o.number_at);
-	const bool         rounds = f.Number("upscaler", 1, o.kLongest, &o.upscaler) & f.Number("game", 1, o.kLongest, &o.own);
+	const bool         round  = f.Number("game", 1, o.kLongest, &o.own);
 	const auto*        place  = code.to + o.number_at;
-	if (at && number && rounds && code.len != 0 && to == code.len && o.number_at + sizeof(uint32_t) <= code.len && (code.rva + o.number_at) % sizeof(uint32_t) == 0 &&
+	if (at && number && round && code.len != 0 && to == code.len && o.number_at + sizeof(uint32_t) <= code.len && (code.rva + o.number_at) % sizeof(uint32_t) == 0 &&
 	    std::all_of(place, place + sizeof(uint32_t), [](uint8_t b) { return b == 0; })) {
 		return o;
 	}

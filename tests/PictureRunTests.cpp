@@ -80,7 +80,8 @@ std::atomic<long>     g_own_takes {0}; // MiB, of the game's own upscaler, while
 std::atomic<bool>     g_own_there {true};
 std::atomic<int>      g_sharpen {-1};
 std::atomic<bool>     g_filter_sharpens {false}; // the filter after the picture, and not the upscaler
-std::atomic<int>  g_by_kyty {-1}; // who makes the picture, as the run has told the loader; -1: not yet
+std::atomic<uint32_t> g_round {8};    // of the title's jitters, whose own has 8 frames
+std::atomic<int>      g_rounds {0};   // how often the run has changed it
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
@@ -139,7 +140,8 @@ constexpr Run::Emulator kEmulator {
     .pssr_undecided      = [] { return false; },
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
-    .picture_by_kyty     = [](bool on) { g_by_kyty = on ? 1 : 0; },
+    .own_jitter_round    = [] { return 8u; },
+    .set_jitter_round    = [](uint32_t length, const std::string&) { g_round = length, g_rounds++; },
     .sharpen_step        = [] { return g_sharpen.load(); },
     .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler, InTheMiddle(); },
     .mako_variant        = [] { return 0u; },
@@ -184,7 +186,8 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500", bool load
 	g_shares    = nullptr;
 	Control::ClearFallback("upscaler");
 	g_sharpen = -1;
-	g_by_kyty = -1;
+	g_round   = 8;
+	g_rounds  = 0;
 	MemoryIs(kPlenty);
 	static auto& runs = *new std::vector<Run::GameRun*>; // (held, so that a leak checker finds nothing lost)
 	auto&        run  = *runs.emplace_back(new Run::GameRun(kEmulator));
@@ -573,6 +576,12 @@ struct OpenFrames {
 	friend Run::InFlight& FlightOf(Run::Frames& f) { return f.*Flight; }
 };
 template struct OpenFrames<&Run::Frames::flight_>;
+Adapters::Taa::UpscaledSizes& UpscaledOf(Run::Frames& f);
+template <auto Upscaled>
+struct OpenUpscaled {
+	friend Adapters::Taa::UpscaledSizes& UpscaledOf(Run::Frames& f) { return f.*Upscaled; }
+};
+template struct OpenUpscaled<&Run::Frames::upscaled_>;
 void Owes(Run::GameRun& run, uint64_t id) {
 	auto s         = std::make_shared<Adapters::CapturedFrame>(TaaFrame());
 	s->id          = id;
@@ -685,14 +694,16 @@ PICTURE_TEST(RunTellsThatNoFrameComes) {
 	MonoSetSource(nullptr);
 }
 
-// The order of the title's jitters goes by who makes the picture, not by the choice's word: with "auto" the game's own does until its input is proven, then the
-// one that starts by itself; another choice in play, both ways; and one that has failed is none. Each run of an upscaler begins a history of its own, so none goes
-// on over a change of the order.
-PICTURE_TEST(RunTellsWhoMakesThePicture) {
-	const auto by_kyty = [](Run::GameRun& run) {
+// The round of the title's jitters goes by who makes the picture, not by the choice's word, and by the sizes of the frames that the present run of the upscaler has
+// taken: with "auto" the game's own does until its input is proven, then the one that starts by itself; other sizes and another choice in play, both ways; and one
+// that has failed is none.
+PICTURE_TEST(RunTellsTheRoundOfTheJitters) {
+	const auto round = [](Run::GameRun& run) {
 		(void)RowOfUpscaler(run); // (a tick)
-		return g_by_kyty.load();
+		return g_round.load();
 	};
+	const auto takes = [](Run::GameRun& run, Size render, Size output) { UpscaledOf(run.frames) = {render, output, run.upscaler.Session().Now().generation}; };
+	constexpr Size k1080 {1920, 1080}, k1440 {2560, 1440}, k2160 {3840, 2160};
 	const Env own_taa = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}};
 	const auto start   = [&](const char* upscaler) -> Run::GameRun& {
 		Env env = own_taa;
@@ -702,26 +713,34 @@ PICTURE_TEST(RunTellsWhoMakesThePicture) {
 		return run;
 	};
 	auto& run = start("auto");
-	CHECK(by_kyty(run) == 0);
+	CHECK(round(run) == 8);
 	Proves(run); // (and with that the automatic start comes, on a thread of its own)
-	CHECK(Soon([&] { return run.choices.Now().upscaler == UpscalerKind::Fsr3; }) && by_kyty(run) == 1); // (it is about to)
+	CHECK(Soon([&] { return run.choices.Now().upscaler == UpscalerKind::Fsr3; }) && round(run) == 8 && g_rounds == 0);
 	Starts(run);
-	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && by_kyty(run) == 1);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && round(run) == 8 && g_rounds == 0); // (no frame has shown the sizes)
+	takes(run, k1080, k2160);
+	CHECK(round(run) == 33 && round(run) == 33 && g_rounds == 1);
+	takes(run, k1080, k1440);
+	CHECK(round(run) == 15);
+	takes(run, k1440, k2160);
+	CHECK(round(run) == 19 && g_rounds == 3);
 	CHECK(run.upscaler.TakeHistoryBegins() && !run.upscaler.TakeHistoryBegins());
 
 	run.changes.Apply({.upscaler = UpscalerKind::Game});
-	CHECK(by_kyty(run) == 0 && Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+	CHECK(round(run) == 8 && Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
 	Starts(run);
-	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && by_kyty(run) == 1 && run.upscaler.TakeHistoryBegins());
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && round(run) == 8 && run.upscaler.TakeHistoryBegins()); // (the sizes were the last run's)
+	takes(run, k1080, k2160);
+	CHECK(round(run) == 33);
 
 	FakeBoard::g_server.dies = true; // the choice stays, the game's own takes over
 	Owes(run, 1);
 	run.frames.InputsPassed(1, true);
 	CHECK(Opens(run, 1) && Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Failed; }));
-	CHECK(run.choices.Now().upscaler == UpscalerKind::Fsr3 && by_kyty(run) == 0);
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Fsr3 && round(run) == 8);
 	Leaves(run);
 
-	CHECK(by_kyty(start("game")) == 0 && by_kyty(start("fsr3")) == 1);
+	CHECK(round(start("game")) == 8 && round(start("fsr3")) == 8 && g_rounds == 0);
 }
 
 namespace {

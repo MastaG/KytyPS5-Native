@@ -23,7 +23,7 @@ bool JitterSequence::Repeats(uint64_t call, uint64_t period) const {
 	return true;
 }
 uint64_t JitterSequence::RoundBefore(uint64_t call) const {
-	for (uint64_t period = 2; period <= kLongest && call >= first_ + 2 * period && call > 2 * period; period++) {
+	for (uint64_t period = shortest_; period <= kLongest && call >= first_ + 2 * period && call > 2 * period; period++) {
 		if (Repeats(call, period)) return period;
 	}
 	return 0;
@@ -46,6 +46,13 @@ std::optional<Jitter> JitterSequence::Predict(uint64_t call) {
 	const Jitter value         = At(call - round)->value;
 	seen_[call % seen_.size()] = {call, value};
 	return value;
+}
+
+void JitterSequence::Forget() {
+	std::lock_guard lock(mutex_);
+	seen_.fill({});
+	round_    = 0;
+	shortest_ = kShortestAfter;
 }
 
 std::optional<std::string> JitterGuard::Refuses(Jitter pixels) {
