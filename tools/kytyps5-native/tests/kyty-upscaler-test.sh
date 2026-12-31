@@ -531,6 +531,11 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 		: > "$C/env/$ID"
 		run
 		check "${t% *}: switched on for every game" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_QSSR)" = 1 ]'
+		for v in 10:1 1x:1 0x: 00:; do # (as Kyty reads it: the first character, of the first line that has one)
+			printf 'KYTY_QSSR=\nKYTY_QSSR=%s\nKYTY_QSSR=0\n' "${v%:*}" > "$C/env-default"
+			run
+			check "${t% *}: KYTY_QSSR=${v%:*}" '[ "$(envv KYTY_PSSR_BASE)" = "${v#*:}" ] && [ "$(envv KYTY_QSSR)" = "${v%:*}" ]'
+		done
 		rm -rf "$T"
 		route $t 'KYTY_UPSCALER=game\nKYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
 		check "${t% *}: \"Game\" in the file is a choice: closed" '[ -z "$(envv KYTY_PSSR_BASE)" ] && [ "$(envv KYTY_UPSCALER)" = game ]'

@@ -819,15 +819,18 @@ def fallback(row, asked, runs, code, detail='', waits=False, x='', more=''):
     NOTICES.append((label, 'SDR, not HDR: ' + brief) if row == 'hdr' else (label, '%s paused: %s' % (asked, brief)) if waits and code not in ('set_up_off', 'no_set_up') else ('%s: %s' % (label, runs[1][:1].upper() + runs[1][1:]), 'Not %s: %s' % (asked, brief)))
 def upscaler_runs(key): return key, UPSCALER_LABEL.get(key, key)
 KYTYS_PICK = ('', "Kyty's pick")  # (Kyty itself says which: upscalerPick.h)
-# A switch as Kyty will see it: the game's env file, else env-default, whose lines are taken over further below.
-def every_game():
+# A switch as Kyty will see it: the game's env file, else the title's defaults, else the first line of env-default that has a value (both are taken over further
+# below). And read as Kyty reads it (picture/control/switches.cpp, On and NotOff; the plugin's _qssr too): the first character counts.
+def every_game(name):
     try:
         with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
-            return dict(line.split('#', 1)[0].strip().partition('=')[::2] for line in f.read(1 << 20).splitlines())
-    except OSError: return {}
+            lines = (line.split('#', 1)[0].strip().partition('=') for line in f.read(1 << 20).splitlines())
+            return next((v.strip() for k, _, v in lines if k == name and v.strip()), '')
+    except OSError: return ''
 def switch_on(name, usual):
-    v = E.get(name) or every_game().get(name, '').strip()
-    return v != '0' if usual else v == '1'
+    title_has = (defaults.get('env') or {}).get(name) if isinstance(defaults, dict) else None
+    v = E.get(name) or str(title_has or '') or every_game(name)
+    return not v.startswith('0') if usual else v.startswith('1')
 def load(path):
     try:
         with open(path, encoding='utf-8') as f: return json.load(f)

@@ -236,6 +236,11 @@ class Launch(unittest.TestCase):
         self.put("env/PPSA00001", "KYTY_QSSR=0\n")
         self.put("env-default", "KYTY_QSSR=1\n")
         self.assertFalse(info()["qssr"]["on"] or info()["qssr"]["picks"])  # (the game's own file first)
+        for value, on in (("1x", True), ("10", True), ("true", usual), ("0x", False), ("00", False)):  # (as Kyty reads it: the first character)
+            self.put("env/PPSA00001", "KYTY_QSSR=%s\n" % value)
+            self.assertEqual((info()["qssr"]["on"], info()["qssr"]["picks"]), (on, on), value)
+        self.put("env/PPSA00001", "KYTY_QSSR_PICK=00\n")
+        self.assertEqual((info()["qssr"]["on"], info()["qssr"]["picks"]), (True, False))
         os.remove(os.path.join(main.ENV_DIR, tid))
         # None chosen: Kyty picks, and the title's output for that path counts.
         self.assertEqual((info()["qssr"]["picks"], info()["defaults"]["KYTY_UPSCALE_OUTPUT"]), (True, "1440"))

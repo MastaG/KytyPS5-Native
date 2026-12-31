@@ -696,9 +696,9 @@ def _qssr(tid, menu, env):
     end in order, so that it waits for the player's word), "again" (he has given it, for that run)."""
     every_game = _keys_read(ENV_DEFAULT)
 
-    def on(name, usual):
-        value = env.get(name) or every_game.get(name)
-        return value != "0" if usual and value else value == "1" if value else usual
+    def on(name, usual):  # (the first character counts, as in Kyty and the run script)
+        value = env.get(name) or every_game.get(name) or ""
+        return not value.startswith("0") if usual else value.startswith("1")
 
     starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
     switched_on = on("KYTY_QSSR", SWITCHES["KYTY_QSSR"])
