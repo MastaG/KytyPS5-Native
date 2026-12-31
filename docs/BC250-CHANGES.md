@@ -116,8 +116,9 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 | Change | Notes |
 |---|---|
 | PS Patch System XML files: `--game-patch <file>.xml`; patch numbers kept as written | |
-| `kytyps5-run.sh` installs shipped PS Patch System files on first start (bc250-emulators ships deFIATer's pack, and ZiZc3's VI-Patch v1.7 for version 01.002.001); a local copy in the package's `patches/` wins | |
+| `kytyps5-run.sh` installs shipped PS Patch System files on first start (bc250-emulators ships deFIATer's pack, and ZiZc3's VI-Patch v1.9.5 for versions 01.002.001 and 01.002.002 with a port to 01.003.001 for all three title IDs, `beta/patches/`; Freecam is left out, it gives a black picture in Kyty, and so are the three frame rate patches, as Kyty has its own frame rate setting; and `beta/patches/*.xml`); a local copy in the package's `patches/` wins | |
 | Patch files kept here (`beta/patches`): a line may name the bytes it replaces (`Expect`), a patch a variable that turns it off (`Switch`), and the menu shows its `Note` | `<title id>.xml.enabled` beside a file: on from the start. The variable at 0 wins over the menu, which then says so. When the player's own file or the Decky plugin's is used in its place, its patches are listed as "Not applied" |
+| PPSA38500 "District logo on every entry" (01.003.001 and 01.002.001; idea by clemtho): the logo of a district shows each time another district is entered, not only the first time. Nothing more is marked or saved, and the title's checks for the HUD, the speed and the setting stay | Off; in the menu's patch list, from the next start. Kept in `beta/patches/own`; `merge.py` adds it to the title's file when the packages are built |
 | Game menu: the patch list fits the screen (smaller rows, the window follows the selection, a scroll bar) | |
 | `--addcont-dir=` in the launch options; a missing `.zar`'s folder is found | |
 
@@ -132,7 +133,7 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 | Test runs: no screen after a crash, the reason goes to the log only | `KYTYPS5_END_SCREEN=0` |
 | A DualSense on Bluetooth can skip the HD-haptics stream (report 0x39, ~47 a second), which makes BlueZ drop the pad after minutes on some adapters (bluez#2431): its haptics then drive the rumble motors and the pad speaker's sound plays on the main output; USB and USB Bluetooth bridges unchanged (capnclaww180, PR #6) | `KYTY_DUALSENSE_BT_HAPTICS=0` |
 | The game's unit (Steam unloaded) runs with `MemorySwapMax=0`: the emulator's own memory (~0.7 GB) is never swapped to disk; swapped heaps, stacks and guest code cost a 0.1-0.25 ms disk read per touch, dozens per frame in the heaviest scenes | `KYTYPS5_SWAP=1` allows swap |
-| The AppImage ships what the kytyps5-native-git package does: the HLX upscaler helper (built with Arch's wineg++ against NVIDIA's public NGX headers), the official HelixSR 3.4.1 release zip (complete and unmodified, as its licence asks) and VI-Patch v1.7's PS Patch System file; kytyps5-run finds the HelixSR zip next to itself before `/usr/share/helixsr` (`packaging/appimage/hlx-extras.sh`, CI job appimage) | - |
+| The AppImage ships what the kytyps5-native-git package does: the HLX upscaler helper (built with Arch's wineg++ against NVIDIA's public NGX headers), the official HelixSR 3.4.1 release zip (complete and unmodified, as its licence asks) and VI-Patch v1.9.5's PS Patch System files with Kyty's own patches; kytyps5-run finds the HelixSR zip next to itself before `/usr/share/helixsr` (`packaging/appimage/hlx-extras.sh`, CI job appimage) | - |
 | Direct present: the log names the video-out format; `KYTY_DIRECT_PRESENT_RGBA_TEST=1` shows R8G8B8A8 buffers as XRGB8888 (colours swapped, measurement only) | test only |
 
 ## Packaging
