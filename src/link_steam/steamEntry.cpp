@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <poll.h>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 namespace Libs::LinkSteam {
@@ -18,6 +20,8 @@ using KytyLink::NowUs;
 
 namespace {
 
+constexpr int      ENDS_MS     = 250;     // whether it is told to end, on the thread that sees to that
+constexpr uint64_t FINISHES_US = 5000000; // from gamescope's rest on, for all else that is to be put away
 constexpr uint64_t CHECKS_US   = 250000;  // whether the machine is busy, or this is to end
 constexpr uint64_t QUIET_US    = 1000000; // a picture that stands still goes out again so often: the last one may not have come whole
 constexpr int      PICTURE_MS  = 50;      // the longest wait for one, so that all else has its turn
@@ -67,6 +71,7 @@ bool SteamEntry::Run(int end) {
 		Say("there is no service, or a title is there");
 		return false;
 	}
+	const std::jthread beside([this, end](const std::stop_token& stop) { EndsBeside(stop, end); }); // until this returns
 	m_away_at = NowUs();
 	std::string     why;
 	Capture::Screen screen;
@@ -119,6 +124,25 @@ bool SteamEntry::Run(int end) {
 	}
 	Finish();
 	return true;
+}
+
+// The loop waits for others: gamescope's X server, the graphics card, the sound. When one of them hangs it does not hear that it is to end, and whoever loses patience then kills it, while gamescope draws for it.
+// So the capture is paused here as well, and once gamescope has come to rest the program goes, whatever the loop is at: what it leaves behind the system puts away.
+void SteamEntry::EndsBeside(const std::stop_token& stop, int end) {
+	pollfd wait {end, POLLIN, 0};
+	while (!stop.stop_requested() && poll(&wait, 1, ENDS_MS) <= 0) {
+	}
+	if (stop.stop_requested()) {
+		return;
+	}
+	m_capture.Leave();
+	for (const uint64_t left_at = NowUs(); NowUs() < left_at + FINISHES_US; std::this_thread::sleep_for(std::chrono::milliseconds(20))) {
+		if (stop.stop_requested()) {
+			return;
+		}
+	}
+	Say("it does not get on, and ends all the same");
+	std::_Exit(1);
 }
 
 bool SteamEntry::IsOver(int end, uint64_t now_us) {
@@ -240,15 +264,15 @@ void SteamEntry::LookAway(uint64_t now_us) {
 	if (!std::exchange(m_looks, false)) {
 		return;
 	}
+	m_capture.Want(false); // first, for all else may wait for others
 	std::unique_ptr<AppPads> pads;
 	{
 		const std::lock_guard lock(m_mutex);
 		pads.swap(m_pads);
 	}
-	pads.reset(); // first of all: a title that comes would take them for more players
+	pads.reset(); // next: a title that comes would take them for more players
 	m_still.End();
 	(void)LetsGo(0); // (else as soon as it can)
-	m_capture.Want(false);
 	m_sound.End();
 	m_owed    = false;
 	m_away_at = now_us;
@@ -365,7 +389,7 @@ void SteamEntry::Serve(uint64_t now_us) {
 	}
 }
 
-// The order counts: pads, pause, the app, the service, and the capture last, for it may take its time.
+// The order counts: pause, pads, the app, the service, and the capture last, for it may take its time.
 void SteamEntry::Finish() {
 	if (!m_over) {
 		return;

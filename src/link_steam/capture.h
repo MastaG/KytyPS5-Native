@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -16,7 +17,7 @@ namespace Libs::LinkSteam {
 // and so does the whole program. While somebody else takes its pictures as well (a recording) there is no rest, and none is needed: PipeWire leaves gamescope's buffers alone until the last consumer
 // goes, and gamescope hears nothing of this one. (Not quite closed: he goes in the very milliseconds in which this one does; capture.cpp, Goes.) Whoever ends the program has to come by End, too. Against being killed there is no help here.
 //
-// Two threads: PipeWire's, and whoever calls. All calls but Begin and End may come from any thread.
+// Two threads: PipeWire's, and whoever calls. Of the calls only Leave may come from another one.
 class Capture {
 public:
 	static constexpr uint64_t CLOSES_US = 6000000; // a session program (WirePlumber) puts a node to sleep after 5 seconds at rest: then the buffers go. So long are they waited for, from the rest on
@@ -52,6 +53,8 @@ public:
 	// Finds gamescope and agrees on nothing yet: no picture comes before Want(true). False: `why` in a word or two, for the player.
 	bool Begin(std::string& why);
 	void End();
+	// The same for whoever ends the program while the thread that calls all the others does not get on; from any thread. No picture is wanted any more after it, whoever asks.
+	void Leave();
 	// Pauses, and waits for so long at most. True: End would go now, but for a last question to PipeWire.
 	[[nodiscard]] bool Rest(uint64_t wait_us);
 
@@ -70,7 +73,9 @@ public:
 
 private:
 	struct Inside;
-	std::unique_ptr<Inside> m_inside;
+	std::mutex              m_mutex;  // for these against Leave: that m_inside is another one or closed, and what is wanted
+	std::shared_ptr<Inside> m_inside;
+	bool                    m_leaves = false;
 };
 
 } // namespace Libs::LinkSteam

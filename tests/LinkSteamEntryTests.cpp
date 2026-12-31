@@ -77,7 +77,12 @@ int Entry(char** words) {
 	};
 	int gamescope = 0;
 	std::ifstream(std::string(words[1]) + ".gamescope") >> gamescope;
-	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .without_key = !fs::exists(keys_only), .name = "Machine", .pads = make, .seen = seen, .redraw = [gamescope] { (void)kill(gamescope, SIGUSR2); }};
+	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .without_key = !fs::exists(keys_only), .name = "Machine", .pads = make, .seen = seen, .redraw = [gamescope, stuck = fs::path(std::string(words[1]) + ".stuck")] {
+		                                (void)kill(gamescope, SIGUSR2);
+		                                while (fs::exists(stuck)) { // as when gamescope's X server does not answer
+			                                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		                                }
+	                                }};
 	return std::make_unique<SteamEntry>(std::move(settings))->Run(signalfd(-1, &ends, SFD_CLOEXEC)) ? 0 : 1;
 }
 
@@ -477,6 +482,28 @@ void HeldUp(World& world) {
 	scene.HasEndedWell();
 }
 
+// Something else that the program waits for hangs: gamescope is told to rest all the same when the app goes, and the program ends when it is told to.
+void Stuck(World& world) {
+	Scene scene(world, "stuck", {"still"});
+	{
+		Viewer viewer(scene.port);
+		CHECK(viewer.Next(8000));
+	}
+	CHECK(Within(3000, [&] { return scene.Rests(); }));
+	std::ofstream(scene.busy.string() + ".stuck") << "";
+	{
+		Viewer viewer(scene.port); // nothing has changed: it has to redraw
+		CHECK(viewer.Next(8000));
+		std::this_thread::sleep_for(std::chrono::milliseconds(500)); // (until it redraws)
+	}
+	CHECK(Within(3000, [&] { return scene.Rests() && scene.Times("flows") == 2; }));
+	kill(scene.entry, SIGTERM);
+	int status = 0;
+	CHECK(Within(15000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }));
+	scene.entry = -1;
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1 && scene.Times("taken-at-rest") > 0 && scene.Times("taken-while-it-flows") == 0);
+}
+
 // The graphics card is late with one picture: the app keeps the last whole one, and none that is half drawn comes, neither then nor later.
 void SlowCard(World& world) {
 	Scene  scene(world, "slow");
@@ -789,6 +816,7 @@ int main(int count, char** words) {
 	run("title", TitleComes);
 	run("held up", HeldUp);
 	run("slow card", SlowCard);
+	run("stuck", Stuck);
 	run("beside a recording", BesideARecording);
 	run("busy", Busy);
 	run("nothing there", NothingThere);

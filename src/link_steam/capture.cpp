@@ -16,6 +16,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <thread>
 #include <utility>
 
 namespace Libs::LinkSteam {
@@ -328,6 +329,7 @@ struct Capture::Inside {
 		pw->thread_loop_unlock(loop);
 		return gone;
 	}
+	void Want(bool pictures);
 	bool Go(uint64_t wait_us) {
 		for (const uint64_t began = NowUs(); !Goes();) {
 			if (NowUs() - began >= wait_us) {
@@ -468,7 +470,7 @@ bool Capture::Ask(Screen& screen, std::string& why) {
 
 bool Capture::Begin(std::string& why) {
 	End();
-	auto in = std::make_unique<Inside>();
+	auto in = std::make_shared<Inside>();
 	in->pw  = PipeWire::Get(why);
 	if (in->pw == nullptr) {
 		return false;
@@ -484,6 +486,7 @@ bool Capture::Begin(std::string& why) {
 		in->Close();
 		return false;
 	}
+	const std::lock_guard lock(m_mutex);
 	m_inside = std::move(in);
 	return true;
 }
@@ -497,8 +500,30 @@ void Capture::End() {
 		std::fprintf(stderr, "KytyLink: gamescope does not come to rest: the capture is kept until it does\n");
 		(void)m_inside->Go(UINT64_MAX);
 	}
+	const std::lock_guard lock(m_mutex);
 	m_inside->Close();
 	m_inside.reset();
+}
+
+void Capture::Leave() {
+	std::shared_ptr<Inside> in;
+	{
+		const std::lock_guard lock(m_mutex);
+		m_leaves = true;
+		in       = m_inside;
+		if (in != nullptr) {
+			in->Want(false);
+		}
+	}
+	while (in != nullptr) {
+		{
+			const std::lock_guard lock(m_mutex);
+			if (m_inside != in || in->Goes()) { // (another one: the other thread gets on, and has gone from this one)
+				return;
+			}
+		}
+		std::this_thread::sleep_for(std::chrono::microseconds(LOOKS_US));
+	}
 }
 
 bool Capture::Rest(uint64_t wait_us) {
@@ -507,10 +532,14 @@ bool Capture::Rest(uint64_t wait_us) {
 }
 
 void Capture::Want(bool pictures) {
-	if (m_inside == nullptr) {
-		return;
+	const std::lock_guard lock(m_mutex);
+	if (m_inside != nullptr && !(pictures && m_leaves)) {
+		m_inside->Want(pictures);
 	}
-	auto& in = *m_inside;
+}
+
+void Capture::Inside::Want(bool pictures) {
+	auto& in = *this;
 	in.pw->thread_loop_lock(in.loop);
 	std::optional<uint32_t> unseen;
 	bool                    another = false;

@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 
 namespace Libs::LinkSteam {
@@ -71,6 +72,7 @@ private:
 	void                LookAway(uint64_t now_us);  // nobody does
 	void                Close();                    // the capture and what is made of it
 	bool                Open();
+	void                EndsBeside(const std::stop_token& stop, int end); // on a thread of its own: for a loop that does not get on
 	void                Serve(uint64_t now_us);
 	bool                LetsGo(int wait_ms); // of the picture that it has, once the card is done with it
 	void                SendAway(KytyLink::CloseReason reason, const std::string& why); // the app, for good
