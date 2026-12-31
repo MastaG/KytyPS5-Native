@@ -7,8 +7,11 @@ The upstream files (github.com/ZiZc3/VI-Patch, fetched at build time) are taken 
 note and AppVer. For the port, every patch of the first file gets a copy with AppVer = the port's version and the lines of
 PORT.json. The file is for all of the port's title ids; Kyty applies a patch only to the version in its AppVer
 (src/loader/gamePatch.cpp). Patches in the port's "leave_out" are dropped for every version. A patch name the port does not
-have stops the build: a newer upstream release needs its new patches ported first."""
+have stops the build: a newer upstream release needs its new patches ported first.
+
+Kyty's own patches for the title come last: own/<first title id of the port>.xml beside PORT.json, when there is one."""
 import json
+import os
 import sys
 import xml.etree.ElementTree as ET
 
@@ -39,6 +42,15 @@ def main():
         lines = ET.SubElement(c, 'PatchList')
         for l in port['patches'][m.get('Name')]:
             ET.SubElement(lines, 'Line', Type='bytes', Address=l['address'], Value=l['value'])
+    own = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), 'own', port['title_ids'][0] + '.xml')
+    if os.path.isfile(own):
+        root = ET.parse(own).getroot()
+        if [i.text for i in root.iter('ID')] != port['title_ids']:
+            sys.exit('merge.py: %s is for other title ids than the port' % own)
+        for m in root.iter('Metadata'):
+            if m.get('Name') in names | set(skip):
+                sys.exit('merge.py: two patches are called %s' % m.get('Name'))
+            out.append(m)
     ET.indent(out)
     with open(sys.argv[2], 'wb') as f:
         f.write(b'<?xml version="1.0" encoding="utf-8"?>\n')
