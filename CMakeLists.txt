@@ -1138,6 +1138,7 @@ if(BUILD_TESTING)
 		playgo_tests
 		psml_tests
 		user_service_tests
+		event_flag_tests
 		library_answers_tests
 		vr_tracker2_tests
 	)
