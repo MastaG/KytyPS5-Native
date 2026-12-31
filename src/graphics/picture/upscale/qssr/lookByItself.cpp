@@ -1,8 +1,11 @@
 #include "graphics/picture/upscale/qssr/lookByItself.h"
 
+#include <algorithm>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <string_view>
 
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -41,12 +44,21 @@ void LookByItself(const Store& store, const std::string& kyty, long available_mi
 	say(end.why.empty() ? "done" : "failed", error.empty() ? end.why : end.why + "; it could not be counted: " + error, ms, store.Load());
 }
 
+std::vector<std::string> LookEnvironment(std::vector<std::string> of) {
+	static constexpr std::string_view kKept[] = {"HOME", "PATH", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMPDIR", "LD_LIBRARY_PATH", "LANG", "LC_ALL"};
+	std::erase_if(of, [](const std::string& entry) {
+		const auto name = std::string_view(entry).substr(0, entry.find('='));
+		return !name.starts_with("KYTY_QSSR_") && name != "KYTY_QSSR" && std::ranges::find(kKept, name) == std::end(kKept);
+	});
+	return of;
+}
+
 LookEnd LookInAnotherProcess(const std::string& program) {
 	namespace Launcher = Common::ChildLauncher;
 	Launcher::Request request;
 	request.program      = program;
 	request.args         = {request.program, "--qssr-check", kMissingOnly};
-	request.env          = Launcher::Environment();
+	request.env          = LookEnvironment(Launcher::Environment());
 	request.log          = "/dev/null"; // (the answer is in the store)
 	request.ends_with_us = true;
 	Launcher::Child child;

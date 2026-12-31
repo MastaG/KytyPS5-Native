@@ -611,6 +611,15 @@ TEST(QssrLook, IsAnotherProcess) {
 	std::string words;
 	std::getline(std::ifstream(place.root / "words"), words);
 	EXPECT_EQ(words, "--qssr-check missing");
+	// Its answer stays, so nothing of what the game was started with may bear on it.
+	EXPECT_EQ(LookEnvironment({"HOME=/home/a", "KYTY_NATIVE_GPU_GEM=1", "KYTY_QSSR_STORE=1", "KYTY_QSSRX=1", "KYTY_QSSR=0", "LD_PRELOAD=/overlay.so", "HOMEX=1", "XDG_DATA_HOME=/data=1", "LD_LIBRARY_PATH="}),
+	          (std::vector<std::string> {"HOME=/home/a", "KYTY_QSSR_STORE=1", "KYTY_QSSR=0", "XDG_DATA_HOME=/data=1", "LD_LIBRARY_PATH="}));
+	setenv("KYTY_AGC_REFERENCE", "1", 1);
+	EXPECT_EQ(program("echo \"$KYTY_AGC_REFERENCE.$HOME\" > " + (place.root / "gets").string()).why, "");
+	unsetenv("KYTY_AGC_REFERENCE");
+	std::string gets;
+	std::getline(std::ifstream(place.root / "gets"), gets);
+	EXPECT_EQ(gets, std::string(".") + (std::getenv("HOME") != nullptr ? std::getenv("HOME") : ""));
 	const auto killed = program("kill -9 $$"), crashed = program("kill -11 $$"), none = LookInAnotherProcess((place.root / "none").string());
 	EXPECT_TRUE(killed.why == "its process was ended by signal 9" && !killed.failed) << killed.why;
 	EXPECT_TRUE(crashed.why == "it crashed (signal 11)" && crashed.failed) << crashed.why;

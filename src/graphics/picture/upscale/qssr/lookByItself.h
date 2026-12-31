@@ -6,6 +6,7 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "graphics/picture/upscale/qssr/library.h"
 
@@ -22,6 +23,9 @@ struct LookEnd {
 void LookByItself(const Store& store, const std::string& kyty, long available_mib, const std::function<LookEnd()>& run);
 // `run` for a game: `program`, which is Kyty's own, as another process, two minutes at most.
 LookEnd LookInAnotherProcess(const std::string& program);
+// What that process gets of the game's environment, for its answer stays: where the store and the program's libraries are, and QSSR's own switches. Any other of
+// Kyty's could make a no of a yes, and what else a game is started with (an overlay that Steam loads into it) has nothing to do there.
+std::vector<std::string> LookEnvironment(std::vector<std::string> of);
 // That process, about itself, before it does anything: the last to get the processor and the first to go when memory runs out, under a name of its own (tools take a
 // process with the program's name for a game).
 void BecomeTheLook();
