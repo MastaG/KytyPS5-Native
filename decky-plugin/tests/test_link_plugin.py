@@ -336,7 +336,7 @@ class Plugin(Case):
                 self.assertIs(asyncio.run(self.plugin.link_steam("yes"))["steam"], False)  # nothing but True switches it on
                 self.assertFalse(os.path.lexists(main.LINK_STEAM))
                 # Whoever is in there goes: the program finds the file gone, and after that is told to end.
-                self.assertEqual(told, [(("systemctl", "--user", "--no-block", "stop", "kytylink-steam.service"), False)])
+                self.assertEqual(told, [(("systemctl", "--user", "kill", "--kill-whom=main", "--signal=TERM", "kytylink-steam.service"), False)])  # and is never killed
 
     def test_who_sees_steam(self):
         """By the entry's file, as long as somebody holds its lock; said to Steam's side at once, and gone with the holder."""

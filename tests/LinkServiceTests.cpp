@@ -774,9 +774,11 @@ exit 0
 		    0755);
 		Put(stub / "systemctl", head + R"SH(say systemctl "$@"
 last=${@: -1}
+lives() { [ -f "$T/unit-$last" ] && ps -eo pgid=,stat= | awk -v g="$(cat "$T/unit-$last")" '$1 == g && $2 !~ /^Z/ {is = 1} END {exit !is}'; }
 case " $* " in
+*" show "*" kytylink-steam.service "*) if lives; then cat "$T/entry-is" 2>/dev/null || echo active; else echo inactive; fi ;;
 *" show "*) cat "$T/steam-is" 2>/dev/null || echo inactive ;;
-*" is-active "*) [ -f "$T/unit-$last" ] && ps -eo pgid=,stat= | awk -v g="$(cat "$T/unit-$last")" '$1 == g && $2 !~ /^Z/ {is = 1} END {exit !is}' ;;
+*" is-active "*) lives && [ "$(cat "$T/entry-is" 2>/dev/null || echo active)" = active ] ;;
 *" kill "*) [ -f "$T/unit-$last" ] && kill -TERM "$(cat "$T/unit-$last")" 2>/dev/null; true ;;
 *" stop "*) [ -f "$T/unit-$last" ] && kill -TERM -- -"$(cat "$T/unit-$last")" 2>/dev/null; true ;;
 esac
@@ -1259,6 +1261,9 @@ void TheEntrySteam() {
 	      m.Said().find("[-E] [KYTY_KYTYLINK_SOUND=0]") != std::string::npos &&
 	      m.Said().find("[-E] [XDG_CONFIG_HOME=" + (m.at / "config").string() + "]") != std::string::npos && m.Said().find("[--] [" + program.string() + "] [--link-steam]\n") != std::string::npos);
 	CHECK(!steam.HasEnded() && steam.Start(text) == RunAnswer::NotYet && std::string(text.data()) == "Still ending"); // the one before is still there
+	Put(m.at / "entry-is", "deactivating\n"); // and somebody has stopped its unit
+	CHECK(!steam.HasEnded() && steam.Start(text) == RunAnswer::NotYet && std::string(text.data()) == "Still ending");
+	fs::remove(m.at / "entry-is");
 	std::this_thread::sleep_for(std::chrono::milliseconds(200)); // (until it has its trap)
 	steam.EndFromOutside();
 	CHECK(Within(COMES, [&] { return fs::exists(ended); }) && Within(COMES, [&] { return steam.HasEnded().has_value(); })); // it was asked to, and not killed

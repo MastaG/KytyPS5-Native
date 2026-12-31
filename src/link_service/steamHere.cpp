@@ -27,6 +27,12 @@ void Say(KytyLink::LibraryText& to, std::string_view text) {
 	text.copy(to.data(), to.size() - 1);
 }
 
+// The entry's program: also while systemd ends it, which takes as long as gamescope does ("deactivating": not "active", and another one cannot be begun yet).
+bool IsThere() {
+	std::string state;
+	return RunProgram({"systemctl", "--user", "show", "--property=ActiveState", "--value", UNIT}, COMMAND_MS, &state) == 0 && !state.empty() && !state.starts_with("inactive") && !state.starts_with("failed");
+}
+
 } // namespace
 
 bool SteamHere::Is(const KytyLink::TitleId& title) {
@@ -83,7 +89,7 @@ RunAnswer SteamHere::Start(KytyLink::LibraryText& text) const {
 	if (!IsInGamingMode()) {
 		return no("Desktop mode");
 	}
-	if (RunProgram({"systemctl", "--user", "--quiet", "is-active", UNIT}, COMMAND_MS) == 0) { // the one before leaves gamescope just now: that takes some seconds, or longer with a gamescope that hangs. (The service tries for two minutes, and then says this to the app)
+	if (IsThere()) { // the one before leaves gamescope just now: that takes some seconds, or longer with a gamescope that hangs. (The service tries for two minutes, and then says this to the app)
 		Say(text, "Still ending");
 		return RunAnswer::NotYet;
 	}
@@ -100,7 +106,7 @@ RunAnswer SteamHere::Start(KytyLink::LibraryText& text) const {
 }
 
 std::optional<KytyLink::TitlesHere::Ended> SteamHere::HasEnded() const {
-	if (RunProgram({"systemctl", "--user", "--quiet", "is-active", UNIT}, COMMAND_MS) == 0) {
+	if (IsThere()) {
 		return std::nullopt;
 	}
 	KytyLink::TitlesHere::Ended how {.why = KytyLink::RunEnd::Crashed};
