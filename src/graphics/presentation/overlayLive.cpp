@@ -235,7 +235,7 @@ void Look(const std::stop_token& stop) {
 			if (now - fed.generated > fed.rests_for) {
 				fed.judge.Generates(false);
 			}
-			fed.judge.Paused(MenuPause::On() && GameMenuOpen());
+			fed.judge.Paused(MenuPause::Covers(GameMenuOpen()));
 			fed.judge.Tick(now, machine);
 			repaint = now - std::max(fed.shown, fed.drawn) >= 1000;
 		}

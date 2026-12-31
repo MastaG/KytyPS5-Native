@@ -90,6 +90,11 @@ While the question is there nobody else's input gets to the game. So it closes a
 - With `KYTY_PAD_PLAYERS=all` it is the same, but whoever gives way gets the next free place.
 - What is held on a controller comes with it when it gets a place; what is held in the menu counts once it is pressed again.
 
+**A menu of Steam's over the app**, in Gaming Mode: the title is told that the system covers it, as while Kyty's own Home menu is open, and many titles pause by themselves then. Under the same
+switch, "Pause in menu" (`KYTY_MENU_PAUSE`), and for whoever plays there, not for one who only watches. Nothing is drawn here. For the title the app's
+controllers are at rest and taken by the system, as all are behind the Home menu; those of this machine stay its own. A button that is still held afterwards counts once it is pressed again.
+When the app is gone the title hears that nothing covers it any more; when it is lost without a word, after 4 seconds. An app after 0.1.0 says it.
+
 The log says each time that player 1's controller is another one ("pad: controller 3 is player 1 now (chosen at the app), in place of controller 1").
 
 Back to it go vibration, light and trigger effects, and, where the app says that the controller can play them, the haptics of a DualSense as they are and its

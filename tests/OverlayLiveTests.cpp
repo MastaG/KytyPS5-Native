@@ -191,6 +191,7 @@ int main() {
 	}
 
 	// An app comes; the menu is opened, and that the title stands then is no trouble.
+	PerformanceOverlayRecordPresent(Picture::MonoSec(), PictureKind::Real, true); // (no generated one waits to be counted afterwards)
 	g_link = g_menu = true;
 	run             = false;
 	title.join();
@@ -199,6 +200,16 @@ int main() {
 	CHECK(PerformanceOverlayRevision() > before); // (nobody presents: it asks)
 	(void)draw();
 	CHECK(!Has("\xe2\x96\xb2") && Has("Link 24 ms"));
+	// Nor is it while a menu of the system lies over it at the app.
+	g_menu = false;
+	Sleep(300);
+	play(500, true);
+	MenuPause::g_covered_there = true;
+	Sleep(1300);
+	(void)draw();
+	CHECK(!Has("\xe2\x96\xb2") && Has("Link 24 ms"));
+	g_menu                     = true;
+	MenuPause::g_covered_there = false;
 
 	// What F2 and Shift+F2 choose is there at the next start, in every game; the level that F2 brings back as well.
 	{

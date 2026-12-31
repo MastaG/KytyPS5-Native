@@ -84,6 +84,7 @@ public:
 	[[nodiscard]] Facts     Now() const override;
 	[[nodiscard]] bool      MayLeave() const override;
 	[[nodiscard]] Choice    Chosen() const override { return m_chosen != nullptr ? m_chosen->Now() : Choice {}; }
+	[[nodiscard]] bool      Intercepted() const override;
 	void                    NoPlace() override;
 	bool                    Play(Port port, const void* source, std::span<const float> stereo, uint32_t rate) override;
 	[[nodiscard]] bool      HasMicrophone() const override { return Can(KytyLink::PAD_MICROPHONE); }
