@@ -15,7 +15,7 @@
 // direct-memory size instead of requiring exactly 12800 MiB; the sites are checked by their bytes against the file
 // instead of a SHA-256 of the whole file (the convention of the other render patches here).
 //
-// Three kinds of entry (2026-12-20, Saros PPSA07631 01.005.002 added; the PPSA38500 01.002.001 entry is unchanged;
+// Three kinds of entry (2026-12-20, PPSA07631 01.005.002 added; the PPSA38500 01.002.001 entry is unchanged;
 // 2026-12-22: PPSA38500 01.003.001 added as an entry of its own):
 // - compare sites + a render-scale load + renderer state (PPSA38500, David's): the title's renderer picks the PSSR path
 //   by its cached SoC byte, and Kyty sets the render size through the replaced scale load;

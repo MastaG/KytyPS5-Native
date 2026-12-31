@@ -273,6 +273,9 @@ PICTURE_TEST(StatusOfPackets) {
 		f.packets.in_headset   = true;
 		CHECK(Is(f, "Game", "in VR", Lasts::Waits) && BetweenScenes(Told(UpscalerState(f))));
 	}
+	f.packets.unwritten_ms    = -1; // (its own TAA is what makes that picture: "in VR" says why, "doesn't use PSSR" would not)
+	f.packets.own_taa_seconds = 5;
+	CHECK(GoesItsOwnWay(f.packets) && Is(f, "Game", "in VR", Lasts::Waits));
 	f.files_missing = f.start_failed = true; // (what lasts is said first)
 	CHECK(Is(f, plain, "files are missing"));
 
