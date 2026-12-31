@@ -750,6 +750,7 @@ target_include_directories(render_resolution_tests PRIVATE ${inc_headers})
 target_compile_definitions(render_resolution_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 # The image options (graphics/picture/control), without the emulator: one block a title, and a file of tests a module.
 set(kyty_image_options_src
+	"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/frameGenStatus.cpp"
