@@ -125,7 +125,7 @@ bool Generator::TakeHudless(vk::CommandBuffer command, const FrameRef& real) {
 	GuideFrame  f {};
 	std::string why;
 	const bool  have = m_guides.Take(real.guides, &f);
-	if (!have || !f.hudless_ok || f.hudless.width > real.extent.width || f.hudless.height > real.extent.height || !m_guides.Refresh(m_last_tick, &why)) {
+	if (!have || !f.hudless_ok || !CanBeScaledTo(f.hudless, real.extent.width, real.extent.height) || !m_guides.Refresh(m_last_tick, &why)) {
 		if (have) m_guides.Drop(f);
 		m_with_hud++;
 		return false;

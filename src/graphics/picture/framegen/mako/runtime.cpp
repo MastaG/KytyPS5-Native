@@ -388,7 +388,7 @@ bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, cons
 
 // The real frame to image 2, its picture without HUD in its place in the history. False: it came without one.
 bool Runtime::TakeHudless(vk::CommandBuffer command, const Passes::Sets& sets, const GuideFrame& f) {
-	if (!f.hudless_ok || f.hudless.width > m_extent.width || f.hudless.height > m_extent.height) { // (a smaller one is scaled)
+	if (!f.hudless_ok || !CanBeScaledTo(f.hudless, m_extent.width, m_extent.height)) {
 		m_not_hudless++;
 		return false;
 	}

@@ -74,13 +74,15 @@ PICTURE_TEST(MakoScalesTheHudless) {
 	{
 		MakoWorld w({}, true);
 		w.format = vk::Format::eR8G8B8A8Unorm;
-		for (const vk::Extent2D size: {vk::Extent2D {3840, 2160}, vk::Extent2D {1920, 1080}, vk::Extent2D {2560, 1440}}) {
+		for (const vk::Extent2D size: {vk::Extent2D {3840, 2160}, vk::Extent2D {1920, 1080}, vk::Extent2D {2560, 1440}, vk::Extent2D {1706, 960}}) { // (the last: 16:9 to a pixel)
 			w.hudless = size;
 			(void)w.Fixed();
 			CHECK(w.Fixed() && taken(size));
 		}
-		w.hudless = {4096, 2160};
-		CHECK(w.Fixed() && !taken(w.hudless) && !w.Get().Failed());
+		for (const vk::Extent2D size: {vk::Extent2D {4096, 2160}, vk::Extent2D {3840, 1608}, vk::Extent2D {1920, 804}, vk::Extent2D {1440, 1080}}) { // too large, and other shapes
+			w.hudless = size;
+			CHECK(w.Fixed() && !taken(w.hudless) && !w.Get().Failed());
+		}
 	}
 	CheckRules();
 	CHECK(FakeVulkan::Living() == 0);
