@@ -41,6 +41,7 @@ UpscalerKind ChosenUpscaler(); // the player's choice (Choices::Chosen). Current
 UpscalerKind KeptUpscaler();   // Choices::Kept: the one for the menu file
 bool         PicksUpscaler();  // Choices::Picks
 void         TryUpscalerAgain(); // Changes::TryAgain
+std::string  QssrAgain();        // Choices::AlthoughKept: KYTY_QSSR_AGAIN of the menu file, "": no line
 
 // One that works in the game's own frame, for its line in the row (Upscale::Server::InFrame).
 struct InFrameOffer {

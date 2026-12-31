@@ -2015,6 +2015,22 @@ PICTURE_TEST(RunPicksAndThePlayerChanges) {
 	g.run.changes.Apply({.upscaler = UpscalerKind::Game}); // (none any more)
 	CHECK(g.Runs(UpscalerKind::Qssr) && g.Chosen() == UpscalerKind::Game && g.Row().empty());
 }
+// His word on a run that did not end in order counts until QSSR has run, not only for the start that finds no room for it; and not for another such run.
+PICTURE_TEST(RunKeepsHisWordOnABadEnd) {
+	const std::string when = "2026-01-02T03:04:05Z";
+	PickGame          g("qssr", Upscale::Qssr::Copy::NotKnownYet, {{"KYTY_QSSR_AGAIN", when.c_str()}});
+	CHECK(g.run.choices.AlthoughKept() == when); // (nobody knows yet how it ended)
+	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready, .bad_end = "2026-02-02T03:04:05Z"});
+	CHECK(g.run.choices.AlthoughKept().empty());
+	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready});
+	CHECK(g.run.choices.AlthoughKept().empty());
+	g.run.choices.CopyIs({.copy = Upscale::Qssr::Copy::Ready, .bad_end = when});
+	g.upscaler.refuses = "a made-up reason";
+	CHECK(g.game.Until([&] { return g.run.notices.Tick(), g.upscaler.starts > 0 && g.run.choices.Now().upscaler == UpscalerKind::Fsr3; }) && g.run.choices.AlthoughKept() == when);
+	g.upscaler.refuses.clear();
+	g.run.changes.TryAgain();
+	CHECK(g.Runs(UpscalerKind::Qssr) && g.run.choices.AlthoughKept().empty());
+}
 // The first thing that he does is to change another row, before Kyty has looked at the start: what the start asked for is still his choice, not Kyty's pick for it.
 PICTURE_TEST(RunPicksAfterTheMenuWasFirst) {
 	for (const auto& [chosen, his]: {std::pair {"hlx_fsr4", UpscalerKind::Hlx}, {"fsr3", UpscalerKind::Fsr3}, {"", UpscalerKind::Game}}) {

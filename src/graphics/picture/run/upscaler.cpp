@@ -334,6 +334,7 @@ bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 	                           room)) {
 		return false;
 	}
+	choices_.InFrameRan();
 	BeginHistory();
 	return true;
 }
@@ -388,6 +389,7 @@ bool Upscaler::SetUpAtLastPass(const CapturedFrame& s) {
 		layout_ = {};
 		return false;
 	}
+	choices_.InFrameRan();
 	LogJson("{\"event\":\"in_frame_images\",\"render\":[%u,%u],\"output\":[%u,%u],\"format\":%u,\"mib\":%.1f}", layout_.region[kDepth].w, layout_.region[kDepth].h, picture.w,
 	        picture.h, picture.format, static_cast<double>(LastPassBytes()) / static_cast<double>(kMiB));
 	BeginHistory();

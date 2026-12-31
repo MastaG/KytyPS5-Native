@@ -313,6 +313,7 @@ UpscalerKind ChosenUpscaler() { return g_run.choices.Chosen(); }
 UpscalerKind KeptUpscaler() { return g_run.choices.Kept(); }
 bool PicksUpscaler() { return g_run.choices.Picks(); }
 void TryUpscalerAgain() { g_run.changes.TryAgain(); }
+std::string QssrAgain() { return g_run.choices.AlthoughKept(); }
 InFrameOffer UpscalerInFrame() {
 	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .last_pass = !g_run.title.PssrSession()};
 }

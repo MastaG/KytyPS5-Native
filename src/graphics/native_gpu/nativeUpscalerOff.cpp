@@ -113,6 +113,7 @@ UpscalerKind ChosenUpscaler() { return UpscalerKind::Game; }
 UpscalerKind KeptUpscaler() { return UpscalerKind::Game; }
 bool PicksUpscaler() { return false; }
 void TryUpscalerAgain() {}
+std::string QssrAgain() { return {}; }
 InFrameOffer UpscalerInFrame() { return {}; }
 int PresetLevel(Preset) { return -1; }
 std::pair<uint32_t, uint32_t> LevelSize(int) { return {0, 0}; }

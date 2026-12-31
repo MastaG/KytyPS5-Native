@@ -156,6 +156,12 @@ std::string Choices::Although() const {
 	const std::lock_guard lock(copy_mutex_);
 	return tried_again_ ? copy_.bad_end : title_.Switches().qssr.again;
 }
+std::string Choices::AlthoughKept() const {
+	if (in_frame_ran_) return "";
+	auto                  word = Although();
+	const std::lock_guard lock(copy_mutex_);
+	return copy_.copy == Upscale::Qssr::Copy::NotKnownYet || word == copy_.bad_end ? word : ""; // (not known yet: how the last run ended is not either)
+}
 void Choices::CopyIs(const Upscale::Qssr::CopyFacts& facts) {
 	{
 		const std::lock_guard lock(copy_mutex_);

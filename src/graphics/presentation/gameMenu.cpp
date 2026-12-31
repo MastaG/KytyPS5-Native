@@ -1590,7 +1590,7 @@ void SaveMenuChoiceNow() {
 			if (!supported && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
 			if (key == "KYTY_DLSS_SETUP_ASKED" || key == "KYTY_UPSCALER_BEFORE") continue; // (below)
-			if (key == "KYTY_QSSR_AGAIN") continue; // (the plugin's, for the run that this start knew of)
+			if (key == "KYTY_QSSR_AGAIN") continue; // (below)
 			if (key == "KYTY_UPSCALER_FIT") continue; // (from when it was a row; nobody reads it here)
 			const auto one_of = [&key](const auto& keys) { return std::find(keys.begin(), keys.end(), key) != keys.end(); };
 			if (key == "KYTY_IMAGE_SOURCE" || one_of(kFrameGenKeys) || (!key.empty() && one_of(kFrameGenFormerKeys)) || key == "KYTY_MAKO_FG_RUNTIME" ||
@@ -1643,6 +1643,7 @@ void SaveMenuChoiceNow() {
 		for (const auto& l: kept) {
 			std::fputs(l.c_str(), f);
 		}
+		if (const auto again = QssrAgain(); !again.empty()) std::fprintf(f, "KYTY_QSSR_AGAIN=%s\n", again.c_str()); // (the plugin's press, or the one made here)
 		if (!next.preset.empty()) {
 			std::fprintf(f, "KYTY_UPSCALE_PRESET=%s\n", next.preset.c_str());
 		}
@@ -2787,6 +2788,7 @@ void V2TryUpscalerAgain(const std::string& asked) {
 		g_fallback_again.push_back("upscaler|" + asked + "|"); // (a new failure is news again)
 	}
 	NativeUpscaler::TryUpscalerAgain();
+	SaveMenuChoice(); // (it may not come to a start in this run)
 	std::fprintf(stderr, "game menu: %s may try again\n", asked.c_str());
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }

@@ -80,6 +80,9 @@ public:
 	// The run that did not end in order after which it may start all the same: "" for none, the player's word (TryAgain) or KYTY_QSSR_AGAIN.
 	[[nodiscard]] std::string          Although() const;
 	void                               TryAgain();
+	void                               InFrameRan() { in_frame_ran_ = true; } // it has started in this run
+	// That word where it still counts, for the menu file and the next start: until it has run, or another run did not end in order.
+	[[nodiscard]] std::string          AlthoughKept() const;
 	// Such a one at a last pass that shows SDR: how those colours are encoded is not something it can be told yet.
 	[[nodiscard]] bool                 RefusesSdr() const;
 	// The height of the picture that Kyty's upscaler would make with these settings, as far as the game's frames have shown their output; 4K where none has come.
@@ -121,6 +124,7 @@ private:
 	mutable std::mutex       copy_mutex_; // for what follows
 	Upscale::Qssr::CopyFacts copy_;
 	bool                     tried_again_ = false;
+	std::atomic<bool>        in_frame_ran_ {false};
 	std::atomic<bool>        copy_off_ {true}; // AgainstInFrame has something
 	Late<Control::Start>     start_;
 	mutable std::array<Late<const bool>, static_cast<size_t>(Control::UpscalerKind::Count)> library_missing_;

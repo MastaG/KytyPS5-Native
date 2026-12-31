@@ -37,6 +37,7 @@ static struct Run {
 	bool                           picks    = false; // Kyty picks the upscaler that he has not chosen: `pick`
 	Picture::Control::UpscalerKind chosen   = Picture::Control::UpscalerKind::Game, pick = Picture::Control::UpscalerKind::Fsr3;
 	int                            tried    = 0; // TryUpscalerAgain
+	std::string                    again;        // QssrAgain
 	Picture::Control::UpscalerKind switched_off = Picture::Control::UpscalerKind::Game; // his choice, which a switch holds back: the game's own runs
 	bool                           hudless  = true;
 	std::string                    own_upscaler; // "TAA (game)"; empty: not known
@@ -80,6 +81,7 @@ UpscalerKind                  ChosenUpscaler() { return g_run.switched_off != Up
 UpscalerKind                  KeptUpscaler() { return g_run.switched_off != UpscalerKind::Game ? g_run.switched_off : ChosenUpscaler(); }
 bool                          PicksUpscaler() { return g_run.picks; }
 void                          TryUpscalerAgain() { g_run.tried++; }
+std::string                   QssrAgain() { return g_run.again; }
 InFrameOffer                  UpscalerInFrame() { return {.on = g_run.picks, .copy = g_run.picks ? Control::Cause {} : Control::Cause {Control::Because::StillATest, "KYTY_QSSR=1"}}; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {3840, 2160}; }
 int                           PassLines() { return 0; }
@@ -563,6 +565,24 @@ static void WithoutAProfile() {
 	g_run.on_pssr = false;
 	g_run.profile = true;
 	g_run.program.clear();
+}
+
+// The player's word that QSSR may run after a bad end stays in the file for as long as it counts, whichever row is saved, and goes with it.
+static void Again() {
+	const std::string line = "KYTY_QSSR_AGAIN=2026-01-02T03:04:05Z";
+	Write("KYTY_UPSCALER=qssr\n" + line + "\n");
+	Start({{"KYTY_UPSCALER", "qssr"}});
+	g_run.settings.upscaler = UpscalerKind::Qssr;
+	g_run.again             = "2026-01-02T03:04:05Z";
+	SaveMenuChoice();
+	CHECK(Has(line.c_str()));
+	g_run.again.clear();
+	SaveMenuChoice();
+	CHECK(!HasKey("KYTY_QSSR_AGAIN") && Has("KYTY_UPSCALER=qssr"));
+	g_run.again = "2026-01-02T03:04:05Z"; // (pressed here)
+	V2TryUpscalerAgain("QSSR");
+	CHECK(Has(line.c_str()));
+	g_run.again.clear();
 }
 
 // QSSR is chosen, and its switch is off since: the game's own runs. The row shows the choice, greyed with the reason, and it stays in the file until he takes another.
@@ -1129,6 +1149,7 @@ int main(int argc, char** argv) {
 		Libs::Graphics::WhatPauses();
 		Libs::Graphics::KytysPick();
 		Libs::Graphics::SwitchedOff();
+		Libs::Graphics::Again();
 		Libs::Graphics::NotSetUp();
 		Libs::Graphics::SetUpAlready();
 		for (const char* which: {"without-a-profile", "without-an-upscaler"}) {
