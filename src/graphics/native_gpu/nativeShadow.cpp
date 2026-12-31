@@ -3397,7 +3397,7 @@ public:
 			}
 		}
 		for (const auto& [off, bytes]: result.gds_dma) {
-			if (m_gds_seen.insert((static_cast<uint64_t>(acb) << 63u) | (static_cast<uint64_t>(off) << 20u) | bytes).second &&
+			if (m_gds_seen.insert((static_cast<uint64_t>(acb) << 63u) | (static_cast<uint64_t>(off) << 26u) | bytes).second &&
 			    m_gds_seen.size() <= 64) {
 				std::fprintf(stderr, "native shadow: GDS DMA %s %s offset 0x%x, %u bytes\n", acb ? "acb" : "dcb",
 				             (off & 0x80000000u) != 0 ? "write" : "read", off & 0x7fffffffu, bytes);
