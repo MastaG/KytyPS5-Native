@@ -833,6 +833,14 @@ class Launch(unittest.TestCase):
         # GT7 01.710.000: the same backend; scale up to 100, its own 2160.
         s = main._launch_settings("PPSA01317", "01.710.000")
         self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_scales"][0], s["rr_ps5"], s["rr_drs"]), ("mode", True, 100, 2160, False))
+        # Its PSSR route renders at another size without a choice, and in steps of its own.
+        sizes = lambda: (lambda s: (s["rr_ps5"], s["rr_game"], s["rr_step"], s["rr_by_game"]))(main._launch_settings("PPSA01317", "01.710.000"))
+        shutil.copy(os.path.join(REPO, "beta", "title-profiles", "PPSA01317-01.710.000.pssr.json"), os.path.join(self.root, "kyty/title-profiles"))
+        self.assertEqual(sizes(), (2160, 2160, 8, False))
+        self.put("menu/PPSA01317", "KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALER=fsr3\n")
+        self.assertEqual(sizes(), (2160, 1440, 72, False))
+        self.put("menu/PPSA01317", "KYTY_IMAGE_SOURCE=pssr\n")  # (no upscaler: Kyty picks one where it may)
+        self.assertEqual(sizes(), (2160, 1440, 72, False) if main.SWITCHES["KYTY_QSSR"] else (2160, 2160, 8, False))
         # Saros 01.005.002: "bounds", live, upper limits; only with a Kyty that has it.
         s = main._launch_settings("PPSA07631", "01.005.002")
         self.assertEqual((s["rr_backend"], s["rr_supported"]), ("bounds", False))
