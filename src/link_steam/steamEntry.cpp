@@ -23,6 +23,7 @@ constexpr uint64_t QUIET_US    = 1000000; // a picture that stands still goes ou
 constexpr int      PICTURE_MS  = 50;      // the longest wait for one, so that all else has its turn
 constexpr int      OWED_MS     = 4;       // and while the newest one has not gone out yet
 constexpr uint32_t MOST_FAILED = 3;       // pictures in a row
+constexpr uint64_t SETTLES_US  = 2000000; // for gamescope to come to rest while somebody looks
 constexpr uint64_t ANEW_US     = 30000000; // in that time the capture begins anew three times at most: each time gamescope is told to let go of its buffers
 
 } // namespace
@@ -108,7 +109,7 @@ bool SteamEntry::Run(int end) {
 		}
 		if (m_looks) {
 			Serve(now);
-		} else if (m_open && now >= m_away_at + RESTS_US) {
+		} else if (m_open && now >= m_away_at + RESTS_US && m_capture.Rest(0)) { // (else later: who is back meanwhile finds it open)
 			Close();
 		}
 	}
@@ -160,7 +161,7 @@ bool SteamEntry::Open() {
 
 void SteamEntry::Close() {
 	m_last.reset();
-	m_coder.End(); // first: its memory is wanted by the title that comes, and the capture may take seconds
+	m_coder.End(); // first: its memory is wanted by the title that comes, and the capture may take seconds, or for ever with a gamescope that hangs
 	m_capture.End();
 	m_open = false;
 }
@@ -170,6 +171,11 @@ void SteamEntry::Anew() {
 	const uint64_t third = m_anew.front();
 	std::ranges::rotate(m_anew, m_anew.begin() + 1);
 	m_anew.back() = now;
+	if (!m_capture.Rest(Capture::CLOSES_US + SETTLES_US)) {
+		Say("gamescope offers other pictures and does not come to rest");
+		m_over = Over {KytyLink::RunEnd::Stopped, "No pictures"};
+		return;
+	}
 	Close();
 	if (third != 0 && now < third + ANEW_US) {
 		Say("gamescope offers other pictures again and again");

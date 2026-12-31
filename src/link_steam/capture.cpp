@@ -10,6 +10,7 @@
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -21,6 +22,7 @@ namespace Libs::LinkSteam {
 namespace {
 
 constexpr int      ANSWERS_MS = 2000;    // PipeWire says at once what there is
+constexpr uint64_t LOOKS_US   = 20000;   // whether it may go is a matter of time as well
 constexpr uint64_t AGREES_US  = 1000000; // and as soon agrees with gamescope on other pictures, when it can
 
 uint64_t NowUs() {
@@ -52,7 +54,7 @@ struct Capture::Inside {
 	pw_context*     context = nullptr;
 	pw_core*        core    = nullptr;
 	pw_registry*    registry = nullptr;
-	pw_proxy*       node    = nullptr; // while its formats are read
+	pw_proxy*       node    = nullptr; // gamescope's
 	pw_stream*      stream  = nullptr;
 	spa_hook        core_hook {}, registry_hook {}, node_hook {}, stream_hook {};
 
@@ -61,6 +63,11 @@ struct Capture::Inside {
 	State                      state = State::Off;
 	bool                       hdr = false, wanted = false, flows = false, asked = false; // asked: this has begun a stream that may flow
 	uint64_t                   paused_at = 0;
+	bool                       node_runs = false; // gamescope's, as PipeWire says it: with its answer to a pause this is over
+	uint64_t                   node_rested_at = 0;
+	int                        pause_asked = -1; // the sync behind the last pause: once it is answered PipeWire knows of the pause
+	std::map<uint32_t, std::pair<uint32_t, uint32_t>> links; // all that there are, from node to node
+	uint32_t                   own_id = SPA_ID_INVALID; // our stream's node
 	uint64_t                   withdrawn_at = 0; // the format that was agreed on, and there is no other yet; 0: there is one, or was none
 	int                        done = -1; // the last answer to a sync
 	std::optional<uint64_t>    serial; // gamescope's node, the oldest there is: one that a game brings along is younger
@@ -105,6 +112,17 @@ struct Capture::Inside {
 	// What there is
 	static void OnGlobal(void* data, uint32_t id, uint32_t, const char* type, uint32_t, const spa_dict* words) {
 		auto& in = *static_cast<Inside*>(data);
+		if (std::strcmp(type, PW_TYPE_INTERFACE_Link) == 0) {
+			const auto node = [words](const char* key) {
+				const auto text = Word(words, key);
+				uint32_t   id   = SPA_ID_INVALID;
+				(void)std::from_chars(text.data(), text.data() + text.size(), id);
+				return id;
+			};
+			const std::lock_guard lock(in.mutex);
+			in.links[id] = {node(PW_KEY_LINK_OUTPUT_NODE), node(PW_KEY_LINK_INPUT_NODE)};
+			return;
+		}
 		if (std::strcmp(type, PW_TYPE_INTERFACE_Node) != 0 || Word(words, PW_KEY_NODE_NAME) != "gamescope" || Word(words, PW_KEY_MEDIA_CLASS) != "Video/Source") {
 			return;
 		}
@@ -122,10 +140,24 @@ struct Capture::Inside {
 		{
 			const std::lock_guard lock(in.mutex);
 			ours = id == in.id;
+			in.links.erase(id);
 		}
 		if (ours) {
 			in.Is(State::Lost);
 		}
+	}
+	static void OnNodeInfo(void* data, const pw_node_info* info) {
+		auto& in = *static_cast<Inside*>(data);
+		if ((info->change_mask & PW_NODE_CHANGE_MASK_STATE) == 0) {
+			return;
+		}
+		{
+			const std::lock_guard lock(in.mutex);
+			if (const bool runs = info->state == PW_NODE_STATE_RUNNING; std::exchange(in.node_runs, runs) && !runs) {
+				in.node_rested_at = NowUs();
+			}
+		}
+		in.news.notify_all();
 	}
 	static void OnNodeParam(void* data, int, uint32_t id, uint32_t, uint32_t, const spa_pod* param) {
 		spa_video_info_raw raw {};
@@ -142,10 +174,12 @@ struct Capture::Inside {
 		auto& in = *static_cast<Inside*>(data);
 		if (now == PW_STREAM_STATE_ERROR) {
 			in.Is(State::Changed); // (that gamescope has gone is said by the registry, and Lost stays)
-			return;
 		}
 		{
 			const std::lock_guard lock(in.mutex);
+			if (const uint32_t own = in.pw->stream_get_node_id(in.stream); own != SPA_ID_INVALID) {
+				in.own_id = own;
+			}
 			if (const bool flows = now == PW_STREAM_STATE_STREAMING; std::exchange(in.flows, flows) && !flows) {
 				in.paused_at = NowUs();
 			}
@@ -224,13 +258,40 @@ struct Capture::Inside {
 	int Sync() { return pw_core_sync(core, PW_ID_CORE, 0); }
 	bool Find(std::string& why);
 	bool Connect();
+	// With the mutex. Somebody else takes gamescope's pictures, too.
+	[[nodiscard]] bool HasCompany() const {
+		return own_id != SPA_ID_INVALID && std::ranges::any_of(links, [this](const auto& link) { return link.second.first == id && link.second.second != own_id; });
+	}
+	// With the mutex. It can go, and gamescope loses nothing that it is at.
+	[[nodiscard]] bool MayGo() const {
+		if (state == State::Lost || !asked) {
+			return true;
+		}
+		if (wanted || flows) {
+			return false;
+		}
+		if (HasCompany()) {
+			return done == pause_asked && NowUs() >= paused_at + RESTS_US;
+		}
+		return !node_runs && NowUs() >= std::max(paused_at, node_rested_at) + (buffers.empty() ? RESTS_US : CLOSES_US);
+	}
+	bool Rest(uint64_t wait_us) {
+		std::unique_lock lock(mutex);
+		for (const uint64_t began = NowUs(); !MayGo();) {
+			if (NowUs() - began >= wait_us) {
+				return false;
+			}
+			(void)news.wait_for(lock, std::chrono::microseconds(LOOKS_US));
+		}
+		return true;
+	}
 	void Close();
 };
 
 bool Capture::Inside::Find(std::string& why) {
 	static constexpr pw_core_events core_events {.version = PW_VERSION_CORE_EVENTS, .done = OnDone, .error = OnError};
 	static constexpr pw_registry_events registry_events {.version = PW_VERSION_REGISTRY_EVENTS, .global = OnGlobal, .global_remove = OnGlobalGone};
-	static constexpr pw_node_events     node_events {.version = PW_VERSION_NODE_EVENTS, .param = OnNodeParam};
+	static constexpr pw_node_events     node_events {.version = PW_VERSION_NODE_EVENTS, .info = OnNodeInfo, .param = OnNodeParam};
 	loop    = pw->thread_loop_new("KytyLinkSteam", nullptr);
 	context = loop != nullptr ? pw->context_new(pw->thread_loop_get_loop(loop), nullptr, 0) : nullptr;
 	core    = context != nullptr ? pw->context_connect(context, nullptr, 0) : nullptr;
@@ -258,12 +319,6 @@ bool Capture::Inside::Find(std::string& why) {
 	}
 	pw->thread_loop_unlock(loop);
 	const bool said = formats != -1 && Answered(formats);
-	pw->thread_loop_lock(loop);
-	if (node != nullptr) {
-		spa_hook_remove(&node_hook);
-		pw->proxy_destroy(std::exchange(node, nullptr));
-	}
-	pw->thread_loop_unlock(loop);
 	why = "No screen";
 	const std::lock_guard lock(mutex);
 	return said && size.width != 0 && size.height != 0;
@@ -308,17 +363,9 @@ bool Capture::Inside::Connect() {
 	return pw->stream_connect(stream, PW_DIRECTION_INPUT, PW_ID_ANY, static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_INACTIVE), &format, 1) >= 0;
 }
 
+// Once it may go.
 void Capture::Inside::Close() {
 	if (stream != nullptr) {
-		std::unique_lock lock(mutex);
-		const auto       end = std::chrono::steady_clock::now() + std::chrono::microseconds(CLOSES_US);
-		const auto       is_safe = [this] { return state == State::Lost || !asked || (!flows && buffers.empty()); };
-		(void)news.wait_until(lock, end, is_safe);
-		if (asked && state != State::Lost) { // not on the heels of the pause
-			const auto rests = std::chrono::microseconds(paused_at + RESTS_US > NowUs() ? paused_at + RESTS_US - NowUs() : 0);
-			(void)news.wait_for(lock, rests, [this] { return state == State::Lost; });
-		}
-		lock.unlock();
 		pw->thread_loop_lock(loop);
 		(void)pw->stream_disconnect(stream);
 		pw->stream_destroy(stream);
@@ -326,6 +373,10 @@ void Capture::Inside::Close() {
 	}
 	if (loop != nullptr) {
 		pw->thread_loop_stop(loop);
+	}
+	if (node != nullptr) {
+		spa_hook_remove(&node_hook);
+		pw->proxy_destroy(node);
 	}
 	if (registry != nullptr) {
 		spa_hook_remove(&registry_hook);
@@ -388,9 +439,17 @@ void Capture::End() {
 	if (m_inside == nullptr) {
 		return;
 	}
-	Want(false);
+	if (!Rest(2 * CLOSES_US)) {
+		std::fprintf(stderr, "KytyLink: gamescope does not come to rest: the capture is kept until it does\n");
+		(void)Rest(UINT64_MAX);
+	}
 	m_inside->Close();
 	m_inside.reset();
+}
+
+bool Capture::Rest(uint64_t wait_us) {
+	Want(false);
+	return m_inside == nullptr || m_inside->Rest(wait_us);
 }
 
 void Capture::Want(bool pictures) {
@@ -408,6 +467,9 @@ void Capture::Want(bool pictures) {
 			in.withdrawn_at = NowUs(); // a node that slept agrees anew
 		}
 		in.asked |= pictures;
+		if (another && !pictures) {
+			in.paused_at = NowUs(); // (and once more when it is so: nothing may have flowed yet)
+		}
 		if (!pictures) {
 			unseen = std::exchange(in.newest, std::nullopt); // it is old by the time that pictures are wanted again
 		}
@@ -417,6 +479,9 @@ void Capture::Want(bool pictures) {
 	}
 	if (another) {
 		(void)in.pw->stream_set_active(in.stream, pictures);
+		const int             asked = in.Sync();
+		const std::lock_guard lock(in.mutex);
+		in.pause_asked = asked;
 	}
 	in.pw->thread_loop_unlock(in.loop);
 }

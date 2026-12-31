@@ -67,6 +67,65 @@ void PicturesAndTheEnd(World& world) {
 	End(gamescope);
 }
 
+// gamescope hangs while pictures flow: the capture is kept as long as that lasts, and goes at once when gamescope has gone, or PipeWire.
+void Hangs(World& world, bool server) {
+	const pid_t gamescope = world.Gamescope(server ? "hangs too" : "hangs");
+	Capture     capture;
+	std::string why;
+	CHECK(capture.Begin(why));
+	capture.Want(true);
+	world.Join();
+	Capture::Picture p;
+	CHECK(capture.Take(p, 3000));
+	capture.GiveBack(p.buffer);
+	kill(gamescope, SIGSTOP);
+	const auto began = NowUs();
+	CHECK(!capture.Rest(500000) && NowUs() - began < 1000000); // whoever cannot wait is told
+	std::atomic_bool over {false};
+	std::thread      ends([&] {
+		capture.End();
+		over = true;
+	});
+	CHECK(!Within(static_cast<int>(Capture::CLOSES_US / 1000) + 1500, [&] { return over.load(); }) && world.IsTaken());
+	if (server) {
+		world.ServerEnds();
+	} else {
+		End(gamescope);
+	}
+	CHECK(Within(2000, [&] { return over.load(); }));
+	ends.join();
+	if (server) {
+		End(gamescope);
+	}
+}
+
+// Somebody else looks at the screen as well, and stays (a recording): this one comes and goes, again and again, and nothing of it is felt by gamescope or by him.
+void BesideAnother(World& world) {
+	const auto  log       = world.folder / "beside";
+	const pid_t gamescope = world.Gamescope("beside");
+	const pid_t other     = Start({world.self, "consumer"});
+	world.Join();
+	CHECK(Within(3000, [&] { return Read(log).find("flows") != std::string::npos; }));
+	for (int i = 0; i < 3; i++) {
+		Capture     capture;
+		std::string why;
+		CHECK(capture.Begin(why));
+		capture.Want(true);
+		world.Join(1, 2);
+		Capture::Picture p;
+		CHECK(capture.Take(p, 3000));
+		capture.GiveBack(p.buffer);
+		const auto began = NowUs();
+		CHECK(capture.Rest(2000000) && NowUs() - began >= Capture::RESTS_US);
+		capture.End();
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK(Count(Read(log), "taken") == 0 && Count(Read(log), "rests") == 0 && Count(Read(log), "flows") == 1);
+	}
+	End(other);
+	CHECK(Within(3000, [&] { return Count(Read(log), "taken-while-it-flows") > 0; })); // he is killed, and was the last one: so his going is seen
+	End(gamescope);
+}
+
 // The control for the test above: one that is killed while pictures flow does what gamescope can crash by, and the made-up one sees it.
 void Killed(World& world) {
 	const auto  log       = world.folder / "killed";
@@ -152,18 +211,6 @@ void TheStopgap() {
 	still.End();
 }
 
-int Consumer() {
-	Capture     capture;
-	std::string why;
-	CHECK(capture.Begin(why));
-	capture.Want(true);
-	for (Capture::Picture p; true;) {
-		if (capture.Take(p, 1000)) {
-			capture.GiveBack(p.buffer);
-		}
-	}
-}
-
 } // namespace
 
 int main(int count, char** words) {
@@ -193,7 +240,10 @@ int main(int count, char** words) {
 	run("oldest and lost", [&] { OldestAndLost(world); });
 	run("pictures and the end", [&] { PicturesAndTheEnd(world); });
 	run("killed", [&] { Killed(world); });
+	run("hangs", [&] { Hangs(world, false); });
+	run("beside another", [&] { BesideAnother(world); });
 	run("hdr", [&] { Hdr(world); });
+	run("hangs, and PipeWire goes", [&] { Hangs(world, true); }); // the last one: there is none after it
 	world.End();
 	std::printf("LinkSteamTests: all passed\n");
 	return 0;

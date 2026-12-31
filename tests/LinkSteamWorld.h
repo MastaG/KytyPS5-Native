@@ -2,6 +2,8 @@
 #ifndef EMULATOR_TESTS_LINKSTEAMWORLD_H_
 #define EMULATOR_TESTS_LINKSTEAMWORLD_H_
 
+#include "link_steam/capture.h"
+
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/buffers.h>
@@ -28,6 +30,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
+#include <utility>
 #include <unistd.h>
 #include <vector>
 
@@ -276,6 +279,20 @@ private:
 	spa_hook                 m_registry_hook {}, m_node_hook {};
 };
 
+// ---- Somebody who takes the pictures, until he is ended. `consumer`
+
+[[maybe_unused]] int Consumer() {
+	Libs::LinkSteam::Capture capture;
+	std::string              why;
+	CHECK(capture.Begin(why));
+	capture.Want(true);
+	for (Libs::LinkSteam::Capture::Picture p; true;) {
+		if (capture.Take(p, 1000)) {
+			capture.GiveBack(p.buffer);
+		}
+	}
+}
+
 // ---- What the machine plays: 400 Hz on the left and 1000 Hz on the right, until it is ended. `player`
 
 constexpr double LEFT_HZ = 400, RIGHT_HZ = 1000;
@@ -375,8 +392,13 @@ public:
 		m_server = Start({"pipewire"});
 		return Within(5000, [&] { return fs::exists(folder / "pipewire-0"); }) && Wait(Start({"pw-link", "-o"})) == 0;
 	}
+	void ServerEnds() {
+		if (m_server > 0) {
+			::End(std::exchange(m_server, -1));
+		}
+	}
 	void End() {
-		::End(m_server);
+		ServerEnds();
 		fs::remove_all(folder);
 	}
 
@@ -389,15 +411,19 @@ public:
 		return child;
 	}
 	// What a session program does: it joins the consumer with the node that it has asked for. `nth`: of those that are there, from 1, by age.
-	void Join(int nth = 1) const {
+	void Join(int nth = 1, int consumer = 1) const {
 		std::string from, to;
-		CHECK(Within(5000, [&] { return Ports(from, to, nth); }));
+		CHECK(Within(5000, [&] { return Ports(from, to, nth, consumer); }));
 		CHECK(Wait(Start({"pw-link", from, to})) == 0);
 	}
 	// The same, when there is something to be joined: for whoever does it again and again.
 	bool JoinIfThere() const {
 		std::string from, to;
-		return Ports(from, to, 1) && Wait(Start({"pw-link", from, to})) == 0;
+		bool        any = false;
+		for (int consumer = 1; Ports(from, to, 1, consumer); consumer++) {
+			any = Wait(Start({"pw-link", from, to})) == 0 || any;
+		}
+		return any;
 	}
 	// The same for the sound: left to left, right to right.
 	bool JoinSoundIfThere() const {
@@ -444,9 +470,9 @@ private:
 		}
 		return {};
 	}
-	bool Ports(std::string& from, std::string& to, int nth) const {
+	bool Ports(std::string& from, std::string& to, int nth, int consumer = 1) const {
 		from = Line("-o", "gamescope:", nth);
-		to   = Line("-i", "KytyLink:input", 1);
+		to   = Line("-i", "KytyLink:input", consumer);
 		return !from.empty() && !to.empty();
 	}
 	// The number of a port, for several have the same name.

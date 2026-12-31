@@ -442,6 +442,44 @@ void ServiceEnds(World& world) {
 	CHECK(Within(3000, [&] { return !viewer.IsConnected(); }));
 }
 
+// gamescope is held up in the moment in which the entry is to end, longer than any time that one would wait for it: the player is out at once, and the capture is not let go before gamescope has come to
+// rest. (It would find the pause and the loss of its buffers together when it goes on.)
+void HeldUp(World& world) {
+	Scene  scene(world, "held");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+	kill(scene.gamescope, SIGSTOP);
+	kill(scene.entry, SIGTERM);
+	CHECK(Within(3000, [&] { return !viewer.IsConnected(); }) && Within(2000, [&] { return scene.service.Status().now.step == RunStep::Nothing; }));
+	std::this_thread::sleep_for(std::chrono::microseconds(Capture::CLOSES_US + 1500000));
+	CHECK(waitpid(scene.entry, nullptr, WNOHANG) == 0 && world.IsTaken());
+	kill(scene.gamescope, SIGCONT);
+	scene.HasEndedWell();
+}
+
+// Somebody else takes gamescope's pictures all the time, as Steam does for a recording: the entry can be opened again and again, and ends soon each time.
+void BesideARecording(World& world) {
+	Scene       scene(world, "recording");
+	const pid_t other = Start({world.self, "consumer"});
+	CHECK(Within(5000, [&] { return scene.Times("flows") == 1; }));
+	for (int i = 0; i < 2; i++) {
+		if (i != 0) {
+			scene.Begin();
+		}
+		{
+			Viewer viewer(scene.port);
+			CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+			kill(scene.entry, SIGTERM);
+		}
+		int status = 0;
+		CHECK(Within(4000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }) && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		scene.entry = -1;
+		CHECK(scene.Times("taken") == 0 && scene.Times("rests") == 0 && scene.Times("flows") == 1);
+		CHECK(Within(2000, [&] { return scene.service.Status().now.step == RunStep::Nothing; }));
+	}
+	End(other);
+}
+
 // A title begins at the machine: the pads are gone within a moment, long before a title's program is there, and gamescope is left as it has to be.
 void TitleComes(World& world) {
 	Scene  scene(world, "title");
@@ -658,6 +696,9 @@ int main(int count, char** words) {
 	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
 		return MadeUp(words[2], {words + 3, words + count}).Run();
 	}
+	if (count == 2 && std::strcmp(words[1], "consumer") == 0) {
+		return Consumer();
+	}
 	if (count == 2 && std::strcmp(words[1], "player") == 0) {
 		return Player();
 	}
@@ -704,6 +745,8 @@ int main(int count, char** words) {
 	run("vanishes", AppVanishes);
 	run("service", ServiceEnds);
 	run("title", TitleComes);
+	run("held up", HeldUp);
+	run("beside a recording", BesideARecording);
 	run("busy", Busy);
 	run("nothing there", NothingThere);
 	run("switched off", SwitchedOff);
