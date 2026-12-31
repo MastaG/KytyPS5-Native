@@ -855,6 +855,10 @@ add_executable(jpeg_enc_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/JpegEncTests.c
 target_link_libraries(jpeg_enc_tests common fmt::fmt)
 target_include_directories(jpeg_enc_tests PRIVATE ${inc_headers})
 
+add_executable(share_capture_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ShareCaptureTests.cpp" "${KYTY_SOURCE_DIR}/libs/shareCapture.cpp")
+target_link_libraries(share_capture_tests common fmt::fmt)
+target_include_directories(share_capture_tests PRIVATE ${inc_headers})
+
 add_executable(ces_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/CesTests.cpp")
 target_link_libraries(ces_tests common fmt::fmt SDL3::SDL3-static)
 target_include_directories(ces_tests PRIVATE ${inc_headers})
@@ -1243,6 +1247,7 @@ if(BUILD_TESTING)
 	add_test(NAME png_enc COMMAND $<TARGET_FILE:png_enc_tests>)
 	add_test(NAME jpeg_dec COMMAND $<TARGET_FILE:jpeg_dec_tests>)
 	add_test(NAME jpeg_enc COMMAND $<TARGET_FILE:jpeg_enc_tests>)
+	add_test(NAME share_capture COMMAND $<TARGET_FILE:share_capture_tests>)
 	add_test(NAME ces COMMAND $<TARGET_FILE:ces_tests>)
 	add_test(NAME save_data_dialog COMMAND $<TARGET_FILE:save_data_dialog_tests>)
 	add_test(NAME msg_dialog COMMAND $<TARGET_FILE:msg_dialog_tests>)
@@ -1349,6 +1354,7 @@ if(BUILD_TESTING)
 		png_enc_tests
 		jpeg_dec_tests
 		jpeg_enc_tests
+		share_capture_tests
 		ces_tests
 		save_data_dialog_tests
 		msg_dialog_tests

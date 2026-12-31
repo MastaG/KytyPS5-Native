@@ -46,6 +46,7 @@
 #include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/presentation/window/presentGpuTimes.h"
 #include "graphics/presentation/window/windowInternal.h"
+#include "libs/shareCapture.h"
 
 #include <algorithm>
 #include <array>
@@ -2413,7 +2414,7 @@ void Presenter::Impl::Present() {
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::DroppedPresents);
 }
 
-// A buffer the GPU copies into and the CPU reads (diagnostics). coherent: no invalidation before a read.
+// A buffer the GPU copies into and the CPU reads (diagnostics, a title's screenshot). coherent: no invalidation before a read.
 struct HostBuffer {
 	vk::Buffer       buffer   = nullptr;
 	vk::DeviceMemory memory   = nullptr;
@@ -2973,6 +2974,66 @@ void Presenter::Impl::PutInto(CommandBuffer& command, Frame& frame, Fkat::Part p
 	}
 	frame.Transit(command.Handle(), vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
 	Fkat::Draw(command.Handle(), frame.view, {{0, 0}, {frame.image.extent.width, frame.image.extent.height}}, frame.source_flags, frame.mark, part);
+}
+
+void Presenter::Capture(CommandBuffer& command, Frame& frame) {
+	const auto capture = Share::TakeAsked();
+	if (capture == nullptr) return;
+	Share::Picture picture {.width = frame.image.extent.width, .height = frame.image.extent.height, .hdr = frame.IsHdr(), .linear = frame.IsLinear()};
+	switch (frame.image.format) {
+		case vk::Format::eR8G8B8A8Unorm: picture.form = Share::TexelForm::Rgba8; break;
+		case vk::Format::eB8G8R8A8Unorm: picture.form = Share::TexelForm::Bgra8; break;
+		case vk::Format::eA2B10G10R10UnormPack32: picture.form = Share::TexelForm::Rgb10; break;
+		case vk::Format::eA2R10G10B10UnormPack32: picture.form = Share::TexelForm::Bgr10; break;
+		case vk::Format::eR16G16B16A16Sfloat: picture.form = Share::TexelForm::Half; break;
+		default:
+			std::fprintf(stderr, "presenter: a screenshot of format %d cannot be read\n", static_cast<int>(frame.image.format));
+			return capture->Give(std::nullopt);
+	}
+	auto&          graphics = m_impl->window.graphic_ctx;
+	const uint64_t bytes    = static_cast<uint64_t>(picture.width) * picture.height * Share::TexelBytes(picture.form);
+	HostBuffer     host;
+	const auto     free_host = [device = graphics.device](const HostBuffer& h) {
+		if (h.buffer) device.destroyBuffer(h.buffer);
+		if (h.memory) device.freeMemory(h.memory);
+	};
+	if (!MakeHostBuffer(graphics, bytes, host)) {
+		free_host(host);
+		return capture->Give(std::nullopt);
+	}
+	auto cmd = command.Handle();
+	frame.Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+	vk::BufferImageCopy region {};
+	region.imageSubresource = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+	region.imageExtent      = vk::Extent3D {picture.width, picture.height, 1};
+	cmd.copyImageToBuffer(frame.image.image, vk::ImageLayout::eTransferSrcOptimal, host.buffer, 1, &region);
+	vk::MemoryBarrier2 to_cpu {};
+	to_cpu.srcStageMask  = vk::PipelineStageFlagBits2::eTransfer;
+	to_cpu.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+	to_cpu.dstStageMask  = vk::PipelineStageFlagBits2::eHost;
+	to_cpu.dstAccessMask = vk::AccessFlagBits2::eHostRead;
+	vk::DependencyInfo dependency {};
+	dependency.memoryBarrierCount = 1;
+	dependency.pMemoryBarriers    = &to_cpu;
+	cmd.pipelineBarrier2(dependency);
+	m_impl->renderer.GetCommandScheduler().DeferOperation([device = graphics.device, host, bytes, capture, free_host, picture = std::move(picture)]() mutable {
+		const auto mapped = device.mapMemory(host.memory, 0, VK_WHOLE_SIZE);
+		if (mapped.result == vk::Result::eSuccess) {
+			if (!host.coherent) {
+				vk::MappedMemoryRange range {};
+				range.memory = host.memory;
+				range.size   = VK_WHOLE_SIZE;
+				(void)device.invalidateMappedMemoryRanges(1, &range);
+			}
+			const auto* texels = static_cast<const uint8_t*>(mapped.value);
+			picture.texels.assign(texels, texels + bytes);
+			device.unmapMemory(host.memory);
+			capture->Give(std::move(picture));
+		} else {
+			capture->Give(std::nullopt);
+		}
+		free_host(host);
+	});
 }
 
 void Presenter::Mark(CommandBuffer& command, Frame& frame) {

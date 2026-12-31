@@ -80,6 +80,8 @@ public:
 	void                         Discard(Frame& frame);
 	// KYTY_FKAT, GPU thread: `frame` is the title's next one. The ground of its strip and the bar that moves in it go into it, by `command` behind the frame's own copy (fkat.h).
 	void                         Mark(CommandBuffer& command, Frame& frame);
+	// GPU thread: when the title has asked for a screenshot (libs/shareCapture.h), `frame`'s picture for it, copied by `command` behind the frame's own copy. Nobody waits.
+	void                         Capture(CommandBuffer& command, Frame& frame);
 	// KYTY_FRAME_LEDGER=stamp, GPU thread: small squares of `frame`'s picture (graphics/picture/ledger/stamp.h, the ways `ways`), copied by
 	// `command` behind the frame's own copy. Those of earlier flips that the GPU has finished are handed to StampRead first. Nobody waits;
 	// what became of this flip's goes to StampCopied.

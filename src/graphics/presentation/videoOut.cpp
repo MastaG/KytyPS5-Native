@@ -2511,6 +2511,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 			}
 		}
 		if (ahead == nullptr && main) { // (likewise)
+			m_presenter.Capture(buffer, *frame); // (before the marks)
 			m_presenter.Mark(buffer, *frame);
 		}
 		m_presenter.SetFrameGuides(*frame, Picture::LedgerGuides(ledger, today));
@@ -2606,6 +2607,7 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 		m_presenter.ReadStamp(buffer, *frame, request_id, Picture::FrameStamp().Ways());
 	}
 	if (cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+		m_presenter.Capture(buffer, *frame);
 		m_presenter.Mark(buffer, *frame);
 	}
 	{
