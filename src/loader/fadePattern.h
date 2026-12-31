@@ -93,6 +93,8 @@ struct Result {
 	std::string line;
 	Follower    follower; // (Written)
 };
+// Where the room ends that Apply may use behind the title's code, from the executable's start; whether it does or not.
+uint64_t EndOfRoom(const LoadedCode& code);
 // `wanted`: the switch.
 Result Apply(const std::optional<Pattern>& pattern, bool wanted, const LoadedCode& code);
 

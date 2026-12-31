@@ -230,6 +230,18 @@ std::optional<Facts::FadePattern> ReadFadePattern(Fields& taa) {
 	return std::nullopt;
 }
 
+std::optional<Facts::NoiseStep> ReadNoiseStep(Fields& taa) {
+	constexpr size_t kJump = 5; // bytes that a jump takes
+	Fields           f     = taa.In("noise_step");
+	if (!f.Present()) return std::nullopt;
+	Facts::NoiseStep n;
+	const bool       at = f.Number("at", 0, kOffset, &n.at.rva);
+	n.at.len            = Loader::PatchBytes(f.Text("from"), n.at.from);
+	if (at && n.at.len >= kJump) return n;
+	taa.Note("noise_step");
+	return std::nullopt;
+}
+
 void ReadCamera(Fields& taa, TitleProfile* p) {
 	constexpr float kNearOfViewDepth = 0.1f; // the near plane that copy1_rz.s and fg_guides.s convert a distance with
 	Fields          f = taa.In("camera");
@@ -396,6 +408,7 @@ bool ReadTaa(Fields& runtime, bool found_only, TitleProfile* p) {
 	taa.Number("hlx_flags", 0, kAny32, &t.creation_flags);
 	t.jitter_order = ReadJitterOrder(taa);
 	t.fade_pattern = ReadFadePattern(taa);
+	t.noise_step   = ReadNoiseStep(taa);
 	ReadCamera(taa, p);
 	if (found_only) p->calibration = ReadCalibration(taa);
 	p->last_pass = ReadLastPass(taa);

@@ -433,6 +433,11 @@
      "first": 1
     }
    },
+   "noise_step_note": "Where the code writes a frame's number into the frame's record (record + 72), once a frame: the phase of the game's own jitter round, 8 frames with its TAA and 32 with its PSSR. All that goes by it reads it there: the constants of the shaders (offset 0x5f0 of the view's), numbers that single passes get, the turns of the masks. The shaders' noise is fract(52.98292 fract(0.0671105 X + 0.00583714 Y)), X and Y moved by 5.588238 a step. at: lea rsi, [rax + rcx + 0xd8], a few instructions before the write; the number is in edx there and is used for nothing else.",
+   "noise_step": {
+    "at": 10977075,
+    "from": "488db408d8000000"
+   },
    "fade_pattern_note": "See-through objects between two detail levels are drawn twice, each with a part of every block of 2x2 pixels: 32 words by (fade >> 3), a nibble a pixel (x + 2y), F: drawn. Levels: none, a quarter, a half, three quarters, all; the partner has the inverted word. The table never changes in the game, so an upscaler sees the same pixels for ever and shows a mesh; the solid objects' masks beside it do change, by a phase of four. reads: lea rax, [rip + table], in the two copies of the function that makes the constants; after_read: neg edi; xor di, [rax + rsi * 2]. frame_at: vmovups [rsi], xmm0; mov [rsi + 72], edx, where the game writes the jitter and the phase of a frame, once a frame; records: the two of them, 76 bytes apart. indexes, thread_flags and thread_mask: how the game's own code picks the record for the solid masks, in the same functions.",
    "fade_pattern": {
     "table": 165803792,

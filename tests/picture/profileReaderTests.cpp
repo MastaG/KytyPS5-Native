@@ -359,6 +359,21 @@ PICTURE_TEST(ProfileOfTheOrderOfJitters) {
 	}
 }
 
+PICTURE_TEST(ProfileOfTheNoiseStep) {
+	for (auto r: {Studied(), Found()}) {
+		auto& taa = r["taa"];
+		CHECK(!Read(r).taa->noise_step);
+		const Json good   = Parse(R"({"at": 4096, "from": "8b840820010000"})");
+		taa["noise_step"] = good;
+		const auto step   = Read(r).taa->noise_step;
+		CHECK(step && WithoutEffect(r).empty() && step->at.rva == 4096 && step->at.len == 7 && step->at.from[0] == 0x8b);
+		for (const char* bad: {R"({"at": 4096})", R"({"from": "8b840820010000"})", R"({"at": 4096, "from": "8b840820"})", R"({"at": -1, "from": "8b840820010000"})"}) {
+			taa["noise_step"] = Parse(bad);
+			CHECK(Read(r).usable && !Read(r).taa->noise_step && !WithoutEffect(r).empty());
+		}
+	}
+}
+
 PICTURE_TEST(ProfileOfTheFadePattern) {
 	for (auto r: {Studied(), Found()}) {
 		auto& taa = r["taa"];

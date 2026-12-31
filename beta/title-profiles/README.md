@@ -33,7 +33,7 @@ emulator, the run script and this folder go to a PC together.
 | 3 | `pssr`, `framegen_depth`, `taa.exact_inputs`, `taa.draw_history`, `taa.hudless.ui`, `taa.hudless.hdr_ui_table`: until then Kyty knew these of single titles |
 | 1, 2 | the rest |
 
-`taa.fade_pattern` did not raise it: nothing uses it unless a switch is set.
+`taa.fade_pattern` and `taa.noise_step` did not raise it: nothing uses them unless a switch is set.
 
 A new field raises it when a title shipped here would be worse without the field: in all files here, in `kProfileVersion`
 (`titles/profileReader.h`) and in the scanner (`SCHEMA_VERSION`). Not for a field that the scripts alone read: they read
@@ -172,6 +172,7 @@ Without a field marked *needed* the profile is not usable.
 | `taa.jitter_order.places.kind_at` | where in `to` that byte is | 0 to 7 | as above |
 | `taa.jitter_order.places.halton` | what that byte is for Halton's places; not the game's own | 0 to 255 | as above |
 | `taa.jitter_order.places.first` | the number of the first place to use: 1 where the game's code gives a corner of the pixel for 0 | 0 or 1 | as above |
+| `taa.noise_step.at`, `taa.noise_step.from` | where the code has a frame's number in edx, once a frame, before it writes it into the frame's record, from which the noise of its shaders goes. `KYTY_NOISE_ORDER=1..3` writes another number there while one of Kyty's upscalers makes the picture (`src/loader/noiseOrder.h` says why). Whole instructions that run at any place and leave edx alone, in a function that calls others (Kyty's code uses its stack); behind them edx is only written into the record | rva; the bytes there, 5 to 8, as hex digits | the noise keeps the game's order |
 | `taa.fade_pattern.table`, `taa.fade_pattern.table_hash` | which pixels of each block of 2x2 a see-through object has that fades between two detail levels: 32 words of 16 bits by the level of the fade, four bits a pixel. Kyty moves them with the frame while one of its upscalers makes the picture (`src/loader/fadePattern.h` says how); `KYTY_FADE_PATTERN_ORDER=0` leaves them. The game's code is changed at the start and its table never; where one byte differs nothing is changed. The log says what came of it (`[fade-pattern]`). All of `taa.fade_pattern` or nothing of it | rva; FNV-1a 64 over its 64 bytes, as hex digits | the game's own pattern |
 | `taa.fade_pattern.reads`, `taa.fade_pattern.after_read` | where the code takes the table's address, each time as `lea rax, [rip + table]`; and what follows there, which has to set the flags before it asks for them | one to four rvas; 1 to 8 bytes as hex digits | the same |
 | `taa.fade_pattern.frame_at`, `taa.fade_pattern.frame_code` | where the code writes the record of a frame, once a frame, with the record's address in rsi: whole instructions that run at any place, in a function that calls others (Kyty's code uses its stack) | rva; the bytes there, 5 to 8, as hex digits | the same |

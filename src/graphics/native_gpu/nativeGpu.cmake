@@ -390,6 +390,7 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/titles/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/*.cpp"
 	"${KYTY_SOURCE_DIR}/loader/fadePatternCode.cpp"
+	"${KYTY_SOURCE_DIR}/loader/noiseOrderCode.cpp"
 	"${KYTY_SOURCE_DIR}/loader/taaJitterOrderCode.cpp"
 )
 # What memory each frame generator needs (framegen/'s folders): framegen/memoryNeed.cpp asks them all, so every test with that file has them.

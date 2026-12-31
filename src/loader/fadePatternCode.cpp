@@ -21,8 +21,10 @@ struct Place {
 	uint32_t code = 0, work = 0;
 	bool     free = false;
 };
-Place PlaceBehind(const LoadedCode& code) {
-	const uint64_t at = (code.bytes + kLine - 1) / kLine * kLine, work = (at + kCodeBytes + kPage - 1) / kPage * kPage, end = work + sizeof(Work);
+uint64_t CodeAt(const LoadedCode& code) { return (code.bytes + kLine - 1) / kLine * kLine; }
+uint64_t WorkAt(const LoadedCode& code) { return (CodeAt(code) + kCodeBytes + kPage - 1) / kPage * kPage; }
+Place    PlaceBehind(const LoadedCode& code) {
+	const uint64_t at = CodeAt(code), work = WorkAt(code), end = work + sizeof(Work);
 	if (end > code.bytes + code.spare) return {};
 	return {.code = static_cast<uint32_t>(at),
 	        .work = static_cast<uint32_t>(work),
@@ -120,6 +122,8 @@ uint64_t HashOf(const uint8_t* bytes, size_t n) { // FNV-1a
 	return hash;
 }
 } // namespace
+
+uint64_t EndOfRoom(const LoadedCode& code) { return WorkAt(code) + sizeof(Work); }
 
 Result Apply(const std::optional<Pattern>& pattern, bool wanted, const LoadedCode& code) {
 	const auto own = [](const std::string& why) { return Result {Outcome::Own, "the pattern of fading see-through objects stays the game's own: " + why, {}}; };

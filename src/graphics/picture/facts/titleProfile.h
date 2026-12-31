@@ -124,6 +124,10 @@ struct FadePattern {
 	int32_t               thread_flags = 0; // for those with one of the bits `thread_mask` in the byte here, from the thread's block, the second
 	uint8_t               thread_mask  = 0;
 };
+// Where the code has the number of a frame in edx, before it writes it into the frame's record (loader/noiseOrder.h).
+struct NoiseStep {
+	Loader::BytePatch at; // `from`: one or more whole instructions that run at any place and leave edx alone. Behind them edx goes nowhere but into the record
+};
 struct Taa {
 	uint64_t              shader = 0;
 	std::vector<uint64_t> upscaling_shaders; // the same pass where the engine's own TAA upscaling is on: the output alone is larger
@@ -139,6 +143,7 @@ struct Taa {
 	uint32_t                     creation_flags = 0; // FidelityFX's, for an upscaler fed by this pass; 0: not known
 	std::optional<JitterOrder>   jitter_order;
 	std::optional<FadePattern>   fade_pattern;
+	std::optional<NoiseStep>     noise_step;
 
 	[[nodiscard]] bool IsDraw() const { return !readers.empty(); }
 	[[nodiscard]] bool IsUpscaling(uint64_t hash) const {
