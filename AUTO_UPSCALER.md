@@ -127,11 +127,8 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
 
 ## Installing (after a live run)
 
-1. Launcher: `cd /home/david/sharpemu-upscaling-20261108 && git apply /home/david/kyty-auto-upscaler-20261109/integration/kytyps5-launcher-auto-upscaler.patch`,
-   then `dotnet publish src/KytyPS5.Launcher/KytyPS5.Launcher.csproj -c Release --self-contained false -o artifacts/kytyps5`
-   and `./run-kytyps5.sh --verify`. (Checked to apply cleanly to the tree as of 14:40; Codex was editing other launcher files.)
-2. Profiles then appear in `~/.config/KytyPS5-Native/upscaler-profiles/` as the library loads.
-3. Rollback: `git apply -R` the same patch; the old selector rule and validated build are untouched.
+The desktop launcher this was written for is no longer in this tree (dmorazasanchez keeps it at
+https://github.com/dmorazasanchez/KytyPS5-Native-beta). Profiles appear in `~/.config/KytyPS5-Native/upscaler-profiles/` as the library loads.
 
 ## Limits
 
