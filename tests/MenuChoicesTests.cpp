@@ -644,7 +644,7 @@ static void KytysPick() {
 	Open();
 	fails(UpscalerKind::Hlx, IP::Because::Stopped);
 	auto p = V2Build(GetState());
-	CHECK(GetState().page == Page::FallbackAsk && p.rows.size() == 3 && p.rows[0].label == "OK" && p.rows[1].label == "Try again" && p.rows[2].label == "Use FSR 3.1");
+	CHECK(GetState().page == Page::FallbackAsk && p.rows.size() == 2 && p.rows[0].label == "OK" && p.rows[1].label == "Try again"); // (FSR 3.1 runs already)
 	CHECK(p.title == "Upscaler: FSR 3.1.6 (Kyty)" && std::find(p.header.begin(), p.header.end(), "Stays set to HLX FSR 4.1.2 Lite.") != p.header.end());
 	p.rows[1].activate(); // (still meant for the game)
 	CHECK(g_run.tried == 0 && GetState().page == Page::FallbackAsk);
@@ -661,7 +661,10 @@ static void KytysPick() {
 	CHECK(g_run.tried == 2 && g_run.chosen == UpscalerKind::Hlx);
 	fails(UpscalerKind::Hlx, IP::Because::Stopped);
 	g_ticks += 500000000;
-	V2Build(GetState()).rows[2].activate();
+	g_run.settings.upscaler = UpscalerKind::Hlx; // (nothing runs in its place yet)
+	p = V2Build(GetState());
+	CHECK(p.rows.size() == 3 && p.rows[2].label == "Use FSR 3.1");
+	p.rows[2].activate();
 	Close();
 	CHECK(g_run.chosen == UpscalerKind::Fsr3 && Has("KYTY_UPSCALER=fsr3"));
 	IP::ClearFallback("upscaler");
@@ -670,7 +673,7 @@ static void KytysPick() {
 	start("KYTY_IMAGE_SOURCE=pssr\n", UpscalerKind::Game, UpscalerKind::Fsr3);
 	fails(UpscalerKind::Qssr, IP::Because::BadEnd);
 	p = V2Build(GetState());
-	CHECK(GetState().page == Page::FallbackAsk && p.rows.size() == 3 && p.header.size() == 1 && p.title == "Upscaler: FSR 3.1.6 (Kyty)");
+	CHECK(GetState().page == Page::FallbackAsk && p.rows.size() == 2 && p.header.size() == 1 && p.title == "Upscaler: FSR 3.1.6 (Kyty)");
 	SetState({});
 	IP::ClearFallback("upscaler");
 	CHECK(!HasKey("KYTY_UPSCALER"));

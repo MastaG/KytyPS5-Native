@@ -153,10 +153,10 @@ FallbackNews NewsOf(const Fallback& f) {
 	return {(k == RowKey::Count ? f.row : std::string(RowLabel(k))) + ": " + Capital(f.running), asked + (asked.empty() || why.empty() ? "" : " ") + why};
 }
 
-UpscalerOffer OfferOf(const Fallback& f, bool on_pssr) {
+UpscalerOffer OfferOf(const Fallback& f, bool on_pssr, UpscalerKind now) {
 	static constexpr Because kFailed[] = {Because::BadEnd, Because::Stopped, Because::StoppedFor, Because::NoStart, Because::NoStartFor, Because::NoMemory};
 	if (f.row != RowName(RowKey::Upscaler) || f.source != "kyty" || !FallbackLasting(f) || !f.keeps || std::find(std::begin(kFailed), std::end(kFailed), f.code) == std::end(kFailed)) return {};
-	return {.again = true, .fsr3 = on_pssr && f.asked != UpscalerName(UpscalerKind::Fsr3)};
+	return {.again = true, .fsr3 = on_pssr && now != UpscalerKind::Fsr3 && f.asked != UpscalerName(UpscalerKind::Fsr3)};
 }
 
 bool FallbackLasting(const Fallback& f) {

@@ -132,17 +132,18 @@ PICTURE_TEST(PickOffersAnotherTry) {
 	};
 	for (const auto why: {Because::BadEnd, Because::Stopped, Because::StoppedFor, Because::NoStart, Because::NoStartFor, Because::NoMemory}) {
 		const auto f = failed(UpscalerKind::Qssr, why);
-		CHECK(OfferOf(f, true).again && OfferOf(f, true).fsr3 && OfferOf(f, false).again && !OfferOf(f, false).fsr3);
-		CHECK(OfferOf(failed(UpscalerKind::Fsr3, why), true).again && !OfferOf(failed(UpscalerKind::Fsr3, why), true).fsr3);
-		CHECK(!OfferOf(failed(UpscalerKind::Qssr, why, false), true).again);
+		CHECK(OfferOf(f, true, UpscalerKind::Qssr).again && OfferOf(f, true, UpscalerKind::Qssr).fsr3 && OfferOf(f, false, UpscalerKind::Qssr).again && !OfferOf(f, false, UpscalerKind::Qssr).fsr3);
+		CHECK(OfferOf(failed(UpscalerKind::Fsr3, why), true, UpscalerKind::Qssr).again && !OfferOf(failed(UpscalerKind::Fsr3, why), true, UpscalerKind::Qssr).fsr3);
+		CHECK(!OfferOf(failed(UpscalerKind::Qssr, why, false), true, UpscalerKind::Qssr).again);
+		CHECK(OfferOf(f, true, UpscalerKind::Fsr3).again && !OfferOf(f, true, UpscalerKind::Fsr3).fsr3); // (Kyty has picked it already)
 	}
-	for (const auto why: {Because::FilesMissing, Because::QssrNoCopy, Because::QssrRefused, Because::NotInPro}) CHECK(!OfferOf(failed(UpscalerKind::Qssr, why), true).again);
+	for (const auto why: {Because::FilesMissing, Because::QssrNoCopy, Because::QssrRefused, Because::NotInPro}) CHECK(!OfferOf(failed(UpscalerKind::Qssr, why), true, UpscalerKind::Qssr).again);
 	auto other = failed(UpscalerKind::Qssr, Because::Stopped);
 	other.state = FallbackState::Paused;
-	CHECK(!OfferOf(other, true).again);
+	CHECK(!OfferOf(other, true, UpscalerKind::Qssr).again);
 	other     = failed(UpscalerKind::Qssr, Because::Stopped);
 	other.row = "framegen";
-	CHECK(!OfferOf(other, true).again);
+	CHECK(!OfferOf(other, true, UpscalerKind::Qssr).again);
 }
 
 // One runs in the place of another until something has passed: there is no dialog for that. There is one for what has failed, and for a choice that Kyty does not keep.

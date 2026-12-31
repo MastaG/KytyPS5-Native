@@ -2804,7 +2804,7 @@ void V2ChooseUpscaler(NativeUpscaler::UpscalerKind upscaler) { // (at once, with
 void V2UpscalerPresses(V2Row& r, const V2Image& im) {
 	const bool picks = NativeUpscaler::PicksUpscaler();
 	if (picks) r.reset = [] { V2ChooseUpscaler(NativeUpscaler::UpscalerKind::Game); };
-	if (const auto* f = IP::FallbackOf(im.plan_run.fallbacks, IP::RowKey::Upscaler); f != nullptr && !r.staged && !r.activate && IP::OfferOf(*f, NativeUpscaler::PssrRoute()).again) {
+	if (const auto* f = IP::FallbackOf(im.plan_run.fallbacks, IP::RowKey::Upscaler); f != nullptr && !r.staged && !r.activate && IP::OfferOf(*f, NativeUpscaler::PssrRoute(), NativeUpscaler::CurrentSettings().upscaler).again) {
 		r.desc     = "Cross: try again. " + r.desc;
 		r.activate = [asked = f->asked] { V2TryUpscalerAgain(asked); };
 	}
@@ -4527,7 +4527,7 @@ V2Page V2Build(const MenuState& state) {
 					SetState(g_fb_back);
 				};
 			};
-			const auto offer = IP::OfferOf(f, NativeUpscaler::PssrRoute());
+			const auto offer = IP::OfferOf(f, NativeUpscaler::PssrRoute(), NativeUpscaler::CurrentSettings().upscaler);
 			if (!offer.again) {
 				p.prompts   = {{V2Icon::Cross, "OK"}};
 				p.on_accept = done({});

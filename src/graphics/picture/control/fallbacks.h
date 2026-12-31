@@ -98,7 +98,7 @@ FallbackNews NewsOf(const Fallback& f);
 struct UpscalerOffer {
 	bool again = false, fsr3 = false;
 };
-UpscalerOffer OfferOf(const Fallback& f, bool on_pssr);
+UpscalerOffer OfferOf(const Fallback& f, bool on_pssr, UpscalerKind now); // `now`: what is in use, Kyty's pick included. Not FSR 3.1 where it is that: it would only pin it
 // Whether it lasts: the Home menu then shows it in a dialog and sets its row back to what runs. Not one that waits, nor a paused frame generation.
 bool FallbackLasting(const Fallback& f);
 // It lasts, and another one runs in its place, but only until something passes: memory that is short, a server that is late, a copy that is being looked at. Its row and
