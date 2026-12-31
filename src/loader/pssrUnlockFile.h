@@ -183,14 +183,26 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 		const Json& scale = f.Of(root, "scale_code");
 		auto&       c     = t.scale_code;
 		c.rva             = f.Number(scale, 0, code, "at");
-		c.from            = f.Code(scale, "from", 64);
-		c.to              = f.Code(scale, "to", 64);
-		if (c.to.size() != c.from.size() || c.to.size() < sizeof(float)) f.Bad("to"); // (shorter code has no room for a scale)
-		for (const Json& at: f.List(scale, "scale_at", 1, 8)) {
-			c.scale_at.push_back(f.Number(at, "scale_at", 0, c.to.size() < 4 ? 0 : c.to.size() - 4));
-			for (size_t i = c.scale_at.back(); i < c.scale_at.back() + 4 && i < c.to.size(); i++) {
-				if (c.to[i] != 0) f.Bad("scale_at"); // (the place is left empty for Kyty's number)
-			}
+		c.bytes           = f.Number(scale, 1, 64, "bytes");
+		const auto sum    = f.Code(scale, "sha256", c.sha256.size());
+		if (sum.size() != c.sha256.size()) f.Bad("sha256");
+		std::copy(sum.begin(), sum.end(), c.sha256.begin());
+		uint32_t next = 0; // (one after the other, and none past the code that was compared)
+		for (const Json& write: f.List(scale, "writes", 1, 8)) {
+			Title::ScaleCode::Piece piece {f.Number(write, next, c.bytes, "at"), f.Code(write, "to", 64)};
+			if (piece.at + piece.to.size() > c.bytes) f.Bad("to");
+			next = piece.at + static_cast<uint32_t>(piece.to.size());
+			c.writes.push_back(std::move(piece));
+		}
+		for (const Json& value: f.List(scale, "scale_at", 1, 8)) {
+			const uint32_t at    = f.Number(value, "scale_at", 0, c.bytes);
+			const bool     empty = std::any_of(c.writes.begin(), c.writes.end(), [at](const auto& piece) { // (whole, in one of the pieces, and zeros there for Kyty's number)
+				if (at < piece.at || at - piece.at + sizeof(float) > piece.to.size()) return false;
+				const auto first = piece.to.begin() + (at - piece.at);
+				return std::all_of(first, first + sizeof(float), [](uint8_t byte) { return byte == 0; });
+			});
+			if (!empty) f.Bad("scale_at");
+			c.scale_at.push_back(at);
 		}
 		t.render_step = f.Number(lines, 2, t.output_h, "step");
 		t.scale_of    = f.Number(lines, 1, t.output_h, "scale_of");

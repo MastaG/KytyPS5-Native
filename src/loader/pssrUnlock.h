@@ -32,6 +32,7 @@
 // Header-only and pure apart from the session pointer; the parts without guest memory are unit-tested in
 // tests/NativeGpuPssrBridgeTests.cpp (TestPssrUnlock, TestPssrUnlockSaros, TestBaseViews).
 
+#include "common/sha256.h"
 #include "graphics/guest_gpu/pssr.h"
 #include "loader/bytePatch.h"
 
@@ -102,11 +103,18 @@ struct Title {
 	std::vector<Patch> patches;
 	// Another order of the title's jitters (not with KYTY_PSSR_JITTER_ORDER=0), written with the rest or not at all; may be empty.
 	std::vector<Patch> jitter_order;
-	// Code of the title's that notes its render scale, and what takes its place: the same with the scale as a number in it, at each of scale_at, where Kyty writes
-	// the player's size before the title runs. Empty: the route has none. The frames say their size themselves, so title_render_size is set with it.
+	// Code of the title's that notes its render scale: `bytes` of it, known by their sum, for the file holds none of the title's code. Kyty writes its own over parts of
+	// it before the title runs, with the player's scale as a number at each of scale_at; the rest stays. No `writes`: the route has none. The frames say their size
+	// themselves, so title_render_size is set with it.
 	struct ScaleCode {
-		uint32_t              rva = 0;
-		std::vector<uint8_t>  from, to;
+		struct Piece {
+			uint32_t             at = 0; // from rva, as scale_at
+			std::vector<uint8_t> to;
+			bool                 operator==(const Piece&) const = default;
+		};
+		uint32_t              rva = 0, bytes = 0;
+		Common::Sha256Sum     sha256 {};
+		std::vector<Piece>    writes;
 		std::vector<uint32_t> scale_at;
 	} scale_code;
 	uint32_t render_step = 2;    // the render heights are multiples of it
@@ -142,7 +150,7 @@ inline bool ScaleLoad(uint64_t scale_address, uint32_t site, uint32_t resume, st
 
 // Kyty sets the render size of this route through the title's own code (scale_code).
 inline bool WritesScale(const Title& t) {
-	return !t.scale_code.to.empty();
+	return !t.scale_code.writes.empty();
 }
 // The render height for the player's choice: a Render resolution height or percent (of scale_of lines: the same meaning
 // as without the route), else the HLX preset's ratio, else the title's default; kept within the path's range and to its
@@ -172,12 +180,15 @@ inline uint32_t RenderHeight(const Title& t, const char* preset, uint32_t rr_fix
 inline float ScaleFor(const Title& t, uint32_t height) {
 	return static_cast<float>(height) / static_cast<float>(t.output_h);
 }
-// The code that notes the scale for a render height.
-inline std::vector<uint8_t> ScaledCode(const Title& t, uint32_t height) {
-	auto        code  = t.scale_code.to;
+// Whether the title's code at `place` is what the route's file means by it.
+inline bool ScaleCodeFits(const Title& t, const uint8_t* place) {
+	return Common::Sha256({place, t.scale_code.bytes}) == t.scale_code.sha256;
+}
+// Writes what notes the scale for a render height over it.
+inline void WriteScaleCode(const Title& t, uint32_t height, uint8_t* place) {
 	const float scale = ScaleFor(t, height);
-	for (const uint32_t at: t.scale_code.scale_at) std::memcpy(code.data() + at, &scale, sizeof(scale));
-	return code;
+	for (const auto& piece: t.scale_code.writes) std::copy(piece.to.begin(), piece.to.end(), place + piece.at);
+	for (const uint32_t at: t.scale_code.scale_at) std::memcpy(place + at, &scale, sizeof(scale)); // (each lies in one of the pieces: pssrUnlockFile.h)
 }
 // Within the path's heights, at the output's aspect (the title truncates output * scale: one pixel of slack).
 inline bool RenderSizeOk(const Title& t, uint32_t w, uint32_t h) {

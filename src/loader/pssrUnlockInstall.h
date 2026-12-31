@@ -250,10 +250,9 @@ inline bool Install(Program* p) {
 		if (place != PatchPlace::Fits) return refuse("another patch changed the code at ", at, Because::PatchOn);
 	}
 	if (const auto& c = t->scale_code; WritesScale(*t)) {
-		const auto n = static_cast<uint32_t>(c.from.size());
 		std::snprintf(at, sizeof(at), "0x%x", c.rva);
-		if (!code.AsInFile(c.rva, n)) return refuse("another patch changed the code at ", at, Because::PatchOn);
-		if (std::memcmp(text + c.rva, c.from.data(), n) != 0) return refuse("the code of the render scale differs at ", at);
+		if (!code.AsInFile(c.rva, c.bytes)) return refuse("another patch changed the code at ", at, Because::PatchOn);
+		if (!ScaleCodeFits(*t, text + c.rva)) return refuse("the code of the render scale differs at ", at);
 	}
 	// The render size: the player's Render resolution choice, else the HLX preset's ratio, else the title's default.
 	uint32_t rr_fixed = 0, rr_percent = 0;
@@ -292,9 +291,8 @@ inline bool Install(Program* p) {
 		}
 	}
 	if (WritesScale(*t)) {
-		const auto bytes = ScaledCode(*t, h);
-		std::memcpy(text + t->scale_code.rva, bytes.data(), bytes.size());
-		if (!code.flush(t->scale_code.rva, static_cast<uint32_t>(bytes.size()))) return false;
+		WriteScaleCode(*t, h, text + t->scale_code.rva);
+		if (!code.flush(t->scale_code.rva, t->scale_code.bytes)) return false;
 	}
 	if (!t->title_render_size) {
 		std::memcpy(text + t->scale_site, load.data(), load.size());

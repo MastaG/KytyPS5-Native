@@ -398,31 +398,50 @@ void TestPssrFiles() {
 			// A render scale in the title's code
 			if (!good.contains("scale_code")) out = good, out["render_size"] = "scale_code", out["render_lines"] = {{"min", 720}, {"max", 2160}, {"default", 1440}, {"step", 72}, {"scale_of", 2160}};
 			else out = good;
-			out["scale_code"] = {{"at", "0x1000"}, {"from", "0102030405060708090a"}, {"to", "48b8000000000000000090"}, {"scale_at", {2, 6}}};
-			Check(read(out).title == nullptr, "the code that takes its place is longer");
-			out["scale_code"]["to"] = "48b80000000000000000";
+			const std::vector<uint8_t> shipped {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+			std::string                sum;
+			for (const uint8_t byte: Common::Sha256(shipped)) {
+				char two[3];
+				std::snprintf(two, sizeof(two), "%02x", byte);
+				sum += two;
+			}
+			using Json        = nlohmann::json;
+			out["scale_code"] = {{"at", "0x1000"}, {"bytes", 13}, {"sha256", sum}, {"scale_at", {2, 6}}};
+			out["scale_code"]["writes"] = Json::array({Json {{"at", 0}, {"to", "48b80000000000000000"}}, Json {{"at", 12}, {"to", "90"}}});
 			const auto scaled = read(out);
 			Check(scaled.title != nullptr && U::WritesScale(*scaled.title) && scaled.title->title_render_size, scaled.problem.c_str());
+			Check(U::ScaleCodeFits(*scaled.title, shipped.data()), "the code that it means");
+			auto other = shipped;
+			other[11] ^= 1; // (a byte that would stay)
+			Check(!U::ScaleCodeFits(*scaled.title, other.data()), "another code");
 			for (const auto& [height, bytes]: {std::pair {1440u, 0x3f2aaaabu}, {1080u, 0x3f000000u}, {2160u, 0x3f800000u}}) {
-				const auto code = U::ScaledCode(*scaled.title, height);
-				uint32_t   a = 0, b = 0;
+				auto     code = shipped;
+				uint32_t a = 0, b = 0;
+				U::WriteScaleCode(*scaled.title, height, code.data());
 				std::memcpy(&a, code.data() + 2, 4), std::memcpy(&b, code.data() + 6, 4);
-				Check(code.size() == 10 && code[0] == 0x48 && a == bytes && b == bytes, "the scale is in the code twice");
+				Check(code[0] == 0x48 && a == bytes && b == bytes && code[10] == 11 && code[11] == 12 && code[12] == 0x90, "the scale twice, and what lies between the pieces");
 			}
-			Check(U::RenderHeight(*scaled.title, nullptr, 0, 0) == 1440 && U::RenderHeight(*scaled.title, nullptr, 0, 67) == 1440 && U::RenderHeight(*scaled.title, nullptr, 0, 75) == 1656 &&
-			          U::RenderHeight(*scaled.title, nullptr, 0, 50) == 1080 && U::RenderHeight(*scaled.title, nullptr, 1296, 0) == 1296 && U::RenderHeight(*scaled.title, nullptr, 0, 10) == 720,
+			Check(U::RenderHeight(*scaled.title, nullptr, 0, 50) == 1080 && U::RenderHeight(*scaled.title, nullptr, 0, 75) == 1656 && U::RenderHeight(*scaled.title, nullptr, 1000, 0) == 1008 &&
+			          U::RenderHeight(*scaled.title, nullptr, 100, 0) == 720,
 			      "a percentage of the size it names, in steps, within the range");
-			auto bad = out;
-			bad["scale_code"]["to"] = "48b80000000000000100";
-			Check(read(bad).title == nullptr && read(bad).problem.find("scale_at") != std::string::npos, "something stands where the scale goes");
-			bad = out, bad["scale_code"]["scale_at"] = {7};
-			Check(read(bad).title == nullptr, "a scale past the end of the code");
-			for (const auto& [from, to]: {std::pair {"01", "00"}, {"0102", "0000"}, {"010203", "000000"}}) {
-				bad["scale_code"]["from"] = from, bad["scale_code"]["to"] = to, bad["scale_code"]["scale_at"] = {0};
-				Check(read(bad).title == nullptr && read(bad).problem.find("\"to\"") != std::string::npos, "code that is shorter than a scale");
+			const auto refused = [&](const char* key, const Json& value, const char* field, const char* what) {
+				auto bad = out;
+				bad["scale_code"][key] = value;
+				Check(read(bad).title == nullptr && read(bad).problem.find(field) != std::string::npos, what);
+			};
+			const auto pieces = [](uint32_t at, const char* to, uint32_t next, const char* then) { return Json::array({Json {{"at", at}, {"to", to}}, Json {{"at", next}, {"to", then}}}); };
+			refused("sha256", "0102", "sha256", "a sum that is none");
+			refused("bytes", 12, "\"at\"", "a piece past the code that is compared");
+			refused("writes", pieces(0, "48b80000000000000000", 12, "9090"), "\"to\"", "one that begins in it and ends past it");
+			refused("writes", pieces(0, "48b80000000000000000", 9, "90"), "\"at\"", "one over the other");
+			refused("writes", pieces(0, "48b80000000000000100", 12, "90"), "scale_at", "something stands where the scale goes");
+			for (const uint32_t at: {7u, 10u, 12u, 13u}) refused("scale_at", Json::array({at}), "scale_at", "a scale that no piece has whole");
+			for (const char* to: {"00", "0000", "000000"}) {
+				auto bad = out;
+				bad["scale_code"]["writes"] = pieces(0, to, 12, "90"), bad["scale_code"]["scale_at"] = Json::array({0});
+				Check(read(bad).title == nullptr && read(bad).problem.find("scale_at") != std::string::npos, "a piece that is shorter than a scale");
 			}
-			bad["scale_code"]["from"] = "01020304", bad["scale_code"]["to"] = "00000000";
-			Check(read(bad).title != nullptr && U::ScaledCode(*read(bad).title, 2160) == std::vector<uint8_t> {0, 0, 0x80, 0x3f}, "code that is just a scale");
+			auto bad = out;
 			bad = out, bad["render_lines"]["default"] = 1400;
 			Check(read(bad).title == nullptr && read(bad).problem.find("step") != std::string::npos, "a height between the steps");
 		} else {
@@ -716,16 +735,31 @@ void TestPssrUnlockWithoutBlocks() {
 
 // PPSA01317: a render scale in its code, no PSSR for a VR headset.
 void TestPssrUnlockScaleCode() {
+	// (The sums of FIPS 180-4's examples: none, one block, two.)
+	const auto sum = [](std::string_view text) {
+		std::string out;
+		for (const uint8_t byte: Common::Sha256({reinterpret_cast<const uint8_t*>(text.data()), text.size()})) {
+			char two[3];
+			std::snprintf(two, sizeof(two), "%02x", byte);
+			out += two;
+		}
+		return out;
+	};
+	Check(sum("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "nothing");
+	Check(sum("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "one block");
+	Check(sum("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "two");
 	namespace U = Loader::PssrUnlock;
 	const U::Title* t = U::Find("PPSA01317", "01.710.000");
 	Check(t != nullptr && U::Find("PPSA01317", "01.700.000") == nullptr, "PPSA01317 01.710.000 only");
 	Check(t->sites.empty() && t->patches.size() == 13 && t->jitter_order.empty() && t->title_render_size && U::WritesScale(*t) && t->headset_without_pssr && t->auto_exposure, "what it is");
 	Check(U::BlocksMiB(*t) == 0, "nothing for the library");
 	// The new code by its meaning: the scale twice for the scene (+0x110), 1.0 twice for the pair beside it (+0x12c).
-	const auto  code = U::ScaledCode(*t, 1440);
+	std::vector<uint8_t> code(t->scale_code.bytes, 0xcc);
+	U::WriteScaleCode(*t, 1440, code.data());
 	const float two_thirds = 1440.0f / 2160.0f;
 	float       first[2] {}, second[2] {};
 	Check(code.size() == 59 && code[0] == 0x48 && code[1] == 0xb8 && code[17] == 0x48 && code[18] == 0xb8, "they stand in instructions that take 8 bytes");
+	Check(std::all_of(code.begin() + 40, code.begin() + 53, [](uint8_t byte) { return byte == 0xcc; }), "the copy of the pair behind them stays the title's");
 	std::memcpy(first, code.data() + 2, 8), std::memcpy(second, code.data() + 19, 8);
 	Check(first[0] == two_thirds && first[1] == two_thirds && second[0] == 1.0f && second[1] == 1.0f, "the scales");
 	for (uint32_t h = 720; h <= 2160; h += 72) {

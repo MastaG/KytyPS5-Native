@@ -269,7 +269,7 @@ void TestRouteSetsTheSize() {
 	namespace Table = Loader::RenderModeTable;
 	Route::Title title;
 	title.title_render_size = true;
-	title.scale_code        = {.rva = 0, .from = std::vector<uint8_t>(4), .to = std::vector<uint8_t>(4), .scale_at = {0}};
+	title.scale_code        = {.rva = 0, .bytes = 4, .sha256 = {}, .writes = {{0, std::vector<uint8_t>(4)}}, .scale_at = {0}};
 	title.scale_of = 2160, title.render_step = 72;
 	title.min_render_h = 720, title.max_render_h = 2160, title.default_render_h = 1440, title.output_w = 3840, title.output_h = 2160;
 	const Route::Session session {0, &title, 2944, 1656, 0, nullptr};
