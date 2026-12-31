@@ -1565,8 +1565,8 @@ void SaveMenuChoiceNow() {
 		}
 	}
 	std::vector<std::string> kept;
-	// The player's choice, never what Kyty has put in its place. None, where Kyty picks: no line, for "game" is a choice too (it leaves a game's PSSR path closed).
-	const auto chosen     = PicksUpscaler() ? ChosenUpscaler() : CurrentSettings().upscaler;
+	// The player's choice, never what Kyty has put in its place, nor "game" for one that a switch holds back. None, where Kyty picks: no line, for "game" is a choice too (it leaves a game's PSSR path closed).
+	const auto chosen     = KeptUpscaler();
 	const bool in_row     = static_cast<size_t>(chosen) < Picture::Upscale::kInTheRow;
 	const bool none_chosen = chosen == UpscalerKind::Game && (PicksUpscaler() || (next.source == "pssr" && g_source_chosen.load() && KytyPicksNext(next)));
 	bool had_upscaler = false, had_framegen = false; // (menu V2: such a line is kept up to date, not dropped)
@@ -1800,7 +1800,7 @@ void V2StepImage(IP::RowKey k, int step) {
 				g_next.upscaler = next && to != static_cast<int>(im.now.upscaler) ? IP::OptionValue(k, to) : "";
 			}
 			std::scoped_lock lock(g_stage_mutex);
-			g_staged.up       = !next && kind != (PicksUpscaler() ? im.now.upscaler : CurrentSettings().upscaler);
+			g_staged.up       = !next && kind != (PicksUpscaler() ? im.now.upscaler : KeptUpscaler());
 			g_staged.upscaler = kind;
 			break;
 		}
@@ -2108,11 +2108,10 @@ void ApplyStaged(MenuState after) {
 		    RrApply(v, to);
 	    },
 	    .upscaler = [&k, &again](UpscalerKind to) {
-		    const auto chosen = [] { return PicksUpscaler() ? ChosenUpscaler() : CurrentSettings().upscaler; }; // (what Kyty has picked is not his choice)
-		    k.before.upscaler = chosen();
+		    k.before.upscaler = KeptUpscaler(); // (what Kyty has picked is not his choice)
 		    ApplySettings({.upscaler = to});
 		    // Refused (its library is missing: ApplySettings reported it, G47): nothing to keep or revert for the upscaler
-		    k.before.up = chosen() == to;
+		    k.before.up = KeptUpscaler() == to;
 		    if (k.before.up) {
 			    g_user_set.fetch_or(kUserUpscaler);
 			    if (to == UpscalerKind::Game) g_source_chosen = false;

@@ -1939,6 +1939,24 @@ PICTURE_TEST(RunPicksWithoutTheStore) {
 	const auto against = g.run.choices.AgainstInFrame();
 	CHECK(against.code == Control::Because::OffBy && against.detail == "KYTY_QSSR_STORE=0");
 }
+// A switch holds back the QSSR that he has chosen: what runs instead is not his choice. Where Kyty picks, FSR 3.1.6; else the game's own, until he takes that himself.
+PICTURE_TEST(RunKeepsAChoiceThatIsSwitchedOff) {
+	{
+		PickGame g("qssr", Upscale::Qssr::Copy::NotKnownYet, {{"KYTY_QSSR_STORE", "0"}});
+		CHECK(g.Runs(UpscalerKind::Fsr3) && g.Chosen() == UpscalerKind::Qssr && g.run.choices.Kept() == UpscalerKind::Qssr && g.Row() == kFsr3Runs + "KYTY_QSSR_STORE=0 turns it off");
+		g.run.changes.Apply({.upscaler = UpscalerKind::Fsr3}); // (it runs already: from now on as his)
+		CHECK(g.Runs(UpscalerKind::Fsr3) && g.Chosen() == UpscalerKind::Fsr3 && g.Row().empty());
+	}
+	for (const char* off: {"KYTY_QSSR", "KYTY_QSSR_STORE"}) {
+		auto& run = NewRun({{"KYTY_UPSCALER", "qssr"}, {"KYTY_QSSR", "1"}, {off, "0"}});
+		CHECK(run.choices.Now().upscaler == UpscalerKind::Game && !run.choices.Upscales() && run.choices.Chosen() == UpscalerKind::Qssr && run.choices.Kept() == UpscalerKind::Qssr);
+		CHECK(run.changes.Refused() && !run.choices.AgainstInFrame().detail.empty());
+		run.changes.Apply({.output_h = 1440}); // (another row's change)
+		CHECK(run.choices.Kept() == UpscalerKind::Qssr);
+		run.changes.Apply({.upscaler = UpscalerKind::Game});
+		CHECK(run.choices.Kept() == UpscalerKind::Game && !run.changes.Refused());
+	}
+}
 // HLX is not set up: another one runs, the row says why, and the choice is still his.
 PICTURE_TEST(RunPicksForAChoiceThatIsNotSetUp) {
 	for (const bool copy: {true, false}) {

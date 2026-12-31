@@ -149,6 +149,8 @@ Switches ReadSwitches();
 bool HlxVulkanAsked();
 // Switches::qssr alone, of this process: for the start of a game, and for a command without one.
 QssrSwitches QssrOfThisProcess();
+// Why its switches do not let QSSR run, on neither of its two ways; None: they do.
+Cause QssrNotAllowed(const QssrSwitches& qssr);
 // StartChoices::upscaler, Switches::taa and TitleSwitches::profile alone, of this process: before the game's code runs.
 UpscalerKind StartUpscalerOfThisProcess();
 // Whether Kyty picks one on a game's PSSR path where the start names none (upscalerPick.h).

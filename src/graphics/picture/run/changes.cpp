@@ -49,6 +49,10 @@ void Changes::Apply(const Control::Change& asked) {
 	if (asked.upscaler == UpscalerKind::Qssr) choices_.TryAgain(); // (chosen by hand: his word on a last run that did not end in order)
 	if (choices_.Picks() && (!asked.upscaler || Available(*asked.upscaler))) return ApplyPicking(asked);
 	ApplyNow(asked);
+	if (asked.upscaler && choices_.Now().upscaler == *asked.upscaler) { // (it is taken, also where it ran already in the place of one that a switch holds back)
+		choices_.ForgetSwitchedOff();
+		refusal_.Forget();
+	}
 }
 void Changes::TryAgain() {
 	std::lock_guard lock(mutex_);
@@ -151,7 +155,11 @@ Control::UpscalerPick::Told Changes::Told() const {
 }
 // The sizes as they were asked for, and with them the upscaler that is to run: one change, so that what runs is stopped once.
 void Changes::ApplyPicking(Control::Change asked) {
-	if (asked.upscaler) PlayerChooses(*asked.upscaler);
+	if (asked.upscaler) {
+		PlayerChooses(*asked.upscaler);
+		choices_.ForgetSwitchedOff();
+		refusal_.Forget();
+	}
 	if (asked.render || asked.output_h) pick_.OtherSize();
 	const bool again = asked.upscaler.has_value();
 	asked.upscaler   = Pick(asked.Of(choices_.Now()));

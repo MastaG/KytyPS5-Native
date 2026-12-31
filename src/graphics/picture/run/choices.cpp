@@ -37,7 +37,9 @@ Control::Choices First(const Control::Switches& switches) {
 }
 } // namespace
 
-Choices::Choices(Title& title, const Emulator& emulator): title_(title), emulator_(emulator), choices_(First(title.Switches())) {}
+Choices::Choices(Title& title, const Emulator& emulator): title_(title), emulator_(emulator), choices_(First(title.Switches())) {
+	if (const auto& start = title.Switches().start; !start.automatic) switched_off_ = start.refused;
+}
 
 Control::Mode Choices::Mode() const {
 	const auto fixed = title_.Switches().mode;
@@ -145,7 +147,7 @@ Control::Cause Choices::NoPlaceInFrame() const {
 	return AtLastPassWith(now) ? Control::Cause {} : Control::Cause {Because::NeedsFixed, Control::UpscalerName(now.upscaler)};
 }
 Control::Cause Choices::AgainstInFrame() const {
-	if (!title_.Switches().qssr.store) return {Because::OffBy, "KYTY_QSSR_STORE=0"}; // (nobody looks at the copy then)
+	if (auto off = Control::QssrNotAllowed(title_.Switches().qssr); off.code != Because::None) return off;
 	const auto            again = Although();
 	const std::lock_guard lock(copy_mutex_);
 	return Control::AgainstCopy(copy_, again);
@@ -184,8 +186,12 @@ bool Choices::Picks() const {
 }
 UpscalerKind Choices::Chosen() const {
 	if (Picks() && PlayerKnown()) return static_cast<UpscalerKind>(player_.load());
+	if (const auto off = switched_off_.load(); off != UpscalerKind::Game) return off;
 	const auto now = Now().upscaler, asked = StoodInFor();
 	return asked != UpscalerKind::Game && now == Upscale::Of(asked).stand_in ? asked : now;
+}
+UpscalerKind Choices::Kept() const {
+	return Picks() || switched_off_ != UpscalerKind::Game ? Chosen() : Now().upscaler;
 }
 bool Choices::RefusesSdr() const {
 	return Upscale::Of(Now().upscaler).server == Upscale::Server::InFrame && UpscalesAtLastPass() && title_.LastPassSeen() && !title_.LastPassIsHdr();

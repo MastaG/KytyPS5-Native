@@ -38,6 +38,7 @@ bool     UpscalerAvailable(UpscalerKind u);
 bool     UpscalerLibraryMissing(UpscalerKind u); // Upscale::LibraryMissing
 // The upscaler that was asked for at the start and whose library is missing (Upscale::Description::stand_in runs, G47 A3). Game: none.
 UpscalerKind ChosenUpscaler(); // the player's choice (Choices::Chosen). CurrentSettings has what runs in its place, or what Kyty has picked where this is Game
+UpscalerKind KeptUpscaler();   // Choices::Kept: the one for the menu file
 bool         PicksUpscaler();  // Choices::Picks
 void         TryUpscalerAgain(); // Changes::TryAgain
 

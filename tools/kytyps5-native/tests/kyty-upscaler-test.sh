@@ -550,6 +550,24 @@ if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
 		check "${t% *}: without PS5 Pro nothing is picked" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
 		rm -rf "$T"
 	done
+	# QSSR is chosen and a switch holds it back: a start for the game's own upscaler, which is what Kyty runs then; the choice is passed on, for Kyty says why.
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002"; do
+		for off in KYTY_QSSR=0 KYTY_QSSR_STORE=0 "KYTY_QSSR_PSSR=0 KYTY_QSSR_TAA=0"; do
+			for source in '' 'KYTY_IMAGE_SOURCE=pssr\n'; do
+				[[ $t$source = PPSA38500* ]] || [ -n "$source" ] || continue # (without PS5 Pro nothing of Kyty's runs there)
+				route $t "KYTY_UPSCALER=qssr\n$source" KYTY_QSSR=1 KYTY_QSSR_PICK=0 $off
+				check "${t% *}: $off, ${source:+PS5 Pro, }a start for the game's own" '[ -z "$(envv KYTY_PSSR_BASE)$(envv KYTY_RENDER_PRESET_PATCH)$(envv KYTY_UPSCALE_PRESET)" ] && [ "$(envv KYTY_UPSCALER)" = qssr ] && quiet'
+				rm -rf "$T"
+			done
+		done
+	done
+	route PPSA38500 01.002.001 'KYTY_UPSCALER=qssr\n' KYTY_QSSR=1 KYTY_QSSR_TAA=0
+	check "KYTY_QSSR_TAA=0 beside the game's TAA: the same" '[ -z "$(envv KYTY_RENDER_PRESET_PATCH)" ] && [ "$(envv KYTY_UPSCALER)" = qssr ]'
+	printf 'KYTY_UPSCALER=qssr\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+	printf 'KYTY_QSSR=1\nKYTY_QSSR_STORE=0\n' > "$C/env/$ID"
+	run
+	check "where Kyty picks another for it: a start for that one" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)" = performance1440 ] && [ "$(envv KYTY_UPSCALER)" = qssr ]'
+	rm -rf "$T"
 	route PPSA38500 01.002.001 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
 	sizes() { envv KYTY_UPSCALE_PRESET; envv KYTY_UPSCALE_OUTPUT; envv KYTY_RENDER_PRESET_PATCH; }
 	none=$(sizes)

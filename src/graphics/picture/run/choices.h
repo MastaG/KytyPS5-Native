@@ -46,6 +46,9 @@ public:
 	[[nodiscard]] bool        Picks() const;
 	// The player's choice, whatever runs. Game: none, or the game's own.
 	[[nodiscard]] Control::UpscalerKind Chosen() const;
+	// What the menu file keeps as his choice: it, where Kyty picks or a switch does not let it run, for that passes; else what runs, which his choice is set to.
+	[[nodiscard]] Control::UpscalerKind Kept() const;
+	void                      ForgetSwitchedOff() { switched_off_ = Control::UpscalerKind::Game; } // (he has chosen another)
 	void                      PlayerChose(Control::UpscalerKind upscaler) { player_ = static_cast<int>(upscaler); } // (while Kyty picks)
 	[[nodiscard]] bool        PlayerKnown() const { return player_ >= 0; }
 	void                      ForgetStandIn() { stood_in_for_ = Control::UpscalerKind::Game; }
@@ -111,6 +114,7 @@ private:
 	Control::PlayerChoices   choices_;
 	Control::AutomaticStart  automatic_;
 	std::atomic<Control::UpscalerKind> stood_in_for_ {Control::UpscalerKind::Game};
+	std::atomic<Control::UpscalerKind> switched_off_ {Control::UpscalerKind::Game}; // Control::StartChoices::refused, his choice all the same
 	std::atomic<uint32_t>    output_ {0}; // (w << 16) | h
 	std::atomic<int>         player_ {-1}; // his choice while Kyty picks; < 0: not taken from the start yet
 	mutable std::mutex       copy_mutex_; // for what follows

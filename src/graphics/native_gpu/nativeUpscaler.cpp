@@ -310,6 +310,7 @@ void ApplySettings(const Control::Change& asked) { g_run.changes.Apply(asked); }
 bool UpscalerAvailable(UpscalerKind u) { return g_run.changes.Available(u); }
 bool UpscalerLibraryMissing(UpscalerKind u) { return g_run.choices.LibraryMissing(u); }
 UpscalerKind ChosenUpscaler() { return g_run.choices.Chosen(); }
+UpscalerKind KeptUpscaler() { return g_run.choices.Kept(); }
 bool PicksUpscaler() { return g_run.choices.Picks(); }
 void TryUpscalerAgain() { g_run.changes.TryAgain(); }
 InFrameOffer UpscalerInFrame() {

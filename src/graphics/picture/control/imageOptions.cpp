@@ -178,7 +178,7 @@ std::string NoPlaceNow(const Ask& a, OptionState& o) {
 // passes, so a choice of it stays.
 void InFrameOption(const Ask& a, const OptionRoom& room, UpscalerKind u, OptionState& o) {
 	const auto& caps = a.caps;
-	o.hidden         = !caps.in_frame_on;
+	o.hidden         = !caps.in_frame_on && a.want.upscaler != u; // (chosen, and switched off since: it stays in sight, with the reason)
 	if (o.hidden) return Off(o, OptionMissing(RowKey::Upscaler, static_cast<int>(u)));
 	if (caps.in_frame_copy.code != Because::None) Off(o, ReasonOf(caps.in_frame_copy));
 	if (auto way = NoPlaceNow(a, o); !way.empty()) Off(o, std::move(way));
