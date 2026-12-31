@@ -414,6 +414,12 @@ int KYTY_SYSV_ABI PadVrControllerSetTriggerEffects(int left_handle, int right_ha
 	const auto named = [param](int hand) { return (param->trigger_mask & (1u << hand)) != 0; };
 	if ((param->trigger_mask & ~0x03u) != 0 || (named(0) && !TriggerEffectValid(param->command[0])) ||
 	    (named(1) && !TriggerEffectValid(param->command[1]))) {
+		static std::atomic_bool refused {false};
+		if (!refused.exchange(true)) {
+			const auto& [l, r] = param->command;
+			Log::WriteToConsoleAndLog(fmt::format("VR: a trigger effect of the title was refused: for {:#x}, left {}: {} {} {}, right {}: {} {} {}\n", param->trigger_mask, l.mode,
+			                                      l.data[0], l.data[1], l.data[2], r.mode, r.data[0], r.data[1], r.data[2]));
+		}
 		return PAD_ERROR_INVALID_ARG;
 	}
 	std::lock_guard lock(g_trigger_mutex);
@@ -423,10 +429,15 @@ int KYTY_SYSV_ABI PadVrControllerSetTriggerEffects(int left_handle, int right_ha
 			g_triggers[hand].Update();
 		}
 	}
-	static bool logged = false;
-	if (const auto& c = param->command[named(1) ? 1 : 0]; !logged && param->trigger_mask != 0 && c.mode != 0) {
-		logged = true;
-		Log::WriteToConsoleAndLog(fmt::format("VR: the title set a trigger effect on the Sense controllers: kind {}, {} {} {}\n", c.mode, c.data[0], c.data[1], c.data[2]));
+	// The first of each kind that does something.
+	static uint32_t logged = 0;
+	for (int hand = 0; hand < 2; hand++) {
+		const auto& c = param->command[hand];
+		if (named(hand) && (logged & (1u << c.mode)) == 0 && TriggerEffectState(c, 255, 0) != 0) {
+			logged |= 1u << c.mode;
+			Log::WriteToConsoleAndLog(
+			    fmt::format("VR: the title set a trigger effect on the {} Sense controller: kind {}, {} {} {}\n", hand == 0 ? "left" : "right", c.mode, c.data[0], c.data[1], c.data[2]));
+		}
 	}
 	return OK;
 }

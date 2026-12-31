@@ -1653,7 +1653,8 @@ void TestSenseTriggerStates() {
 		// Refused: nothing of it counts.
 		auto wrong            = gun;
 		wrong.trigger_mask    = 3;
-		wrong.command[0].mode = 1;
+		wrong.command[0].mode    = 1;
+		wrong.command[0].data[1] = 8;
 		wrong.command[1].data[1] = 2;
 		Check(PadVrControllerSetTriggerEffects(left, right, &wrong) == PAD_ERROR_INVALID_ARG && says(0, 3), "an effect that cannot be was taken");
 		wrong.trigger_mask = 4;
