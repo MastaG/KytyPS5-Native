@@ -202,7 +202,9 @@ std::optional<Facts::JitterOrder> ReadJitterOrder(Fields& taa) {
 		const bool kinds  = p.Number("own", 0, 127, &places.own) && p.Number("halton", 0, 127, &places.halton) && p.Number("first", 0, 1, &places.first) && places.own != places.halton;
 		const bool object = p.Number("object", 0, 15, &places.object) && places.object != kRdx && p.Number("kind_at", 0, kOffset, &places.kind_at);
 		places.code.len   = Loader::PatchBytes(p.Text("from"), places.code.from);
-		if (found && kinds && object && places.code.len >= kJump && places.code.from[0] == 0x8b && (places.code.from[1] >> 3 & 7) == kRcx) return o;
+		// mov ecx, [...], and not by the place of the instruction: Kyty runs these bytes at another one.
+		const bool reads = places.code.len >= kJump && places.code.from[0] == 0x8b && (places.code.from[1] >> 3 & 7) == kRcx && (places.code.from[1] & 0xc7) != 0x05;
+		if (found && kinds && object && reads) return o;
 	}
 	taa.Note("jitter_order");
 	return std::nullopt;
