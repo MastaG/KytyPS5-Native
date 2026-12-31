@@ -171,12 +171,12 @@ void Notices::FollowJitterRound(bool title_stands_in) {
 	if (own == 0) return;
 	const uint32_t forced = title_.Switches().taa.jitter_round;
 	const auto     now    = title_stands_in ? Adapters::Taa::UpscaledSizes {} : frames_.Upscaled();
-	const auto     length = title_stands_in ? jitter_round_.GamesOwn(own) : jitter_round_.Upscaling(now, own, forced);
-	if (!length) return;
+	const auto     steps  = title_stands_in ? jitter_round_.GamesOwn(own) : jitter_round_.Upscaling(now, own, forced);
+	if (!steps) return;
 	frames_.JitterRoundEnds();
-	if (title_stands_in) return emulator_.set_jitter_round(*length, "for the game's own TAA");
+	if (title_stands_in) return emulator_.set_jitter_round(*steps, "for the game's own TAA");
 	const auto text = [](Size size) { return std::to_string(size.w) + "x" + std::to_string(size.h); };
-	emulator_.set_jitter_round(*length, "for Kyty's upscaler, " + text(now.render) + " to " + text(now.output) +
+	emulator_.set_jitter_round(*steps, "for Kyty's upscaler, " + text(now.render) + " to " + text(now.output) +
 	                                        (forced != 0 ? " (KYTY_TAA_JITTER_ROUND)" : ""));
 }
 

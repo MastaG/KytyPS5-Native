@@ -81,6 +81,7 @@ std::atomic<bool>     g_own_there {true};
 std::atomic<int>      g_sharpen {-1};
 std::atomic<bool>     g_filter_sharpens {false}; // the filter after the picture, and not the upscaler
 std::atomic<uint32_t> g_round {8};    // of the title's jitters, whose own has 8 frames
+std::atomic<bool>     g_spread {false}; // and whether they come in Kyty's order
 std::atomic<int>      g_rounds {0};   // how often the run has changed it
 std::atomic<int>      g_by_kyty {-1}; // who makes the picture, as the run has told the loader; -1: not yet
 std::atomic<const char*> g_title {"PPSA38500"};
@@ -142,7 +143,7 @@ constexpr Run::Emulator kEmulator {
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
     .own_jitter_round    = [] { return 8u; },
-    .set_jitter_round    = [](uint32_t length, const std::string&) { g_round = length, g_rounds++; },
+    .set_jitter_round    = [](Picture::Facts::JitterSteps steps, const std::string&) { g_round = steps.frames, g_spread = steps.spread, g_rounds++; },
     .picture_by_kyty     = [](bool on) { g_by_kyty = on ? 1 : 0; },
     .sharpen_step        = [] { return g_sharpen.load(); },
     .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler, InTheMiddle(); },
@@ -189,6 +190,7 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500", bool load
 	Control::ClearFallback("upscaler");
 	g_sharpen = -1;
 	g_round   = 8;
+	g_spread  = false;
 	g_rounds  = 0;
 	g_by_kyty = -1;
 	MemoryIs(kPlenty);
@@ -722,19 +724,19 @@ PICTURE_TEST(RunTellsTheRoundOfTheJitters) {
 	Starts(run);
 	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && round(run) == 8 && g_rounds == 0); // (no frame has shown the sizes)
 	takes(run, k1080, k2160);
-	CHECK(round(run) == 33 && round(run) == 33 && g_rounds == 1 && g_by_kyty == 1);
+	CHECK(round(run) == 32 && round(run) == 32 && g_spread && g_rounds == 1 && g_by_kyty == 1);
 	takes(run, k1080, k1440);
-	CHECK(round(run) == 15);
+	CHECK(round(run) == 14);
 	takes(run, k1440, k2160);
-	CHECK(round(run) == 19 && g_rounds == 3);
+	CHECK(round(run) == 18 && g_rounds == 3);
 	CHECK(run.upscaler.TakeHistoryBegins() && !run.upscaler.TakeHistoryBegins());
 
 	run.changes.Apply({.upscaler = UpscalerKind::Game});
-	CHECK(round(run) == 8 && g_by_kyty == 0 && Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+	CHECK(round(run) == 8 && !g_spread && g_by_kyty == 0 && Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
 	Starts(run);
 	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && round(run) == 8 && run.upscaler.TakeHistoryBegins()); // (the sizes were the last run's)
 	takes(run, k1080, k2160);
-	CHECK(round(run) == 33);
+	CHECK(round(run) == 32);
 
 	FakeBoard::g_server.dies = true; // the choice stays, the game's own takes over
 	Owes(run, 1);

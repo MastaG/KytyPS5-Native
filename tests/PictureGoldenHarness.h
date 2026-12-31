@@ -270,9 +270,9 @@ uint32_t OwnRound() {
 	Golden::NotUnderTheLock("the round of the jitters");
 	return Golden::g_own_jitter_round;
 }
-void SetRound(uint32_t length, const std::string& why) {
+void SetRound(Picture::Facts::JitterSteps steps, const std::string& why) {
 	Golden::NotUnderTheLock("the round of the jitters");
-	Golden::Line("  the game's jitters: a round of %u frames, %s", length, why.c_str());
+	Golden::Line("  the game's jitters: %u steps in %s order, %s", steps.frames, steps.spread ? "Kyty's" : "the game's", why.c_str());
 }
 } // namespace TaaJitterOrder
 namespace FadePattern {

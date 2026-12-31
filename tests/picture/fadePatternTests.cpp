@@ -415,6 +415,7 @@ PICTURE_TEST(FadePatternIsApartFromOtherChanges) {
 		};
 		CHECK(taa.jitter_order.has_value());
 		apart(taa.jitter_order->code.rva, taa.jitter_order->code.len);
+		apart(taa.jitter_order->places->code.rva, taa.jitter_order->places->code.len);
 		const std::string version = name.substr(0, name.rfind('-')); // <title id>-<version>
 		for (const auto& e: std::filesystem::directory_iterator(KYTY_TITLE_PROFILES)) {
 			const std::string file = e.path().filename().string();

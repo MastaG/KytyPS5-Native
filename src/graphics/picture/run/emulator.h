@@ -40,7 +40,7 @@ struct Emulator {
 	bool (*writes_own_target)()      = nullptr; // it takes the height of "Upscale to" itself
 	// The round of the jitters of the game's TAA, in frames (loader/taaJitterOrder.h): the game's own, 0 where Kyty does not change it; and another. `why`: for the log.
 	uint32_t (*own_jitter_round)()                               = nullptr;
-	void (*set_jitter_round)(uint32_t length, const std::string& why) = nullptr;
+	void (*set_jitter_round)(Facts::JitterSteps, const std::string& why) = nullptr;
 	// Whether one of Kyty's upscalers makes the picture, or is about to; else it is the game's own. The pattern of what fades in it follows (loader/fadePattern.h).
 	void (*picture_by_kyty)(bool on) = nullptr;
 

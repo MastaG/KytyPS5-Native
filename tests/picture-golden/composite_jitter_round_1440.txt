@@ -172,7 +172,7 @@ title PPSA38500 01.002.001
   log: {"event":"hlx_composite","invocation":1,"render":[2560,1440],"output":[2560,1440],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":2}
 
 [behind it]
-  the game's jitters: a round of 9 frames, for Kyty's upscaler, 2560x1440 to 2560x1440
+  the game's jitters: 8 steps in Kyty's order, for Kyty's upscaler, 2560x1440 to 2560x1440
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 2560x1440
@@ -340,7 +340,7 @@ title PPSA38500 01.002.001
   log: {"event":"hlx_composite","invocation":2,"render":[1920,1080],"output":[2560,1440],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":2}
 
 [behind it]
-  the game's jitters: a round of 15 frames, for Kyty's upscaler, 1920x1080 to 2560x1440
+  the game's jitters: 14 steps in Kyty's order, for Kyty's upscaler, 1920x1080 to 2560x1440
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 15, output 2560x1440
@@ -357,7 +357,7 @@ title PPSA38500 01.002.001
   log: {"event":"settings","upscaler":"Game","preset":"Performance","level":15,"output_h":0,"sharpness":-1}
 
 [behind it]
-  the game's jitters: a round of 8 frames, for the game's own TAA
+  the game's jitters: 8 steps in the game's order, for the game's own TAA
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 15, output 2560x1440

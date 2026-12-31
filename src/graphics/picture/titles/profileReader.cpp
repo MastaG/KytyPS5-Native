@@ -188,16 +188,19 @@ std::optional<Facts::JitterOrder> ReadJitterOrder(Fields& taa) {
 	Fields f = taa.In("jitter_order");
 	if (!f.Present()) return std::nullopt;
 	Facts::JitterOrder o;
-	auto&              code   = o.code;
-	const bool         at     = f.Number("at", 0, kOffset, &code.rva);
-	const uint8_t      to     = Loader::PatchBytes(f.Text("to"), code.to);
-	code.len                  = Loader::PatchBytes(f.Text("from"), code.from);
-	const bool         number = f.Number("number_at", 0, code.kMost - sizeof(uint32_t), &o.number_at);
-	const bool         round  = f.Number("game", 1, o.kLongest, &o.own);
-	const auto*        place  = code.to + o.number_at;
-	if (at && number && round && code.len != 0 && to == code.len && o.number_at + sizeof(uint32_t) <= code.len && (code.rva + o.number_at) % sizeof(uint32_t) == 0 &&
-	    std::all_of(place, place + sizeof(uint32_t), [](uint8_t b) { return b == 0; })) {
-		return o;
+	auto&              code  = o.code;
+	const bool         at    = f.Number("at", 0, kOffset, &code.rva);
+	const bool         steps = f.Number("game", 1, o.kLongest, &o.own);
+	code.len                 = Loader::PatchBytes(f.Text("from"), code.from);
+	if (at && steps && code.len >= 5 && std::equal(std::begin(o.kDivision), std::end(o.kDivision), code.from + code.len - sizeof(o.kDivision))) {
+		Fields p = f.In("places");
+		if (!p.Present()) return o;
+		auto&      places = o.places.emplace();
+		const bool found  = p.Number("at", 0, kOffset, &places.code.rva);
+		const bool kinds  = p.Number("kind_at", 0, Loader::BytePatch::kMost - 1, &places.kind_at) && p.Number("halton", 0, 255, &places.halton) && p.Number("first", 0, 1, &places.first);
+		places.code.len   = Loader::PatchBytes(p.Text("from"), places.code.from);
+		const auto to     = Loader::PatchBytes(p.Text("to"), places.code.to);
+		if (found && kinds && places.code.len != 0 && to == places.code.len && places.kind_at < to && places.code.to[places.kind_at] != places.halton) return o;
 	}
 	taa.Note("jitter_order");
 	return std::nullopt;
