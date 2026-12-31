@@ -43,6 +43,7 @@ struct UpscalerFacts {
 	// PSSR: the upscaler takes the game's own packets, and a plain scaling pass writes those it does not take.
 	struct Packets {
 		bool        upscaled      = false;   // (else a diagnostic mode: no upscaler is meant to run)
+		bool        in_headset    = false;   // the game shows a VR headset its picture and makes no packets for it: its own upscaler does that
 		double      plain_seconds = -1;      // how long plain scaling has written every packet; < 0: it does not
 		const char* plain_reason  = nullptr; // the code of the last packet
 		int64_t     unwritten_ms  = -1;      // how long nothing has written them; < 0: none has come yet
@@ -82,7 +83,9 @@ struct Gone {
 std::optional<Gone> WhyGone(const UpscalerFacts& facts);
 
 // The row's report for `between`. It says what goes on now, and nothing about the run as a whole: the plan file, which is read after the game, leaves it out.
-inline bool BetweenScenes(const Fallback& f) { return f.state == FallbackState::Paused && f.row == "upscaler" && f.code == Because::NoScene; }
+inline bool BetweenScenes(const Fallback& f) {
+	return f.state == FallbackState::Paused && f.row == "upscaler" && (f.code == Because::NoScene || f.code == Because::VrHeadset);
+}
 
 // The upscaler a change of the settings did not take. Held until another one is taken or the player has been told.
 class Refusal { // any thread

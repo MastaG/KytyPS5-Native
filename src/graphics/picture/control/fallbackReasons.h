@@ -202,7 +202,7 @@ inline constexpr FallbackReason kFallbackReasons[] = { // by Because
     {"settings_file", "by settings file", "This game's settings file rules it out"},
     {"patch_on", "a patch is on", "A patch that is on for this game is in the way"},
     {"pro_mode", "Pro mode is on", "Pro console mode is on"},
-    {"vr_headset", "VR headset", "This game doesn't use it with a VR headset. It works with VR headset set to Off"},
+    {"vr_headset", "not in VR", "This game doesn't use it in VR. It goes on when VR ends"},
     {"file_damaged", "file damaged", "Kyty's file for this game is damaged. Update all of Kyty"},
     {"needs_upscaler", "needs an upscaler", "It needs one of Kyty's upscalers"},
     {"not_with_mako_program", "not with this FG", "It does not work with the Original MAKO FG program"},

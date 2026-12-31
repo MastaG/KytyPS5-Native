@@ -133,7 +133,7 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 	t.max_render_h     = f.Number(lines, t.min_render_h, t.output_h, "max");
 	t.default_render_h = f.Number(lines, t.min_render_h, t.max_render_h, "default");
 
-	if (root.contains("vr")) t.not_with_vr = !f.Flag(root, "vr");
+	if (root.contains("vr")) t.headset_without_pssr = !f.Flag(root, "vr");
 	if (root.contains("auto_exposure")) t.auto_exposure = f.Flag(root, "auto_exposure");
 
 	const std::string size = f.Text(root, "render_size");

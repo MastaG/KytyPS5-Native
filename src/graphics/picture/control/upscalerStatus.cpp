@@ -19,6 +19,7 @@ public:
 	UpscalerAnswer Instead(Because why, Lasts lasts = Lasts::Until) const { return Instead(Cause {why}, lasts); }
 	UpscalerAnswer NoPlace() const { return Instead(f_.no_place, f_.no_place.code == Because::QssrChecking ? Lasts::Waits : Lasts::Until); }
 	UpscalerAnswer Nothing(Because why) const { return With({kSwitchedOff, "Off"}, {why}, Lasts::Until); }
+	UpscalerAnswer GamesOwn(Because why) const { return With(RunsAs(UpscalerKind::Game), {why}, Lasts::Waits); }
 	UpscalerAnswer NotYet(Because why) const { return With({kNothingYet, "no upscaler yet"}, {why}, Lasts::Starts); }
 	// Both routes: the upscaler's program is gone, or was never there. Nothing: it is there, or on its way.
 	std::optional<UpscalerAnswer> IsGone() const {
@@ -72,6 +73,7 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 	}
 	if (f.no_place.code != Because::None) return answer.NoPlace();
 	if (const auto gone = answer.IsGone()) return *gone;
+	if (p.in_headset) return answer.GamesOwn(Because::VrHeadset);
 	if (p.unwritten_ms < 0) return answer.NotYet(Because::FirstScene);
 	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing(Because::PssrUnusable);
 	if (!plain && p.taken == 0) return answer.NotYet(Because::None);

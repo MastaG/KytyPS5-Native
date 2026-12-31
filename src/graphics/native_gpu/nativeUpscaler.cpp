@@ -37,6 +37,7 @@
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
+#include "graphics/presentation/vrInput.h"
 #include "kernel/memory.h"
 #include "loader/fadePattern.h"
 #include "loader/pssrUnlock.h"
@@ -124,6 +125,11 @@ constexpr Emulator kEmulator {
 	        return largest;
         },
     .pssr_undecided     = Loader::PssrUnlock::Deciding,
+    .pssr_not_in_headset =
+        [] {
+	        const auto* s = Loader::PssrUnlock::Active();
+	        return s != nullptr && s->title->headset_without_pssr && Libs::Vr::TitleShowsInHeadset();
+        },
     .want_upsampling    = Loader::RenderDrsBounds::WantUpsampling,
     .writes_own_target  = [] { return Loader::RenderDrsBounds::State().target; },
     .own_jitter_round   = Loader::TaaJitterOrder::OwnRound,

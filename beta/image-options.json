@@ -1094,8 +1094,8 @@
     },
     {
       "code": "vr_headset",
-      "short": "VR headset",
-      "text": "This game doesn't use it with a VR headset. It works with VR headset set to Off"
+      "short": "not in VR",
+      "text": "This game doesn't use it in VR. It goes on when VR ends"
     },
     {
       "code": "file_damaged",

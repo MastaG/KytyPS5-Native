@@ -86,6 +86,7 @@ std::atomic<int>      g_rounds {0};   // how often the run has changed it
 std::atomic<int>      g_by_kyty {-1}; // who makes the picture, as the run has told the loader; -1: not yet
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
+std::atomic<bool>     g_in_headset {false}; // the game shows its picture in a VR headset, for which it makes no PSSR
 std::atomic<bool>     g_own_sizes {false}; // and the game sets its render size itself, up to this many lines
 std::atomic<uint32_t> g_largest_lines {0};
 std::atomic<Upscale::InFrame*> g_in_frame {nullptr}; // for the next run: the upscaler that works in the game's frame
@@ -142,6 +143,7 @@ constexpr Run::Emulator kEmulator {
     .pssr_session        = [] { return Adapters::Pssr::BaseSession {.on = g_pssr.load(), .own_render_size = g_own_sizes.load(), .output = {3840, 2160}}; },
     .pssr_largest_render = [] { return Size {g_largest_lines.load() * 16 / 9, g_largest_lines.load()}; },
     .pssr_undecided      = [] { return false; },
+    .pssr_not_in_headset = [] { return g_in_headset.load(); },
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
     .own_jitter_round    = [] { return 8u; },
@@ -392,6 +394,24 @@ PICTURE_TEST(RunTellsWhatIsNotBuiltYet) {
 	};
 	g_pssr = true;
 	CHECK(told("hlx_dlss_e") == Control::UpscalerName(UpscalerKind::HlxDlss) && told("hlx_fsr4").empty());
+	g_pssr = false;
+}
+
+// A game that shows its picture in a VR headset and makes no packets for it: the upscaler rests, and the player reads why, for as long as that lasts.
+PICTURE_TEST(RunTellsOfPacketsInAHeadset) {
+	const auto why = [](Run::GameRun& run) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(510)); // (the notices look twice a second)
+		run.notices.Tick();
+		for (const auto& f: Control::RunningFallbacks().All()) {
+			if (f.row == "upscaler") return f.code;
+		}
+		return Control::Because::None;
+	};
+	g_pssr = g_in_headset = true;
+	auto& run = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_UPSCALER", "hlx_fsr4"}});
+	CHECK(why(run) == Control::Because::VrHeadset);
+	g_in_headset = false;
+	CHECK(why(run) == Control::Because::FirstScene);
 	g_pssr = false;
 }
 

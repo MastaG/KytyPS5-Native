@@ -259,7 +259,7 @@ wrong is not used, and the log names the field (`[pssr-base]`). Before anything 
 | `scale_code` | with `"scale_code"`: the game's code that notes its render scale (`at`, the bytes there `from`), and the code that takes its place (`to`, as long, at most 64 bytes) with the scale as a 32-bit float at each of `scale_at`, counted from `at`; the file has zeros there. The rows of the Render resolution then choose the size on this route, and no other size is written |
 | `renderer` | with `"scale_load"`: what the renderer says of itself at each PSSR call. `support` with the bit `support_bit`, `mode` with `mode_value`; width and height of `render`, `post` and `display`; `pool` with `pool_pages` |
 | `auto_exposure` | `true`: Kyty's upscalers that are not given the game's exposure image (all but QSSR) meter the picture themselves, for the pre-exposure in the packets does not tell them how bright it is. Not needed; without it they go by the pre-exposure |
-| `vr` | `false`: the game never uses its PSSR for a VR headset, so the route stays closed in a start that may have one, and the Upscaling mode row says why. Not needed; without it the route is open there as well |
+| `vr` | `false`: the game never uses its PSSR for a VR headset, and nothing on the route changes the headset's picture. The route is open all the same; while the game shows its picture in a headset the Upscaler row says that the upscaler rests. Not needed; without it the game's PSSR is taken to serve a headset too |
 | `render_lines` | `min`, `max` and `default` height of the render sizes on this route; `default` is the size without a choice. With `"scale_code"` also `step`, of which every height is a multiple, and `scale_of`, the lines that the choice "Scale" is a percentage of: the same as without the route |
 | `output` | width and height of the PSSR context's output |
 | `blocks` | how many blocks of 2 MiB the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |
@@ -287,7 +287,8 @@ A route is title data of the upscalers: one file as above, no C++ for the title,
 8. **Jitter.** The offset in the packet has to be the one that the scene, and every pass at another size, was drawn with. Where the title changes it in between,
    `jitter_order` puts that right.
 9. **Exposure.** Is an exposure image given, and is the pre-exposure the scene's or a constant? With a constant alone the file says `auto_exposure`.
-10. **VR.** Does the title use PSSR for a headset? If not, `vr` is `false`.
+10. **VR.** Does the title use PSSR for a headset? If not, `vr` is `false`. The route is open with a headset as well, so follow every place into a VR frame then:
+   it is not reached there, or gives what the title's own code gives. One that would change the headset's picture has to ask the title's own VR flag.
 11. **`note`** says which executable was read (the start of its sha256), what each place does, and whose finding it is.
 
 Tests to extend: `tests/NativeGpuPssrBridgeTests.cpp` (what the file says; every file there is also read and broken field by field), the lists of titles in

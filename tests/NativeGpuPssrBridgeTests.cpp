@@ -344,9 +344,9 @@ void TestPssrFiles() {
 		out.erase("auto_exposure");
 		Check(read(out).title != nullptr && !read(out).title->auto_exposure, "which need not be there");
 		out = good, out["vr"] = false;
-		Check(read(out).title != nullptr && read(out).title->not_with_vr, "not with a VR headset");
+		Check(read(out).title != nullptr && read(out).title->headset_without_pssr, "no PSSR for a VR headset");
 		out["vr"] = true;
-		Check(read(out).title != nullptr && !read(out).title->not_with_vr, "with one as well");
+		Check(read(out).title != nullptr && !read(out).title->headset_without_pssr, "for one as well");
 		if (good.contains("patches")) {
 			out = good, out["patches"][0]["to"] = "90";
 			Check(read(out).title == nullptr, "a patch longer than what it replaces");
@@ -659,12 +659,12 @@ void TestPssrUnlockWithoutBlocks() {
 	Check(U::RenderSizeOk(*t, 3840, 2160) && U::RenderSizeOk(*t, 2304, 1296) && U::RenderSizeOk(*t, 1280, 720), "its sizes");
 }
 
-// PPSA01317: a render scale in its code, no VR headset.
+// PPSA01317: a render scale in its code, no PSSR for a VR headset.
 void TestPssrUnlockScaleCode() {
 	namespace U = Loader::PssrUnlock;
 	const U::Title* t = U::Find("PPSA01317", "01.710.000");
 	Check(t != nullptr && U::Find("PPSA01317", "01.700.000") == nullptr, "PPSA01317 01.710.000 only");
-	Check(t->sites.empty() && t->patches.size() == 13 && t->jitter_order.empty() && t->title_render_size && U::WritesScale(*t) && t->not_with_vr && t->auto_exposure, "what it is");
+	Check(t->sites.empty() && t->patches.size() == 13 && t->jitter_order.empty() && t->title_render_size && U::WritesScale(*t) && t->headset_without_pssr && t->auto_exposure, "what it is");
 	Check(U::BlocksMiB(*t) == 0, "nothing for the library");
 	// The new code by its meaning: the scale twice for the scene (+0x110), 1.0 twice for the pair beside it (+0x12c).
 	const auto  code = U::ScaledCode(*t, 1440);
