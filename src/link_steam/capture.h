@@ -12,15 +12,15 @@ namespace Libs::LinkSteam {
 //
 // **How it goes.** gamescope up to 3.17.4 can crash, and take the running game with it, when a consumer goes or agrees on another size while pictures flow: its thread that draws and
 // PipeWire's then free the same buffer (its issue 2641). So this never asks for a size of its own, and End pauses first, and goes only when gamescope has come to rest. That is
-// said by PipeWire: it calls gamescope's node idle when gamescope itself has answered the pause. No time is a way out of that: with a gamescope that hangs, End waits until it goes on or is gone,
+// said by PipeWire: it calls gamescope's node idle when gamescope itself has answered the pause. No time takes its place: with a gamescope that hangs, End waits until it goes on or is gone,
 // and so does the whole program. While somebody else takes its pictures as well (a recording) there is no rest, and none is needed: PipeWire leaves gamescope's buffers alone until the last consumer
-// goes, and gamescope hears nothing of this one. Whoever ends the program has to come by End, too. Against being killed there is no help here.
+// goes, and gamescope hears nothing of this one. (Not quite closed: he goes in the very milliseconds in which this one does; capture.cpp, Goes.) Whoever ends the program has to come by End, too. Against being killed there is no help here.
 //
 // Two threads: PipeWire's, and whoever calls. All calls but Begin and End may come from any thread.
 class Capture {
 public:
 	static constexpr uint64_t CLOSES_US = 6000000; // a session program (WirePlumber) puts a node to sleep after 5 seconds at rest: then the buffers go. So long are they waited for, from the rest on
-	static constexpr uint64_t RESTS_US  = 250000;  // at least so long after gamescope has come to rest, also when there are no buffers any more
+	static constexpr uint64_t RESTS_US  = 250000;  // at least so long after gamescope has come to rest: its thread that draws may still be at the last picture when PipeWire's has answered. PipeWire does not say when it is done
 
 	struct Picture {
 		uint32_t buffer = 0;  // whose number it is until GiveBack, and in Gone. Never used twice
@@ -52,7 +52,7 @@ public:
 	// Finds gamescope and agrees on nothing yet: no picture comes before Want(true). False: `why` in a word or two, for the player.
 	bool Begin(std::string& why);
 	void End();
-	// Pauses, and waits for so long at most. True: End would not wait now.
+	// Pauses, and waits for so long at most. True: End would go now, but for a last question to PipeWire.
 	[[nodiscard]] bool Rest(uint64_t wait_us);
 
 	void Want(bool pictures);

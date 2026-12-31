@@ -228,7 +228,35 @@ void Unheard(World& world) {
 	End(gamescope);
 }
 
+// The other one goes, and this does not hear of it before it goes as well: then it is the last one, and has to wait for gamescope.
+void TheOtherGoes(World& world) {
+	const auto            log       = world.folder / "goes";
+	const pid_t           gamescope = world.Gamescope("goes");
+	const pid_t           other     = Start({world.self, "consumer"});
+	const std::atomic_bool may {true};
+	const Sleeper         sleeper(may);
+	world.Join();
+	CHECK(Within(3000, [&] { return Read(log).find("flows") != std::string::npos; }));
+	Capture     capture;
+	std::string why;
+	CHECK(capture.Begin(why));
+	capture.Want(true);
+	world.Join(1, 2);
+	Capture::Picture p;
+	CHECK(capture.Take(p, 3000));
+	capture.GiveBack(p.buffer);
+	CHECK(capture.Rest(2000000));
+	CHECK(Hold(getpid(), "KytyLinkSteam") == 1); // PipeWire's thread in here: it hears nothing, and sends nothing
+	std::this_thread::sleep_for(std::chrono::milliseconds(HELD_MS - 150)); // (so that what it sends comes right behind the other's going)
+	End(other);
+	CHECK(Within(1000, [&] { return Count(Read(log), "rests") == 1; }));
+	capture.End();
+	CHECK(Within(3000, [&] { return Count(Read(log), "taken-at-rest") > 0; }) && Count(Read(log), "taken-while-it-flows") == 0);
+	End(gamescope);
+}
+
 int main(int count, char** words) {
+	CanBeHeld();
 	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
 		return MadeUp(words[2], {words + 3, words + count}).Run();
 	}
@@ -258,6 +286,7 @@ int main(int count, char** words) {
 	run("hangs", [&] { Hangs(world, false); });
 	run("unheard", [&] { Unheard(world); });
 	run("beside another", [&] { BesideAnother(world); });
+	run("the other goes", [&] { TheOtherGoes(world); });
 	run("hdr", [&] { Hdr(world); });
 	run("hangs, and PipeWire goes", [&] { Hangs(world, true); }); // the last one: there is none after it
 	world.End();

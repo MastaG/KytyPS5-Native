@@ -67,6 +67,8 @@ struct Capture::Inside {
 	uint64_t                   node_rested_at = 0;
 	int                        pause_asked = -1; // the sync behind the last pause
 	bool                       pause_known = false; // it was answered: PipeWire has heard of the pause, and what it says of gamescope's node is not older
+	int                        leave_asked = -1; // the sync that decides whether this goes
+	bool                       left = false;     // the stream has gone
 	std::map<uint32_t, std::pair<uint32_t, uint32_t>> links; // all that there are, from node to node
 	uint32_t                   own_id = SPA_ID_INVALID; // our stream's node
 	uint64_t                   withdrawn_at = 0; // the format that was agreed on, and there is no other yet; 0: there is one, or was none
@@ -97,11 +99,19 @@ struct Capture::Inside {
 
 	// The core
 	static void OnDone(void* data, uint32_t, int sequence) {
-		auto& in = *static_cast<Inside*>(data);
+		auto& in     = *static_cast<Inside*>(data);
+		bool  leaves = false;
 		{
 			const std::lock_guard lock(in.mutex);
 			in.done = sequence;
 			in.pause_known |= sequence == in.pause_asked;
+			if (sequence == in.leave_asked) {
+				in.leave_asked = -1;
+				leaves         = in.MayGo();
+			}
+		}
+		if (leaves) {
+			in.Leave();
 		}
 		in.news.notify_all();
 	}
@@ -287,6 +297,43 @@ struct Capture::Inside {
 		}
 		return true;
 	}
+	// With the loop's lock.
+	void Leave() {
+		if (stream != nullptr && !std::exchange(left, true)) {
+			(void)pw->stream_disconnect(stream);
+		}
+	}
+	// One step on the way out. True: it has gone, or there is nobody to go from.
+	//
+	// Who else takes gamescope's pictures is known here only as PipeWire has said it last, and he may have gone since: then this one is the last, and its going takes the buffers. So PipeWire is asked once more, and
+	// what is decided by its answer is done in the same moment, with the loop's lock held all the time.
+	// **What is left**: he can still go between that answer and PipeWire's hearing that this one goes, some milliseconds at most. PipeWire has no order "go if somebody else stays".
+	bool Goes() {
+		pw->thread_loop_lock(loop);
+		bool gone = false, asks = false;
+		{
+			const std::lock_guard lock(mutex);
+			gone = left || state == State::Lost || !asked;
+			asks = !gone && leave_asked == -1 && MayGo();
+		}
+		if (asks) {
+			const int             sequence = Sync();
+			const std::lock_guard lock(mutex);
+			leave_asked = sequence;
+		}
+		pw->thread_loop_unlock(loop);
+		return gone;
+	}
+	bool Go(uint64_t wait_us) {
+		for (const uint64_t began = NowUs(); !Goes();) {
+			if (NowUs() - began >= wait_us) {
+				return false;
+			}
+			std::unique_lock lock(mutex);
+			(void)news.wait_for(lock, std::chrono::microseconds(LOOKS_US));
+		}
+		return true;
+	}
 	void Close();
 };
 
@@ -369,7 +416,7 @@ bool Capture::Inside::Connect() {
 void Capture::Inside::Close() {
 	if (stream != nullptr) {
 		pw->thread_loop_lock(loop);
-		(void)pw->stream_disconnect(stream);
+		Leave();
 		pw->stream_destroy(stream);
 		pw->thread_loop_unlock(loop);
 	}
@@ -441,9 +488,10 @@ void Capture::End() {
 	if (m_inside == nullptr) {
 		return;
 	}
-	if (!Rest(2 * CLOSES_US)) {
+	Want(false);
+	if (!m_inside->Go(2 * CLOSES_US)) {
 		std::fprintf(stderr, "KytyLink: gamescope does not come to rest: the capture is kept until it does\n");
-		(void)Rest(UINT64_MAX);
+		(void)m_inside->Go(UINT64_MAX);
 	}
 	m_inside->Close();
 	m_inside.reset();
