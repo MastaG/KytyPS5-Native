@@ -62,9 +62,11 @@ Pssr::Reason Frames::PacketsClosed() const {
 // A packet with a sound contract as a frame: for the upscaler, and for frame generation whoever writes its picture.
 Frames::FramePtr Frames::FrameOfPacket(const Pssr::Arrival& p, uint64_t packet, uint64_t id) {
 	const auto& camera   = title_.Profile().camera;
-	const bool  compress = title_.Switches().pssr.tonemap && Upscale::Of(choices_.Now().upscaler).tonemapped && Pssr::HasExposureImage(p.r);
+	const bool  meters   = emulator_.pssr_session().auto_exposure;
+	const bool  compress = title_.Switches().pssr.tonemap && !meters && Upscale::Of(choices_.Now().upscaler).tonemapped && Pssr::HasExposureImage(p.r);
 	const auto  s        = std::make_shared<Frame>(
 	    Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress, .shadow_repair = title_.Switches().pssr.repair_shadows,
+	                             .auto_exposure = meters,
 	                             .near_plane = camera.near_plane, .far_plane = camera.far_plane, .fov_y = camera.fov_y}));
 	guides_.PacketFlags(s->pssr_flags);
 	s->pssr_fov = packets_.FieldOfView(p, LiveFovWanted());

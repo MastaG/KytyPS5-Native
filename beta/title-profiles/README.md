@@ -257,6 +257,7 @@ wrong is not used, and the log names the field (`[pssr-base]`). Before anything 
 | `render_size` | `"scale_load"`: Kyty sets the render size; `"game"`: the game's dynamic resolution does |
 | `scale_load` | with `"scale_load"`: where the PSSR path loads its render scale (`at`), and where Kyty's own load goes on (`resume`) |
 | `renderer` | with `"scale_load"`: what the renderer says of itself at each PSSR call. `support` with the bit `support_bit`, `mode` with `mode_value`; width and height of `render`, `post` and `display`; `pool` with `pool_pages` |
+| `auto_exposure` | `true`: Kyty's upscalers that are not given the game's exposure image (all but QSSR) meter the picture themselves, for the pre-exposure in the packets does not tell them how bright it is. Not needed; without it they go by the pre-exposure |
 | `render_lines` | `min`, `max` and `default` height of the render sizes on this route |
 | `output` | width and height of the PSSR context's output |
 | `blocks` | how many blocks of 2 MiB the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |

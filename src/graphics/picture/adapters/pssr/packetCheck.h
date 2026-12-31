@@ -49,6 +49,7 @@ inline const char* ModeName(Mode m) { // in the log, and as the switch for it is
 struct BaseSession {
 	bool on              = false;
 	bool own_render_size = false; // the game changes its render size from frame to frame, inside images that stay as they are
+	bool auto_exposure   = false; // an upscaler that is told only the packet's pre-exposure is to meter by itself (its exposure image is for PSSR)
 	Size output;                  // of the game's PSSR context
 	bool (*render_size_ok)(uint32_t w, uint32_t h) = nullptr;
 };
@@ -288,9 +289,9 @@ inline uint32_t    PackMode(bool shadow_repair, bool compress) {
 }
 
 // The flags the upscaler is made with. Compressed colours are display colours: no HDR, and the exposure is in them already.
-inline uint32_t UpscalerFlags(const Request& r, bool compressed) {
+inline uint32_t UpscalerFlags(const Request& r, bool compressed, bool auto_exposure = false) {
 	if (compressed) return Upscale::kDynamic | Upscale::kInverted;
-	return Upscale::kDynamic | Upscale::kHdr | Upscale::kInverted | ((r.flags & Packet::kAutoExposure) != 0 ? Upscale::kAutoExposure : 0u);
+	return Upscale::kDynamic | Upscale::kHdr | Upscale::kInverted | (auto_exposure || (r.flags & Packet::kAutoExposure) != 0 ? Upscale::kAutoExposure : 0u);
 }
 
 // An exposure that the compression uses; the programs take 1 for any other.

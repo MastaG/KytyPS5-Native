@@ -332,6 +332,10 @@ void TestPssrFiles() {
 		Check(read(out).title == nullptr && read(out).problem.find("\"table\"") != std::string::npos, "one more than the table holds");
 		out["blocks"]["table"] = true;
 		Check(read(out).title == nullptr, "a table that is no number");
+		out = good, out["auto_exposure"] = true;
+		Check(read(out).title != nullptr && read(out).title->auto_exposure, "metering by itself");
+		out.erase("auto_exposure");
+		Check(read(out).title != nullptr && !read(out).title->auto_exposure, "which need not be there");
 		if (good.contains("patches")) {
 			out = good, out["patches"][0]["to"] = "90";
 			Check(read(out).title == nullptr, "a patch longer than what it replaces");

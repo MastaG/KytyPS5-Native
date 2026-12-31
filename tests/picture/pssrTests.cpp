@@ -63,6 +63,17 @@ PICTURE_TEST(PssrFrame) {
 	CHECK(s.pssr_flags == (Upscale::kDynamic | Upscale::kInverted | Upscale::kInfinite) && s.pssr_pack == 3 && s.pssr_exposure.Base40() == 0x5000000);
 }
 
+// What an upscaler without the game's exposure image is told, by the title's file. Compressed colours have the exposure in them already.
+PICTURE_TEST(PssrFrameMetersItself) {
+	const Arrival p      = Sent();
+	auto          extras = kExtras;
+	extras.auto_exposure = true;
+	CHECK(FrameOf(p.r, p.e, extras).pssr_flags == (Upscale::kDynamic | Upscale::kHdr | Upscale::kInverted | Upscale::kAutoExposure));
+	CHECK(FrameOf(p.r, p.e, extras).n.pre_exposure == 1.5f);
+	extras.compress = true;
+	CHECK((FrameOf(p.r, p.e, extras).pssr_flags & Upscale::kAutoExposure) == 0);
+}
+
 // A game may ask for less than its context's output for a while: the frame is that size, and what was made for the other one does not serve it.
 PICTURE_TEST(PssrFrameOfASmallerOutput) {
 	Arrival       p     = Sent();

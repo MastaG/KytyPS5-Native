@@ -79,6 +79,9 @@ struct Title {
 	// The title's own dynamic resolution sets the render size, frame by frame (no scale load, no renderer state read; the
 	// inputs may be larger images than the frame's size).
 	bool title_render_size = false;
+	// The upscalers that get no exposure image from Kyty (all but QSSR) are to meter the picture themselves: the packet's pre-exposure alone does not tell them how
+	// bright it is.
+	bool auto_exposure = false;
 	// The library's blocks come one allocation each, anywhere in the title's direct memory (not one contiguous range):
 	// checked block by block (Apart), and the kernel's record is queried per block.
 	bool blocks_apart = false;
@@ -217,6 +220,10 @@ inline bool Check(Stage stage, uint64_t addr = 0, uint64_t bytes = 0) {
 inline bool BlocksApart() {
 	const auto* s = Active();
 	return s != nullptr && s->title->blocks_apart;
+}
+inline bool AutoExposure() {
+	const auto* s = Active();
+	return s != nullptr && s->title->auto_exposure;
 }
 inline bool TakeBlocks(Stage stage, const uint64_t* offsets, uint64_t count) {
 	const auto* s = Active();
