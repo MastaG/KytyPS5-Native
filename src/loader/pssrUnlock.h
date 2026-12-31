@@ -48,7 +48,7 @@
 namespace Loader::PssrUnlock {
 
 constexpr uint64_t kMiB   = 1ull << 20u;
-constexpr uint64_t kBlock = 2 * kMiB; // the PSSR library's memory block
+constexpr uint64_t kBlock = 2 * kMiB; // the PSSR library's memory block, as the console's own library has it (Title::block_bytes)
 
 using Libs::Graphics::Pssr::PacketForm;
 // The library a title makes its packets with, by its dispatch (libs/libPsml.cpp): the newer one (mfsr2), or one of the two calls of the older (psml).
@@ -76,9 +76,11 @@ struct Title {
 	std::vector<Span> intact;           // compared with the file before any write: another patch there is a conflict
 	uint32_t          scale_site   = 0; // the PSSR path's render-scale load (replaced, ScaleLoad)
 	uint32_t          scale_resume = 0; // where the title's own multiply, truncate and stores continue
-	// The PSSR library's memory as the title is asked for it: blocks of kBlock, one allocation each. Kyty's library reads none of them, so the numbers are the
+	// The PSSR library's memory as the title is asked for it: blocks of block_bytes, one allocation each. Kyty's library reads none of them, so the numbers are the
 	// file's to choose: 0 for a title that has nothing to spare.
 	uint32_t shared_blocks = 0, context_blocks = 0;
+	// How large one is, and how it is aligned. Smaller than the console's for a title that has next to nothing to spare and takes no 0 for a count.
+	uint64_t block_bytes = kBlock;
 	int      memory_type   = 11; // the direct-memory type the title takes them with (blocks in one piece: compared with the kernel's record)
 	// A title that takes all of its direct memory at its start, and the library's blocks after that: its question for what is there is answered with so much less,
 	// until it has given the library its context's blocks. 0: nothing is held back.
@@ -171,28 +173,28 @@ inline bool Ready(const Title& t, const Renderer& s, uint32_t want_h) {
 	       s.post_h == t.output_h && s.display_w == s.post_w && s.display_h == s.post_h && s.pages == t.pool_pages;
 }
 
-// The library's blocks: `expected` contiguous kBlock blocks inside the title's direct memory.
+// The library's blocks: `expected` contiguous blocks of `size` inside the title's direct memory.
 template <class Block>
-bool Contiguous(const Block* blocks, uint64_t count, uint64_t expected, uint64_t direct_total) {
-	if (blocks == nullptr || expected == 0 || count != expected || direct_total < count * kBlock ||
-	    blocks[0].offset % kBlock != 0 || blocks[0].offset > direct_total - count * kBlock) {
+bool Contiguous(const Block* blocks, uint64_t count, uint64_t expected, uint64_t direct_total, uint64_t size = kBlock) {
+	if (blocks == nullptr || expected == 0 || count != expected || direct_total < count * size ||
+	    blocks[0].offset % size != 0 || blocks[0].offset > direct_total - count * size) {
 		return false;
 	}
 	for (uint64_t i = 0; i < count; ++i) {
-		if (blocks[i].offset != blocks[0].offset + i * kBlock || blocks[i].size != kBlock) return false;
+		if (blocks[i].offset != blocks[0].offset + i * size || blocks[i].size != size) return false;
 	}
 	return true;
 }
 
-// The library's blocks one by one (blocks_apart): `expected` blocks of kBlock, each aligned and inside the title's direct
+// The library's blocks one by one (blocks_apart): `expected` blocks of `size`, each aligned and inside the title's direct
 // memory, none twice and none in `avoid` (the shared blocks, when checking a context's). O(n^2): n <= 1024 (the file's limit).
 template <class Block>
 bool Apart(const Block* blocks, uint64_t count, uint64_t expected, uint64_t direct_total, const uint64_t* avoid = nullptr,
-           uint64_t avoid_count = 0) {
+           uint64_t avoid_count = 0, uint64_t size = kBlock) {
 	if (blocks == nullptr || expected == 0 || count != expected) return false;
 	for (uint64_t i = 0; i < count; ++i) {
 		const uint64_t o = blocks[i].offset;
-		if (blocks[i].size != kBlock || o % kBlock != 0 || direct_total < kBlock || o > direct_total - kBlock) return false;
+		if (blocks[i].size != size || o % size != 0 || direct_total < size || o > direct_total - size) return false;
 		for (uint64_t j = 0; j < i; ++j) if (blocks[j].offset == o) return false;
 		for (uint64_t j = 0; j < avoid_count; ++j) if (avoid[j] == o) return false;
 	}
@@ -312,6 +314,11 @@ inline uint32_t SharedBlocks() {
 inline uint32_t ContextBlocks() {
 	const auto* s = Active();
 	return s != nullptr ? s->title->context_blocks : 0;
+}
+// How large one of them is to be (Title::block_bytes); without the route the console's.
+inline uint64_t BlockBytes() {
+	const auto* s = Active();
+	return s != nullptr ? s->title->block_bytes : kBlock;
 }
 inline uint64_t DirectTotal() {
 	const auto* s = Active();

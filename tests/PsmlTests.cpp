@@ -1424,6 +1424,23 @@ TEST_F(PsmlBaseTest, OneContextWithTheFilesBlocksAndOutput) {
   context = first;
 }
 
+// A title with less than its blocks of 2 MiB left: it is told of the size that its file says, takes that much, and both checks go by it.
+TEST_F(PsmlBaseTest, BlocksOfTheSizeThatTheFileSays) {
+  constexpr uint64_t kSmall = 0x10000;
+  title.block_bytes = kSmall;
+  for (size_t i = 0; i < blocks.size(); i++) blocks[i] = {.offset = 0x200000 + i * kSmall, .size = kSmall};
+  Requirements requirements{};
+  const SharedParameters none;
+  ASSERT_EQ(Function<GetRequirements>("+2KpvixvL6E")(&requirements, &none), 0);
+  EXPECT_TRUE(requirements.size == kSmall && requirements.alignment == kSmall && requirements.count == 1);
+  const MemoryBlock whole{.offset = 0x200000};
+  EXPECT_EQ(MakeShared(&whole, 1), ERROR_INVALID_SHARED);
+  ASSERT_EQ(MakeShared(&blocks[0], 1), 0);
+  EXPECT_EQ(asked.back(), Asked(static_cast<int>(Loader::PssrUnlock::Stage::Shared), 0x200000, kSmall));
+  ASSERT_EQ(MakeContext(&blocks[1]), 0);
+  EXPECT_EQ(asked.back(), Asked(static_cast<int>(Loader::PssrUnlock::Stage::Context), 0x200000 + kSmall, kSmall));
+}
+
 // What the older call has and only the route's packets carry: the mask, near and far, whose packet it is, and the jitter of the dispatch before.
 TEST_F(PsmlBaseTest, DispatchCarriesWhatTheOlderCallHas) {
   ASSERT_EQ(MakeShared(blocks.data(), 1), 0);

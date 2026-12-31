@@ -143,6 +143,11 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 	// A title that keeps them in a table of a fixed size writes past its end when it is asked for more, for it does not look itself.
 	if (blocks.is_object() && blocks.contains("table") && f.Number(blocks, 1, 4096, "table") < t.shared_blocks + t.context_blocks) f.Bad("table");
 	t.blocks_apart     = f.Flag(blocks, "apart");
+	if (blocks.is_object() && blocks.contains("size_kib")) { // (the kernel's allocations are aligned to a power of two, and the GPU's pages have 64 KiB)
+		const uint32_t kib = f.Number(blocks, 64, kBlock / 1024, "size_kib");
+		if (!std::has_single_bit(kib)) f.Bad("size_kib");
+		t.block_bytes = uint64_t {kib} * 1024;
+	}
 	if (blocks.is_object() && blocks.contains("memory_type")) t.memory_type = static_cast<int>(f.Number(blocks, 0, 15, "memory_type"));
 	if (root.contains("held_back_mib")) t.held_back_mib = f.Number(root, 1, 1024, "held_back_mib");
 	f.Pair(root, "output", 1, 16384, &t.output_w, &t.output_h);

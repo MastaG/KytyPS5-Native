@@ -278,6 +278,7 @@ For a game that calls the older PSSR library (`interface` `psml` or `psml_legacy
 | `auto_exposure` | `true`: Kyty's upscalers that are not given the game's exposure image (all but QSSR) meter the picture themselves, for the pre-exposure in the packets does not tell them how bright it is. Not needed; without it they go by the pre-exposure |
 | `render_lines` | `min`, `max` and `default` height of the render sizes on this route |
 | `output` | width and height of the PSSR context's output |
-| `blocks` | how many blocks of 2 MiB the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |
+| `blocks` | how many blocks the game allocates for the PSSR library (`shared`, `context`), and whether each by itself (`apart`) or in one piece. Kyty never reads them, so a game without memory to spare gets fewer, down to 0 |
+| `blocks.size_kib` | how large such a block is and how it is aligned, 64 to 2048, a power of two: for a game that has less than its blocks of 2 MiB left and takes a count of 0 for an error. Not needed; without it 2048, as on the console |
 | `blocks.memory_type` | the kind of direct memory that the game takes them with. Not needed; without it 11 |
 | `blocks.table` | how many blocks the game's own table of them holds; a file that asks for more is not used. Not needed |

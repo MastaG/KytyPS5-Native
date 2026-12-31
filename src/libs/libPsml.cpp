@@ -52,7 +52,7 @@ constexpr int      NOT_TRINITY_MODE          = static_cast<int>(0x8a810012u);
 constexpr int      UNSUPPORTED_OUTPUT_SIZE   = static_cast<int>(0x8a810013u);
 constexpr int      INVALID_SHARED_RESOURCES  = static_cast<int>(0x8a810014u);
 constexpr int      TOO_MANY_SHARED_RESOURCES = static_cast<int>(0x8a810015u);
-constexpr uint64_t MEMORY_BLOCK_SIZE         = 0x200000;
+constexpr uint64_t MEMORY_BLOCK_SIZE         = Base::kBlock; // (on the route a file can have it smaller: Base::BlockBytes)
 // The R_PSSR packet: header and Request (version 1), and the Extension when the space holds it (version 2, pssr.h).
 constexpr uint32_t PACKET_DWORDS             = 1 + Pssr::PacketBodyV1;
 constexpr uint32_t PACKET_DWORDS_V2          = 1 + Pssr::PacketBodyV2;
@@ -172,13 +172,13 @@ bool TakeBaseBlocks(Base::Stage stage, const DirectMemoryBlock* blocks, uint64_t
 		if (!Base::Check(stage)) return refuse("the state above");
 	} else {
 		const bool apart = Base::BlocksApart();
-		if (apart ? !Base::Apart(blocks, count, expected, Base::DirectTotal(), g_base_shared.data(), shared ? 0 : g_base_shared.size())
-		          : !Base::Contiguous(blocks, count, expected, Base::DirectTotal())) {
+		if (apart ? !Base::Apart(blocks, count, expected, Base::DirectTotal(), g_base_shared.data(), shared ? 0 : g_base_shared.size(), Base::BlockBytes())
+		          : !Base::Contiguous(blocks, count, expected, Base::DirectTotal(), Base::BlockBytes())) {
 			return refuse("the blocks do not lie as its file says, or not in its memory");
 		}
 		for (uint64_t i = 0; i < count; ++i) offsets.push_back(blocks[i].offset);
 		if (!shared && std::ranges::find_first_of(offsets, g_base_shared) != offsets.end()) return refuse("a block is one of the shared resources'");
-		if (apart ? !Base::TakeBlocks(stage, offsets.data(), count) || !Base::Check(stage) : !Base::Check(stage, blocks[0].offset, count * MEMORY_BLOCK_SIZE)) {
+		if (apart ? !Base::TakeBlocks(stage, offsets.data(), count) || !Base::Check(stage) : !Base::Check(stage, blocks[0].offset, count * Base::BlockBytes())) {
 			return refuse("the state above");
 		}
 	}
@@ -400,7 +400,7 @@ int KYTY_SYSV_ABI GetSharedRequirements(MemoryRequirements* out, const MemoryPar
 	if (!BaseProfile(params->profile) || (blocks == 0 && !Base::Enabled())) {
 		return INVALID_PARAMETER;
 	}
-	*out = {MEMORY_BLOCK_SIZE, MEMORY_BLOCK_SIZE, blocks};
+	*out = {Base::BlockBytes(), Base::BlockBytes(), blocks};
 	return OK;
 }
 
@@ -455,7 +455,7 @@ int KYTY_SYSV_ABI GetContextRequirements(MemoryRequirements* out, const void* pa
 	if (out == nullptr || params == nullptr) {
 		return ARGUMENT_NULL;
 	}
-	*out = {MEMORY_BLOCK_SIZE, MEMORY_BLOCK_SIZE, Base::Enabled() ? Base::ContextBlocks() : 1};
+	*out = {Base::BlockBytes(), Base::BlockBytes(), Base::Enabled() ? Base::ContextBlocks() : 1};
 	return OK;
 }
 
@@ -924,7 +924,7 @@ int KYTY_SYSV_ABI GetSharedRequirements(MemoryRequirements* out, const SharedPar
 	if (const int error = CheckSharedParameters(out, params); error != OK) {
 		return error;
 	}
-	*out = {MEMORY_BLOCK_SIZE, MEMORY_BLOCK_SIZE, SharedBlockCount()};
+	*out = {Base::BlockBytes(), Base::BlockBytes(), SharedBlockCount()};
 	return OK;
 }
 
@@ -972,7 +972,7 @@ int KYTY_SYSV_ABI GetContextRequirements(MemoryRequirements* out, const ContextP
 	if (const int error = CheckContextParameters(out, params); error != OK) {
 		return error;
 	}
-	*out = {MEMORY_BLOCK_SIZE, MEMORY_BLOCK_SIZE, ContextBlockCount(*params)};
+	*out = {Base::BlockBytes(), Base::BlockBytes(), ContextBlockCount(*params)};
 	return OK;
 }
 

@@ -93,10 +93,10 @@ inline bool CheckStage(Stage stage, uint64_t addr, uint64_t bytes) {
 	static constexpr const char* kNames[] = {"init", "shared", "context", "dispatch", "release_context", "release_shared"};
 	std::fprintf(stderr,
 	             "[pssr-base] %s ok=%d soc=%u support=%x mode=%u render=%ux%u post=%ux%u display=%ux%u pool=%u "
-	             "block_MiB=%llu used_MiB=%llu direct_MiB=%llu%s\n",
+	             "block_KiB=%llu used_MiB=%llu direct_MiB=%llu%s\n",
 	             kNames[static_cast<unsigned>(stage)], ok ? 1 : 0, state.soc, state.support, state.mode, state.render_w,
 	             state.render_h, state.post_w, state.post_h, state.display_w, state.display_h, state.pages,
-	             static_cast<unsigned long long>(bytes / kMiB), static_cast<unsigned long long>(used / kMiB),
+	             static_cast<unsigned long long>(bytes / 1024), static_cast<unsigned long long>(used / kMiB),
 	             static_cast<unsigned long long>(stats.direct_total / kMiB), freed);
 	return ok;
 }
@@ -116,13 +116,13 @@ inline bool TakeBlocksStage(Stage stage, const uint64_t* offsets, uint64_t count
 		} block {};
 		const auto off = static_cast<int64_t>(offsets[i]);
 		ok = Mem::KernelDirectMemoryQuery(off, 0, &block, sizeof(block)) == 0 && block.start <= off &&
-		     block.end >= off + static_cast<int64_t>(kBlock);
+		     block.end >= off + static_cast<int64_t>(BlockBytes());
 		if (!ok) break;
 		if (type0 < 0) type0 = block.type;
 		if (block.type != type0) types_differ = 1;
 	}
 	if (ok && FreeWanted()) {
-		for (uint64_t i = 0; i < count; ++i) released += Mem::ReleaseUnusedDirectBacking(offsets[i], kBlock);
+		for (uint64_t i = 0; i < count; ++i) released += Mem::ReleaseUnusedDirectBacking(offsets[i], BlockBytes());
 	}
 	std::fprintf(stderr, "[pssr-base] %s blocks=%llu apart ok=%d type=%d%s released_MiB=%llu\n",
 	             stage == Stage::Shared ? "shared" : "context", static_cast<unsigned long long>(count), ok ? 1 : 0, type0,

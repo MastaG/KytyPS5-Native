@@ -329,6 +329,7 @@ void TestPssrFiles() {
 			for (const auto& [inner, _]: value.items()) {
 				Json less = good;
 				less[key].erase(inner);
+				if (inner == "size_kib") continue; // (may be missing; looked at below)
 				if (inner == "memory_type") { // (another title's)
 					Check(read(less).title != nullptr && read(less).title->memory_type == 11, "the usual kind of memory");
 					less[key][inner] = 16;
@@ -354,6 +355,15 @@ void TestPssrFiles() {
 		out = good, out["auto_exposure"] = true;
 		Check(read(out).title != nullptr && read(out).title->auto_exposure, "metering by itself");
 		out.erase("auto_exposure");
+		out["blocks"].erase("size_kib");
+		Check(read(out).title != nullptr && read(out).title->block_bytes == U::kBlock, "blocks of the console's size");
+		for (const int kib: {32, 96, 4096}) {
+			out["blocks"]["size_kib"] = kib;
+			Check(read(out).title == nullptr && read(out).problem.find("\"size_kib\"") != std::string::npos, "a size that no block can have");
+		}
+		out["blocks"]["size_kib"] = 128;
+		Check(read(out).title != nullptr && read(out).title->block_bytes == 128 * 1024, "smaller blocks");
+		out["blocks"] = good["blocks"];
 		Check(read(out).title != nullptr && !read(out).title->auto_exposure, "which need not be there");
 		if (good.contains("patches")) {
 			out = good, out["patches"][0]["to"] = "90";
@@ -493,6 +503,10 @@ void TestPssrUnlock() {
 	blocks[1].offset = 12000 * U::kMiB;
 	Check(!U::Contiguous(blocks, 2, 2, 12000 * U::kMiB), "past the direct memory");
 	Check(U::Contiguous(blocks, 2, 2, 12800 * U::kMiB), "inside a larger direct memory");
+	constexpr uint64_t kSmall = 64 * 1024;
+	blocks[0] = {U::kBlock + kSmall, kSmall}, blocks[1] = {U::kBlock + 2 * kSmall, kSmall};
+	Check(U::Contiguous(blocks, 2, 2, 12000 * U::kMiB, kSmall) && !U::Contiguous(blocks, 2, 2, 12000 * U::kMiB), "smaller blocks, where the file says so");
+	Check(U::Apart(blocks, 2, 2, 12000 * U::kMiB, nullptr, 0, kSmall) && !U::Apart(blocks, 2, 2, 12000 * U::kMiB), "and one by one");
 	Check(!U::Enabled() && U::SharedBlocks() == 0 && !U::AcceptsOutput(3840, 2160), "nothing active without the installer");
 }
 
@@ -654,6 +668,7 @@ void TestPssrUnlockOlder() {
 	for (const auto* t: {a, b}) {
 		Check(t->shared_blocks == 1 && t->context_blocks == 1 && !t->blocks_apart && t->memory_type == 12 && t->title_render_size && t->output_w == 3840, "one block each, the title's own render size");
 	}
+	Check(a->block_bytes == U::kBlock && b->block_bytes == 64 * 1024, "PPSA21564 has no room for two whole blocks");
 	Check(U::RenderSizeOk(*a, 2560, 1440) && U::RenderSizeOk(*a, 3840, 2160) && !U::RenderSizeOk(*a, 1920, 1078), "PPSA01341: 1080 lines and more");
 	Check(U::RenderSizeOk(*b, 2432, 1368) && U::RenderSizeOk(*b, 3328, 1872), "PPSA21564: the sizes it plays at");
 
