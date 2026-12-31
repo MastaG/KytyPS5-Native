@@ -2,7 +2,7 @@
 
 Shows a running title on another device in the home network and plays it from there: the finished picture for a screen, or both eyes for a headset when the
 title is in VR, with its sound and Kyty's menu. It is one of the ways a title gets a headset, and VR does not need it ([VR.md](VR.md)). The TV goes on. The app and the way the two talk are a project of their own,
-[KytyLink](https://git.positron.app/Etisare/KytyLink) (MIT); Kyty has the host's end of it for every title, with or without VR.
+[KytyLink](https://github.com/erewego/KytyLink) (MIT); Kyty has the host's end of it for every title, with or without VR.
 
 **What was tried**, by one player, with the BC-250 on a cable, 28 and 29 December 2026:
 
@@ -30,7 +30,7 @@ version by its switch, also when no title runs. It is the one of the submodule `
 Pictures are coded by PyroWave, which Kyty's build does not make: [VR.md, The library](VR.md#the-library).
 
 **Who may connect**: devices that are paired ([Pairing](#pairing)). Everything between the two is encrypted; what others in the network can see and do is in the library's
-[SECURITY.md](https://git.positron.app/Etisare/KytyLink/src/branch/main/docs/SECURITY.md).
+[SECURITY.md](https://github.com/erewego/KytyLink/blob/main/docs/SECURITY.md).
 
 **Where Kyty listens**: TCP port 47800, at the machine's addresses in the home network only (192.168..., 10..., 172.16 to 31..., fd..., fe80...), and never at one that the internet can
 reach. Of several network cards it takes the one that leads out of the house. When such an address goes or comes while a title runs (another network, a new lease of the router), Kyty listens
@@ -110,7 +110,7 @@ controller that is plugged in.
 
 With it the app shows this machine's titles with their own pictures, also when none runs, and starts and closes them. It is a small program of its own, `kyty_emulator --link-service`, which
 the same switch brings: a unit of the user's, `kytylink.service`, made and removed by `kytyps5-link.py` beside Kyty. Its process is called `KytyLink`, so that nobody takes it for a title that runs. Who does what, and what the two and the app say to each other, is in the library's
-[SERVICE.md](https://git.positron.app/Etisare/KytyLink/src/branch/main/docs/SERVICE.md). Kyty's part is in `src/link_service/` and `src/graphics/presentation/link/atService.h`.
+[SERVICE.md](https://github.com/erewego/KytyLink/blob/main/docs/SERVICE.md). Kyty's part is in `src/link_service/` and `src/graphics/presentation/link/atService.h`.
 
 **While the service is there it has the door**, is found, pairs devices and keeps their list. A title that starts finds it before it opens a door of its own, and gets each app from it; a title that runs already
 lets go of its door, and the app that is there notices nothing. When the service is gone the title goes on, and has its own door again after ten seconds. Without the service all is as in the rest of this page.
