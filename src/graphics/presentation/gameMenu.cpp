@@ -5985,6 +5985,7 @@ OverlayLive::PictureNow PictureOf(const V2Image& now) {
 	p.upscaler = OverlayRules::UpscalerThatRuns(asked, fallback);
 	p.output_h = now.plan_run.output_h;
 	p.feature  = OverlayRules::UpscalerFeature(asked, fallback);
+	p.stretched = p.upscaler.empty() && now.caps.own_stretches; // (as UpscalerText has it)
 	return p;
 }
 
