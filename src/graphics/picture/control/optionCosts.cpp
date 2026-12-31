@@ -1,6 +1,7 @@
 #include "graphics/picture/control/optionCosts.h"
 
 #include "graphics/picture/control/imageOptionsCatalog.h"
+#include "graphics/picture/gpu/image.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -42,10 +43,9 @@ int UpscalerNeedMiB(UpscalerKind u, int render_h, int output_h, bool fit) {
 	return UpscalerMiB(u, render_h, output_h, fit);
 }
 
-int LastPassImagesMiB(int render_h, int output_h) {
-	constexpr int64_t kPixel = 4, kMiB = 1048576;
-	const auto        pixels = [](int h) { return static_cast<int64_t>(h) * 16 / 9 * h; };
-	return static_cast<int>((kPixel * (2 * pixels(render_h) + pixels(output_h)) + kMiB - 1) / kMiB) + 1; // (and what their tiles round up to)
+int LastPassImagesMiB(int render_h, int output_h, uint32_t scene_format) {
+	const auto bytes = [](int h, uint32_t format) { return Gpu::TiledBytes({static_cast<uint32_t>(h) * 16 / 9, static_cast<uint32_t>(h)}, format); };
+	return static_cast<int>((bytes(render_h, Gpu::kR32f) + bytes(render_h, Gpu::kRg16f) + bytes(output_h, scene_format) + kMiB - 1) / kMiB);
 }
 
 std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib, bool hlx_vulkan) {

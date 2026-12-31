@@ -47,7 +47,7 @@ std::string  QssrAgain();        // Choices::AlthoughKept: KYTY_QSSR_AGAIN of th
 struct InFrameOffer {
 	bool           on = false;  // its switch
 	Control::Cause place, copy; // why this start of the game has no place for it (Choices::NoPlaceInFrame), and what is the matter with its library
-	bool           last_pass = false; // its place is the game's last pass: with images of Kyty's, and only in HDR
+	uint32_t       last_pass = 0; // its place is the game's last pass, which takes a scene of this format: with images of Kyty's, and only in HDR
 };
 InFrameOffer UpscalerInFrame();
 

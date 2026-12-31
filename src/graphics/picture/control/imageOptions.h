@@ -55,7 +55,7 @@ struct TitleCaps {
 	bool        in_frame_on       = false; // its switch: without it the row does not have it
 	Cause       in_frame_place;            // why this start of the game has no place for it (Run::Choices::NoPlaceInFrame); None: it has
 	Cause       in_frame_copy;             // what is the matter with its library (AgainstInFrame)
-	bool        in_frame_last_pass = false; // its place is the game's last pass: with images of Kyty's (LastPassImagesMiB), and only in HDR
+	uint32_t    in_frame_last_pass = 0; // its place is the game's last pass, which takes a scene of this format: with images of Kyty's (LastPassImagesMiB), and only in HDR
 	bool        picks_upscaler    = false; // on the game's PSSR path Kyty picks one where the player has chosen none (control/upscalerPick.h)
 
 	int              output_h = 2160;            // the title's output height

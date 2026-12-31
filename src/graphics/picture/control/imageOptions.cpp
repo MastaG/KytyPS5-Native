@@ -182,7 +182,7 @@ void InFrameOption(const Ask& a, const OptionRoom& room, UpscalerKind u, OptionS
 	if (o.hidden) return Off(o, OptionMissing(RowKey::Upscaler, static_cast<int>(u)));
 	if (caps.in_frame_copy.code != Because::None) Off(o, ReasonOf(caps.in_frame_copy));
 	if (auto way = NoPlaceNow(a, o); !way.empty()) Off(o, std::move(way));
-	if (caps.in_frame_last_pass && o.when != When::NextStart && !a.disp.hdr) Off(o, "hdr_only");
+	if (caps.in_frame_last_pass != 0 && o.when != When::NextStart && !a.disp.hdr) Off(o, "hdr_only");
 	if (const auto wrong = SizeTrouble(a, OutputHeight(a, u, a.want.output)); wrong != Because::None) Off(o, ReasonOf({wrong}));
 	if (room.NeedMiB(u) < 0) Off(o, ReasonOf({Because::NotMeasured}));
 	const auto wait = room.For(u);
@@ -422,7 +422,8 @@ void EnvRows(const Ask& a, Plan& p) {
 
 int UpscalerAddsMiB(const TitleCaps& caps, UpscalerKind upscaler, int render_h, int output_h, bool fit) {
 	const int mib = UpscalerMiB(upscaler, render_h, output_h, fit);
-	return mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && caps.in_frame_last_pass ? mib + LastPassImagesMiB(render_h > 0 ? render_h : Titles::kFullLines, output_h) : mib;
+	const bool images = mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && caps.in_frame_last_pass != 0;
+	return images ? mib + LastPassImagesMiB(render_h > 0 ? render_h : Titles::kFullLines, output_h, caps.in_frame_last_pass) : mib;
 }
 
 Plan Resolve(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem) {

@@ -442,7 +442,7 @@ long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const 
 }
 int Upscaler::TableMiB(UpscalerKind upscaler, int render_h, int output_h) const {
 	const int mib = Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
-	return mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && !title_.PssrSession() ? mib + Control::LastPassImagesMiB(render_h, output_h) : mib;
+	return mib >= 0 && Upscale::Of(upscaler).server == Upscale::Server::InFrame && !title_.PssrSession() ? mib + Control::LastPassImagesMiB(render_h, output_h, title_.LastPassScene().scene_format) : mib;
 }
 void Upscaler::TakeAsked(const CapturedFrame& s, uint64_t bytes) {
 	const auto lines = LinesFor(s);

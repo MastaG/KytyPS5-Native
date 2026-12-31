@@ -254,7 +254,7 @@ inline constexpr Footprint kUpscalerMiB[] = {
 inline constexpr CountsAs kUpscalerMiBAs[] = {
     {"hlx_fsr4_full", "hlx_fsr4"},
 };
-inline constexpr const char* kUpscalerMiBSource = "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)";
+inline constexpr const char* kUpscalerMiBSource = "fsr3, hlx_*: measured, upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell). qssr: not measured, the library's own answer for the output plus a constant for its commands (journal 2026-12-29)";
 inline constexpr int         kPssrMiB           = 310;
 inline constexpr const char* kPssrSource        = "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB";
 inline constexpr Title kTitles[] = {

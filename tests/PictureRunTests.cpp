@@ -41,6 +41,7 @@
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/control/imageOptions.h"
+#include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/stagedRows.h"
 #include "graphics/picture/control/switches.h"
@@ -2447,6 +2448,7 @@ PICTURE_TEST(RunInFrameAtTheLastPass) {
 	const uint64_t bytes  = Gpu::TiledBytes({2560, 1440}, Gpu::kR32f) + Gpu::TiledBytes({2560, 1440}, Gpu::kRg16f) + Gpu::TiledBytes({3840, 2160}, scene);
 	CHECK(Gpu::SizeOf(images[Adapters::kOutput]) == Size(3840, 2160) && Gpu::FormatOf(images[Adapters::kOutput]) == scene && images[Adapters::kOutput].TileMode() == Libs::Graphics::Prospero::TileMode::kRenderTarget);
 	CHECK(g.run.upscaler.HoldsMiB() == static_cast<long>(((171ull << 20u) + bytes + kMiB - 1) / kMiB));
+	CHECK(Control::LastPassImagesMiB(1440, 2160, scene) == static_cast<int>((bytes + kMiB - 1) / kMiB)); // (what the menu counts beforehand)
 	uint64_t before = 0;
 	for (const uint32_t words: {0u, 0u, 3u, 3u}) { // (the first ones may have gone to Until)
 		const auto out = g.Take();

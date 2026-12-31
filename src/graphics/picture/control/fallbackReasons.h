@@ -142,7 +142,7 @@ inline constexpr FallbackReason kFallbackReasons[] = { // by Because
     {"off_by", "off by a flag", "{x} turns it off"},
     {"not_in_pro", "not in Pro mode", "Doesn't work in PS5 Pro mode"},
     {"not_here", "not in this game", "Not available for this game"},
-    {"no_room", "no room", "There is no room for it beside this game: {x} MB short"},
+    {"no_room", "no room", "There is no room for it beside this game: about {x} MB short"},
     {"not_measured", "not measured yet", "Its memory is not measured at this size yet"},
     {"too_small", "picture too small", "The picture is smaller than it can use"},
     {"too_large", "not at this size", "It can't make a picture of this size"},

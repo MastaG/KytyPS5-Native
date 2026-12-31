@@ -237,7 +237,7 @@ using RenderResolution::Kind;
 TitleCaps WithQssr() { // at the last pass of a game with a TAA, from 1440 lines, with 1000 MiB to spare
 	auto c               = WithProfile();
 	c.in_frame_on        = true;
-	c.in_frame_last_pass = true;
+	c.in_frame_last_pass = 36; // 11_11_10_FLOAT
 	return c;
 }
 struct Qssr {
@@ -289,7 +289,7 @@ PICTURE_TEST(OptionsQssrGreyedWithItsReason) {
 	auto sdr = whole;
 	sdr.disp.hdr = false;
 	CHECK(sdr.Says() == "Needs HDR: Decky, Settings");
-	sdr.caps.in_frame_last_pass = false; // (PSSR takes both)
+	sdr.caps.in_frame_last_pass = 0; // (PSSR takes both)
 	CHECK(sdr.Says() == "ok");
 	auto tiny = whole;
 	tiny.want.render_h = 360;
@@ -298,20 +298,23 @@ PICTURE_TEST(OptionsQssrGreyedWithItsReason) {
 // No room: off beforehand, with what is missing and with the size that would do. That passes, so a choice of it stays in the file.
 PICTURE_TEST(OptionsQssrNeedsRoom) {
 	Qssr       q;
-	const int  images = LastPassImagesMiB(1440, 2160), need = UpscalerNeedMiB(UpscalerKind::Qssr, 1440, 2160, true) + images;
-	CHECK(images == 61 && need == 196 + 61);
+	const int  images = LastPassImagesMiB(1440, 2160, 36), need = UpscalerNeedMiB(UpscalerKind::Qssr, 1440, 2160, true) + images;
+	CHECK(images == 62 && need == 196 + 62 && LastPassImagesMiB(1440, 2160, 71) == 94); // (a scene of 16_16_16_16_FLOAT has twice the bytes; tiles of 64 KiB)
 	q.mem.budget_mib = need;
 	CHECK(q.Says() == "ok");
 	q.mem.budget_mib = need - 40;
 	const auto o     = q.Is();
-	CHECK(!o.ok && o.unusable.empty() && ReasonText(o.reason) == "There is no room for it beside this game: 40 MB short");
+	CHECK(!o.ok && o.unusable.empty() && ReasonText(o.reason) == "There is no room for it beside this game: about 40 MB short");
+	auto larger                    = q;
+	larger.caps.in_frame_last_pass = 71;
+	CHECK(ReasonText(larger.Is().reason) == "There is no room for it beside this game: about 72 MB short");
 	q.caps.output_apply = true;
 	const auto smaller  = q.Is();
 	CHECK(smaller.memory.size() == 1 && ReasonText(smaller.memory[0]) == "Fits with Upscale to 1440p");
 	q.mem.upscaler = UpscalerKind::Qssr; // (it runs: it has its memory)
 	CHECK(q.Says() == "ok");
 	q.mem.upscaler            = UpscalerKind::Game;
-	q.caps.in_frame_last_pass = false; // (no images of Kyty's beside a game's PSSR)
+	q.caps.in_frame_last_pass = 0; // (no images of Kyty's beside a game's PSSR)
 	CHECK(q.Says() == "ok");
 }
 PICTURE_TEST(OptionsKytysPick) {

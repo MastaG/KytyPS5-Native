@@ -798,7 +798,7 @@
     {
       "code": "no_room",
       "short": "no room",
-      "text": "There is no room for it beside this game: {x} MB short"
+      "text": "There is no room for it beside this game: about {x} MB short"
     },
     {
       "code": "not_measured",
@@ -1263,7 +1263,7 @@
   ],
   "memory": {
     "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), by the sizes in use; with KYTY_UPSCALER_FIT=0 every size takes the 2160 -> 2160 layout. upscaler_as: one that is not measured, and whose numbers the check whether it fits takes for it. qssr: what a start asks for, whatever the render size: the library's own answer for the output (44.8, 75.6 and 162.6 MiB, journal 2026-12-29), its commands and the pieces the GPU's window rounds up to; Kyty adds the images of the way without PSSR itself (optionCosts.h).",
-    "upscaler_source": "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)",
+    "upscaler_source": "fsr3, hlx_*: measured, upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell). qssr: not measured, the library's own answer for the output plus a constant for its commands (journal 2026-12-29)",
     "upscaler": [
       {
         "option": "fsr3",
