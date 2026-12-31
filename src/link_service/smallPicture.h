@@ -17,7 +17,7 @@ struct PictureSize {
 	bool operator==(const PictureSize&) const = default;
 };
 
-inline constexpr size_t      MOST_PICTURE_BYTES = size_t {32} << 20u; // of the title's own
+inline constexpr size_t      MOST_PICTURE_BYTES = size_t {32} << 20u; // of one before it is made small
 inline constexpr PictureSize MOST_PICTURE       = {3840, 2160};
 
 // The title's own, a piece after the other: how many bytes there were, 0 at the end.
@@ -36,6 +36,16 @@ enum class Is : uint8_t {
 // It is a PNG of 8 bits for each colour, or a DDS of one picture in BC7 and nothing behind it, within the sizes above. False: it is none of these or damaged, and `why` says it, or it is a layer
 // with nothing in it, and `why` is empty.
 [[nodiscard]] bool MakeSmall(const PictureBytes& own, PictureSize within, Is what, bool jpeg, size_t most_bytes, SmallPicture& out, std::string& why);
+
+// One that is unpacked: four bytes for each pixel, row by row.
+struct WholePicture {
+	PictureSize          size;
+	std::vector<uint8_t> rgba;
+};
+// A PNG, a JPEG or a TGA within the sizes above. Not for a title's own, which are only what MakeSmall takes.
+[[nodiscard]] bool         Unpack(const PictureBytes& own, WholePicture& out, std::string& why);
+[[nodiscard]] WholePicture Resized(const WholePicture& own, PictureSize to);
+[[nodiscard]] bool         MakeSmall(const WholePicture& own, PictureSize within, Is what, bool jpeg, size_t most_bytes, SmallPicture& out, std::string& why);
 
 [[nodiscard]] PictureSize Inside(PictureSize own, PictureSize within);
 
