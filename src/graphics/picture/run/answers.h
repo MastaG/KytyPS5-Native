@@ -16,6 +16,12 @@ struct EffectsDraw {
 	uint64_t images_of = 0; // the draw reads one of the upscaler's images, of this TAA run: its id goes to EffectsDrawDoneAddr behind the draw. 0: none
 };
 
+// What the pass that makes the game's tone table gets (ToneRoute::Take).
+struct ToneDispatch {
+	uint32_t user_data = 0; // the pair of user data registers from this one on
+	uint64_t table     = 0; // must point here; 0: it stays as it is
+};
+
 // The work that is put into the game's commands at one of its passes: `before`, a gate, `after`.
 struct Boundary {
 	uint64_t              id       = 0;     // the frame; 0: work that nothing waits for

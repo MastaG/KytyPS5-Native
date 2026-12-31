@@ -242,6 +242,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	return g_run.frames.TakeComposite(packet, ps, ud, ud_have, out, replacement_ud, Now());
 }
 bool TakeEffectsPass(uint64_t ps, const uint32_t* ud, uint32_t ud_have, EffectsDraw* out) { return g_run.frames.TakeEffectsPass(ps, ud, ud_have, out, Now()); }
+bool ToneCurveWanted() { return g_run.tone.Wanted(); }
+bool TakeToneTable(uint64_t shader, const uint32_t* ud, uint32_t ud_have, ToneDispatch* out) { return g_run.tone.Take(shader, ud, ud_have, out); }
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier, Boundary* out) {
 	return g_run.frames.TakePacket(packet, body, count, {compute_ring, cond_exec, barrier}, out, Now());
 }
@@ -414,7 +416,7 @@ void ReadTitleFiles() { g_run.title.ReadFiles(); }
 void TakeQssr(const std::filesystem::path& game) {
 	TakeCopy(game, [](const Upscale::Qssr::CopyFacts& facts) { g_run.choices.CopyIs(facts); });
 }
-void PreparePssr() { g_run.frames.Prepare(); }
+void PreparePssr() { g_run.frames.Prepare(), g_run.tone.Prepare(); }
 void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_run.frames.CaptureHost(pc, frame, packet); }
 void GameWillEnd() { g_run.upscaler.GameWillEnd(); }

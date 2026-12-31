@@ -216,6 +216,17 @@ struct PssrFacts {
 	ScenePass scene_pass;
 };
 
+// ---- The game's tone curve ----
+// The compute pass that makes the table with it, by the ACES output transforms, from a block of settings (adapters/tone/). It reads all through one table.
+struct ToneTable {
+	static constexpr uint32_t kMostTable = 64, kMostConstants = 64;
+	uint64_t shader    = 0;
+	uint32_t user_data = 0; // the pair of registers with the table's address
+	uint32_t bytes     = 0; // of the table
+	uint32_t settings  = 0; // the offset of the block's descriptor in it
+	uint32_t constants = 0, constants_bytes = 0; // the offset of a pointer to other constants, and all that is read of them
+};
+
 // ---- Frame generation ----
 struct HdrHudTable { // the table that a pass of hdr_hud_passes reads through, its address in registers 0 and 1; so does the last pass in HDR
 	static constexpr uint32_t kMostBytes = 0x60;
@@ -267,6 +278,7 @@ struct TitleProfile {
 	std::optional<CalibrationInputs> calibration;
 	std::optional<LastPass>          last_pass;
 	PssrFacts                        pssr;
+	std::optional<ToneTable>         tone;
 	FrameGeneration                  framegen;
 	Camera                           camera;
 	bool                             start_sizes = false; // there are plans that fix its render size at the start (titles/startPlan.h)

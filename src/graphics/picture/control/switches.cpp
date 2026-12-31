@@ -267,6 +267,7 @@ Switches ReadSwitches(GetVariable get) {
 	s.framegen              = ReadFrameGen(v);
 	s.qssr                  = ReadQssr(v);
 	s.drs                   = ReadDrs(v);
+	s.tone_curve            = v.Is("KYTY_TONE_CURVE", "vanilla_plus") ? ToneCurve::VanillaPlus : ToneCurve::Game;
 	s.diagnostics           = ReadDiagnostics(v);
 	return s;
 }

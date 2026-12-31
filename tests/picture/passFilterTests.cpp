@@ -68,6 +68,12 @@ PICTURE_TEST(PassRolesOfAProfile) {
 	CHECK(!roles.Empty() && PassRoles(Facts::TitleProfile {}).Empty());
 }
 
+PICTURE_TEST(PassRolesOfTheToneTable) { // only where the player wants another curve
+	Facts::TitleProfile p;
+	p.tone.emplace().shader = 1;
+	CHECK(PassRoles(p).Empty() && PassRoles(p, true).Of(1).cut == Cut::Every);
+}
+
 PICTURE_TEST(PassRolesOfAShaderNamedTwice) { // what needs every pass goes before what needs the first one of a frame
 	Facts::TitleProfile p;
 	auto&               pass = p.last_pass.emplace();

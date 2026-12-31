@@ -12,6 +12,11 @@ PyroWave (Hans-Kristian Arntzen, MIT), the codec of KytyLink's pictures: its hea
 part of the emulator, `libpyrowave-shared.so.1` is shipped where it was built (docs/VR.md);
 the notice is in `licenses/pyrowave/`. https://github.com/Themaister/pyrowave
 
+The Vanilla+ tone curve is by Musa Haji, for RenoDX (Carlos Lopez Jr. and
+contributors, MIT). Kyty has the maths of the curve in its own code
+(`src/graphics/picture/adapters/tone/toneCurve.cpp`); the notice is in
+`LICENSES/RenoDX-MIT.txt`. https://github.com/clshortfuse/renodx
+
 NVIDIA NGX SDK headers are excluded from the public repository and source
 releases. They must be obtained separately under suitable NVIDIA terms to
 build any optional helper that depends on them.

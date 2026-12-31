@@ -10225,6 +10225,19 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					NativeUpscaler::PssrObserveDispatch((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u),
 					                                    static_cast<uint64_t>(reg(sh, 0x242u)) | (static_cast<uint64_t>(reg(sh, 0x243u) & 0xffffu) << 32u));
 				}
+				// The pass that makes the title's tone table, with another curve in its settings (picture/run/toneRoute.h).
+				NativeUpscaler::ToneDispatch tone;
+				if (!m_compute_ring && !cond.active && !in_call && labels && NativeUpscaler::ToneCurveWanted()) {
+					uint32_t ud[16] {}, have = 0;
+					for (uint32_t i = 0; i < 16; i++) {
+						if (const uint32_t* v = sh.Find(0x240u + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
+					}
+					if (NativeUpscaler::TakeToneTable((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u), ud, have, &tone)) {
+						ScanShadowFeature(kScanFeatTone);
+						EmitSet(body, IT_SET_SH_REG, 0x240u + tone.user_data, static_cast<uint32_t>(tone.table), true);
+						EmitSet(body, IT_SET_SH_REG, 0x241u + tone.user_data, static_cast<uint32_t>(tone.table >> 32u), true);
+					}
+				}
 #endif
 				if (m_compute_ring) {
 					body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
@@ -10261,6 +10274,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				stats.dispatches++;
 				collect_refs();
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+				if (tone.table != 0) { // (the title's table again)
+					for (const uint32_t off: {0x240u + tone.user_data, 0x241u + tone.user_data}) EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, reg(sh, off)), true);
+				}
 				if (upscaler_hit && !NativeUpscaler::TaaBoundaryBeforeDispatch()) emit_upscaler_boundary(upscaler);
 				if (stamp) emit_stamp();
 #endif

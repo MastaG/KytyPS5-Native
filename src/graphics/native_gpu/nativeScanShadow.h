@@ -532,7 +532,7 @@ private:
 					ops += b;
 				}
 			}
-			static constexpr const char* kFeatName[kScanFeatCount] = {"taa", "taa_skip", "composite", "pssr", "fg_hudless", "fg_hdr", "fg_display"};
+			static constexpr const char* kFeatName[kScanFeatCount] = {"taa", "taa_skip", "composite", "pssr", "fg_hudless", "fg_hdr", "fg_display", "tone"};
 			std::string                  feat;
 			for (uint32_t b = 0; b < kScanFeatCount; b++) {
 				if (s.feat[b] != 0) {

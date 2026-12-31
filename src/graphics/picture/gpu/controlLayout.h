@@ -11,7 +11,7 @@
 
 namespace Picture::Gpu {
 
-inline constexpr uint32_t kControlBytes  = 0x45000;
+inline constexpr uint32_t kControlBytes  = 0x47000;
 inline constexpr uint32_t kSlots         = 64; // frames in flight, by id % kSlots
 inline constexpr uint32_t kTablesPerSlot = 10; // of SetId::Slot
 inline constexpr uint32_t kGuideSets     = 6;  // frame generation's guide sets in flight
@@ -113,6 +113,7 @@ enum class SetId : uint8_t {
 	HistoryPlain,  // as HistoryScale, but the scene, for a frame without a picture
 	Dump,          // the copies of a dump (KYTY_NATIVE_UPSCALER_DUMP_COUNT) beside an upscaler, a table an image; by the dump's number
 	Effects,       // the table of the pass that puts scene and effects together, with the raw scene in it (adapters/composite/effectsPass.h)
+	Tone,          // what a pass that makes a tone table is told, with a curve of Kyty's (adapters/tone/toneSettings.h): a new one only when it changes
 	Count
 };
 struct Set {
@@ -148,6 +149,7 @@ inline constexpr Set kSets[] = {
     {SetId::HistoryPlain, 0x2D200, 128, kSlots},
     {SetId::Dump, 0x2F200, 384, 8},
     {SetId::Effects, 0x31000, 1280, kSlots},
+    {SetId::Tone, 0x45000, 512, 16},
 };
 
 constexpr const Program& Get(ProgramId id) {
