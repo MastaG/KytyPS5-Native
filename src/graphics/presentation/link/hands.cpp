@@ -99,7 +99,9 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 	if (pad.described != m_described) {
 		m_described    = pad.described;
 		m_described_ms = now_ms;
-		m_aim[0] = m_aim[1] = {};
+		for (size_t i = 0; i < 2; i++) { // (the other one may have woken up: one that nobody sees now could not say again where it points)
+			m_aim[i] = m_there[i] && !headset.hands[i] ? m_aim[i] : Vr::VrPose {};
+		}
 	}
 	const auto& s     = pad.state;
 	const auto& about = pad.about;
@@ -146,16 +148,18 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 		const bool counts = now_ms - m_plugged_ms >= STATE_MS;
 		// It stays there while the app cannot say, with the headset's own menu open or with nobody wearing it.
 		const auto is = headset.hands_are && counts ? std::optional((*headset.hands_are)[i]) : std::nullopt;
+		m_says        = m_says || is;
 		m_there[i]    = is ? *is != HandIs::Missing : m_there[i];
-		if (hand.pose.valid) {
+		const bool placed = hand.pose.valid;
+		if (placed) {
 			m_last[i]    = hand.pose;
 			m_last_ms[i] = now_ms;
 			hand.unseen  = is == HandIs::Guessed;
-		} else if (m_there[i]) {
+		} else if (m_says) { // (also one that is off, for as long as it still counts as there)
 			hand.pose   = m_last[i];
 			hand.unseen = true;
 		}
-		if ((hand.pose.valid && counts) || used || m_there[i]) {
+		if ((placed && counts) || used || m_there[i]) {
 			m_seen_ms[i] = std::max<uint64_t>(now_ms, 1);
 		}
 		hand.connected = m_seen_ms[i] != 0 && now_ms - std::min(m_seen_ms[i], now_ms) < UNSEEN_MS;
@@ -166,7 +170,7 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 		// Kept: for a moment in which the runtime tells only how it is held the direction must not jump.
 		if (const auto aim = PoseOf(headset.aims[i]); aim.valid && hand.pose.valid && headset.hands[i]) {
 			m_aim[i] = Vr::Compose(Vr::Inverse(hand.pose), aim);
-		} else if (now_ms - m_described_ms < STATE_MS) { // (a last state of those before may have come after the new description)
+		} else if (now_ms - m_described_ms < STATE_MS && !hand.unseen) { // (a last state of those before may have come after the new description)
 			m_aim[i] = {};
 		}
 		hand.points = m_aim[i].valid;

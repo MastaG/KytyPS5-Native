@@ -477,7 +477,7 @@ void UnseenHands() {
 	// One is switched off meanwhile.
 	headset.hands     = {place, std::nullopt};
 	headset.hands_are = std::array {HandIs::Seen, HandIs::Missing};
-	CHECK(at(700010) && out[0].pose.valid && out[1].connected && at(704000) && out[1].connected && at(705010) && !out[1].connected && out[0].connected);
+	CHECK(at(700010) && out[0].pose.valid && out[1].connected && out[1].unseen && out[1].pose.position[2] == 3 && at(704000) && out[1].connected && at(705010) && !out[1].connected && out[0].connected);
 	headset.hands_are = std::array {HandIs::Seen, HandIs::Unseen}; // and on again, out of sight
 	CHECK(at(705020) && out[1].connected && !out[1].pose.valid);
 	// Others: what was known of those before does not count.
