@@ -324,7 +324,14 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 	const auto input      = there ? Vr::ReadController(type == DEVICE_TYPE_VR_CONTROLLER_LEFT ? 0 : 1) : Vr::VrControllerInput {};
 	unseen(input.pose);
 	SetPose(controller.devicePose, Vr::Compose(origin, input.pose));
-	controller.lastValidVisionTimestamp = result->timestamp;
+	// Of one that no camera sees: when it was seen last. It never runs back, though a title may ask for an earlier time.
+	static std::atomic<uint64_t> seen_at[2];
+	auto&                        seen = seen_at[type == DEVICE_TYPE_VR_CONTROLLER_LEFT ? 0 : 1];
+	if (!input.unseen) {
+		for (uint64_t was = seen; was < result->timestamp && !seen.compare_exchange_weak(was, result->timestamp);) {
+		}
+	}
+	controller.lastValidVisionTimestamp = input.unseen ? std::min(seen.load(), result->timestamp) : result->timestamp;
 	controller.lastValidSensorTimestamp = result->timestamp;
 	return OK;
 }

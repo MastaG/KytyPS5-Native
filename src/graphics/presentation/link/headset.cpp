@@ -9,10 +9,21 @@
 #include "transport/sleeper.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 
 namespace Libs::Link {
 
 using KytyLink::NowUs;
+
+// KYTY_VR_UNSEEN=0: a controller that no camera sees for 5 seconds is switched off for the title, as with an app that does not say more.
+static bool KeepsUnseen() {
+	static const bool on = [] {
+		const char* e = std::getenv("KYTY_VR_UNSEEN");
+		return e == nullptr || std::strcmp(e, "0") != 0;
+	}();
+	return on;
+}
 
 Headset::Headset(Vr::HeadsetSource& source, KytyLink::HostPads& pads, const std::string& name, bool controllers)
     : m_source(source), m_pads(pads), m_facts {.name = name, .eye = {}, .says_worn = true, .vibrates = true, .spreads_out = true}, m_with_controllers(controllers) {
@@ -30,6 +41,9 @@ void Headset::Look() {
 	const auto            now = NowUs();
 	KytyLink::HostHeadset headset;
 	const bool            said = m_pads.Look(now, headset);
+	if (!KeepsUnseen()) {
+		headset.state.hands_are.reset();
+	}
 	// Its controllers: the first pad that is described by a profile.
 	KytyLink::HostPad     pad;
 	Vr::VrControllerInput hands[2];

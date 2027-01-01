@@ -12,6 +12,8 @@ namespace {
 
 // A controller that nobody sees any more is behind the player's back, or was switched off: only time tells.
 constexpr uint64_t UNSEEN_MS = 5000;
+// One that the app knows to be there, and that no camera sees, rests where it was for so long. Then the title is told that it is not tracked: PPSA01556 puts such a hand at its origin.
+constexpr uint64_t RESTS_MS = 2000;
 // Where they are and what is pressed on them come in datagrams of their own. So long after they were plugged in only a press shows that they are there: else one
 // that was held all the time would come after them and look new (Vr::HandsComeBack).
 constexpr uint64_t STATE_MS = 50;
@@ -97,7 +99,9 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 	if (pad.described != m_described) {
 		m_described    = pad.described;
 		m_described_ms = now_ms;
-		m_aim[0] = m_aim[1] = {};
+		for (size_t i = 0; i < 2; i++) { // (the other one may have woken up: one that nobody sees now could not say again where it points)
+			m_aim[i] = m_there[i] && !headset.hands[i] ? m_aim[i] : Vr::VrPose {};
+		}
 	}
 	const auto& s     = pad.state;
 	const auto& about = pad.about;
@@ -141,7 +145,21 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 			hand.near_grip    = (*s.nearness)[2 + i];
 		}
 		const bool used = hand.buttons != 0 || hand.trigger > 0.0f || hand.squeeze > 0.0f;
-		if ((hand.pose.valid && now_ms - m_plugged_ms >= STATE_MS) || used) {
+		const bool counts = now_ms - m_plugged_ms >= STATE_MS;
+		// It stays there while the app cannot say, with the headset's own menu open or with nobody wearing it.
+		const auto is = headset.hands_are && counts ? std::optional((*headset.hands_are)[i]) : std::nullopt;
+		m_says        = m_says || is;
+		m_there[i]    = is ? *is != HandIs::Missing : m_there[i];
+		const bool placed = hand.pose.valid;
+		if (placed) {
+			m_last[i]    = hand.pose;
+			m_last_ms[i] = now_ms;
+			hand.unseen  = is == HandIs::Guessed;
+		} else if (m_says) { // (also one that is off, for as long as it still counts as there)
+			hand.pose   = m_last[i];
+			hand.unseen = true;
+		}
+		if ((placed && counts) || used || m_there[i]) {
 			m_seen_ms[i] = std::max<uint64_t>(now_ms, 1);
 		}
 		hand.connected = m_seen_ms[i] != 0 && now_ms - std::min(m_seen_ms[i], now_ms) < UNSEEN_MS;
@@ -150,13 +168,16 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 			continue;
 		}
 		// Kept: for a moment in which the runtime tells only how it is held the direction must not jump.
-		if (const auto aim = PoseOf(headset.aims[i]); aim.valid && hand.pose.valid) {
+		if (const auto aim = PoseOf(headset.aims[i]); aim.valid && hand.pose.valid && headset.hands[i]) {
 			m_aim[i] = Vr::Compose(Vr::Inverse(hand.pose), aim);
-		} else if (now_ms - m_described_ms < STATE_MS) { // (a last state of those before may have come after the new description)
+		} else if (now_ms - m_described_ms < STATE_MS && !hand.unseen) { // (a last state of those before may have come after the new description)
 			m_aim[i] = {};
 		}
 		hand.points = m_aim[i].valid;
 		hand.pose   = Vr::HandPoseFor(rule, hand.pose, m_aim[i], up);
+		if (hand.unseen && now_ms - m_last_ms[i] >= RESTS_MS) { // (its place stays in it, for a title that goes on with that)
+			hand.pose.valid = false;
+		}
 	}
 	return true;
 }

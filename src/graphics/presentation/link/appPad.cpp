@@ -140,7 +140,7 @@ Controller::FarPadState AppPad::Look() {
 		m_moved_before = s.motion->at_us;
 		out.motion     = {.at_us = m_moved_us, .gyro = s.motion->gyro, .acceleration = s.motion->acceleration};
 	}
-	out.taken = Graphics::MenuPause::g_covered_there;
+	out.taken = Graphics::MenuPause::On() && Graphics::MenuPause::g_covered_there; // (the app itself gives nothing that is meant for Steam's menu)
 	m_battery = s.battery ? s.battery->percent : -1;
 	m_heard   = pad.heard_us;
 	m_last    = out;
