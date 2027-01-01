@@ -17,13 +17,16 @@
 #include "graphics/presentation/overlayPaint.h"
 #include "graphics/presentation/overlayStates.h"
 #include "graphics/presentation/performanceOverlay.h"
+#include "graphics/presentation/tvOnly.h"
 #include "graphics/presentation/vrr.h"
 #include "imgui.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno> // program_invocation_short_name
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <ctime>
@@ -204,6 +207,20 @@ private:
 	bool                              m_had_link = false;
 };
 
+// The title is held, by a menu: what was measured of it before stays, as the judge's own does. The machine's goes on.
+void KeepTitles(const Figures& before, Figures& now) {
+	now.gpu_ms      = before.gpu_ms;
+	now.frame_ms    = before.frame_ms;
+	now.upscaler_ms = before.upscaler_ms;
+	if (now.link && before.link) {
+		for (const auto part: {&Link::Figures::total, &Link::Figures::encode, &Link::Figures::network, &Link::Figures::display, &Link::Figures::input}) {
+			if (!((*now.link).*part)) {
+				(*now.link).*part = (*before.link).*part;
+			}
+		}
+	}
+}
+
 // While the overlay is shown: judges four times a second, measures the machine once, and asks for a picture when the title gives none.
 void Look(const std::stop_token& stop) {
 	std::optional<Looker> looker;
@@ -241,6 +258,9 @@ void Look(const std::stop_token& stop) {
 			looker->Measure(static_cast<Level>(PerformanceOverlayMode()), flips, flipped, fps, figures, machine);
 			const auto chosen = NativeUpscaler::FrameGen();
 			std::scoped_lock lock(fed.mutex);
+			if (fed.judge.IsPaused()) {
+				KeepTitles(fed.figures, figures);
+			}
 			fed.figures  = std::move(figures);
 			fed.rests_for = Picture::FrameGen::Of(chosen).dynamic ? RESTS_DYNAMIC : RESTS_2X;
 		}
@@ -372,43 +392,99 @@ void AddFont() {
 	}
 }
 
-Corner Draw(vk::Extent2D extent, Level level, int percent, Position position) {
-	static Painting     painting;
-	static Rest         rest;
-	static Level        painted = Level::Off;
-	static vk::Extent2D size;
-	static int          sized = 0;
-	static Position     placed = Position::TopLeft;
-	static double       at = -1e9, moved = -1e9, began = 0;
-	static float        scale = 1; // that it was composed for
+namespace {
 
-	auto&       fed   = TheFed();
-	ImFont*     font  = g_font != nullptr ? g_font : GameMenuFont() != nullptr ? GameMenuFont() : ImGui::GetFont();
-	const float whole = std::min(static_cast<float>(extent.width) / 1920, static_cast<float>(extent.height) / 1080);
-	{
-		std::scoped_lock lock(fed.mutex);
-		const double     now = fed.Ms(Picture::MonoSec());
-		const Measure    measure = [&](std::string_view text, float em) { return TextWidth(font, text, em * scale) / scale; };
-		// Twice a second for what moves in the panels, else once; the graph moves in between.
-		if (level != painted || extent != size || percent != sized || position != placed || began != fed.began || now - at >= (level >= Level::Panel ? 500 : 1000)) {
-			OfNow(fed, now);
-			const Place place {SizeOf(percent, fed.figures.link && fed.figures.link->headset), position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole, Fkat::On()};
-			scale                   = whole * place.size;
-			painting                = Compose(fed.judge, fed.figures, level, measure, place);
-			painting.arranged.still = rest.Still(TextOf(painting.arranged.head), now);
-			painting.off            = Rest::Wander(now);
-			painted                 = level;
-			size                    = extent;
-			sized                   = percent;
-			placed                  = position;
-			at = moved = fed.drawn = now;
-			began                  = fed.began;
-		} else if (now - moved >= GRAPH_EVERY && MoveGraph(painting, fed.judge, measure)) {
-			moved = now;
-		}
+// One painting as it was composed last. There are two: the one on the display, and the one for an app that hangs it somewhere else.
+struct Kept {
+	Painting     painting;
+	Rest         rest;
+	Level        painted = Level::Off;
+	vk::Extent2D size;
+	int          sized  = 0;
+	Position     placed = Position::TopLeft;
+	double       at = -1e9, moved = -1e9, began = 0;
+	float        scale = 1; // that it was composed for
+};
+
+ImFont* Font() {
+	return g_font != nullptr ? g_font : GameMenuFont() != nullptr ? GameMenuFont() : ImGui::GetFont();
+}
+
+// Composes it anew when it is time.
+void Renew(Kept& kept, ImFont* font, vk::Extent2D extent, Level level, int percent, Position position, bool docked) {
+	auto&            fed   = TheFed();
+	const float      whole = std::min(static_cast<float>(extent.width) / 1920, static_cast<float>(extent.height) / 1080);
+	std::scoped_lock lock(fed.mutex);
+	const double     now     = fed.Ms(Picture::MonoSec());
+	const Measure    measure = [&](std::string_view text, float em) { return TextWidth(font, text, em * kept.scale) / kept.scale; };
+	// Twice a second for what moves in the panels, else once; the graph moves in between.
+	if (level != kept.painted || extent != kept.size || percent != kept.sized || position != kept.placed || kept.began != fed.began || now - kept.at >= (level >= Level::Panel ? 500 : 1000)) {
+		OfNow(fed, now);
+		const bool  apart = Vr::g_headset_app == Vr::HeadsetApp::ForArm;
+		const Place place = docked ? DockedPlace(level)
+		                           : Place {SizeOf(percent, fed.figures.link && fed.figures.link->headset && !apart), position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole, Fkat::On(), apart};
+		kept.scale                   = whole * place.size;
+		kept.painting                = Compose(fed.judge, fed.figures, level, measure, place);
+		kept.painting.arranged.still = kept.rest.Still(TextOf(kept.painting.arranged.head), now);
+		kept.painting.off            = docked ? Rest::Off {} : Rest::Wander(now); // (in a headset it does not burn in at a place: it goes with the hand)
+		kept.painted                 = level;
+		kept.size                    = extent;
+		kept.sized                   = percent;
+		kept.placed                  = position;
+		kept.at = kept.moved = fed.drawn = now;
+		kept.began                       = fed.began;
+	} else if (now - kept.moved >= GRAPH_EVERY && MoveGraph(kept.painting, fed.judge, measure)) {
+		kept.moved = now;
 	}
-	const auto corner = Paint(ImGui::GetBackgroundDrawList(), painting, font, scale);
+}
+
+} // namespace
+
+Corner Draw(vk::Extent2D extent, Level level, int percent, Position position) {
+	static Kept   kept;
+	ImFont* const font = Font();
+	Renew(kept, font, extent, level, percent, position, false);
+	auto* const  list = ImGui::GetBackgroundDrawList();
+	const TvOnly mark(list, TvOnly::What::Figures);
+	const auto   corner = Paint(list, kept.painting, font, kept.scale);
 	return AtBottom(position) ? Corner {} : Corner {corner.x, corner.y};
+}
+
+// Into a list that has nothing else, as large as the display.
+static ImVec2 PaintAlone(ImDrawList& list, const Kept& kept, ImFont* font, vk::Extent2D extent) {
+	list._ResetForNewFrame();
+	list.PushTexture(ImGui::GetIO().Fonts->TexRef);
+	list.PushClipRect({0, 0}, {static_cast<float>(extent.width), static_cast<float>(extent.height)});
+	const auto corner = Paint(&list, kept.painting, font, kept.scale);
+	list.PopClipRect();
+	list.PopTexture();
+	list._PopUnusedDrawCmd();
+	return corner;
+}
+
+Corner DrawForHeadset(ImDrawList& list, vk::Extent2D extent, Level level, int percent, Position position) {
+	static Kept   kept;
+	ImFont* const font = Font();
+	Renew(kept, font, extent, level, percent, position, false);
+	const auto corner = PaintAlone(list, kept, font, extent);
+	return AtBottom(position) ? Corner {} : Corner {corner.x, corner.y};
+}
+
+Docked DrawDocked(ImDrawList& list, vk::Extent2D extent, Level level, int percent, float mm, float top) {
+	static Kept   kept;
+	ImFont* const font = Font();
+	Renew(kept, font, extent, level, 0, Position::TopLeft, true);
+	PaintAlone(list, kept, font, extent);
+	const float wide = DockSizeOf(level).width + 2 * Arranged::DOCKED_AT; // (by the level alone: what it says never moves an edge)
+	Docked      at {0, top, std::ceil(wide * kept.scale), std::ceil(DockRoom(level) / DOCK_SCALE * kept.scale)};
+	at.width_mm = wide * mm * static_cast<float>(percent) / 100;
+	for (auto& v: list.VtxBuffer) { // (moved when it is painted: letters outside of what is seen are left out. It stands on whole pixels, and so does this)
+		v.pos.y += top;
+	}
+	for (auto& command: list.CmdBuffer) {
+		command.ClipRect = {0, top, at.width, top + at.height};
+	}
+	return at;
 }
 
 } // namespace Libs::Graphics::OverlayLive

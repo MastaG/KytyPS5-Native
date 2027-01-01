@@ -242,6 +242,22 @@ How it gets there: the app tells its part (Display, Total, Dropped, the gaps and
 a Kyty that does not know of either skips it: then these rows have "-", and Dropped has only what is known here. What it costs without the overlay: 8 bytes in each controller's datagram, and
 some numbers counted for each picture. How the game reads its controllers is looked at only while the overlay is on.
 
+**Its position in a headset.** While the app in a headset is connected, the row "Performance overlay position" on the menu's first page is the headset's: it is remembered apart from the TV's
+(`KYTY_OVERLAY_POSITION_VR`, for every game), and until it is changed there it follows the TV's. So do what it shows and its size (`KYTY_OVERLAY_LEVEL_VR`, `KYTY_OVERLAY_SCALE_VR`): what is chosen
+while the headset is connected is the headset's, and the display beside it shows the same until the headset is gone; then it has its own back. The six corners and edges
+are those of what you see in a game that is all around you, and not of a panel before you: 36 degrees to the side, 27 up and 32 down, or less in a headset that shows less; in a flat game they are
+the picture's. Beside them it has Left hand and Right hand, below that controller, and Left sleeve and
+Right sleeve, on that forearm, as with a watch. While that controller is off it is in front of the game.
+While this menu is open it can be moved, and is also seen on the sleeve: point at it with the other controller, or hold that one to it, and hold the grip. Where you let go it stays at that hand, for every game;
+the app remembers one place for the hand and one for the sleeve, and the other hand has the mirror image. Press that controller's stick while you hold it, and it is back where it was at first.
+A game that does not open the VR controllers' ports has them as a pad, or is played with one: it has the corners and edges only. If a hand or a sleeve is chosen, such games have a corner of their own
+(`KYTY_OVERLAY_POSITION_VR_PAD`, which the same row sets there), and until then the TV's.
+At a hand it hangs below the controller's lower end, upright and turned to you; on a sleeve it lies along the arm. Both are seen only while your head points about that way and they are turned to your eyes. In a headset each style
+(`KYTY_OVERLAY_LEVEL`) has one fixed size, and text that is too long for it is cut. `KYTY_OVERLAY_SCALE` says how wide it hangs; at 100 % it is at a hand 12 cm for the frame rate, 15 for the line, 22 for the bar and 24 for
+both panels, and at a corner 30 degrees for these. While the game is paused it keeps its last numbers and says "paused". It comes in the same picture as the menu, below it, so that one is 1920x1560 and not
+1920x1080 then (4 MB more in Kyty's image and as much in its copy). A KytyLink that is older than this has the corners and edges only: the
+row says so, and a hand or a sleeve that was chosen before is where the TV has it until the app is updated. The former overlay (`KYTY_OVERLAY_NEW=0`) has one position.
+
 `performance_overlay_link_tests <folder>` writes pictures of all views there, without a GPU.
 
 ## Pairing

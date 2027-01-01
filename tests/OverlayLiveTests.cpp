@@ -155,6 +155,29 @@ int main() {
 	CHECK(Has("FSR 4 \xc2\xb7 FG 2x") && Has("GPU 80 %") && Has("78 \xc2\xb0""C") && Has("CPU 58 %") && Has("Free 2.0 GB") && Has("21:14") && !Has("Link"));
 	const auto corner = draw();
 	CHECK(corner.right > 500 && corner.right < 1700 && corner.bottom > 20 && corner.bottom < 50 && corner.Above(1800) == 0 && corner.Above(100) == corner.bottom);
+	// The one for an app that hangs it at a hand: below all else, into the list that it is given, and the display keeps its own. The scale is how wide it hangs there, not how many pixels it has.
+	for (const auto& [level, percent]: {std::pair {OverlayRules::Level::Fps, 100}, {OverlayRules::Level::Line, 200}, {OverlayRules::Level::Bar, 75}, {OverlayRules::Level::Panel, 100}, {OverlayRules::Level::Full, 150}}) {
+		ImGui::NewFrame();
+		ImDrawList list(ImGui::GetDrawListSharedData());
+		const int  others = ImGui::GetBackgroundDrawList()->VtxBuffer.Size;
+		const auto at     = OverlayLive::DrawDocked(list, {1920, 1080}, level, percent, OverlayRules::DOCK_MM, 1080);
+		CHECK(at.x == 0 && at.y == 1080 && at.height <= std::ceil(OverlayRules::DockRoom(level)) && at.width > OverlayRules::DockSizeOf(level).width * OverlayRules::DOCK_SCALE);
+		CHECK(std::abs(at.width_mm - (OverlayRules::DockSizeOf(level).width + 2 * OverlayRules::Arranged::DOCKED_AT) * OverlayRules::DOCK_MM * static_cast<float>(percent) / 100) < 1);
+		CHECK(ImGui::GetBackgroundDrawList()->VtxBuffer.Size == others);
+		CHECK(std::ranges::all_of(list.VtxBuffer, [&](const ImDrawVert& v) { return v.pos.y >= at.y && v.pos.y <= at.y + at.height && v.pos.x >= at.x && v.pos.x <= at.x + at.width; }));
+		CHECK(!list.CmdBuffer.empty() && std::ranges::all_of(list.CmdBuffer, [&](const ImDrawCmd& c) { return c.ClipRect.y == at.y && c.ClipRect.w == at.y + at.height; }));
+		// Its letters too: each is a piece of the font's picture, four points, and all else is one white point of it or a line's.
+		const auto blank = ImGui::GetIO().Fonts->TexUvWhitePixel;
+		int        letters = 0;
+		for (int i = 0; i + 3 < list.VtxBuffer.Size; i++) {
+			const ImDrawVert *v = list.VtxBuffer.Data + i;
+			letters += v[0].uv.x != blank.x && v[0].uv.x < v[1].uv.x && v[1].uv.y < v[2].uv.y && v[0].pos.y == v[1].pos.y && v[2].pos.y - v[0].pos.y > 4 && v[0].pos.x == v[3].pos.x;
+		}
+		CHECK(letters >= (level == OverlayRules::Level::Fps ? 6 : level < OverlayRules::Level::Panel ? 10 : 60));
+		ImGui::Render();
+		const auto after = draw();
+		CHECK(after.right == corner.right && after.bottom == corner.bottom && PerformanceOverlayMode() == static_cast<int>(OverlayRules::Level::Bar));
+	}
 	// The graph moves 15 times a second. In between nothing does: the display's own image of the overlay is not drawn anew.
 	const auto painted = [&draw] {
 		(void)draw();
@@ -200,6 +223,18 @@ int main() {
 		const auto position = static_cast<OverlayRules::Position>(i);
 		CHECK(OverlayRules::PositionOfKey(OverlayRules::PositionKey(position)) == position);
 	}
+	// In a headset: the same, and the hands and sleeves, which the display does not have.
+	for (int i = 0; i < OverlayRules::VR_POSITIONS; i++) {
+		const auto position = static_cast<OverlayRules::Position>(i);
+		CHECK(OverlayRules::VrPositionOfKey(OverlayRules::PositionKey(position)) == position && OverlayRules::OnArm(position) == (i >= OverlayRules::POSITIONS));
+		CHECK(i < OverlayRules::POSITIONS || (OverlayRules::PositionOfKey(OverlayRules::PositionKey(position)) == OverlayRules::Position::TopLeft && !OverlayRules::AtBottom(position)));
+	}
+	CHECK(!OverlayRules::VrPositionOfKey(nullptr) && !OverlayRules::VrPositionOfKey("") && !OverlayRules::VrPositionOfKey("middle"));
+	const auto changed = PerformanceOverlayRevision();
+	CHECK(!PerformanceOverlayVrPosition());
+	SetPerformanceOverlayVrPosition(OverlayRules::Position::LeftSleeve);
+	CHECK(PerformanceOverlayVrPosition() == OverlayRules::Position::LeftSleeve && PerformanceOverlayPosition() == OverlayRules::Position::TopLeft && PerformanceOverlayRevision() > changed);
+	SetPerformanceOverlayVrPosition(std::nullopt);
 	CHECK(OverlayRules::ScaleOfKey(nullptr) == 100 && OverlayRules::ScaleOfKey("200") == 200 && OverlayRules::ScaleOfKey("60") == 100 && OverlayRules::ScaleOfKey("") == 100);
 
 	{
@@ -268,6 +303,51 @@ int main() {
 		unsetenv("KYTY_EVERY_GAME_OVERRIDDEN");
 		start("bar", nullptr);
 		CHECK(PerformanceOverlayMode() == 3);
+		// In a headset the level and the scale are as on the display until others are chosen there. Those are the headset's alone, now and at the next start.
+		const auto headset = [](bool there) {
+			Vr::g_headset_app = there ? Vr::HeadsetApp::ForArm : Vr::HeadsetApp::None;
+			Vr::HeadsetAppChanged(true);
+		};
+		SetPerformanceOverlayScale(150);
+		const auto flat = [] { return PerformanceOverlayMode() == 3 && PerformanceOverlayScale() == 150 && !PerformanceOverlayInHeadset(); };
+		headset(true);
+		CHECK(PerformanceOverlayInHeadset() && PerformanceOverlayMode() == 3 && PerformanceOverlayScale() == 150);
+		SetPerformanceOverlayMode(4);
+		KeepPerformanceOverlay();
+		SetPerformanceOverlayScale(75);
+		CHECK(kept() == own + "KYTY_OVERLAY_LEVEL_VR=panel\n");
+		headset(false);
+		CHECK(flat());
+		headset(true);
+		CHECK(PerformanceOverlayMode() == 4 && PerformanceOverlayScale() == 75);
+		Vr::HeadsetAppChanged(false); // (switched off in the menu)
+		CHECK(flat());
+		Vr::HeadsetAppChanged(true);
+		TogglePerformanceOverlay(); // off there, and on again with the level of there
+		CHECK(PerformanceOverlayMode() == 0 && kept() == own + "KYTY_OVERLAY_LEVEL_VR=off\n");
+		headset(false);
+		CHECK(flat());
+		headset(true);
+		CHECK(PerformanceOverlayMode() == 0);
+		PerformanceOverlayLevelAsOnTv();
+		PerformanceOverlayScaleAsOnTv();
+		CHECK(PerformanceOverlayMode() == 3 && PerformanceOverlayScale() == 150 && kept() == own);
+		headset(false);
+		CHECK(flat());
+		// Off on the display, and seen in the headset from the start; F2 has the display's level afterwards.
+		setenv("KYTY_OVERLAY_LEVEL_VR", "line", 1);
+		setenv("KYTY_OVERLAY_SCALE_VR", "100", 1);
+		start(nullptr, "bar");
+		CHECK(PerformanceOverlayMode() == 0);
+		headset(true);
+		CHECK(PerformanceOverlayMode() == 2 && PerformanceOverlayEnabled() && PerformanceOverlayScale() == 100);
+		headset(false);
+		CHECK(PerformanceOverlayMode() == 0 && !PerformanceOverlayEnabled());
+		TogglePerformanceOverlay();
+		CHECK(PerformanceOverlayMode() == 3 && kept() == own + "KYTY_OVERLAY_LEVEL=bar\n");
+		unsetenv("KYTY_OVERLAY_LEVEL_VR");
+		unsetenv("KYTY_OVERLAY_SCALE_VR");
+		start("bar", nullptr);
 		unsetenv("KYTY_MENU_SETTINGS");
 		std::filesystem::remove_all(folder);
 		g_line.clear();

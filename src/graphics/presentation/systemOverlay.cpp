@@ -1001,6 +1001,7 @@ struct SystemOverlay::Impl {
 			for (const auto& texture: retired_trophy_images) {
 				ImGui::UnregisterUserTexture(texture.get());
 			}
+			figures_list.reset(); // (it is made of that context's letters)
 			ImGui::DestroyContext(imgui_context);
 		}
 	}
@@ -1923,7 +1924,10 @@ struct SystemOverlay::Impl {
 		ImGui::NewFrame();
 		TvOnly::NewFrame();
 		DrawSplash(frame_extent);
-		const auto performance = DrawPerformanceOverlay(graphics, frame_extent);
+		auto performance = DrawPerformanceOverlay(graphics, frame_extent);
+		if (const auto there = DrawFiguresForHeadset(frame_extent); there.bottom > 0) { // (notices stay clear of both)
+			performance = {std::max(performance.right, there.right), std::max(performance.bottom, there.bottom)};
+		}
 		GetOverlaySnapshot(&snapshot);
 		if (has_overlay && snapshot.session == prepared_session) {
 			if (snapshot.session.kind == OverlayKind::Dialog) {
@@ -2158,6 +2162,40 @@ struct SystemOverlay::Impl {
 		        Stage::eAllCommands, Access::eMemoryRead);
 	}
 
+	// The performance overlay once more, for an app in a headset where it is somewhere else than on the TV: in front of the title, or at a hand or a sleeve. That stands below all else,
+	// where the display has ended. Into a list of its own, which goes to that app alone. Here, because its letters have to be there before Render gives the font's picture away.
+	PerformanceOverlayEdges DrawFiguresForHeadset(vk::Extent2D display) {
+		figures_drawn.reset();
+		if (figures_frames == 0 || !figures_at || !OverlayLive::Chosen() || !PerformanceOverlayEnabled()) {
+			return {};
+		}
+		figures_frames--;
+		if (figures_list == nullptr) {
+			figures_list = std::make_unique<ImDrawList>(ImGui::GetDrawListSharedData());
+		}
+		figures_drawn = figures_at;
+		figures_drawn_apart = figures_apart;
+		if (figures_apart) {
+			const float mm = OverlayRules::OnArm(*figures_at) ? OverlayRules::DOCK_MM : OverlayRules::VIEW_MM;
+			figures_docked = OverlayLive::DrawDocked(*figures_list, display, static_cast<OverlayRules::Level>(PerformanceOverlayMode()), PerformanceOverlayScale(), mm, static_cast<float>(display.height));
+			return {};
+		}
+		const auto corner = OverlayLive::DrawForHeadset(*figures_list, display, static_cast<OverlayRules::Level>(PerformanceOverlayMode()), PerformanceOverlayScale(), *figures_at);
+		return {corner.right, corner.bottom};
+	}
+	// Nothing: it is where the TV has it, and among the rest. So also at a hand with an app that cannot do that: the menu says it. An app that hangs it by itself always gets it alone: among the rest
+	// it could not be farther out than the menu.
+	static std::optional<OverlayRules::Position> FiguresFor(const Vr::OverlayEnd& end) {
+		if (!end.PlacesFigures() || !OverlayLive::Chosen() || !PerformanceOverlayEnabled()) {
+			return std::nullopt;
+		}
+		const auto at = PerformanceOverlayVrPosition(Controller::PadVrPortsOpen());
+		if (end.Apart()) {
+			return at.value_or(PerformanceOverlayPosition());
+		}
+		return at && !OverlayRules::OnArm(*at) && *at != PerformanceOverlayPosition() ? at : std::nullopt;
+	}
+
 	// What the frame draws, as one number: a menu that stands still is not drawn, read back and compared again.
 	static uint64_t DrawKey(const ImDrawData& data) {
 		uint64_t   key = XXH3_64bits(&data.DisplaySize, sizeof(data.DisplaySize));
@@ -2170,24 +2208,66 @@ struct SystemOverlay::Impl {
 		return key;
 	}
 
+	// Where they are in a picture of this size, in whole pixels of it. `high`: what it has of the display's pixels from top to bottom.
+	[[nodiscard]] Vr::OverlayFigures FiguresIn(Vr::OverlaySize size, uint32_t high) const {
+		const float across = static_cast<float>(size.width) / static_cast<float>(extent.width), down = static_cast<float>(size.height) / static_cast<float>(high);
+		Vr::OverlayPart part {.y = static_cast<uint32_t>(figures_docked.y * down)};
+		part.width  = std::min(size.width, static_cast<uint32_t>(std::ceil(figures_docked.width * across)));
+		part.height = std::min(size.height - part.y, static_cast<uint32_t>(std::ceil(figures_docked.height * down)));
+		using Hangs = Vr::OverlayFigures::Hangs;
+		using At    = OverlayRules::Position;
+		static_assert(static_cast<int>(At::BottomLeft) - static_cast<int>(At::TopLeft) == static_cast<int>(Hangs::BottomLeft) - static_cast<int>(Hangs::TopLeft));
+		const auto as = [this](At first, Hangs there) { return static_cast<Hangs>(static_cast<int>(*figures_drawn) - static_cast<int>(first) + static_cast<int>(there)); };
+		return {part, OverlayRules::OnArm(*figures_drawn) ? as(At::LeftHand, Hangs::LeftHand) : as(At::TopLeft, Hangs::TopLeft),
+		        static_cast<uint32_t>(std::lround(figures_docked.width_mm))};
+	}
+
 	bool RecordForHeadset(vk::CommandBuffer command, Vr::HeadsetOverlay& headset) {
-		auto* data = ImGui::GetDrawData();
-		if (data == nullptr || data->TotalVtxCount == 0) {
+		const auto other = FiguresFor(headset.End());
+		const bool apart = other && headset.End().Apart();
+		figures_at       = other;
+		figures_apart    = apart;
+		figures_frames   = other ? 60 : 0; // (so many more have them when nobody asks any more)
+		if (other && (figures_drawn != other || figures_drawn_apart != apart)) {
+			return false; // it is in the next frame
+		}
+		auto* const drawn = ImGui::GetDrawData();
+		if (drawn == nullptr || (drawn->TotalVtxCount == 0 && !other)) {
 			headset.Nothing();
 			return false;
 		}
-		const auto target = headset.Begin(Vr::OverlaySizeFor(extent.width, extent.height, headset.End().MostWidth()));
+		const uint32_t high   = extent.height + (apart ? static_cast<uint32_t>(figures_docked.height) : 0);
+		const auto     target = headset.Begin(Vr::OverlaySizeFor(extent.width, high, headset.End().MostWidth()));
 		if (!target) {
 			return false;
 		}
-		const auto& [background, foreground] = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists; // (the TV's frame is recorded; nobody reads this draw data after us)
+		const auto& [background, foreground] = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists; // (the TV's frame is recorded)
+		TvOnly::Out out;
 		if (background != nullptr && headset.End().InRoom()) {
-			TvOnly::TakeOut(*background);
+			out.Take(*background);
+		}
+		if (background != nullptr && other) {
+			out.Take(*background, TvOnly::What::Figures);
 		}
 		if (foreground != nullptr && Link::g_code_shown.load(std::memory_order_relaxed) && !headset.End().SeesCodes()) {
-			TvOnly::TakeOut(*foreground);
+			out.Take(*foreground);
 		}
-		if (!headset.Fresh(DrawKey(*data), Libs::Controller::HeadsetPadsHeld())) {
+		ImDrawData  more; // with them
+		ImDrawData* data = drawn;
+		Vr::OverlayFigures figures;
+		if (other) {
+			more = *drawn;
+			more.AddDrawList(figures_list.get());
+			if (more.CmdLists.Size > drawn->CmdLists.Size) { // (an empty list is not added)
+				std::rotate(more.CmdLists.begin(), more.CmdLists.end() - 1, more.CmdLists.end()); // (behind the menu, as the other is)
+			}
+			more.DisplaySize.y = static_cast<float>(high);
+			data               = &more;
+			if (apart) {
+				figures = FiguresIn(target->size, high);
+			}
+		}
+		if (!headset.Fresh(DrawKey(*data), Libs::Controller::HeadsetPadsHeld(), figures)) {
 			return false;
 		}
 		const auto barrier = [&](vk::ImageLayout from, vk::ImageLayout to, vk::PipelineStageFlags2 stage, vk::AccessFlags2 access, vk::PipelineStageFlags2 next, vk::AccessFlags2 next_access) {
@@ -2313,6 +2393,13 @@ struct SystemOverlay::Impl {
 	bool                                        trophy_sound_initialized = false;
 	vk::Extent2D                                extent {};
 	std::chrono::steady_clock::time_point       last_frame;
+	// The performance overlay for an app in a headset that has it somewhere else (DrawFiguresForHeadset).
+	std::optional<OverlayRules::Position>       figures_at;     // where the next frame is to have it
+	int                                         figures_frames = 0;
+	std::optional<OverlayRules::Position>       figures_drawn;  // where this one has it
+	std::unique_ptr<ImDrawList>                 figures_list;
+	OverlayLive::Docked                         figures_docked; // in the display's pixels, for an app that hangs it by itself
+	bool                                        figures_apart = false, figures_drawn_apart = false; // it does; and that was drawn
 };
 
 SystemOverlay::SystemOverlay(GraphicContext& graphics): m_impl(std::make_unique<Impl>(graphics)) {}

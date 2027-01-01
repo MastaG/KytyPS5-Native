@@ -520,6 +520,7 @@ void Changes() {
 		live.Give(Steady(16.7, 10));
 		live.judge.Paused(true);
 		Expect(!Any(live.Wait(60000), ANY), "a paused title is not frozen");
+		Expect(live.judge.IsPaused() && live.judge.Rate() == 60 && live.judge.Fair() && live.judge.Seen() < live.now - 59000, "and what was known of it stays");
 		live.judge.Paused(false);
 		auto said = live.Wait(900); // (its first picture is not there at once)
 		live.judge.Shown(live.now, 60900, PictureKind::Real);

@@ -559,6 +559,13 @@ void Host::Work() {
 	}
 }
 
+static void SetHeadsetApp(Vr::HeadsetApp now) {
+	if (Vr::g_headset_app.exchange(now) != now) {
+		Vr::g_link_revision++; // (the menu's row is another)
+		Vr::HeadsetAppChanged(Vr::HeadsetSwitchedOn());
+	}
+}
+
 void Host::Serve(const KytyLink::HostStatus& status) {
 	const auto& app  = status.app;
 	const auto  gone = [&, number = status.connection] {
@@ -576,9 +583,10 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	}
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
-		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::HeadsetHasMenu()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head)) : nullptr;
+		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::HeadsetHasMenu()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head, app.apart)) : nullptr;
 		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head ? &m_headsets : nullptr, name, m_settings.pads, status.connection, m_chosen, [this] { SendAway(TAKEN); },
 		                                                                             [this](int player) { m_session.AppIs(static_cast<uint8_t>(player)); });
+		SetHeadsetApp(!app.head || overlay == nullptr ? Vr::HeadsetApp::None : app.apart ? Vr::HeadsetApp::ForArm : Vr::HeadsetApp::InView);
 		std::lock_guard                     lock(m_parts_mutex);
 		m_overlay = std::move(overlay);
 		m_pads    = std::move(pads);
@@ -640,6 +648,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 		m_session.SendAway(word);
 	}
 	// First what the threads that draw and play may still use, then its memory.
+	SetHeadsetApp(Vr::HeadsetApp::None);
 	sound.reset();
 	Audio::Headphones::SetHeadset(false);
 	Audio::Surround::Set(0, 0);

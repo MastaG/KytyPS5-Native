@@ -86,10 +86,12 @@ struct Piece {
 	std::string text;
 	Tint        tint   = Tint::Text;
 	float       before = 0;
+	std::string place  = {}; // as Row::Value::place
 };
 struct Group {
 	std::vector<Piece> pieces;
 	int                goes = 0; // 1 is the first to go when it gets too wide; 0: stays
+	int                line = 0; // of a docked head
 };
 
 struct Row {
@@ -112,44 +114,76 @@ struct Row {
 	bool                     fresh = false; // Trouble: it counts for the word
 	bool                     legend = false, apart = false; // Graph; apart: a line each for real and generated pictures
 	float                    goes = 0;      // the largest goes first when it gets too large; 0: stays
+	bool                     second = false; // in the second column (Place::docked)
 };
 
 // The width of a text in a size (its em).
 using Measure = std::function<float(std::string_view text, float size)>;
 
-// Where it is drawn, and how large (1: the design's size). `width`, `height`: the display's, in the design's lengths at size 1.
+// Where it is drawn, and how large (1: the design's size). `width`, `height`: the display's, in the design's lengths at size 1; docked: its own, whatever it says.
 struct Place {
 	float    size = 1;
 	Position at   = Position::TopLeft;
 	float    width = 1920, height = 1080;
 	bool     marks = false; // FKAT's are on the picture (fkat.h)
+	bool     apart  = false; // the headset's app has one of its own: this one is the display's alone, and keeps no distance for the headset's view
+	bool     docked = false; // not on the display: a headset's app hangs it at a hand, a sleeve or an edge of the view. Compact, in the upper left corner, and always as large as its level is
 };
+
+// For Place::docked. Each level has one size, however long its texts are: what hangs at a hand must not grow and shrink. The bar is the display's, in three lines.
+struct DockSize {
+	float width = 0, height = 0; // in the design's lengths
+};
+[[nodiscard]] constexpr DockSize DockSizeOf(Level level) {
+	switch (level) {
+		case Level::Off: break;
+		case Level::Fps: return {400, 34};
+		case Level::Line: return {480, 66};
+		case Level::Bar: return {720, 98};
+		case Level::Panel: return {800, 340};
+		case Level::Full: return {800, 510};
+	}
+	return {};
+}
+inline constexpr float DOCK_SCALE = 1.25f; // of the design's size, in a display's pixels at 1080 lines: read from an arm's length
+inline constexpr float DOCK_MM    = 0.30f; // one of the design's lengths at 100 %: the panel is 24 cm wide
+inline constexpr float VIEW_MM    = 1.0f;  // the same at an edge of the view, seen from 1.5 m: 30 degrees
+[[nodiscard]] inline Place DockedPlace(Level level) {
+	return {.size = DOCK_SCALE, .width = DockSizeOf(level).width, .height = DockSizeOf(level).height, .docked = true};
+}
 
 struct Arranged {
 	static constexpr float HEAD_SIZE = 26, ROW_SIZE = 20, HEAD_HEIGHT = 34, PAD = 14, GROUP_GAP = 20;
 	static constexpr float SIGN = HEAD_SIZE * 0.7f, RULE = 14, GRAPH_WIDTH = 150, GRAPH_HEIGHT = 23; // in the head
 	static constexpr float SHADOW = 6, SHADOW_DOWN = 2; // around it, and so much further down
+	static constexpr float DOCKED_AT = SHADOW + 2; // from the corner of its place: a smoothed edge reaches a little farther
+	static constexpr float LINE_HEIGHT = 32; // from one line of a docked head to the next
 	static constexpr float COLUMN = 12, COLUMN_GAP = 3, COLUMN_HEIGHT = 18; // one of a row's columns, the gap to the next within it
 	static constexpr float VALUE_GAP = 13; // between two values of a row
+	static constexpr float BETWEEN = 30; // the two columns
 	static constexpr float EDGE = 3; // more above or below the text where that is the display's edge: right at the bezel it is hard to read (at the sides PAD is enough). The block itself stays at the edge
 
 	std::vector<Group> head;
 	std::vector<Row>   rows;
-	std::string        corner; // the time, at the right end of a panel's head
+	std::string        corner; // the time, at the right end of a panel's head, or of a docked bar's
 	bool               still = false;
 	float              x = 0, y = 0, width = 0, height = 0;
 	bool               left = true, top = true, right = false, bottom = false; // the edges of the display that it touches
 	float              round  = 6;  // of the corners that touch no edge
 	float              pitch  = 33; // from one row to the next
 	float              values = 0;  // from the left of the text to the rows' values
+	float              second = 0, second_values = 0; // the same to the second column, and from there to its values; 0: there is none
 
 	// Where the text begins and ends, and what is above the first line.
 	[[nodiscard]] float TextLeft() const { return x + PAD; }
 	[[nodiscard]] float TextRight() const { return x + width - PAD; }
+	[[nodiscard]] float RowsRight() const { return second > 0 ? TextLeft() + second - BETWEEN : TextRight(); } // of the first column
 	[[nodiscard]] float TextTop() const { return y + (top ? EDGE : 0); }
 	[[nodiscard]] float HeightOf(const Row& row) const;
 	[[nodiscard]] float Area() const; // with its shadow, as far as that is on the display
 };
+// So many of a display's 1080 lines a docked one takes, with its shadow.
+[[nodiscard]] constexpr float DockRoom(Level level) { return (DockSizeOf(level).height + 2 * Arranged::DOCKED_AT + Arranged::SHADOW_DOWN) * DOCK_SCALE; }
 [[nodiscard]] float WidthOf(const Piece& piece, const Measure& measure); // with what is before it
 [[nodiscard]] float WidthOf(const std::vector<Group>& head, const Measure& measure);
 

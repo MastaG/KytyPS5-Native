@@ -26,7 +26,7 @@ class HeadsetLinkEnd final: public OverlayEnd {
 public:
 	explicit HeadsetLinkEnd(Link::Host& link): m_link(link) {}
 
-	bool Show(const uint8_t* pixels, OverlaySize size, bool wants_input, size_t& bytes) override {
+	bool Show(const uint8_t* pixels, OverlaySize size, bool wants_input, const OverlayFigures& /*figures*/, size_t& bytes) override {
 		const size_t               row = size_t {size.width} * 4;
 		std::optional<OverlayPart> part;
 		if (m_order.Whole(size) || m_sent.size() != row * size.height) {
@@ -104,15 +104,16 @@ std::optional<HeadsetOverlay::Target> HeadsetOverlay::Begin(OverlaySize size) {
 	return Target {m_image.image, m_view, m_buffer, m_size};
 }
 
-bool HeadsetOverlay::Fresh(uint64_t key, bool wants_input) {
+bool HeadsetOverlay::Fresh(uint64_t key, bool wants_input, const OverlayFigures& figures) {
 	std::lock_guard lock(m_mutex);
-	if (m_key == key && m_wants_input == wants_input) {
+	if (m_key == key && m_wants_input == wants_input && m_figures == figures) {
 		m_state = State::Free;
 		m_wake.notify_all();
 		return false;
 	}
 	m_key         = key;
 	m_wants_input = wants_input;
+	m_figures     = figures;
 	return true;
 }
 
@@ -149,6 +150,7 @@ void HeadsetOverlay::Main() {
 			auto&      semaphore   = *m_semaphore;
 			const auto tick        = m_tick;
 			const bool wants_input = m_wants_input;
+			const auto figures     = m_figures;
 			m_state                = State::Busy;
 			lock.unlock();
 			if (!WaitForGpu(semaphore, tick, 2000)) {
@@ -171,7 +173,7 @@ void HeadsetOverlay::Main() {
 			}
 			const auto before = m_bytes;
 			const auto start  = NowUs();
-			ok                = Send(wants_input);
+			ok                = Send(wants_input, figures);
 			const auto now    = NowUs();
 			m_most_ms         = std::max(m_most_ms, static_cast<float>(now - start) / 1000.0f);
 			lock.lock();
@@ -303,10 +305,10 @@ bool HeadsetOverlay::WaitForGpu(Graphics::MasterSemaphore& semaphore, uint64_t t
 }
 
 // What differs from what the app has. False when the connection is gone.
-bool HeadsetOverlay::Send(bool wants_input) {
+bool HeadsetOverlay::Send(bool wants_input, const OverlayFigures& figures) {
 	(void)vmaInvalidateAllocation(m_graphics.allocator, m_memory, 0, VK_WHOLE_SIZE);
 	size_t     bytes = 0;
-	const bool ok    = m_end->Show(m_pixels, {m_image.extent.width, m_image.extent.height}, wants_input, bytes);
+	const bool ok    = m_end->Show(m_pixels, {m_image.extent.width, m_image.extent.height}, wants_input, figures, bytes);
 	m_bytes += bytes;
 	m_pictures += bytes != 0 ? 1 : 0;
 	return ok;

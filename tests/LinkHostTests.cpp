@@ -39,6 +39,8 @@
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/postFx.h"
+#include "graphics/presentation/overlayLayout.h"
+#include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window/hostInput.h"
@@ -3269,12 +3271,13 @@ public:
 		m_gpu.graphics.device.destroyImageView(m_frame.view, nullptr);
 		m_gpu.graphics.DeleteImage(m_frame.image);
 	}
-	void Once(App& app) {
+	// `another`: for that one in place of the app's own.
+	void Once(App& app, const std::shared_ptr<Vr::HeadsetOverlay>& another = nullptr) {
 		constexpr vk::Extent2D SIZE {1280, 720};
 		constexpr vk::Format   FORMAT = vk::Format::eR8G8B8A8Unorm;
 		if (m_overlay.PrepareFrame(SIZE, FORMAT, 2)) {
 			auto&      command = m_present.BeginCommand();
-			const auto far     = Link::Overlay();
+			const auto far     = another != nullptr ? another : Link::Overlay();
 			m_frame.Configure(m_gpu.graphics, SIZE, FORMAT);
 			m_frame.EnsureView(m_gpu.graphics);
 			m_frame.Transit(command.Handle(), vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite);
@@ -3286,7 +3289,7 @@ public:
 			}
 			m_present.Wait(m_last);
 		}
-		std::vector<uint8_t> room(size_t {SIZE.width} * SIZE.height * 4);
+		std::vector<uint8_t> room(size_t {SIZE.width} * SIZE.height * 2 * 4); // (with the figures below it)
 		for (KytyLink::OverlayChange c; app.session.Player().TakeOverlay(room, c); m_has = c) {
 			m_seen.resize(size_t {c.width} * c.height * 4);
 			for (uint32_t y = 0; y < c.part_height; y++) {
@@ -3305,6 +3308,19 @@ public:
 		}
 		return false;
 	}
+	// How many of its points have something, inside that part and outside it.
+	[[nodiscard]] std::pair<size_t, size_t> Points(const KytyLink::OverlayArea& a) const {
+		std::pair<size_t, size_t> n;
+		for (uint32_t y = 0; y < m_has.height; y++) {
+			for (uint32_t x = 0; x < m_has.width; x++) {
+				if (m_seen[(size_t {y} * m_has.width + x) * 4 + 3] != 0) {
+					(x >= a.x && x - a.x < a.width && y >= a.y && y - a.y < a.height ? n.first : n.second)++;
+				}
+			}
+		}
+		return n;
+	}
+	[[nodiscard]] const KytyLink::OverlayChange& Last() const { return m_has; }
 	[[nodiscard]] bool TakesPads() const { return m_has.width != 0 && m_has.wants_input; }
 	// Over one colour, into a file that every viewer reads.
 	void Save(const char* folder, const char* name) const {
@@ -3475,6 +3491,135 @@ void AnotherPlays(Gpu& gpu) {
 	Controller::Shutdown();
 	SDL_Quit();
 	unsetenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD");
+}
+
+// What an app of before gets, which cannot hang the performance overlay at a hand or a sleeve.
+class OldApp: public Vr::OverlayEnd {
+public:
+	struct Got {
+		Vr::OverlaySize    size;
+		Vr::OverlayFigures figures;
+		size_t             points = 0; // in the left upper quarter
+	};
+	OldApp(std::mutex& mutex, Got& got): m_mutex(mutex), m_got(got) {}
+	bool Show(const uint8_t* pixels, Vr::OverlaySize size, bool /*wants_input*/, const Vr::OverlayFigures& figures, size_t& /*bytes*/) override {
+		const std::lock_guard lock(m_mutex);
+		m_got = {size, figures};
+		for (uint32_t y = 0; y < size.height / 2; y++) {
+			for (uint32_t x = 0; x < size.width / 2; x++) {
+				m_got.points += pixels[(size_t {y} * size.width + x) * 4 + 3] != 0 ? 1 : 0;
+			}
+		}
+		return true;
+	}
+	void Gone() override {}
+	void Forget() override {}
+	[[nodiscard]] bool PlacesFigures() const override { return true; }
+
+private:
+	std::mutex& m_mutex;
+	Got&        m_got;
+};
+
+// In a headset the performance overlay has a position of its own, and the TV keeps its own: another corner, or a hand or a sleeve, where it comes below the rest and is not in front of the
+// title as well. LINK_HOST_TESTS_PICTURES=FOLDER: what the app got is kept there.
+void FiguresAtAHand(Gpu& gpu) {
+	using At = OverlayRules::Position;
+	const char* const folder = std::getenv("LINK_HOST_TESTS_PICTURES");
+	Link::Start(gpu.graphics);
+	CHECK(Vr::g_headset_app == Vr::HeadsetApp::None);
+	App app;
+	app.session.HasHeadset(true);
+	app.can = {.two_eyes = true};
+	app.Connect();
+	CHECK(Within(COMES, [&] { return app.IsConnected() && Link::Overlay() != nullptr; }) && Vr::g_headset_app == Vr::HeadsetApp::ForArm);
+	Drawn                               drawn(gpu);
+	std::shared_ptr<Vr::HeadsetOverlay> another;
+	const auto                          sees = [&](const std::function<bool()>& is) {
+		return Within(COMES, [&] {
+			PerformanceOverlayRecordFlip(1920, 1080);
+			PerformanceOverlayRecordPresent(Picture::MonoSec(), OverlayRules::PictureKind::Real, false);
+			drawn.Once(app, another);
+			return is();
+		});
+	};
+	const auto& last  = drawn.Last();
+	const auto apart = [&](KytyLink::OverlayAt at) {
+		const auto [in, out] = drawn.Points(last.apart);
+		// (as large as its level is there, and the picture as high as it needs: 2/3 of the sizes of a display with 1080 lines)
+		const auto  level = static_cast<OverlayRules::Level>(PerformanceOverlayMode());
+		const float wide = (OverlayRules::DockSizeOf(level).width + 2 * OverlayRules::Arranged::DOCKED_AT) * OverlayRules::DOCK_SCALE * 2 / 3, high = OverlayRules::DockRoom(level) * 2 / 3;
+		return last.width == 1280 && last.height == 720 + last.apart.height && last.apart.at == at && last.apart.x == 0 && last.apart.y == 720 && std::abs(static_cast<float>(last.apart.width) - wide) <= 2 &&
+		       std::abs(static_cast<float>(last.apart.height) - high) <= 2 && last.apart.width_mm > (KytyLink::IsOnArm(at) ? 100u : 350u) && in > 10000 && out == 0;
+	};
+	constexpr auto LEFT_TOP = KytyLink::OverlayAt::TopLeft, RIGHT_BOTTOM = KytyLink::OverlayAt::BottomRight;
+	SetPerformanceOverlayPosition(At::TopLeft);
+	SetPerformanceOverlayMode(1);
+	CHECK(sees([&] { return apart(LEFT_TOP); }));
+	drawn.Save(folder, "in-view.ppm");
+	SetPerformanceOverlayVrPosition(At::BottomRight);
+	CHECK(sees([&] { return apart(RIGHT_BOTTOM); }) && PerformanceOverlayPosition() == At::TopLeft);
+	drawn.Save(folder, "corner.ppm");
+	// A title that has the controllers as a pad has no hand and no sleeve: where the TV has it, or in a corner of its own.
+	SetPerformanceOverlayVrPosition(At::LeftSleeve);
+	CHECK(sees([&] { return apart(LEFT_TOP); }));
+	SetPerformanceOverlayVrPosition(At::BottomRight, false);
+	CHECK(sees([&] { return apart(RIGHT_BOTTOM); }) && PerformanceOverlayVrPosition() == At::LeftSleeve);
+	Controller::Initialize();
+	CHECK(Controller::PadInit() == 0 && Controller::PadVrPort(Config::GetUserId(), 0, 0, true) > 0 && Controller::PadVrPortsOpen());
+	if (!sees([&] { return apart(KytyLink::OverlayAt::LeftSleeve); })) {
+		const auto [in, out] = drawn.Points(last.apart);
+		std::printf("%ux%u, apart %u %u %ux%u, %zu points there and %zu elsewhere\n", last.width, last.height, last.apart.x, last.apart.y, last.apart.width, last.apart.height, in, out);
+		CHECK(!"apart");
+	}
+	(void)sees([from = NowUs()] { return NowUs() - from > 1500000; }); // (until there is something to count)
+	CHECK(apart(KytyLink::OverlayAt::LeftSleeve));
+	drawn.Save(folder, "apart.ppm");
+	{ // The menu over it, on that row: the figures stay at the sleeve.
+		const auto key = [](SDL_Keycode which) {
+			SDL_Event e {};
+			e.type    = SDL_EVENT_KEY_DOWN;
+			e.key.key = which;
+			return ProcessGameMenuInput(e);
+		};
+		CHECK(key(SDLK_F10) && GameMenuOpen() && key(SDLK_DOWN) && key(SDLK_DOWN));
+		CHECK(sees([&] { return last.apart.at == KytyLink::OverlayAt::LeftSleeve && drawn.Has(30, 20, 70, 60); }));
+		(void)sees([from = NowUs()] { return NowUs() - from > 500000; }); // (it fades in)
+		drawn.Save(folder, "menu.ppm");
+		CHECK(key(SDLK_F10) && !GameMenuOpen() && sees([&] { return apart(KytyLink::OverlayAt::LeftSleeve); }));
+	}
+	SetPerformanceOverlayVrPosition(At::RightHand);
+	CHECK(sees([&] { return apart(KytyLink::OverlayAt::RightHand); }));
+	// Off, and on.
+	SetPerformanceOverlayMode(0);
+	CHECK(sees([&] { return last.apart == KytyLink::OverlayArea {} && drawn.Points({}).second == 0; }));
+	SetPerformanceOverlayMode(PerformanceOverlayModes() - 1);
+	CHECK(sees([&] { return apart(KytyLink::OverlayAt::RightHand); }));
+	SetPerformanceOverlayMode(1);
+	{ // An app of before: where the TV has it.
+		std::mutex  mutex;
+		OldApp::Got got;
+		another        = std::make_shared<Vr::HeadsetOverlay>(gpu.graphics, std::make_unique<OldApp>(mutex, got));
+		const auto has = [&] {
+			const std::lock_guard lock(mutex);
+			return got.size.width == 1280 && got.size.height == 720 && got.figures == Vr::OverlayFigures {} && got.points > 1000;
+		};
+		const bool was = Vr::HeadsetSwitchedOn();
+		Vr::SwitchHeadset(true);
+		CHECK(sees(has));
+		Vr::SwitchHeadset(was);
+		another->Stop();
+		another = nullptr;
+	}
+	// None of its own again.
+	CHECK(Controller::PadVrClose(Controller::PadVrPort(Config::GetUserId(), 0, 0, false)) == 0);
+	SetPerformanceOverlayVrPosition(std::nullopt, false);
+	SetPerformanceOverlayVrPosition(std::nullopt);
+	CHECK(sees([&] { return apart(LEFT_TOP); }));
+	SetPerformanceOverlayMode(0);
+	app.session.Disconnect();
+	CHECK(Within(COMES, [] { return Vr::g_headset_app == Vr::HeadsetApp::None; }));
+	Link::Stop();
 }
 
 // The title ends while the GPU does not get on with an app's picture: the app is told all the same, and Kyty does not wait for ever. The last of all, for that end is
@@ -4291,7 +4436,7 @@ constexpr auto FlatByPass = ByPass<Flat>, InHdrByPass = ByPass<InHdr>, InFullCol
 constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
 	CASE(NeverWorks), CASE(InFullColour), CASE(InFullColourByPass), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
 	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
-	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays), CASE(TheirMenu), CASE(TheirMenuHasThePads), CASE(InSurround), CASE(InStereo)};
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays), CASE(FiguresAtAHand), CASE(TheirMenu), CASE(TheirMenuHasThePads), CASE(InSurround), CASE(InStereo)};
 #undef CASE
 // NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
 // for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.
