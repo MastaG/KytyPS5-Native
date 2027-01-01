@@ -244,14 +244,13 @@ int KernelEqueuePrivate::WaitForEvents(KernelEvent* ev, int num, uint32_t micros
 	return 0;
 }
 
-// KYTY_EQUEUE_WAKE_ALL=1 makes AddEvent and TriggerEvent wake every waiter on the queue instead of one
-// (upstream Kyty db7035c3): a level event stays triggered, so each waiter can collect it, and a single
-// wake leaves the others asleep until something else signals. Unset, one waiter is woken as before.
-// Parsed once.
+// AddEvent and TriggerEvent wake every waiter on the queue (upstream Kyty db7035c3): a level event stays triggered, so
+// each waiter can collect it, and a single wake leaves the others asleep until something else signals.
+// KYTY_EQUEUE_WAKE_ALL=0 (read once): one waiter is woken, as before.
 static bool EqueueWakeAll() {
 	static const bool wake_all = [] {
 		const char* v = std::getenv("KYTY_EQUEUE_WAKE_ALL");
-		return v != nullptr && v[0] == '1';
+		return v == nullptr || v[0] != '0';
 	}();
 	return wake_all;
 }

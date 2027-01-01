@@ -285,12 +285,12 @@ KernelEventFlagObject::Result KernelEventFlagObject::Close(uint32_t life) {
 	return Result::Ok;
 }
 
-// KYTY_SYNC_FASTPATH=1, read once (superkeka#68): a Wait whose bits are met while no thread is queued takes them
-// without m_mutex. Unset: every Wait goes through m_mutex as before.
+// A Wait whose bits are met while no thread is queued takes them without m_mutex (superkeka#68).
+// KYTY_SYNC_FASTPATH=0, read once: every Wait goes through m_mutex, as before.
 static bool SyncFastPath() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_SYNC_FASTPATH");
-		return v != nullptr && v[0] == '1';
+		return v == nullptr || v[0] != '0';
 	}();
 	return on;
 }
@@ -426,13 +426,13 @@ KernelEventFlagObject::Result KernelEventFlagObject::Set(uint32_t life, uint64_t
 		late_answer = Result::Ok;
 	}
 
-	// KYTY_EVENT_FLAG_WAKE_UNLOCKED=1 (live, common/liveFlags.h; off by default): the released waiters are woken after
+	// KYTY_EVENT_FLAG_WAKE_UNLOCKED (live, common/liveFlags.h; on, 0: as before): the released waiters are woken after
 	// m_mutex is left, not under it. The lock is held for no system call then, so another Set or Wait on this flag
 	// waits less for it (a dense-city profile of a title had 1.4% of all CPU in futex wakes inside Set, 2026-12-10).
 	// KYTY_WAIT_WAKE_AFTER_LOCK=1 (waitSlot.h) does this for every call that releases waiters, without the limit of 16,
 	// and when it is set this flag is not looked at.
 	if (!WaitWakeAfterLock()) {
-		static const Common::Live::Int wake_unlocked("KYTY_EVENT_FLAG_WAKE_UNLOCKED", 0);
+		static const Common::Live::Int wake_unlocked("KYTY_EVENT_FLAG_WAKE_UNLOCKED", 1);
 		if (wake_unlocked.Get() > 0) {
 			LateWakes late;
 			{

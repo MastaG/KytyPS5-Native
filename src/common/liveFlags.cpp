@@ -123,8 +123,10 @@ int Lookup(const char* name, int fallback) {
 			return it->second;
 		}
 	}
-	if (const char* v = std::getenv(name); v != nullptr && *v != '\0') {
-		return std::atoi(v);
+	if (const char* v = std::getenv(name); v != nullptr) {
+		char*      end   = nullptr;
+		const long value = std::strtol(v, &end, 10);
+		if (end != v) return static_cast<int>(value); // (not a number, "on": as if it was not set)
 	}
 	return fallback;
 }

@@ -119,7 +119,7 @@ void TestCancelAndDelete() {
 }
 
 // One Signal gives forty counts to forty waiters, round after round: more releases than a list of wakes holds in place
-// (WakeWaiters; with KYTY_SYNC_FASTPATH=1 WakeWaitersFast, from SignalFast and WaitFast).
+// (WakeWaiters; unless KYTY_SYNC_FASTPATH=0 WakeWaitersFast, from SignalFast and WaitFast).
 void TestOneSignalReleasesMany() {
 	constexpr int            waiters = 40, rounds = 200;
 	auto                     go = Make(0, waiters), done = Make(0, 1);

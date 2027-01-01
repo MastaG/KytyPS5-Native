@@ -494,13 +494,13 @@ int main(int argc, char** argv) {
 	TestPingPong();
 	TestForkJoin();
 	TestNoBitLostOrDoubled();
-	// Once more with the released waiters woken outside the flag's lock by Set (KYTY_EVENT_FLAG_WAKE_UNLOCKED), then
+	// Once more with the released waiters woken under the flag's lock by Set (KYTY_EVENT_FLAG_WAKE_UNLOCKED=0), then
 	// by every call that releases them (KYTY_WAIT_WAKE_AFTER_LOCK, the first without the second). Each switch is
 	// read at its first use, so each run is a fresh image.
 	if (argc > 0 && std::getenv("KYTY_WAIT_WAKE_AFTER_LOCK") == nullptr) {
 		if (std::getenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED") == nullptr) {
-			std::printf("EventFlagTests: passed, again with KYTY_EVENT_FLAG_WAKE_UNLOCKED=1\n");
-			setenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED", "1", 1);
+			std::printf("EventFlagTests: passed, again with KYTY_EVENT_FLAG_WAKE_UNLOCKED=0\n");
+			setenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED", "0", 1);
 		} else {
 			std::printf("EventFlagTests: passed, again with KYTY_WAIT_WAKE_AFTER_LOCK=1\n");
 			unsetenv("KYTY_EVENT_FLAG_WAKE_UNLOCKED");
