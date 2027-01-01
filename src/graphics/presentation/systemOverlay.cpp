@@ -2174,20 +2174,26 @@ struct SystemOverlay::Impl {
 			figures_list = std::make_unique<ImDrawList>(ImGui::GetDrawListSharedData());
 		}
 		figures_drawn = figures_at;
-		if (OverlayRules::OnArm(*figures_at)) {
-			figures_docked = OverlayLive::DrawDocked(*figures_list, display, static_cast<OverlayRules::Level>(PerformanceOverlayMode()), PerformanceOverlayScale(), static_cast<float>(display.height));
+		figures_drawn_apart = figures_apart;
+		if (figures_apart) {
+			const float mm = OverlayRules::OnArm(*figures_at) ? OverlayRules::DOCK_MM : OverlayRules::VIEW_MM;
+			figures_docked = OverlayLive::DrawDocked(*figures_list, display, static_cast<OverlayRules::Level>(PerformanceOverlayMode()), PerformanceOverlayScale(), mm, static_cast<float>(display.height));
 			return {};
 		}
 		const auto corner = OverlayLive::DrawForHeadset(*figures_list, display, static_cast<OverlayRules::Level>(PerformanceOverlayMode()), PerformanceOverlayScale(), *figures_at);
 		return {corner.right, corner.bottom};
 	}
-	// Nothing: it is where the TV has it, and among the rest. So also at a hand with an app that cannot do that: the menu says it.
+	// Nothing: it is where the TV has it, and among the rest. So also at a hand with an app that cannot do that: the menu says it. An app that hangs it by itself always gets it alone: among the rest
+	// it could not be farther out than the menu.
 	static std::optional<OverlayRules::Position> FiguresFor(const Vr::OverlayEnd& end) {
 		if (!end.PlacesFigures() || !OverlayLive::Chosen() || !PerformanceOverlayEnabled()) {
 			return std::nullopt;
 		}
 		const auto at = PerformanceOverlayVrPosition(Controller::PadVrPortsOpen());
-		return at && (OverlayRules::OnArm(*at) ? end.Apart() : *at != PerformanceOverlayPosition()) ? at : std::nullopt;
+		if (end.Apart()) {
+			return at.value_or(PerformanceOverlayPosition());
+		}
+		return at && !OverlayRules::OnArm(*at) && *at != PerformanceOverlayPosition() ? at : std::nullopt;
 	}
 
 	// What the frame draws, as one number: a menu that stands still is not drawn, read back and compared again.
@@ -2208,24 +2214,29 @@ struct SystemOverlay::Impl {
 		Vr::OverlayPart part {.y = static_cast<uint32_t>(figures_docked.y * down)};
 		part.width  = std::min(size.width, static_cast<uint32_t>(std::ceil(figures_docked.width * across)));
 		part.height = std::min(size.height - part.y, static_cast<uint32_t>(std::ceil(figures_docked.height * down)));
-		return {part, static_cast<Vr::OverlayFigures::Hangs>(static_cast<int>(*figures_drawn) - static_cast<int>(OverlayRules::Position::LeftHand) + static_cast<int>(Vr::OverlayFigures::Hangs::LeftHand)),
+		using Hangs = Vr::OverlayFigures::Hangs;
+		using At    = OverlayRules::Position;
+		static_assert(static_cast<int>(At::BottomLeft) - static_cast<int>(At::TopLeft) == static_cast<int>(Hangs::BottomLeft) - static_cast<int>(Hangs::TopLeft));
+		const auto as = [this](At first, Hangs there) { return static_cast<Hangs>(static_cast<int>(*figures_drawn) - static_cast<int>(first) + static_cast<int>(there)); };
+		return {part, OverlayRules::OnArm(*figures_drawn) ? as(At::LeftHand, Hangs::LeftHand) : as(At::TopLeft, Hangs::TopLeft),
 		        static_cast<uint32_t>(std::lround(figures_docked.width_mm))};
 	}
 
 	bool RecordForHeadset(vk::CommandBuffer command, Vr::HeadsetOverlay& headset) {
 		const auto other = FiguresFor(headset.End());
+		const bool apart = other && headset.End().Apart();
 		figures_at       = other;
+		figures_apart    = apart;
 		figures_frames   = other ? 60 : 0; // (so many more have them when nobody asks any more)
-		if (other && figures_drawn != other) {
+		if (other && (figures_drawn != other || figures_drawn_apart != apart)) {
 			return false; // it is in the next frame
 		}
-		const bool on_arm = other && OverlayRules::OnArm(*other);
 		auto* const drawn = ImGui::GetDrawData();
 		if (drawn == nullptr || (drawn->TotalVtxCount == 0 && !other)) {
 			headset.Nothing();
 			return false;
 		}
-		const uint32_t high   = extent.height + (on_arm ? static_cast<uint32_t>(figures_docked.height) : 0);
+		const uint32_t high   = extent.height + (apart ? static_cast<uint32_t>(figures_docked.height) : 0);
 		const auto     target = headset.Begin(Vr::OverlaySizeFor(extent.width, high, headset.End().MostWidth()));
 		if (!target) {
 			return false;
@@ -2252,7 +2263,7 @@ struct SystemOverlay::Impl {
 			}
 			more.DisplaySize.y = static_cast<float>(high);
 			data               = &more;
-			if (on_arm) {
+			if (apart) {
 				figures = FiguresIn(target->size, high);
 			}
 		}
@@ -2387,7 +2398,8 @@ struct SystemOverlay::Impl {
 	int                                         figures_frames = 0;
 	std::optional<OverlayRules::Position>       figures_drawn;  // where this one has it
 	std::unique_ptr<ImDrawList>                 figures_list;
-	OverlayLive::Docked                         figures_docked; // in the display's pixels, when it is at a hand or a sleeve
+	OverlayLive::Docked                         figures_docked; // in the display's pixels, for an app that hangs it by itself
+	bool                                        figures_apart = false, figures_drawn_apart = false; // it does; and that was drawn
 };
 
 SystemOverlay::SystemOverlay(GraphicContext& graphics): m_impl(std::make_unique<Impl>(graphics)) {}

@@ -420,8 +420,9 @@ void Renew(Kept& kept, ImFont* font, vk::Extent2D extent, Level level, int perce
 	// Twice a second for what moves in the panels, else once; the graph moves in between.
 	if (level != kept.painted || extent != kept.size || percent != kept.sized || position != kept.placed || kept.began != fed.began || now - kept.at >= (level >= Level::Panel ? 500 : 1000)) {
 		OfNow(fed, now);
+		const bool  apart = Vr::g_headset_app == Vr::HeadsetApp::ForArm;
 		const Place place = docked ? DockedPlace(level)
-		                           : Place {SizeOf(percent, fed.figures.link && fed.figures.link->headset), position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole, Fkat::On()};
+		                           : Place {SizeOf(percent, fed.figures.link && fed.figures.link->headset && !apart), position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole, Fkat::On(), apart};
 		kept.scale                   = whole * place.size;
 		kept.painting                = Compose(fed.judge, fed.figures, level, measure, place);
 		kept.painting.arranged.still = kept.rest.Still(TextOf(kept.painting.arranged.head), now);
@@ -469,14 +470,14 @@ Corner DrawForHeadset(ImDrawList& list, vk::Extent2D extent, Level level, int pe
 	return AtBottom(position) ? Corner {} : Corner {corner.x, corner.y};
 }
 
-Docked DrawDocked(ImDrawList& list, vk::Extent2D extent, Level level, int percent, float top) {
+Docked DrawDocked(ImDrawList& list, vk::Extent2D extent, Level level, int percent, float mm, float top) {
 	static Kept   kept;
 	ImFont* const font = Font();
 	Renew(kept, font, extent, level, 0, Position::TopLeft, true);
 	PaintAlone(list, kept, font, extent);
 	const float wide = DockSizeOf(level).width + 2 * Arranged::DOCKED_AT; // (by the level alone: what it says never moves an edge)
 	Docked      at {0, top, std::ceil(wide * kept.scale), std::ceil(DockRoom(level) / DOCK_SCALE * kept.scale)};
-	at.width_mm = wide * DOCK_MM * static_cast<float>(percent) / 100;
+	at.width_mm = wide * mm * static_cast<float>(percent) / 100;
 	for (auto& v: list.VtxBuffer) { // (moved when it is painted: letters outside of what is seen are left out. It stands on whole pixels, and so does this)
 		v.pos.y += top;
 	}

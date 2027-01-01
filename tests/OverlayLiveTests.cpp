@@ -160,7 +160,7 @@ int main() {
 		ImGui::NewFrame();
 		ImDrawList list(ImGui::GetDrawListSharedData());
 		const int  others = ImGui::GetBackgroundDrawList()->VtxBuffer.Size;
-		const auto at     = OverlayLive::DrawDocked(list, {1920, 1080}, level, percent, 1080);
+		const auto at     = OverlayLive::DrawDocked(list, {1920, 1080}, level, percent, OverlayRules::DOCK_MM, 1080);
 		CHECK(at.x == 0 && at.y == 1080 && at.height <= std::ceil(OverlayRules::DockRoom(level)) && at.width > OverlayRules::DockSizeOf(level).width * OverlayRules::DOCK_SCALE);
 		CHECK(std::abs(at.width_mm - (OverlayRules::DockSizeOf(level).width + 2 * OverlayRules::Arranged::DOCKED_AT) * OverlayRules::DOCK_MM * static_cast<float>(percent) / 100) < 1);
 		CHECK(ImGui::GetBackgroundDrawList()->VtxBuffer.Size == others);

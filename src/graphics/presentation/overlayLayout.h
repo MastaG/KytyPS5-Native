@@ -126,7 +126,8 @@ struct Place {
 	Position at   = Position::TopLeft;
 	float    width = 1920, height = 1080;
 	bool     marks = false; // FKAT's are on the picture (fkat.h)
-	bool     docked = false; // not on the display: a headset's app hangs it at a hand or a sleeve. Compact, in the upper left corner, and always as large as its level is
+	bool     apart  = false; // the headset's app has one of its own: this one is the display's alone, and keeps no distance for the headset's view
+	bool     docked = false; // not on the display: a headset's app hangs it at a hand, a sleeve or an edge of the view. Compact, in the upper left corner, and always as large as its level is
 };
 
 // For Place::docked. Each level has one size, however long its texts are: what hangs at a hand must not grow and shrink. The bar is the display's, in three lines.
@@ -146,6 +147,7 @@ struct DockSize {
 }
 inline constexpr float DOCK_SCALE = 1.25f; // of the design's size, in a display's pixels at 1080 lines: read from an arm's length
 inline constexpr float DOCK_MM    = 0.30f; // one of the design's lengths at 100 %: the panel is 24 cm wide
+inline constexpr float VIEW_MM    = 1.0f;  // the same at an edge of the view, seen from 1.5 m: 30 degrees
 [[nodiscard]] inline Place DockedPlace(Level level) {
 	return {.size = DOCK_SCALE, .width = DockSizeOf(level).width, .height = DockSizeOf(level).height, .docked = true};
 }

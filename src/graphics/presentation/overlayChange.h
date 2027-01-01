@@ -40,11 +40,11 @@ struct OverlayPart {
 	bool operator==(const OverlayPart&) const = default;
 };
 
-// The performance overlay alone, for an app that hangs it at a hand or a sleeve. Without a width: it is among the rest, or not shown.
+// The performance overlay alone, for an app that hangs it at a hand, a sleeve or an edge of what the player sees. Without a width: it is among the rest, or not shown.
 struct OverlayFigures {
 	OverlayPart part;
-	enum class Hangs : uint8_t { InView, LeftHand, RightHand, LeftSleeve, RightSleeve } at = Hangs::InView; // KytyLink::OverlayAt
-	uint32_t width_mm = 0; // there
+	enum class Hangs : uint8_t { InView, LeftHand, RightHand, LeftSleeve, RightSleeve, TopLeft, TopCenter, TopRight, BottomRight, BottomCenter, BottomLeft } at = Hangs::InView; // KytyLink::OverlayAt
+	uint32_t width_mm = 0; // there; at an edge as seen from 1.5 m
 
 	bool operator==(const OverlayFigures&) const = default;
 };

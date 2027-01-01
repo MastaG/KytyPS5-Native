@@ -3544,31 +3544,27 @@ void FiguresAtAHand(Gpu& gpu) {
 		});
 	};
 	const auto& last  = drawn.Last();
-	const auto  front = [&](KytyLink::OverlayArea where) { // in that part of the picture, and nowhere else
-		const auto [in, out] = drawn.Points(where);
-		return last.width == 1280 && last.height == 720 && last.apart == KytyLink::OverlayArea {} && in > 1000 && out == 0;
-	};
 	const auto apart = [&](KytyLink::OverlayAt at) {
 		const auto [in, out] = drawn.Points(last.apart);
 		// (as large as its level is there, and the picture as high as it needs: 2/3 of the sizes of a display with 1080 lines)
 		const auto  level = static_cast<OverlayRules::Level>(PerformanceOverlayMode());
 		const float wide = (OverlayRules::DockSizeOf(level).width + 2 * OverlayRules::Arranged::DOCKED_AT) * OverlayRules::DOCK_SCALE * 2 / 3, high = OverlayRules::DockRoom(level) * 2 / 3;
 		return last.width == 1280 && last.height == 720 + last.apart.height && last.apart.at == at && last.apart.x == 0 && last.apart.y == 720 && std::abs(static_cast<float>(last.apart.width) - wide) <= 2 &&
-		       std::abs(static_cast<float>(last.apart.height) - high) <= 2 && last.apart.width_mm > 100 && in > 10000 && out == 0;
+		       std::abs(static_cast<float>(last.apart.height) - high) <= 2 && last.apart.width_mm > (KytyLink::IsOnArm(at) ? 100u : 350u) && in > 10000 && out == 0;
 	};
-	constexpr KytyLink::OverlayArea LEFT_TOP {0, 0, 640, 360}, RIGHT_BOTTOM {640, 360, 640, 360};
+	constexpr auto LEFT_TOP = KytyLink::OverlayAt::TopLeft, RIGHT_BOTTOM = KytyLink::OverlayAt::BottomRight;
 	SetPerformanceOverlayPosition(At::TopLeft);
 	SetPerformanceOverlayMode(1);
-	CHECK(sees([&] { return front(LEFT_TOP); }));
+	CHECK(sees([&] { return apart(LEFT_TOP); }));
 	drawn.Save(folder, "in-view.ppm");
 	SetPerformanceOverlayVrPosition(At::BottomRight);
-	CHECK(sees([&] { return front(RIGHT_BOTTOM); }) && PerformanceOverlayPosition() == At::TopLeft);
+	CHECK(sees([&] { return apart(RIGHT_BOTTOM); }) && PerformanceOverlayPosition() == At::TopLeft);
 	drawn.Save(folder, "corner.ppm");
 	// A title that has the controllers as a pad has no hand and no sleeve: where the TV has it, or in a corner of its own.
 	SetPerformanceOverlayVrPosition(At::LeftSleeve);
-	CHECK(sees([&] { return front(LEFT_TOP); }));
+	CHECK(sees([&] { return apart(LEFT_TOP); }));
 	SetPerformanceOverlayVrPosition(At::BottomRight, false);
-	CHECK(sees([&] { return front(RIGHT_BOTTOM); }) && PerformanceOverlayVrPosition() == At::LeftSleeve);
+	CHECK(sees([&] { return apart(RIGHT_BOTTOM); }) && PerformanceOverlayVrPosition() == At::LeftSleeve);
 	Controller::Initialize();
 	CHECK(Controller::PadInit() == 0 && Controller::PadVrPort(Config::GetUserId(), 0, 0, true) > 0 && Controller::PadVrPortsOpen());
 	if (!sees([&] { return apart(KytyLink::OverlayAt::LeftSleeve); })) {
@@ -3619,7 +3615,7 @@ void FiguresAtAHand(Gpu& gpu) {
 	CHECK(Controller::PadVrClose(Controller::PadVrPort(Config::GetUserId(), 0, 0, false)) == 0);
 	SetPerformanceOverlayVrPosition(std::nullopt, false);
 	SetPerformanceOverlayVrPosition(std::nullopt);
-	CHECK(sees([&] { return front(LEFT_TOP); }));
+	CHECK(sees([&] { return apart(LEFT_TOP); }));
 	SetPerformanceOverlayMode(0);
 	app.session.Disconnect();
 	CHECK(Within(COMES, [] { return Vr::g_headset_app == Vr::HeadsetApp::None; }));

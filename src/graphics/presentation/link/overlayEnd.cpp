@@ -11,7 +11,8 @@ using KytyLink::OverlayTaken;
 using Hangs = Vr::OverlayFigures::Hangs;
 
 static_assert(static_cast<int>(Hangs::LeftHand) == static_cast<int>(KytyLink::OverlayAt::LeftHand) && static_cast<int>(Hangs::RightHand) == static_cast<int>(KytyLink::OverlayAt::RightHand) &&
-              static_cast<int>(Hangs::LeftSleeve) == static_cast<int>(KytyLink::OverlayAt::LeftSleeve) && static_cast<int>(Hangs::RightSleeve) == static_cast<int>(KytyLink::OverlayAt::RightSleeve));
+              static_cast<int>(Hangs::LeftSleeve) == static_cast<int>(KytyLink::OverlayAt::LeftSleeve) && static_cast<int>(Hangs::RightSleeve) == static_cast<int>(KytyLink::OverlayAt::RightSleeve) &&
+              static_cast<int>(Hangs::TopLeft) == static_cast<int>(KytyLink::OverlayAt::TopLeft) && static_cast<int>(Hangs::BottomLeft) == static_cast<int>(KytyLink::OverlayAt::BottomLeft));
 
 // The session codes one part while this one waits: a few milliseconds, unless the network stands still.
 OverlayTaken OverlayEnd::Set(const KytyLink::OverlayPicture& picture) {

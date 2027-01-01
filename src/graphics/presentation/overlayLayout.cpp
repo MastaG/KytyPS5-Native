@@ -16,7 +16,7 @@ namespace {
 constexpr float  DISPLAY_WIDTH = 1920, DISPLAY_HEIGHT = 1080;
 constexpr float  LINE_MOST = 672;                           // a third of the display: it stays left of what titles have in the middle
 constexpr float  BAR_MOST = 1640, BAR_MOST_HEADSET = 1440;  // KytyLink's sign begins at 1666. In a headset both sides stay free
-constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // the picture's edges are out of sight there
+constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // for an app that hangs the whole display before the player: its edges are far out there
 constexpr float  HEADSET_ROUND = 7;                         // it hangs free there, and a screen's corners are a fifth of a degree: nobody would see them
 constexpr float  UNDER_STRIP = 60, BESIDE_BAR = 40;          // FKAT's strip is at the middle of the upper edge, its bar at the left one. They lie over the overlay
 // The places of a load and of a thread's name (Row::Value::place). A name has 15 characters at most, and hardly one is as wide as so many n.
@@ -731,7 +731,8 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	const float head = WidthOf(a.head, measure) + 2 * Arranged::PAD;
 	a.width          = std::ceil(head);
 	a.height         = Arranged::HEAD_HEIGHT;
-	if (figures.link && figures.link->headset) {
+	const bool in_headset = figures.link && figures.link->headset && !place.apart; // also there
+	if (in_headset) {
 		a.x     = HEADSET_X / size;
 		a.y     = HEADSET_Y / size;
 		a.round = HEADSET_ROUND;
@@ -741,7 +742,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	if (AtCenter(place.at)) {
 		a.x = Arranged::SHADOW; // (one on both sides)
 	}
-	if (place.marks && !(figures.link && figures.link->headset)) {
+	if (place.marks && !in_headset) {
 		a.x = AtCenter(place.at) || AtRight(place.at) ? a.x : BESIDE_BAR / size;
 		a.y = AtBottom(place.at) ? a.y : UNDER_STRIP / size;
 	}
