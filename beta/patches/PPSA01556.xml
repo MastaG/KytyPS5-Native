@@ -20,7 +20,7 @@
         Value="4084f67431498bbd400b0000be0100000031d2e808dbffff85c00f852a9080fd4180bdf80a0000000f85d88f80fd4c89efbe010000004088b7f80a0000e9bf7180fd" />
     </PatchList>
   </Metadata>
-  <Metadata Title="PPSA01556" Name="VR sign text fix" Note="VR: the text of a sign or a thing that you examine is about as far away as what you look at, 1.8 m at most, and no longer always 1.8 m: a near sign and its text can be read together. It may jump nearer or further when you turn your head. Subtitles and spoken lines stay as they are. Not tried in play yet." Author="erewego" PatchVer="1.0" AppVer="01.210.000" AppElf="eboot.bin" CodeRoom="written">
+  <Metadata Title="PPSA01556" Name="VR sign text fix" Note="VR: the text of a sign or a thing that you examine is about as far away as what you look at, 1.8 m at most, and no longer always 1.8 m: a near sign and its text can be read together. It may jump nearer or further when you turn your head. Subtitles and spoken lines stay as they are." Author="erewego" PatchVer="1.0" AppVer="01.210.000" AppElf="eboot.bin" CodeRoom="written">
     <PatchList>
       <!-- The title draws every caption on a flat panel 1.8 m ahead (VR2DTarget 3), though each caption also has a rule of its own that works out a place in the
            world: as far as what rays from the head hit, 1.0 m at most, and as large as it looks the same at every distance. For a text of the kind "Interact"
