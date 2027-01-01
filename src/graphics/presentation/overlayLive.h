@@ -42,12 +42,13 @@ Corner Draw(vk::Extent2D extent, OverlayRules::Level level, int percent, Overlay
 // The same for an app in a headset where it has another position in front of the title than on the display. Into `list`, which has nothing else.
 Corner DrawForHeadset(ImDrawList& list, vk::Extent2D extent, OverlayRules::Level level, int percent, OverlayRules::Position position);
 
-// The same for an app that hangs it at a hand or a sleeve (OverlayRules::Place::docked): always a panel, whatever the level, as long as the overlay is on. Into `list`, which has
-// nothing else, from `top` pixels down, and no lower than OverlayRules::DOCK_HEIGHT for a display of 1080 lines. What it covers, with its shadow; without a width: nothing.
+// The same for an app that hangs it at a hand or a sleeve (OverlayRules::Place::docked). Into `list`, which has nothing else, from `top` pixels down. What it covers, with its shadow;
+// without a width: nothing. The same for all that a level says, and so is how wide it is there.
 struct Docked {
 	float x = 0, y = 0, width = 0, height = 0;
+	float width_mm = 0;
 };
-Docked DrawDocked(ImDrawList& list, vk::Extent2D extent, float top);
+Docked DrawDocked(ImDrawList& list, vk::Extent2D extent, OverlayRules::Level level, int percent, float top);
 
 // What gameMenu.cpp knows of the picture.
 struct PictureNow {

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace Libs::Graphics::OverlayRules {
 
@@ -103,7 +104,13 @@ float Axis(const std::vector<double>& lines, const Measure& measure) {
 void PaintHead(const Painter& p, const Painting& painting, float x, float baseline) {
 	const auto& a       = painting.arranged;
 	const auto  measure = [&p](std::string_view text, float size) { return p.Width(text, size); };
+	const float left    = x;
+	int         line    = 0;
 	for (const auto& group: a.head) {
+		if (group.line != line) {
+			x = left;
+			baseline += Arranged::LINE_HEIGHT * static_cast<float>(group.line - std::exchange(line, group.line));
+		}
 		for (const auto& piece: group.pieces) {
 			const float at = x + piece.before;
 			switch (piece.kind) {
@@ -226,7 +233,7 @@ ImVec2 Paint(ImDrawList* draw, const Painting& painting, ImFont* font, float sca
 	p.Panel(a);
 	const float left = a.TextLeft() + painting.off.x, right = a.TextRight() + painting.off.x;
 	PaintHead(p, painting, left, a.TextTop() + BASELINE_HEAD + painting.off.y);
-	if (!a.rows.empty() && !a.corner.empty()) {
+	if (!a.corner.empty()) {
 		p.TextTo(a.corner, a.TextRight(), a.TextTop() + 25, Arranged::ROW_SIZE, ColorOf(Tint::Dim));
 	}
 	float ys[2];

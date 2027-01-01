@@ -39,6 +39,7 @@
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/postFx.h"
+#include "graphics/presentation/overlayLayout.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
@@ -3549,7 +3550,11 @@ void FiguresAtAHand(Gpu& gpu) {
 	};
 	const auto apart = [&](KytyLink::OverlayAt at) {
 		const auto [in, out] = drawn.Points(last.apart);
-		return last.width == 1280 && last.height == 1040 && last.apart.at == at && last.apart.x == 0 && last.apart.y == 720 && last.apart.width > 200 && last.apart.height > 50 && in > 10000 && out == 0;
+		// (as large as its level is there, and the picture as high as it needs: 2/3 of the sizes of a display with 1080 lines)
+		const auto  level = static_cast<OverlayRules::Level>(PerformanceOverlayMode());
+		const float wide = (OverlayRules::DockSizeOf(level).width + 2 * OverlayRules::Arranged::DOCKED_AT) * OverlayRules::DOCK_SCALE * 2 / 3, high = OverlayRules::DockRoom(level) * 2 / 3;
+		return last.width == 1280 && last.height == 720 + last.apart.height && last.apart.at == at && last.apart.x == 0 && last.apart.y == 720 && std::abs(static_cast<float>(last.apart.width) - wide) <= 2 &&
+		       std::abs(static_cast<float>(last.apart.height) - high) <= 2 && last.apart.width_mm > 100 && in > 10000 && out == 0;
 	};
 	constexpr KytyLink::OverlayArea LEFT_TOP {0, 0, 640, 360}, RIGHT_BOTTOM {640, 360, 640, 360};
 	SetPerformanceOverlayPosition(At::TopLeft);
@@ -3559,7 +3564,13 @@ void FiguresAtAHand(Gpu& gpu) {
 	SetPerformanceOverlayVrPosition(At::BottomRight);
 	CHECK(sees([&] { return front(RIGHT_BOTTOM); }) && PerformanceOverlayPosition() == At::TopLeft);
 	drawn.Save(folder, "corner.ppm");
+	// A title that has the controllers as a pad has no hand and no sleeve: where the TV has it, or in a corner of its own.
 	SetPerformanceOverlayVrPosition(At::LeftSleeve);
+	CHECK(sees([&] { return front(LEFT_TOP); }));
+	SetPerformanceOverlayVrPosition(At::BottomRight, false);
+	CHECK(sees([&] { return front(RIGHT_BOTTOM); }) && PerformanceOverlayVrPosition() == At::LeftSleeve);
+	Controller::Initialize();
+	CHECK(Controller::PadInit() == 0 && Controller::PadVrPort(Config::GetUserId(), 0, 0, true) > 0 && Controller::PadVrPortsOpen());
 	if (!sees([&] { return apart(KytyLink::OverlayAt::LeftSleeve); })) {
 		const auto [in, out] = drawn.Points(last.apart);
 		std::printf("%ux%u, apart %u %u %ux%u, %zu points there and %zu elsewhere\n", last.width, last.height, last.apart.x, last.apart.y, last.apart.width, last.apart.height, in, out);
@@ -3605,6 +3616,8 @@ void FiguresAtAHand(Gpu& gpu) {
 		another = nullptr;
 	}
 	// None of its own again.
+	CHECK(Controller::PadVrClose(Controller::PadVrPort(Config::GetUserId(), 0, 0, false)) == 0);
+	SetPerformanceOverlayVrPosition(std::nullopt, false);
 	SetPerformanceOverlayVrPosition(std::nullopt);
 	CHECK(sees([&] { return front(LEFT_TOP); }));
 	SetPerformanceOverlayMode(0);

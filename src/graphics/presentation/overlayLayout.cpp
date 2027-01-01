@@ -21,6 +21,7 @@ constexpr float  HEADSET_ROUND = 7;                         // it hangs free the
 constexpr float  UNDER_STRIP = 60, BESIDE_BAR = 40;          // FKAT's strip is at the middle of the upper edge, its bar at the left one. They lie over the overlay
 // The places of a load and of a thread's name (Row::Value::place). A name has 15 characters at most, and hardly one is as wide as so many n.
 constexpr const char* A_LOAD = "100 %";
+constexpr const char* A_HEAT = "100 °C";
 constexpr const char* A_NAME = "nnnnnnnnnnnnnnn";
 constexpr float  PANEL_LEAST = 372, LABEL_LEAST = 84;
 constexpr double SHOWN_FOR = 10000;                            // the graph
@@ -100,6 +101,7 @@ void AddFigure(std::vector<Group>& head, const char* label, Tint hue, std::vecto
 	float before = 8;
 	for (auto& value: values) {
 		group.pieces.push_back(Words(std::move(value.text), value.tint, before));
+		group.pieces.back().place = std::move(value.place);
 		before = 13;
 	}
 	head.push_back(std::move(group));
@@ -274,7 +276,7 @@ void PictureRows(Rows& rows, const Figures& f) {
 	rows.Fact("FG", Tint::Upscaler, f.running.frame_generation.name.empty() ? "off" : (f.generator.empty() ? "" : f.generator + " ") + StateText(f.running.frame_generation));
 }
 
-void LinkRows(Rows& rows, const Figures& figures, Level level) {
+void LinkRows(Rows& rows, const Figures& figures, Level level, bool steady) {
 	if (!figures.link) {
 		return;
 	}
@@ -282,6 +284,7 @@ void LinkRows(Rows& rows, const Figures& figures, Level level) {
 	const auto  ms = [](const std::optional<Libs::Link::Times>& t, int digits) { return t ? Text("%.*f ms", digits, t->middle_us / 1000.0) : std::string(); };
 	rows.Fact("Link", Tint::Link, {{ms(f.total, 0), Tint::Text}, {f.total && f.total->worst_us != 0 ? Text("worst %d", Rounded(f.total->worst_us / 1000.0)) : "", Tint::Dim}});
 	rows.Fact("Stream", Tint::Link, {{Mbit(f), StreamTint(f)}});
+	const auto troubles = [&] {
 	if (const auto lost = f.dropped.All(); lost != 0) {
 		rows.Fact("Lost", Tint::Link, {{Text("%llu a second", static_cast<unsigned long long>(lost)), Tint::Hot}});
 	}
@@ -290,6 +293,10 @@ void LinkRows(Rows& rows, const Figures& figures, Level level) {
 		case Libs::Link::Limit::Device: rows.Fact("Slowed by", Tint::Link, "the device"); break;
 		case Libs::Link::Limit::Game: rows.Fact("Slowed by", Tint::Link, "the game"); break;
 		case Libs::Link::Limit::None: break;
+	}
+	};
+	if (!steady) {
+		troubles();
 	}
 	if (f.headset) {
 		rows.Fact("Headset", Tint::Link, Text("%u a second", f.headset->per_second));
@@ -300,6 +307,9 @@ void LinkRows(Rows& rows, const Figures& figures, Level level) {
 		rows.Fact("Network", Tint::Link, ms(f.network, 1), 1.3f);
 		rows.Fact("App", Tint::Link, ms(f.display, 1), 1.3f);
 		rows.Fact("Input", Tint::Link, ms(f.input, 1), 1.3f);
+	}
+	if (steady) {
+		troubles();
 	}
 }
 
@@ -355,11 +365,49 @@ void TroubleRows(Rows& rows, const Judge& judge, const Figures& f, bool apart) {
 	}
 }
 
+// No gap at an end, also of a column, or beside another one.
+void Tidy(std::vector<Row>& rows) {
+	for (size_t i = rows.size(); i > 0; i--) {
+		if (rows[i - 1].kind == Row::Kind::Gap && (i == rows.size() || i == 1 || rows[i].kind == Row::Kind::Gap || rows[i].second != rows[i - 2].second)) {
+			rows.erase(rows.begin() + static_cast<ptrdiff_t>(i - 1));
+		}
+	}
+}
+
+struct TwoParts {
+	std::vector<Row> rows;
+	size_t           first = 0; // after the machine's
+};
+// `steady`: what comes and goes stands below what is always there.
+TwoParts PanelRows(const Judge& judge, const Figures& figures, Level level, bool steady) {
+	const bool apart = judge.Now().word == Word::FgUneven;
+	Rows       rows;
+	if (judge.All().End() != 0) {
+		auto& graph  = rows.Add(Row::Kind::Graph);
+		graph.legend = level == Level::Panel || (judge.Generated() != 0 && !apart);
+		graph.apart  = apart;
+	}
+	MachineRows(rows, judge, figures, level);
+	const size_t first = rows.Count();
+	rows.Next();
+	PictureRows(rows, figures);
+	rows.Next();
+	LinkRows(rows, figures, level, steady);
+	if (level == Level::Full) {
+		DeveloperRows(rows, judge, figures);
+	}
+	TroubleRows(rows, judge, figures, apart);
+	rows.Next();
+	rows.Fact("Game", Tint::Dim, {{figures.title, Tint::Dim}}, 0.3f);
+	rows.Fact("Build", Tint::Dim, {{figures.build, Tint::Dim}}, 0.4f);
+	return {rows.Take(), first};
+}
+
 } // namespace
 
 float WidthOf(const Piece& piece, const Measure& measure) {
 	switch (piece.kind) {
-		case Piece::Kind::Text: return piece.before + measure(piece.text, Arranged::HEAD_SIZE);
+		case Piece::Kind::Text: return piece.before + std::max(measure(piece.text, Arranged::HEAD_SIZE), piece.place.empty() ? 0 : measure(piece.place, Arranged::HEAD_SIZE));
 		case Piece::Kind::Sign: return piece.before + Arranged::SIGN;
 		case Piece::Kind::Rule: return piece.before + Arranged::RULE;
 		case Piece::Kind::Graph: return piece.before + Arranged::GRAPH_WIDTH;
@@ -385,7 +433,9 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 	if (judge.Generated() != 0) {
 		head[0].pieces.push_back(Words(Text("+%d", judge.Generated()), Tint::Dim, 9));
 	}
-	if (judge.Now()) {
+	if (judge.IsPaused()) { // (what stands there is from before)
+		head.push_back(One(Words("paused", Tint::Dim)));
+	} else if (judge.Now()) {
 		head.push_back(TroubleGroup(TroubleText(judge.Now())));
 	} else if (const auto limit = judge.Limit(level); limit != RateLimit::None) {
 		head.push_back(One(Words(LimitText(limit), Tint::Dim)));
@@ -425,7 +475,7 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 				head.insert(head.begin() + tail, TailGroup(parts));
 			}
 		}
-		if (wide(LINE_MOST) && judge.Now()) {
+		if (wide(LINE_MOST) && judge.Now() && !judge.IsPaused()) {
 			head[1] = TroubleGroup(TroubleText(judge.Now(), false));
 		}
 		shorten(LINE_MOST);
@@ -456,7 +506,7 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 	if (size > 1) { // (in the design's size there is room for these two)
 		unreason(most);
 		drop(4, 5);
-		if (wide(most) && judge.Now()) {
+		if (wide(most) && judge.Now() && !judge.IsPaused()) {
 			head[1] = TroubleGroup(TroubleText(judge.Now(), false));
 		}
 	}
@@ -502,7 +552,179 @@ float Arranged::Area() const {
 	return (width + SHADOW + std::min(x, SHADOW) + WHOLE) * (height + SHADOW + SHADOW_DOWN + std::min(y, SHADOW - SHADOW_DOWN) + WHOLE);
 }
 
+namespace {
+
+// So much of a text as has room, with "…" in place of the rest; empty: that would be less than three letters.
+std::string Cut(std::string text, float size, float room, const Measure& measure) {
+	if (measure(text, size) <= room) {
+		return text;
+	}
+	while (!text.empty()) {
+		while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0u) == 0x80u) {
+			text.pop_back();
+		}
+		if (!text.empty()) {
+			text.pop_back();
+		}
+		while (text.ends_with(' ')) {
+			text.pop_back();
+		}
+		if (measure(text + "…", size) <= room) {
+			break;
+		}
+	}
+	return text.size() < 3 ? std::string() : text + "…";
+}
+
+// What is too much goes from the end.
+void FitLine(std::vector<Group>& line, float room, const Measure& measure) {
+	while (!line.empty() && WidthOf(line, measure) > room) {
+		auto& pieces = line.back().pieces;
+		auto& last   = pieces.back();
+		last.place.clear();
+		const float over = WidthOf(line, measure) - room;
+		if (over <= 0) {
+			return;
+		}
+		if (last.kind == Piece::Kind::Text) {
+			if (auto cut = Cut(last.text, Arranged::HEAD_SIZE, measure(last.text, Arranged::HEAD_SIZE) - over, measure); !cut.empty()) {
+				last.text = std::move(cut);
+				return;
+			}
+		}
+		pieces.pop_back();
+		while (!pieces.empty() && (pieces.back().kind == Piece::Kind::Rule || pieces.back().kind == Piece::Kind::Sign || pieces.back().text == "·")) { // (they stand before something)
+			pieces.pop_back();
+		}
+		if (pieces.empty()) {
+			line.pop_back();
+		}
+	}
+}
+
+// What the display has in one line, in up to three. What changes all the time has a place of its own width: nothing moves with it.
+std::vector<Group> DockedHead(const Judge& judge, const Figures& f, Level level, const Measure& measure, float room, float corner) {
+	std::array<std::vector<Group>, 3> lines;
+	auto&                             first = lines[0];
+	first                                   = Head(judge, f, Level::Fps, {});
+	first[0].pieces[0].place                = "000";
+	if (level == Level::Line || level == Level::Bar) { // it has a place of its own there
+		std::erase_if(first, [](const Group& group) { return std::ranges::any_of(group.pieces, [](const Piece& piece) { return piece.text == "Link"; }); });
+	}
+	const auto tail                         = [&](std::vector<Group>& line) {
+        if (const auto parts = TailParts(f.running); !parts.empty()) {
+            line.push_back(TailGroup(parts));
+        }
+	};
+	const auto figure = [](std::vector<Group>& line, const char* label, Tint hue, std::vector<Row::Value> values) {
+		AddFigure(line, label, hue, std::move(values));
+	};
+	if (level == Level::Line) {
+		AddLink(lines[1], judge, f, level);
+		tail(lines[1]);
+	} else if (level == Level::Bar) {
+		tail(first);
+		const auto share = GpuShare(judge, f);
+		figure(lines[1], "GPU", Tint::Gpu, {{share ? Percent(*share * 100) : "–", Tint::Text, A_LOAD}, {Degrees(f.gpu_celsius), TintOf(f.heat), A_HEAT}});
+		figure(lines[1], "CPU", Tint::Cpu, {{Percent(f.cpu_percent), Tint::Text, A_LOAD}, {Degrees(f.cpu_celsius), Tint::Text, A_HEAT}});
+		figure(lines[1], "Free", Tint::Free, {{Free(f), TintOf(f.memory)}});
+		if (judge.All().End() != 0) {
+			lines[2].push_back(One(Mark(Piece::Kind::Graph)));
+		}
+		AddLink(lines[2], judge, f, level);
+	}
+	std::vector<Group> head;
+	for (size_t i = 0; i < lines.size(); i++) {
+		auto& line = lines[i];
+		if (!line.empty() && line[0].pieces.size() > 1 && line[0].pieces[0].kind == Piece::Kind::Rule) { // (nothing is before it)
+			line[0].pieces.erase(line[0].pieces.begin());
+		}
+		FitLine(line, i == 0 ? room - corner : room, measure);
+		for (auto& group: line) {
+			group.line = static_cast<int>(i);
+			head.push_back(std::move(group));
+		}
+	}
+	return head;
+}
+
+// At a hand or a sleeve: as large as its level is, whatever it has to say.
+Arranged ArrangeDocked(const Judge& judge, const Figures& figures, Level level, const Measure& measure) {
+	// From the left of the text, and of the second column: by the longest label that there is, so that the values stand in the same place whatever is shown.
+	const float VALUES = std::max(112.0f, std::ceil(measure("GPU memory", Arranged::ROW_SIZE)) + 12), SECOND = VALUES + 254, SECOND_VALUES = 124;
+	Arranged        a;
+	const auto      size = DockSizeOf(level);
+	a.x = a.y           = Arranged::DOCKED_AT;
+	a.width             = size.width;
+	a.height            = size.height;
+	a.round             = HEADSET_ROUND;
+	a.left = a.top      = false;
+	a.corner            = level >= Level::Bar ? figures.clock : "";
+	const float room    = a.TextRight() - a.TextLeft();
+	a.head              = DockedHead(judge, figures, level, measure, room, a.corner.empty() ? 0 : measure(a.corner, Arranged::ROW_SIZE) + Arranged::GROUP_GAP);
+	if (level < Level::Panel) {
+		return a;
+	}
+	a.pitch         = level == Level::Full ? 29 : a.pitch;
+	a.values        = VALUES;
+	a.second        = SECOND;
+	a.second_values = SECOND_VALUES;
+	auto [rows, first] = PanelRows(judge, figures, level, true); // the machine; what is made of the picture, the link and what went wrong are the second column
+	a.rows             = std::move(rows);
+	for (size_t i = first; i < a.rows.size(); i++) {
+		a.rows[i].second = true;
+	}
+	Tidy(a.rows);
+	const float lowest = a.height - Arranged::HEAD_HEIGHT - 10;
+	for (const bool second: {false, true}) {
+		const auto high = [&] {
+			float sum = 0;
+			for (const auto& row: a.rows) {
+				sum += row.second == second ? a.HeightOf(row) : 0;
+			}
+			return sum;
+		};
+		while (high() > lowest) {
+			const auto goes = [second](const Row& row) { return row.second != second || row.kind == Row::Kind::Gap || row.kind == Row::Kind::Graph ? -1.0f : row.goes; };
+			const auto most = std::max_element(a.rows.rbegin(), a.rows.rend(), [&](const Row& l, const Row& r) { return goes(l) < goes(r); }); // of the same, the last
+			if (most == a.rows.rend() || goes(*most) < 0) {
+				break;
+			}
+			a.rows.erase(std::next(most).base());
+			Tidy(a.rows);
+		}
+	}
+	const auto wide = [&measure](std::string_view text) { return measure(text, Arranged::ROW_SIZE); };
+	for (auto& row: a.rows) {
+		const float across = row.second ? room - SECOND : SECOND - Arranged::BETWEEN;
+		if (row.kind == Row::Kind::Trouble) {
+			row.label = Cut(std::move(row.label), Arranged::ROW_SIZE, across - 24 - Arranged::GROUP_GAP - wide(row.at), measure);
+		} else if (row.kind == Row::Kind::Fact && !row.values.empty()) {
+			if (!row.brief.empty()) {
+				row.values[0].text = std::exchange(row.brief, {});
+			}
+			const auto size = [&wide](const Row::Value& value) { return std::max(wide(value.text), wide(value.place)); };
+			float      over = Arranged::VALUE_GAP * static_cast<float>(row.values.size() - 1) - (across - (row.second ? SECOND_VALUES : VALUES));
+			for (const auto& value: row.values) {
+				over += size(value);
+			}
+			if (over > 0) { // the longest one is the one in words
+				auto&       longest = *std::ranges::max_element(row.values, {}, size);
+				const float room    = size(longest) - over;
+				longest.place.clear();
+				longest.text = Cut(std::move(longest.text), Arranged::ROW_SIZE, room, measure);
+			}
+		}
+	}
+	return a;
+}
+
+} // namespace
+
 Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure, const Place& place) {
+	if (place.docked) {
+		return ArrangeDocked(judge, figures, level, measure);
+	}
 	const float size = place.size;
 	Arranged    a;
 	a.head           = Head(judge, figures, level, measure, size);
@@ -519,11 +741,7 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	if (AtCenter(place.at)) {
 		a.x = Arranged::SHADOW; // (one on both sides)
 	}
-	if (place.docked) {
-		a.x = a.y = Arranged::DOCKED_AT;
-		a.round   = HEADSET_ROUND;
-		a.top     = false;
-	} else if (place.marks && !(figures.link && figures.link->headset)) {
+	if (place.marks && !(figures.link && figures.link->headset)) {
 		a.x = AtCenter(place.at) || AtRight(place.at) ? a.x : BESIDE_BAR / size;
 		a.y = AtBottom(place.at) ? a.y : UNDER_STRIP / size;
 	}
@@ -545,46 +763,14 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 		return a;
 	}
 
-	const bool apart = judge.Now().word == Word::FgUneven;
-	Rows       rows;
-	if (judge.All().End() != 0) {
-		auto& graph  = rows.Add(Row::Kind::Graph);
-		graph.legend = level == Level::Panel || (judge.Generated() != 0 && !apart);
-		graph.apart  = apart;
-	}
-	MachineRows(rows, judge, figures, level);
-	const size_t first = rows.Count(); // the machine; what is made of the picture, the link and what went wrong are the second column
-	rows.Next();
-	PictureRows(rows, figures);
-	rows.Next();
-	LinkRows(rows, figures, level);
-	if (level == Level::Full) {
-		a.pitch = 29;
-		DeveloperRows(rows, judge, figures);
-	}
-	TroubleRows(rows, judge, figures, apart);
-	rows.Next();
-	rows.Fact("Game", Tint::Dim, {{figures.title, Tint::Dim}}, 0.3f);
-	rows.Fact("Build", Tint::Dim, {{figures.build, Tint::Dim}}, 0.4f);
-	a.rows   = rows.Take();
-	for (size_t i = first; i < a.rows.size() && place.docked; i++) {
-		a.rows[i].second = true;
-		if (!a.rows[i].brief.empty()) { // (it is small there: no room for the longer one)
-			a.rows[i].values[0].text = std::exchange(a.rows[i].brief, {});
-			a.rows[i].widest         = a.rows[i].brief_widest;
-		}
-	}
+	a.pitch  = level == Level::Full ? 29 : a.pitch;
+	a.rows   = PanelRows(judge, figures, level, false).rows;
 	a.corner = figures.clock;
 
 	const auto wide = [&measure](std::string_view text) { return measure(text, Arranged::ROW_SIZE); };
-	struct Column {
+	const auto fit = [&] {
 		float label = LABEL_LEAST, value = 0, trouble = 0, height = 0;
-	};
-	std::array<Column, 2> columns;
-	const auto            fit = [&] {
-		columns = {};
 		for (const auto& row: a.rows) {
-			auto& [label, value, trouble, height] = columns[row.second ? 1 : 0];
 			height += a.HeightOf(row);
 			if (row.kind == Row::Kind::Trouble) {
 				trouble = std::max(trouble, 24 + wide(row.label) + Arranged::GROUP_GAP + wide("00:00:00") + 2 * Arranged::PAD);
@@ -597,56 +783,35 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 				value = std::max({value, have, row.widest.empty() ? 0 : wide(row.widest)});
 			}
 		}
-		const auto& [one, two] = columns;
-		const float top        = head + (a.corner.empty() ? 0 : wide(a.corner) + Arranged::GROUP_GAP);
-		a.height               = Arranged::HEAD_HEIGHT + 10 + edge + std::max(one.height, two.height);
-		a.values               = one.label + 20;
-		if (place.docked) {
-			a.second        = std::ceil(std::max(PANEL_LEAST - 2 * Arranged::PAD, a.values + one.value)) + Arranged::BETWEEN;
-			a.second_values = two.label + 20;
-			a.width         = std::ceil(std::max(top, a.second + std::max(two.trouble, a.second_values + two.value + 2 * Arranged::PAD)));
-		} else {
-			a.width = std::ceil(std::max({PANEL_LEAST, top, one.trouble, a.values + one.value + 2 * Arranged::PAD}));
-		}
+		const float top = head + (a.corner.empty() ? 0 : wide(a.corner) + Arranged::GROUP_GAP);
+		a.height        = Arranged::HEAD_HEIGHT + 10 + edge + height;
+		a.values        = label + 20;
+		a.width         = std::ceil(std::max({PANEL_LEAST, top, trouble, a.values + value + 2 * Arranged::PAD}));
 	};
-	const auto tidy = [&a] { // no gap at an end, also of a column, or beside another one
-		for (size_t i = a.rows.size(); i > 0; i--) {
-			if (a.rows[i - 1].kind == Row::Kind::Gap && (i == a.rows.size() || i == 1 || a.rows[i].kind == Row::Kind::Gap || a.rows[i].second != a.rows[i - 2].second)) {
-				a.rows.erase(a.rows.begin() + static_cast<ptrdiff_t>(i - 1));
-			}
-		}
-	};
-	if (place.docked) {
-		tidy();
-	}
 	fit();
 	const float largest = DISPLAY_WIDTH * DISPLAY_HEIGHT / static_cast<float>(LargestPart(size)) / (size * size);
-	const float lowest  = (place.docked ? place.height : DISPLAY_HEIGHT) / size - Arranged::SHADOW - Arranged::SHADOW_DOWN - (place.docked ? 2 : 1);
-	while ((a.Area() >= largest && !place.docked) || a.y + a.height > lowest) {
+	const float lowest  = DISPLAY_HEIGHT / size - Arranged::SHADOW - Arranged::SHADOW_DOWN - 1;
+	while (a.Area() >= largest || a.y + a.height > lowest) {
 		if (const auto longer = std::ranges::find_if(a.rows, [](const Row& row) { return !row.brief.empty(); }); longer != a.rows.end()) {
 			longer->values[0].text = std::exchange(longer->brief, {});
 			longer->widest         = longer->brief_widest;
 			fit();
 			continue;
 		}
-		const bool higher = columns[1].height > columns[0].height; // (only docked: it is the one that has to get lower)
-		const auto goes   = [&](const Row& row) { return place.docked && row.second != higher ? 0 : row.goes; };
-		const auto most   = std::max_element(a.rows.rbegin(), a.rows.rend(), [&](const Row& l, const Row& r) { return goes(l) < goes(r); }); // of the same, the last
-		if (most != a.rows.rend() && goes(*most) > 0) {
+		const auto most = std::max_element(a.rows.rbegin(), a.rows.rend(), [](const Row& l, const Row& r) { return l.goes < r.goes; }); // of the same, the last
+		if (most != a.rows.rend() && most->goes > 0) {
 			a.rows.erase(std::next(most).base());
-		} else if (!a.corner.empty() && !place.docked) { // (what follows happens in a wide font only)
+		} else if (!a.corner.empty()) { // (what follows happens in a wide font only)
 			a.corner.clear();
-		} else if (const auto last = std::ranges::find_if(a.rows.rbegin(), a.rows.rend(), [&](const Row& row) { return row.kind == Row::Kind::Fact && (!place.docked || row.second == higher); }); last != a.rows.rend()) {
+		} else if (const auto last = std::ranges::find_if(a.rows.rbegin(), a.rows.rend(), [](const Row& row) { return row.kind == Row::Kind::Fact; }); last != a.rows.rend()) {
 			a.rows.erase(std::next(last).base());
 		} else {
 			break;
 		}
-		tidy();
+		Tidy(a.rows);
 		fit();
 	}
-	if (!place.docked) {
-		put();
-	}
+	put();
 	return a;
 }
 

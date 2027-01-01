@@ -134,9 +134,9 @@ void                          KeepPerformanceOverlay() {}
 void                          SetPerformanceOverlayScale(int percent) noexcept { g_overlay_percent = percent; }
 OverlayRules::Position        PerformanceOverlayPosition() noexcept { return g_overlay_at; }
 void                          SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept { g_overlay_at = position; }
-static std::optional<OverlayRules::Position> g_overlay_vr_at;
-std::optional<OverlayRules::Position> PerformanceOverlayVrPosition() noexcept { return g_overlay_vr_at; }
-void                          SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position) noexcept { g_overlay_vr_at = position; }
+static std::optional<OverlayRules::Position> g_overlay_vr_at, g_overlay_vr_pad_at;
+std::optional<OverlayRules::Position> PerformanceOverlayVrPosition(bool hands) noexcept { return hands || !g_overlay_vr_at || !OverlayRules::OnArm(*g_overlay_vr_at) ? g_overlay_vr_at : g_overlay_vr_pad_at; }
+void                          SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position, bool hands) noexcept { (hands || !g_overlay_vr_at || !OverlayRules::OnArm(*g_overlay_vr_at) ? g_overlay_vr_at : g_overlay_vr_pad_at) = position; }
 namespace MakoModel {
 bool        Available() { return false; }
 bool        Installed() { return true; }
@@ -168,6 +168,8 @@ double   PictureHz() { return g_run.pictures; }
 namespace Libs::Controller {
 void HoldHeadsetPads(uint32_t, bool) {}
 bool HeadsetPadsUsedLast() { return false; }
+static bool g_sense = true;
+bool        PadVrPortsOpen() { return g_sense; }
 } // namespace Libs::Controller
 namespace Libs::Vr {
 bool HeadsetMayCome() { return false; }
@@ -390,8 +392,18 @@ static void OverlayForEveryGame() {
 	CHECK(at().value == "Top-center" && at().desc.find("where the TV has it") != std::string::npos);
 	for (int i = 0; i < 20; i++) at().step(1);
 	position = at();
-	CHECK(position.value == "Right sleeve" && !position.can_right && position.desc.find("forearm") != std::string::npos && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_POSITION_VR=right_sleeve\n");
-	CHECK(row(V2OverlayScaleRow).desc.starts_with("The size on the TV."));
+	CHECK(position.value == "Right sleeve" && !position.can_right && position.desc.find("watch") != std::string::npos && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_POSITION_VR=right_sleeve\n");
+	// A game that has the controllers as a pad: the corners and edges only, and what is chosen there is for such games.
+	Libs::Controller::g_sense = false;
+	CHECK(at().value == "Top-center" && at().desc.find("does not use VR controllers") != std::string::npos);
+	for (int i = 0; i < 9; i++) at().step(1);
+	CHECK(at().value == "Bottom-left" && !at().can_right && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_POSITION_VR=right_sleeve\nKYTY_OVERLAY_POSITION_VR_PAD=bottom_left\n");
+	Libs::Controller::g_sense = true;
+	CHECK(at().value == "Right sleeve");
+	Libs::Controller::g_sense = false;
+	at().reset();
+	CHECK(at().value == "Top-center" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_POSITION_VR=right_sleeve\n");
+	Libs::Controller::g_sense = true;
 	Vr::g_headset_app = Vr::HeadsetApp::None;
 	CHECK(row(V2OverlayScaleRow).desc.starts_with("The overlay's size."));
 	CHECK(at().value == "Top-center" && at().desc == "Where on the screen the overlay is.");

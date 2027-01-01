@@ -1426,7 +1426,7 @@ OWN = {'KYTY_UPSCALER', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT', 'KYTY_UPSC
        'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH', 'KYTY_RENDER_RESOLUTION', 'KYTYPS5_TRINITY'}
 # The Home menu's rows for every game (Console tab: Pause in menu, Headphones) write env-default too. A value this game
 # already has here (its env file) wins: Kyty is told which, and greys those rows.
-EVERY_GAME = ('KYTY_MENU_PAUSE', 'KYTY_AUDIO_HEADPHONES', 'KYTY_OVERLAY_LEVEL', 'KYTY_OVERLAY_SCALE', 'KYTY_OVERLAY_POSITION', 'KYTY_OVERLAY_POSITION_VR')
+EVERY_GAME = ('KYTY_MENU_PAUSE', 'KYTY_AUDIO_HEADPHONES', 'KYTY_OVERLAY_LEVEL', 'KYTY_OVERLAY_SCALE', 'KYTY_OVERLAY_POSITION', 'KYTY_OVERLAY_POSITION_VR', 'KYTY_OVERLAY_POSITION_VR_PAD')
 export('KYTY_EVERY_GAME_OVERRIDDEN', ','.join(k for k in EVERY_GAME if E.get(k)), force=True)
 try:
     with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:

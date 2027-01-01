@@ -38,7 +38,7 @@ bool OverlayEnd::Show(const uint8_t* pixels, Vr::OverlaySize size, bool wants_in
 		return true;
 	}
 	const auto&              f = figures.part;
-	KytyLink::OverlayPicture picture {.rgba = m_sent.data(), .stride = row, .width = size.width, .height = size.height, .wants_input = wants_input, .apart = {f.x, f.y, f.width, f.height, static_cast<KytyLink::OverlayAt>(figures.at)}};
+	KytyLink::OverlayPicture picture {.rgba = m_sent.data(), .stride = row, .width = size.width, .height = size.height, .wants_input = wants_input, .apart = {f.x, f.y, f.width, f.height, static_cast<KytyLink::OverlayAt>(figures.at), figures.width_mm}};
 	if (part) {
 		picture.x           = part->x;
 		picture.y           = part->y;

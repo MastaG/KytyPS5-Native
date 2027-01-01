@@ -44,6 +44,7 @@ struct OverlayPart {
 struct OverlayFigures {
 	OverlayPart part;
 	enum class Hangs : uint8_t { InView, LeftHand, RightHand, LeftSleeve, RightSleeve } at = Hangs::InView; // KytyLink::OverlayAt
+	uint32_t width_mm = 0; // there
 
 	bool operator==(const OverlayFigures&) const = default;
 };

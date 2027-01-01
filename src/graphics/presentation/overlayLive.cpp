@@ -85,7 +85,6 @@ std::mutex                  g_begin;
 std::condition_variable_any g_wake;
 uint64_t                    g_begun = 0; // under g_begin
 ImFont*                     g_font = nullptr;
-std::atomic<double>         g_docked_at = -1e9; // DrawDocked was called: Picture::MonoSec
 
 // Once a second, of the last two: how much of a frame the GPU has work, whoever gave it, as its own status register says (common/hostStats.cpp). Kyty's own count
 // (ShadowGfxBusySeconds) knows the title's graphics alone, and would look like room while an upscaler or a generator fills the rest.
@@ -208,6 +207,20 @@ private:
 	bool                              m_had_link = false;
 };
 
+// The title is held, by a menu: what was measured of it before stays, as the judge's own does. The machine's goes on.
+void KeepTitles(const Figures& before, Figures& now) {
+	now.gpu_ms      = before.gpu_ms;
+	now.frame_ms    = before.frame_ms;
+	now.upscaler_ms = before.upscaler_ms;
+	if (now.link && before.link) {
+		for (const auto part: {&Link::Figures::total, &Link::Figures::encode, &Link::Figures::network, &Link::Figures::display, &Link::Figures::input}) {
+			if (!((*now.link).*part)) {
+				(*now.link).*part = (*before.link).*part;
+			}
+		}
+	}
+}
+
 // While the overlay is shown: judges four times a second, measures the machine once, and asks for a picture when the title gives none.
 void Look(const std::stop_token& stop) {
 	std::optional<Looker> looker;
@@ -242,11 +255,12 @@ void Look(const std::stop_token& stop) {
 			}
 			Figures figures;
 			machine = {};
-			const auto level  = static_cast<Level>(PerformanceOverlayMode());
-			const bool docked = Picture::MonoSec() - g_docked_at.load(std::memory_order_relaxed) < 2; // (a panel is shown somewhere, whatever stands on the display)
-			looker->Measure(docked ? std::max(level, Level::Panel) : level, flips, flipped, fps, figures, machine);
+			looker->Measure(static_cast<Level>(PerformanceOverlayMode()), flips, flipped, fps, figures, machine);
 			const auto chosen = NativeUpscaler::FrameGen();
 			std::scoped_lock lock(fed.mutex);
+			if (fed.judge.IsPaused()) {
+				KeepTitles(fed.figures, figures);
+			}
 			fed.figures  = std::move(figures);
 			fed.rests_for = Picture::FrameGen::Of(chosen).dynamic ? RESTS_DYNAMIC : RESTS_2X;
 		}
@@ -406,7 +420,7 @@ void Renew(Kept& kept, ImFont* font, vk::Extent2D extent, Level level, int perce
 	// Twice a second for what moves in the panels, else once; the graph moves in between.
 	if (level != kept.painted || extent != kept.size || percent != kept.sized || position != kept.placed || kept.began != fed.began || now - kept.at >= (level >= Level::Panel ? 500 : 1000)) {
 		OfNow(fed, now);
-		const Place place = docked ? DockedPlace()
+		const Place place = docked ? DockedPlace(level)
 		                           : Place {SizeOf(percent, fed.figures.link && fed.figures.link->headset), position, static_cast<float>(extent.width) / whole, static_cast<float>(extent.height) / whole, Fkat::On()};
 		kept.scale                   = whole * place.size;
 		kept.painting                = Compose(fed.judge, fed.figures, level, measure, place);
@@ -455,14 +469,14 @@ Corner DrawForHeadset(ImDrawList& list, vk::Extent2D extent, Level level, int pe
 	return AtBottom(position) ? Corner {} : Corner {corner.x, corner.y};
 }
 
-Docked DrawDocked(ImDrawList& list, vk::Extent2D extent, float top) {
-	static Kept kept;
-	g_docked_at.store(Picture::MonoSec(), std::memory_order_relaxed);
+Docked DrawDocked(ImDrawList& list, vk::Extent2D extent, Level level, int percent, float top) {
+	static Kept   kept;
 	ImFont* const font = Font();
-	Renew(kept, font, extent, Level::Panel, 0, Position::TopLeft, true);
-	const auto   corner = PaintAlone(list, kept, font, extent);
-	const float  around = Arranged::DOCKED_AT * kept.scale;
-	const Docked at {0, top, std::ceil(corner.x + around), std::ceil(corner.y + around + Arranged::SHADOW_DOWN * kept.scale)};
+	Renew(kept, font, extent, level, 0, Position::TopLeft, true);
+	PaintAlone(list, kept, font, extent);
+	const float wide = DockSizeOf(level).width + 2 * Arranged::DOCKED_AT; // (by the level alone: what it says never moves an edge)
+	Docked      at {0, top, std::ceil(wide * kept.scale), std::ceil(DockRoom(level) / DOCK_SCALE * kept.scale)};
+	at.width_mm = wide * DOCK_MM * static_cast<float>(percent) / 100;
 	for (auto& v: list.VtxBuffer) { // (moved when it is painted: letters outside of what is seen are left out. It stands on whole pixels, and so does this)
 		v.pos.y += top;
 	}

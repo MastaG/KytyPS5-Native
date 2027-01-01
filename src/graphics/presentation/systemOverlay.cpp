@@ -2175,7 +2175,7 @@ struct SystemOverlay::Impl {
 		}
 		figures_drawn = figures_at;
 		if (OverlayRules::OnArm(*figures_at)) {
-			figures_docked = OverlayLive::DrawDocked(*figures_list, display, static_cast<float>(display.height));
+			figures_docked = OverlayLive::DrawDocked(*figures_list, display, static_cast<OverlayRules::Level>(PerformanceOverlayMode()), PerformanceOverlayScale(), static_cast<float>(display.height));
 			return {};
 		}
 		const auto corner = OverlayLive::DrawForHeadset(*figures_list, display, static_cast<OverlayRules::Level>(PerformanceOverlayMode()), PerformanceOverlayScale(), *figures_at);
@@ -2186,12 +2186,8 @@ struct SystemOverlay::Impl {
 		if (!end.PlacesFigures() || !OverlayLive::Chosen() || !PerformanceOverlayEnabled()) {
 			return std::nullopt;
 		}
-		const auto at = PerformanceOverlayVrPosition();
+		const auto at = PerformanceOverlayVrPosition(Controller::PadVrPortsOpen());
 		return at && (OverlayRules::OnArm(*at) ? end.Apart() : *at != PerformanceOverlayPosition()) ? at : std::nullopt;
-	}
-	static uint32_t FiguresRoom(vk::Extent2D display) {
-		const float whole = std::min(static_cast<float>(display.width) / 1920.0f, static_cast<float>(display.height) / 1080.0f);
-		return static_cast<uint32_t>(std::lround(OverlayRules::DOCK_HEIGHT * whole));
 	}
 
 	// What the frame draws, as one number: a menu that stands still is not drawn, read back and compared again.
@@ -2212,7 +2208,8 @@ struct SystemOverlay::Impl {
 		Vr::OverlayPart part {.y = static_cast<uint32_t>(figures_docked.y * down)};
 		part.width  = std::min(size.width, static_cast<uint32_t>(std::ceil(figures_docked.width * across)));
 		part.height = std::min(size.height - part.y, static_cast<uint32_t>(std::ceil(figures_docked.height * down)));
-		return {part, static_cast<Vr::OverlayFigures::Hangs>(static_cast<int>(*figures_drawn) - static_cast<int>(OverlayRules::Position::LeftHand) + static_cast<int>(Vr::OverlayFigures::Hangs::LeftHand))};
+		return {part, static_cast<Vr::OverlayFigures::Hangs>(static_cast<int>(*figures_drawn) - static_cast<int>(OverlayRules::Position::LeftHand) + static_cast<int>(Vr::OverlayFigures::Hangs::LeftHand)),
+		        static_cast<uint32_t>(std::lround(figures_docked.width_mm))};
 	}
 
 	bool RecordForHeadset(vk::CommandBuffer command, Vr::HeadsetOverlay& headset) {
@@ -2228,7 +2225,7 @@ struct SystemOverlay::Impl {
 			headset.Nothing();
 			return false;
 		}
-		const uint32_t high   = extent.height + (on_arm ? FiguresRoom(extent) : 0);
+		const uint32_t high   = extent.height + (on_arm ? static_cast<uint32_t>(figures_docked.height) : 0);
 		const auto     target = headset.Begin(Vr::OverlaySizeFor(extent.width, high, headset.End().MostWidth()));
 		if (!target) {
 			return false;

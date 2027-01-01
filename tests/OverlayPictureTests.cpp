@@ -222,17 +222,18 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	}
 }
 
-// For an app that hangs it at a hand or a sleeve: low, in two columns, and nothing of one runs into the other.
-void DrawDocked(const Case& c, int width, int height, const std::string& folder) {
-	const std::string of      = c.name + " docked " + std::to_string(height);
+// For an app that hangs it at a hand or a sleeve: as large as its level is, whatever it has to say, and nothing of it runs into the rest or over the edge.
+void DrawDocked(const Case& c, Level level, int width, int height, const std::string& folder) {
+	const char*       name    = level == Level::Fps ? "fps" : level == Level::Line ? "line" : level == Level::Bar ? "bar" : level == Level::Panel ? "panel" : "full";
+	const std::string of      = c.name + " docked " + name + " " + std::to_string(height);
 	const float       whole   = std::min(static_cast<float>(width) / 1920, static_cast<float>(height) / 1080);
-	const Place       place   = DockedPlace();
+	const Place       place   = DockedPlace(level);
 	const float       scale   = whole * place.size;
 	const auto        measure = [scale](std::string_view text, float size) { return TextWidth(g_font, text, size * scale) / scale; };
 	const auto        judge   = Replay(c.series, c.series.frames.empty() ? 1000 : Length(c.series));
-	const auto        picture = Compose(judge, c.figures, Level::Panel, measure, place);
+	const auto        picture = Compose(judge, c.figures, level, measure, place);
 	const auto&       a       = picture.arranged;
-	const float       room    = DOCK_HEIGHT * whole;
+	const float       room    = std::ceil(DockRoom(level) * whole);
 
 	ImGui::GetIO().DisplaySize = {static_cast<float>(width), room};
 	ImGui::NewFrame();
@@ -246,31 +247,55 @@ void DrawDocked(const Case& c, int width, int height, const std::string& folder)
 	ImGui::Render();
 	CHECK(low.x >= 0 && low.y >= 0 && high.y <= room && high.x <= static_cast<float>(width) && high.x <= corner.x + Arranged::DOCKED_AT * scale, of);
 	CHECK(a.x == Arranged::DOCKED_AT && a.y == Arranged::DOCKED_AT && !a.left && !a.top && !a.right && !a.bottom && a.round == 7, of);
-	CHECK(a.width > a.height * 1.5f, of);
+	CHECK(a.width == DockSizeOf(level).width && a.height == DockSizeOf(level).height, of);
+	const float across = a.TextRight() - a.TextLeft(), clock = a.corner.empty() ? 0 : measure(a.corner, Arranged::ROW_SIZE) + 10;
+	std::array<float, 3> lines {};
+	for (const auto& group: a.head) {
+		auto& line = lines[static_cast<size_t>(group.line)];
+		line += line > 0 ? Arranged::GROUP_GAP : 0;
+		for (const auto& piece: group.pieces) {
+			line += WidthOf(piece, measure);
+		}
+	}
+	for (const auto& group: a.head) {
+		const auto& last = group.pieces.back();
+		CHECK(last.kind != Piece::Kind::Rule && last.kind != Piece::Kind::Sign && last.text != "·", of + " ends with what stands before something");
+	}
+	CHECK(level != Level::Bar || g_wide || !c.figures.free_bytes || TextOf(a.head).find("Free") != std::string::npos, of + " no free memory");
+	CHECK(lines[0] <= across - clock + 0.5f && lines[1] <= across + 0.5f && lines[2] <= across + 0.5f, of + " the head");
+	CHECK(a.HEAD_HEIGHT - 1 + Arranged::LINE_HEIGHT * (lines[2] > 0 ? 2.0f : lines[1] > 0 ? 1.0f : 0.0f) <= a.height, of + " its lines");
+	CHECK(a.rows.empty() == (level < Level::Panel), of);
 	// The graph and the machine on the left, all else on the right; no gap at an end of a column.
-	bool right = false;
+	bool                 right = false;
+	std::array<float, 2> deep {};
 	for (size_t i = 0; i < a.rows.size(); i++) {
 		const auto& row = a.rows[i];
 		CHECK(!right || row.second, of);
 		right = row.second;
+		deep[right ? 1 : 0] += a.HeightOf(row);
 		CHECK(row.kind != Row::Kind::Gap || (i > 0 && i + 1 < a.rows.size() && a.rows[i - 1].second == row.second && a.rows[i + 1].second == row.second && a.rows[i - 1].kind != Row::Kind::Gap), of);
+		const float side = right ? across - a.second : a.second - Arranged::BETWEEN;
+		if (row.kind == Row::Kind::Trouble) {
+			CHECK(24 + measure(row.label, Arranged::ROW_SIZE) + measure(row.at, Arranged::ROW_SIZE) < side, of + " " + row.label);
+		}
 		if (row.kind != Row::Kind::Fact) continue;
-		CHECK(row.label.empty() || row.label == "Picture" || row.label == "Link" || row.second == !(row.label.starts_with("GPU") || row.label == "CPU" || row.label == "Free" || row.label == "Storage" || row.label == "Stall"), of + " " + row.label);
-		float end = row.second ? a.second + a.second_values : a.values;
+		CHECK(measure(row.label, Arranged::ROW_SIZE) + (row.mark ? 18 : 0) + 6 <= (right ? a.second_values : a.values), of + " " + row.label + " beside its value");
+		float end = right ? a.second_values : a.values;
 		for (const auto& v: row.values) {
 			end += std::max(measure(v.text, Arranged::ROW_SIZE), measure(v.place, Arranged::ROW_SIZE)) + Arranged::VALUE_GAP;
 		}
-		CHECK(end - Arranged::VALUE_GAP <= (row.second ? a.TextRight() - a.TextLeft() : a.second - Arranged::BETWEEN) + 0.5f, of + " " + row.label);
+		CHECK(end - Arranged::VALUE_GAP <= side + 0.5f, of + " " + row.label + " " + std::to_string(end) + " of " + std::to_string(side));
 	}
+	CHECK(a.rows.empty() || std::max(deep[0], deep[1]) <= a.height - Arranged::HEAD_HEIGHT - 9.5f, of + " lower than it is");
 	for (const char* label: {"GPU busy", "GPU", "CPU", "Free", "Picture", "FG"}) { // what it is looked at for
-		CHECK(c.name == "nothing_known" || c.name == "no_picture" || std::ranges::any_of(a.rows, [&](const Row& row) { return row.label == label; }), of + " " + label);
+		CHECK(a.rows.empty() || c.name == "nothing_known" || c.name == "no_picture" || std::ranges::any_of(a.rows, [&](const Row& row) { return row.label == label; }), of + " " + label);
 	}
 	const MenuPicture drawn(width, static_cast<int>(room), GROUND);
 	g_pictures++;
-	if (height == 1080) std::printf("  %-14s %-8s %4.0f x %3.0f\n", c.name.c_str(), "docked", a.width, a.height);
+	if (height == 1080) std::printf("  %-14s docked %-6s %s\n", c.name.c_str(), name, TextOf(a.head).c_str());
 	if (!folder.empty()) {
 		MenuPicture save = drawn;
-		CHECK(save.Save(folder + "/" + c.name + "-docked-" + std::to_string(height) + ".bmp"), of);
+		CHECK(save.Save(folder + "/" + c.name + "-docked-" + name + "-" + std::to_string(height) + ".bmp"), of);
 	}
 }
 
@@ -301,7 +326,9 @@ int main(int argc, char** argv) {
 		g_font = font;
 		g_wide = font != narrow;
 		for (const auto& c: cases) {
-			for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 800}}) DrawDocked(c, width, height, font == narrow && height == 1080 ? folder : "");
+			for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 800}}) {
+				for (const auto level: {Level::Fps, Level::Line, Level::Bar, Level::Panel, Level::Full}) DrawDocked(c, level, width, height, font == narrow && height == 1080 ? folder : "");
+			}
 			for (const auto& [level, mode]: LEVELS) {
 				for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 720}}) {
 					if (height == 1080 || (!g_wide && (c.name == "fg_uneven" || c.name == "headset_weak"))) Draw(c, level, mode, width, height, font == narrow ? folder : "");

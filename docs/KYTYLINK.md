@@ -245,7 +245,13 @@ some numbers counted for each picture. How the game reads its controllers is loo
 **Its position in a headset.** While the app in a headset is connected, the row "Performance overlay position" on the menu's first page is the headset's: it is remembered apart from the TV's
 (`KYTY_OVERLAY_POSITION_VR`, for every game), and until it is changed there it follows the TV's. Beside the six corners and edges it has Left hand and Right hand, below that controller, and Left sleeve and
 Right sleeve, on that forearm, where it is seen only while you look at it, as with a watch. Hold the arm across your body to read it. While that controller is off it is in front of the game.
-At a hand or a sleeve it is a panel in two columns, whatever is chosen as its style, as long as it is on. It comes in the same picture as the menu, below it, so that one is 1920x1560 and not
+While this menu is open it can be moved, and is also seen on the sleeve: point at it with the other controller, or hold that one to it, and hold the grip. Where you let go it stays at that hand, for every game;
+the app remembers one place for the hand and one for the sleeve, and the other hand has the mirror image. Press that controller's stick while you hold it, and it is back where it was at first.
+A game that does not open the VR controllers' ports has them as a pad, or is played with one: it has the corners and edges only. If a hand or a sleeve is chosen, such games have a corner of their own
+(`KYTY_OVERLAY_POSITION_VR_PAD`, which the same row sets there), and until then the TV's.
+It hangs on the side of the back of the hand, in line with the handle or the arm, and its lines run towards the hand. There each style
+(`KYTY_OVERLAY_LEVEL`) has one fixed size, and text that is too long for it is cut. `KYTY_OVERLAY_SCALE` says how wide it hangs; at 100 % it is 12 cm for the frame rate, 15 for the line, 22 for the bar and 24 for
+both panels. While the game is paused it keeps its last numbers and says "paused". It comes in the same picture as the menu, below it, so that one is 1920x1560 and not
 1920x1080 then (4 MB more in Kyty's image and as much in its copy). With the same position as on the TV nothing more is drawn or kept. A KytyLink that is older than this has the corners and edges only: the
 row says so, and a hand or a sleeve that was chosen before is where the TV has it until the app is updated. The former overlay (`KYTY_OVERLAY_NEW=0`) has one position.
 

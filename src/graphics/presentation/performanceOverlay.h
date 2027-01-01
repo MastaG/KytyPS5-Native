@@ -39,8 +39,9 @@ void                                 KeepPerformanceOverlay();
 [[nodiscard]] OverlayRules::Position PerformanceOverlayPosition() noexcept; // ... and where
 void                                 SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept;
 // The same in a headset, which has a position of its own. Nothing: the player has chosen none, and it is where the TV has it.
-[[nodiscard]] std::optional<OverlayRules::Position> PerformanceOverlayVrPosition() noexcept;
-void                                 SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position) noexcept;
+// `hands`: the title has opened the VR controllers' ports. For one that has not they are a pad: no overlay hangs at a hand or a sleeve, and where one was chosen such titles have a corner of their own.
+[[nodiscard]] std::optional<OverlayRules::Position> PerformanceOverlayVrPosition(bool hands = true) noexcept;
+void                                 SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position, bool hands = true) noexcept;
 // Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE, KYTY_OVERLAY_POSITION, KYTY_OVERLAY_POSITION_VR), for the new overlay.
 void StartPerformanceOverlay() noexcept;
 

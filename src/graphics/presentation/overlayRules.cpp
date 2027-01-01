@@ -203,6 +203,7 @@ void Judge::Generates(bool on) {
 void Judge::Paused(bool on) {
 	if (on && !m_paused) {
 		Close();
+		m_stands = 0;
 	}
 	m_skips_shown = m_skips_frame = m_skips_shown || on;
 	m_paused                      = on;
@@ -505,6 +506,9 @@ void Judge::JudgeLimit(const Machine& machine) {
 }
 
 void Judge::JudgeLink(const Machine& machine) {
+	if (m_paused && m_link && machine.link) { // (no picture of the title's comes that could tell a delay)
+		return;
+	}
 	m_link.reset();
 	if (const auto& link = machine.link) {
 		m_link.emplace(LinkWord {link->total_ms > 0 ? Text("%d ms", Rounded(link->total_ms)) : "on", link->dropped != 0 ? Text("%u lost/s", link->dropped) : "", link->dropped != 0 && link->headset && !m_trouble});
@@ -512,6 +516,10 @@ void Judge::JudgeLink(const Machine& machine) {
 }
 
 void Judge::Tick(double now, const Machine& machine) {
+	if (m_paused) {
+		JudgeLink(machine);
+		return;
+	}
 	m_now    = now;
 	m_stands = 0;
 	if (m_last_at >= 0) {

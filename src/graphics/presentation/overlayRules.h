@@ -160,8 +160,9 @@ public:
 	Judge();
 	// Frame generation makes pictures between the title's. When that changes, the usual time between two pictures is learned anew.
 	void Generates(bool on);
-	// The title is held, by the menu for example: that it stands is no trouble, and the time until its next picture is nobody's.
+	// The title is held, by the menu for example: that it stands is no trouble, and the time until its next picture is nobody's. All that was known of it stays as it was.
 	void Paused(bool on);
+	[[nodiscard]] bool IsPaused() const { return m_paused; }
 	// A picture was given to the display, `ms` after the one before.
 	void Shown(double at, double ms, PictureKind kind);
 	// The title gave a frame, `ms` after the one before. Only told apart while pictures are generated: else a picture shown is one, and this does nothing.
