@@ -4,6 +4,7 @@
 #include "graphics/presentation/headsetPresses.h"
 #include "graphics/presentation/headsetShake.h"
 #include "graphics/presentation/vrInput.h"
+#include "graphics/presentation/vrMotion.h"
 
 #include <atomic>
 #include <cstdint>
@@ -32,6 +33,7 @@ struct HeadsetShared {
 	bool              worn     = false; // as it says (HeadsetFacts::says_worn)
 	HandsComeBack     come_back;        // new when it goes
 	HeadsetClock      clock;
+	HeadsetMotion     motion; // of head and input. Each source steps it
 	HeadsetShake      shake;
 	uint32_t          recentred = 0; // so often did the player ask for it
 	uint32_t          heard     = 0; // which press or move is the last in `input`, by any number of the source's; 0: it does not count them

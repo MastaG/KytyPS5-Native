@@ -1791,6 +1791,29 @@ void TestSenseFingers() {
 	Check(read().touch == 0x2, "a stick that is pushed has no thumb on it");
 	l.feels = 0xffffu;
 	Check(read().touch == 0, "the stick's own sensor does not decide");
+	// The sensors, in the controller's own axes: here it points at the ceiling, so that what is up in the room is ahead (-z) of it.
+	const auto sensors = [&] {
+		std::array<uint8_t, 104> bytes {};
+		std::array<uint8_t, 128> pair {};
+		std::array<float, 6>     one {}, both {};
+		Check(PadVrControllerReadState(right, reinterpret_cast<PadVrControllerData*>(bytes.data())) == OK &&
+		          PadVrControllerReadCombinedState(left, right, reinterpret_cast<PadVrControllerCombinedState*>(pair.data())) == OK,
+		      "the right one could not be read");
+		std::memcpy(one.data(), &bytes[20], sizeof(one));
+		std::memcpy(both.data(), &pair[24 + 12], 12);
+		std::memcpy(&both[3], &pair[48 + 12], 12);
+		Check(one == both, "one controller says another movement than the pair");
+		return one;
+	};
+	const auto near_to = [](const std::array<float, 6>& is, const std::array<float, 6>& want) {
+		return std::equal(is.begin(), is.end(), want.begin(), [](float a, float b) { return std::abs(a - b) < 1e-4f; });
+	};
+	const auto held = r;
+	r.pose          = {true, {std::sqrt(0.5f), 0.0f, 0.0f, std::sqrt(0.5f)}, {0.0f, 0.0f, 0.0f}};
+	Check(near_to(sensors(), {0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f}), "a controller at rest does not feel its weight alone");
+	r.motion = {true, {5.0f, 5.0f, 5.0f}, {9.80665f, 0.0f, 0.0f}, {1.0f, 2.0f, 3.0f}};
+	Check(near_to(sensors(), {1.0f, 0.0f, -1.0f, 1.0f, 3.0f, -2.0f}), "a movement is not told in the controller's own axes");
+	r = held;
 	// At the rim an axis is at its end stop within 24 degrees of straight. A straight push is what the headset tells until shortly before that.
 	const auto told = [&](float x, float y) {
 		r.stick_x = x;

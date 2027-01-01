@@ -426,6 +426,7 @@ void PollInput(XrTime time) {
 		shared.input[0]        = input[0];
 		shared.input[1]        = input[1];
 		shared.input[0].at_ms = shared.input[1].at_ms = shared.clock.Step(HeadsetNowMs());
+		shared.motion.StepAt(static_cast<double>(time) / 1e9, HeadsetNowMs(), shared.head, shared.input, shared.origin_in_stage);
 	}
 	StepHeadsetGamepad();
 }
@@ -459,6 +460,7 @@ void HandleEvents() {
 					shared.gaze     = {};
 					shared.input[0] = {};
 					shared.input[1] = {};
+					shared.motion   = {};
 				}
 				break;
 			}

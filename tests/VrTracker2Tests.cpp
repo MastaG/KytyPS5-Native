@@ -1,5 +1,6 @@
 #include "common/abi.h"
 #include "graphics/presentation/vrInput.h"
+#include "graphics/presentation/vrMotion.h"
 #include "kernel/pthread.h"
 #include "libs/hmd2.h"
 #include "libs/systemService.h"
@@ -22,9 +23,10 @@ namespace {
 VrPose head_pose;
 VrPose   origin_in_stage;
 uint64_t head_state = 5;
+VrMotion head_motion;
 } // namespace
 HeadReading ReadHead() {
-	return {head_pose, {}, head_state};
+	return {head_pose, {}, head_state, head_motion};
 }
 VrPose OriginInStage() {
 	return origin_in_stage;
@@ -483,6 +485,244 @@ TEST(VrTracker2, TheLocalSystemStartsAnewWhereTheHeadIs) {
 }
 
 } // namespace
+
+// How fast things move, from their poses.
+namespace {
+using Libs::Vr::HeadsetMotion;
+using Libs::Vr::VrControllerInput;
+using Libs::Vr::VrMotion;
+using Libs::Vr::VrPose;
+
+// A hand that goes along x and turns about an axis of the room, seen at `s`.
+VrPose Going(double s, float speed, std::array<float, 3> turning) {
+	const float rate = std::sqrt(turning[0] * turning[0] + turning[1] * turning[1] + turning[2] * turning[2]);
+	const auto  half = static_cast<float>(s) * rate / 2.0f;
+	const float by   = rate > 0.0f ? std::sin(half) / rate : 0.0f;
+	// (it is held at an angle, so that the room's axes and its own are not the same)
+	return Libs::Vr::Compose({true, {turning[0] * by, turning[1] * by, turning[2] * by, std::cos(half)}, {static_cast<float>(s) * speed, 1.0f, -0.3f}},
+	                         {true, {0.5f, 0.5f, 0.5f, 0.5f}, {0.0f, 0.0f, 0.0f}});
+}
+
+struct Headset {
+	HeadsetMotion     motion;
+	VrControllerInput hands[2];
+	VrPose            origin {true};
+	uint64_t          number = 100;
+	double            each_s = 1.0 / 72.0;
+	uint64_t          came   = 5000;
+
+	// The network brings the states up to 9 ms late, and one in `lost` not at all.
+	void State(const VrPose& head, uint64_t lost = 0) {
+		number++;
+		if (lost != 0 && number % lost == 0) {
+			return;
+		}
+		const uint64_t late = number * 7 % 10;
+		came                = std::max(came, 5000 + static_cast<uint64_t>(static_cast<double>(number) * each_s * 1000.0) + late);
+		motion.Step(number, came, head, hands, origin);
+	}
+	[[nodiscard]] VrMotion Head() const { return motion.Head(came); }
+	[[nodiscard]] VrMotion Hand(size_t hand) const { return motion.Hand(hand, came); }
+	[[nodiscard]] double Now() const { return static_cast<double>(number + 1) * each_s; }
+};
+} // namespace
+
+TEST(VrMotion, SpeedsAreThoseOfTheMovementHoweverUnevenlyItArrives) {
+	for (const double rate: {60.0, 72.0, 90.0, 120.0, 144.0}) {
+		// How the connection starts: evenly, with a first state that is late, or with a dozen that waited somewhere and come together.
+		for (const uint64_t start: {0, 1, 12}) {
+			Headset headset;
+			headset.each_s = 1.0 / rate;
+			headset.came   = 5000 + static_cast<uint64_t>((100.0 + static_cast<double>(start)) * headset.each_s * 1000.0) + (start == 1 ? 40 : 0);
+			for (int i = 0; i < 400; i++) {
+				const auto pose       = Going(headset.Now(), 0.8f, {0.5f, -2.0f, 1.0f});
+				headset.hands[1].pose = pose;
+				headset.State(pose, 11);
+				EXPECT_FALSE(headset.Hand(0).valid);
+				for (const auto& m: {headset.Head(), headset.Hand(1)}) {
+					EXPECT_FALSE(m.valid && i < 10) << rate;
+					if (!m.valid && i < 200) {
+						continue;
+					}
+					// From the first that is told on.
+					ASSERT_TRUE(m.valid) << rate << " at " << i;
+					ASSERT_NEAR(m.velocity[0], 0.8f, 0.05f) << rate << " at " << i << " start " << start;
+					ASSERT_NEAR(m.velocity[1], 0.0f, 0.001f);
+					ASSERT_NEAR(m.turning[0], 0.5f, 0.04f);
+					ASSERT_NEAR(m.turning[1], -2.0f, 0.13f);
+					ASSERT_NEAR(m.turning[2], 1.0f, 0.07f);
+					ASSERT_NEAR(m.acceleration[0], 0.0f, 0.9f);
+				}
+			}
+		}
+	}
+}
+
+TEST(VrMotion, AccelerationIsTheChangeOfSpeed) {
+	Headset headset;
+	for (int i = 0; i < 200; i++) {
+		const auto s = static_cast<float>(headset.Now());
+		headset.State({true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 1.5f * s * s, 0.0f}});
+	}
+	EXPECT_NEAR(headset.Head().acceleration[1], 3.0f, 0.15f);
+}
+
+TEST(VrMotion, NobodyMovedWhenTheHeadsetFindsAThingElsewhere) {
+	Headset headset;
+	auto&   hand = headset.hands[0];
+	hand.pose    = {true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.1f, 1.0f, 0.0f}};
+	// It rests from here on. What it did to get here is no movement, and after a tenth of a second and a bit it is known again that it rests.
+	const auto rests = [&](const char* after, int states = 20) {
+		for (int i = 0; i < states; i++) {
+			headset.State({true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 1.6f, 0.0f}});
+			const auto m = headset.Hand(0);
+			for (size_t axis = 0; axis < 3; axis++) {
+				EXPECT_LT(std::abs(m.velocity[axis]) + std::abs(m.acceleration[axis]) + std::abs(m.turning[axis]), 0.001f) << after;
+			}
+		}
+		EXPECT_EQ(headset.Hand(0).valid, hand.pose.valid) << after;
+		EXPECT_TRUE(headset.Head().valid) << after;
+	};
+	rests("the start", 100);
+	hand.unseen = true; // a guess from here on, and the next place is the cameras'
+	rests("it is not seen");
+	hand.unseen           = false;
+	hand.pose.position[0] = 0.15f;
+	rests("it is seen again");
+	hand.pose.position[0] = 0.45f; // 30 cm from one state to the next
+	rests("a leap");
+	hand.pose.orientation[1] = 1.0f;
+	hand.pose.orientation[3] = 0.0f;
+	rests("a turn on the spot");
+	hand.pose.position[0] = 0.55f;
+	headset.origin        = {true, {0.0f, 1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}};
+	rests("the player has recentred");
+	hand.pose.valid = false;
+	rests("it is gone", 3);
+	hand.pose = {true, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+	rests("it is back");
+	headset.number += 6;
+	hand.pose.position[0] = 0.1f;
+	rests("six states were lost");
+	headset.number += 200;
+	hand.pose.position[0] = 0.15f;
+	rests("three seconds were lost");
+	headset.number        = 3;
+	headset.came          = 0;
+	hand.pose.position[0] = 0.2f;
+	rests("another app", 100);
+}
+
+// A headset that says nothing may be moving all the same, and one whose app made no states for a while has moved on meanwhile.
+TEST(VrMotion, NobodyKnowsTheSpeedOfAHeadsetThatIsSilent) {
+	Headset headset;
+	double  paused = 0.0;
+	const auto go  = [&] { headset.State(Going(headset.Now() + paused, 1.0f, {0.0f, 2.0f, 0.0f})); };
+	for (int i = 0; i < 200; i++) {
+		go();
+	}
+	ASSERT_TRUE(headset.Head().valid);
+	EXPECT_TRUE(headset.motion.Head(headset.came + 90).valid);
+	EXPECT_FALSE(headset.motion.Head(headset.came + 110).valid);
+	EXPECT_EQ(headset.motion.Head(headset.came + 110).velocity[0], 0.0f);
+	// 80 ms without a state; the numbers go on as if nothing had been.
+	paused         = 0.08;
+	for (int i = 0; i < 40; i++) {
+		const auto     pose = Going(headset.Now() + paused, 1.0f, {0.0f, 2.0f, 0.0f});
+		const uint64_t came = 5080 + static_cast<uint64_t>(headset.Now() * 1000.0);
+		headset.motion.Step(++headset.number, came, pose, headset.hands, headset.origin);
+		if (const auto m = headset.motion.Head(came); m.valid) {
+			EXPECT_NEAR(m.velocity[0], 1.0f, 0.03f) << i;
+			EXPECT_NEAR(m.turning[1], 2.0f, 0.06f) << i;
+		} else {
+			EXPECT_LT(i, 12);
+		}
+	}
+}
+
+// A runtime that says the same time twice has told nothing new.
+TEST(VrMotion, ATimeCountsOnce) {
+	HeadsetMotion           motion;
+	const VrControllerInput hands[2];
+	for (int i = 0; i < 40; i++) {
+		const double s = i / 90.0;
+		motion.StepAt(s, 1000, Going(s, 1.0f, {0.0f, 2.0f, 0.0f}), hands, {});
+		motion.StepAt(s, 1000, Going(s, 1.0f, {0.0f, 2.0f, 0.0f}), hands, {});
+	}
+	ASSERT_TRUE(motion.Head(1000).valid);
+	EXPECT_NEAR(motion.Head(1000).velocity[0], 1.0f, 0.01f);
+}
+
+// A turn has one size, whichever of its two quaternions the runtime gives.
+TEST(VrMotion, AQuaternionAndItsNegativeAreOneTurn) {
+	Headset headset;
+	for (int i = 0; i < 100; i++) {
+		auto pose = Going(headset.Now(), 0.0f, {0.0f, 3.0f, 0.0f});
+		for (float& v: pose.orientation) {
+			v = i % 2 != 0 ? -v : v;
+		}
+		headset.State(pose);
+	}
+	EXPECT_NEAR(headset.Head().turning[1], 3.0f, 0.1f);
+}
+
+// A title gets them in the axes that its poses are in, and each kind is called valid only when it is known.
+TEST(VrTracker2, SpeedsFollowTheCoordinateSystem) {
+	Loader::SymbolDatabase symbols;
+	Libs::InitVrTracker2_1(&symbols);
+	const auto find = [&](const char* nid) { return symbols.FindByNid(nid, Loader::SymbolType::Func)->vaddr; };
+	const auto initialize = reinterpret_cast<int(KYTY_SYSV_ABI*)(const void*)>(find("6Jy73SRfG-o"));
+	const auto add        = reinterpret_cast<int(KYTY_SYSV_ABI*)(int, int)>(find("Dog+g25QYjw"));
+	const auto system     = reinterpret_cast<int(KYTY_SYSV_ABI*)(int)>(find("UVCMLmS-Eas"));
+	const auto get_result = reinterpret_cast<int(KYTY_SYSV_ABI*)(const void*, void*)>(find("J4Vh3VVX0iU"));
+	std::array<uint64_t, 9> param {};
+	param[4] = reinterpret_cast<uint64_t>(&param);
+	(void)initialize(param.data());
+	ASSERT_EQ(add(0, 31), 0);
+	ASSERT_EQ(add(1, 32), 0);
+	ASSERT_EQ(system(2), 0);
+	struct Answer {
+		std::array<float, 9> speeds;
+		uint8_t              valid;
+	};
+	const auto answer = [&](uint64_t handle) {
+		alignas(8) std::array<uint8_t, 0x1a8> result {};
+		std::array<uint64_t, 6>               get {};
+		get[0] = sizeof(get) | handle << 32u;
+		EXPECT_EQ(get_result(get.data(), result.data()), 0);
+		Answer is {};
+		std::memcpy(is.speeds.data(), &result[0x24], sizeof(is.speeds));
+		is.valid = result[0x54];
+		return is;
+	};
+	using namespace Libs::Vr;
+	headset_state   = HeadsetState::Worn;
+	headset_there   = true;
+	head_pose       = {true};
+	origin_in_stage = {true, {0.0f, std::sqrt(0.5f), 0.0f, std::sqrt(0.5f)}, {1.0f, 2.0f, 3.0f}}; // a quarter to the left: -z there is -x here
+	hand_inputs[1]  = {.connected = true, .pose = {true}};
+	for (const uint64_t handle: {31u, 32u}) {
+		const auto none = answer(handle);
+		EXPECT_EQ(none.valid, 0u);
+		EXPECT_EQ(none.speeds, (std::array<float, 9> {}));
+	}
+	const VrMotion motion {true, {0.0f, 0.5f, -1.0f}, {0.0f, 0.0f, -2.0f}, {3.0f, 4.0f, 0.0f}};
+	head_motion           = motion;
+	hand_inputs[1].motion = motion;
+	for (const uint64_t handle: {31u, 32u}) {
+		const auto                 is = answer(handle);
+		const std::array<float, 9> want {-1.0f, 0.5f, 0.0f, -2.0f, 0.0f, 0.0f, 0.0f, 4.0f, -3.0f};
+		EXPECT_EQ(is.valid, 7u);
+		for (size_t i = 0; i < want.size(); i++) {
+			EXPECT_NEAR(is.speeds[i], want[i], 1e-5f) << i;
+		}
+	}
+	head_motion     = {};
+	hand_inputs[1]  = {};
+	headset_there   = false;
+	head_pose       = {};
+	origin_in_stage = {};
+}
 
 int main(int argc, char** argv) {
 	testing::InitGoogleTest(&argc, argv);

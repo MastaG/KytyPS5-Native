@@ -51,6 +51,31 @@ struct VrPose {
 	return Compose({a.valid, {-x, -y, -z, w}}, {true, {0.0f, 0.0f, 0.0f, 1.0f}, {-a.position[0], -a.position[1], -a.position[2]}});
 }
 
+// How a tracked thing moves, in the axes of the space its pose is given in: metres a second, metres a second squared without gravity, and radians a second
+// about each axis (vrMotion.h). Not valid: nobody knows, and all are 0.
+struct VrMotion {
+	bool  valid           = false;
+	float velocity[3]     = {0.0f, 0.0f, 0.0f};
+	float acceleration[3] = {0.0f, 0.0f, 0.0f};
+	float turning[3]      = {0.0f, 0.0f, 0.0f};
+};
+
+// A direction that is given in the pose's own axes, in those of the space around it.
+[[nodiscard]] inline std::array<float, 3> Turned(const VrPose& pose, const float (&direction)[3]) {
+	const auto [x, y, z] = Compose({true, {pose.orientation[0], pose.orientation[1], pose.orientation[2], pose.orientation[3]}, {0.0f, 0.0f, 0.0f}},
+	                               {true, {0.0f, 0.0f, 0.0f, 1.0f}, {direction[0], direction[1], direction[2]}}).position;
+	return {x, y, z};
+}
+
+// KYTY_VR_MOTION=0: titles get no speeds of the headset and its controllers, but zeros that are called valid.
+[[nodiscard]] inline bool TellsMotion() {
+	static const bool on = [] {
+		const char* e = std::getenv("KYTY_VR_MOTION");
+		return e == nullptr || std::strcmp(e, "0") != 0;
+	}();
+	return on;
+}
+
 // The same place, upright: turned the way the pose looks, level with the floor.
 [[nodiscard]] inline VrPose Upright(const VrPose& pose) {
 	const auto [x, y, z, w] = pose.orientation;
@@ -123,6 +148,7 @@ struct HeadReading {
 	VrPose   pose;
 	VrOptics optics;
 	uint64_t state = 0; // the number that a headset on another machine gave it; 0 without
+	VrMotion motion;
 };
 
 // The tangents a picture was drawn with, as the title says (VrOptics without the eyes' distance).
@@ -207,6 +233,7 @@ struct VrControllerInput {
 	bool   connected = false;
 	VrPose pose;
 	bool   unseen      = false; // no camera sees it: the pose is the headset's guess, or where it was last, and that is not valid any more after a while
+	VrMotion motion;
 	float  trigger     = 0.0f;
 	float  squeeze     = 0.0f;
 	float  stick_x     = 0.0f;
