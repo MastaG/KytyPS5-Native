@@ -13,7 +13,7 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 | Change | Switch | Default |
 |---|---|---|
 | The title's files are opened with `POSIX_FADV_RANDOM`: the page cache no longer reads ahead data the title never asks for (disk reads ~1.5x the title's before, ~1x after) | `KYTY_APR_FADVISE=random\|normal\|sequential` | random |
-| Reads of the submissions behind a queue's front are issued early; submissions that end in completion signals are passed too | `KYTY_APR_LOOKAHEAD=<n>` | 2 for every title |
+| Reads of the submissions behind a queue's front are issued early; submissions that end in completion signals are passed too | `KYTY_APR_LOOKAHEAD=<n>` | 2 for every title, 3 (also past waits whose condition holds) for PPSA38500, PPSA01547 and PPSA29660 |
 | A small read (1 MiB at most) of a listed title thread that waited too long behind the world streaming runs at once, when nothing before it touches the same memory; `_` stands for a space, `:8` is the wait in ms. Example for a video player: `KYTY_APR_LATE=Bink_IO:8`. A line `apr late:` counts them (huma0xB) | `KYTY_APR_LATE=<thread>[,<thread>][:<ms>]` | on for the open-world title |
 | A `.zar` read is one request to the disk past the page cache, unpacked in the title's memory instead of a buffer (`KYTY_ZAR_IN_PLACE=0`: into a buffer). Both live. About 40 % less CPU per 64 KiB read, measured outside a game (David) | `KYTY_ZAR_DIRECT=1` | off |
 | Only the reading threads there is work for are woken, not all eight for every command and piece (David) | `KYTY_APR_CREW=1` | off |
