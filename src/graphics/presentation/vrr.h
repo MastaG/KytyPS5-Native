@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 // Variable refresh. On a PS5 whose display runs VRR, a frame that a title flips with a vsync flip mode
@@ -245,6 +246,35 @@ constexpr uint32_t     KnownHz(uint32_t gamescope_hz, float window_hz) {
 	return gamescope_hz != 0 ? gamescope_hz : window_hz > 0 ? static_cast<uint32_t>(window_hz + 0.5f) : 0; // (59.94: 60)
 }
 void                   SetPegged(bool pegged);
+void                   NoteVblankHz(uint32_t hz); // the vblanks a second that the title has: the fixed rate it means when it pegs the output
+// KYTY_VRR_PEG_DISPLAY (default 1), read once: a title that pegs the output to a fixed rate has the screen leave VRR too, as on a console, until it unpegs:
+// gamescope is asked to (GAMESCOPE_VRR_ENABLED on its root window). 0: only Kyty's own timing is fixed, the screen stays in VRR.
+// Not where the screen's rate is no multiple of the title's (60 on 144 Hz): a fixed rate is uneven there, and with VRR it is not. Not for a headset.
+// While it lasts the property has HELD_MARK behind its 0. gamescope reads the first value only, and who else writes the property takes the mark away: then it is
+// theirs, on or off, and stays. Who finds the mark without a game puts VRR back: the emulator as it ends, kytyps5-run.sh after a crash, else the next start.
+constexpr uint32_t HELD_MARK  = 0x4b795452; // in decimal in kytyps5-run.sh, too
+constexpr double   HOLD_AFTER = 0.3;        // seconds: titles peg and unpeg in one breath while a race begins
+enum class HoldStep : uint8_t { None, Leave, Back, GiveUp };
+struct HoldNow {
+	bool                    wanted   = false; // the title has the output pegged, and the screen is to follow
+	double                  stood    = 0;     // seconds since the title pegged or unpegged
+	bool                    at_once  = false; // not wanted for another reason than the title's: back without the wait
+	bool                    held     = false; // it was asked to leave, by Kyty
+	bool                    ours     = false; // and nobody has written the property since
+	bool                    given_up = false; // somebody has, during this peg
+	bool                    in_use   = false; // VRR, as gamescope reports it
+	std::optional<uint32_t> enabled;          // GAMESCOPE_VRR_ENABLED; gamescope can have VRR on without it (--adaptive-sync)
+};
+constexpr HoldStep HoldNext(const HoldNow& n) {
+	if (n.held) {
+		if (!n.ours) return HoldStep::GiveUp;
+		return n.wanted || (n.stood < HOLD_AFTER && !n.at_once) ? HoldStep::None : HoldStep::Back;
+	}
+	return n.wanted && !n.given_up && n.stood >= HOLD_AFTER && n.in_use && n.enabled.value_or(1) != 0 ? HoldStep::Leave : HoldStep::None;
+}
+constexpr bool FixedRateFits(uint32_t display_hz, uint32_t vblank_hz) {
+	return display_hz != 0 && vblank_hz != 0 && display_hz % vblank_hz == 0;
+}
 // A headset's port is on: its vblanks come at a fixed rate whatever the title does, and the TV's in step with them.
 void                   SetHeadset(bool on);
 // Starts reading gamescope's state, once (not without X). With KYTY_VRR=0 too: the display's rate decides whether a title is offered the 120 Hz output.

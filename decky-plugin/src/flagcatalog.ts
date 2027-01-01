@@ -266,6 +266,11 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "vrr_tell",
             screen: "vrr",
           },
+          {
+            ...f("KYTY_VRR_PEG_DISPLAY", "Fixed rate on the screen too", "On", "Some games ask for a fixed refresh rate, often where their own VRR option is off. On: the screen leaves VRR until the game asks for it back, as on the console. Off: only Kyty times the pictures at the fixed rate and the screen stays in VRR. A screen whose rate is no multiple of the game's, such as 144 Hz, stays in VRR either way", ONOFF),
+            needs: "vrr_peg",
+            screen: "vrr",
+          },
           f("KYTY_MENU_PAUSE", "Pause in menu", "On", "While the Home menu or Steam's in KytyLink is open, the game is told a menu covers it. A game that checks this pauses itself and goes on when the menu closes; one that does not check keeps running. Online games usually keep running by design. The Home menu has the same choice (Settings, Console), where it takes effect at once; both change the same setting for every game, and a value on a game's own page wins for that game", [
             ["0", "Off"],
           ]),

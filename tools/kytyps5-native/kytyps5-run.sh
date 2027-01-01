@@ -201,6 +201,23 @@ has_left() { [ -e "$MARKER" ] || { [ -n "$WATCH" ] && { wait "$WATCH"; [ $? = 10
 has_ended() { ! kill -0 "$1" 2>/dev/null || [[ $(cat "/proc/$1/stat" 2>/dev/null) = *') Z '* ]]; } # <process of this shell>
 # This script is told to end (its unit is stopped, or a test ends its run), mostly with the game. How that has ended before stays said, and is
 # said now when the game has crashed since this script looked last.
+# A game that asked for a fixed refresh rate had the screen leave VRR (KYTY_VRR_PEG_DISPLAY), which leaves Kyty's mark behind the 0 of gamescope's property
+# (HELD_MARK, src/graphics/presentation/vrr.h). The emulator puts VRR back as it ends; after a crash it is done here. Without the mark the property is somebody
+# else's. Nothing is done while the emulator is still there.
+vrr_back() {
+	local i
+	for i in {1..30}; do
+		[ -n "$RUN_SHELL" ] && ! has_ended "$RUN_SHELL" || break
+		[ "$i" -lt 30 ] || return 0
+		sleep 0.1
+	done
+	[[ $(DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root GAMESCOPE_VRR_ENABLED 2>/dev/null) = *' = 0, 1266242642' ]] || return 0
+	if DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root -f GAMESCOPE_VRR_ENABLED 32c -set GAMESCOPE_VRR_ENABLED 1 2>/dev/null; then
+		echo "== $(date) VRR is on again: the game ended at a fixed refresh rate" >> "$LOG"
+	else
+		echo "== $(date) VRR could not be switched on again after the game's fixed refresh rate" >> "$LOG"
+	fi
+}
 stopped() {
 	[ -z "$HAS_SAID" ] || return
 	if [ -n "$RUN_SHELL" ] && has_ended "$RUN_SHELL"; then
@@ -463,7 +480,7 @@ fi
 rm -f "$SHARE/data/.ended-$TITLE"
 [ -n "${KYTYPS5_RESTARTS:-}" ] || rm -f "$RUNTIME/kytyps5-stopped" # (of a run whose script was ended before it could take it away)
 running_is runs
-trap 'stop_setup; stopped; exit 143' TERM INT HUP
+trap 'stop_setup; stopped; vrr_back; exit 143' TERM INT HUP
 # On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.
 PLAY_ON=${KYTYPS5_PLAY_ON:-}
 if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
@@ -557,7 +574,7 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 	}
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
-	trap 'trap - EXIT; stop_setup; stopped; restore_steam; exit 143' TERM INT HUP
+	trap 'trap - EXIT; stop_setup; stopped; vrr_back; restore_steam; exit 143' TERM INT HUP
 	# A restart: Steam, mangoapp and Decky's plugins are down already (the traps above bring them back at the end).
 	if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
 		# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
@@ -2213,6 +2230,7 @@ done ) &
 WATCH=$!
 wait $EMUPID # (its end is seen at once)
 EMU_STATUS=$?
+vrr_back
 has_left && LEFT=1
 [ "$EMU_STATUS" = "$RESTART_STATUS" ] && is_unwanted && EMU_STATUS=143 # (both in one moment: it does not go on)
 end_reason "$EMU_STATUS" "$LEFT"

@@ -8,9 +8,12 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
 #include <map>
+#include <thread>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
@@ -25,6 +28,9 @@ std::map<std::string, Property> g_window; // the root window's properties
 std::vector<std::string>        g_names;  // of the atoms, from 1000 on
 constexpr xcb_atom_t            kFirstAtom = 1000;
 int                             g_failed   = 0;
+int                             g_asked    = 0; // properties
+uint32_t                        g_asked_length = 1;
+bool                            g_answers  = false; // as gamescope: VRR follows what it is asked for
 
 #define CHECK(x)                                                                                                                                                  \
 	do {                                                                                                                                                          \
@@ -51,22 +57,33 @@ xcb_intern_atom_reply_t* xcb_intern_atom_reply(xcb_connection_t*, xcb_intern_ato
 	return reply;
 }
 xcb_get_property_cookie_t xcb_get_property(xcb_connection_t*, uint8_t, xcb_window_t, xcb_atom_t property, xcb_atom_t type, uint32_t, uint32_t length) {
-	CHECK(type == XCB_ATOM_CARDINAL && length == 1);
+	CHECK(type == XCB_ATOM_CARDINAL && (length == 1 || length == 2));
+	g_asked++;
+	g_asked_length = length;
 	return {property - kFirstAtom};
 }
 // (The values lie behind the reply, as xcb has them.)
 xcb_get_property_reply_t* xcb_get_property_reply(xcb_connection_t*, xcb_get_property_cookie_t cookie, xcb_generic_error_t**) {
-	auto*      reply = static_cast<xcb_get_property_reply_t*>(std::calloc(1, sizeof(xcb_get_property_reply_t) + sizeof(uint32_t)));
+	auto*      reply = static_cast<xcb_get_property_reply_t*>(std::calloc(1, sizeof(xcb_get_property_reply_t) + 2 * sizeof(uint32_t)));
 	const auto it    = g_window.find(g_names.at(cookie.sequence));
 	if (it == g_window.end()) return reply;
 	const Property& p = it->second;
 	reply->type       = p.type;
 	reply->format     = p.format;
 	if (p.type != XCB_ATOM_CARDINAL || p.values.empty()) return reply; // (its type and format alone)
-	reply->value_len = 1;
-	std::memcpy(reply + 1, p.values.data(), sizeof(uint32_t));
+	reply->value_len = std::min<uint32_t>(g_asked_length, static_cast<uint32_t>(p.values.size()));
+	std::memcpy(reply + 1, p.values.data(), reply->value_len * sizeof(uint32_t));
 	return reply;
 }
+xcb_void_cookie_t xcb_change_property(xcb_connection_t*, uint8_t mode, xcb_window_t, xcb_atom_t property, xcb_atom_t type, uint8_t format, uint32_t length, const void* data) {
+	CHECK(mode == XCB_PROP_MODE_REPLACE && type == XCB_ATOM_CARDINAL && format == 32 && (length == 1 || length == 2));
+	std::vector<uint32_t> values(length);
+	std::memcpy(values.data(), data, length * sizeof(uint32_t));
+	if (g_answers) g_window["GAMESCOPE_VRR_FEEDBACK"] = {.values = {values[0]}};
+	g_window[g_names.at(property - kFirstAtom)] = {.values = values};
+	return {};
+}
+int   xcb_flush(xcb_connection_t*) { return 1; }
 void* xcb_get_property_value(const xcb_get_property_reply_t* reply) { return const_cast<xcb_get_property_reply_t*>(reply + 1); }
 int   xcb_get_property_value_length(const xcb_get_property_reply_t* reply) { return static_cast<int>(reply->value_len * (reply->format / 8)); }
 }
@@ -249,6 +266,165 @@ int ToldInAnother(const char* tell, const char* mode) {
 	return waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
+// A title's fixed rate on the screen (KYTY_VRR_PEG_DISPLAY). gamescope's part is played by `answer`: VRR is in use when it is asked for.
+void TheFixedRate(bool on, int mode) { // mode: KYTY_VRR, -1: not set
+	using Vrr::HoldStep;
+	constexpr const char *kEnabled = "GAMESCOPE_VRR_ENABLED", *kFeedback = "GAMESCOPE_VRR_FEEDBACK";
+	const Connectors c;
+	c.Put("card1-DP-1", 40, 120);
+	Vrr::LookAtScreens();
+	Vrr::Root root;
+	CHECK(root.Connect(":0"));
+	using Values      = std::vector<uint32_t>;
+	const Values kOn {1}, kOff {0}, kHeld {0, Vrr::HELD_MARK};
+	const auto is     = [](const char* name) { return g_window.contains(name) ? g_window[name].values : Values {}; };
+	const auto answer = [&] { Is(kFeedback, is(kEnabled) == Values {} || is(kEnabled)[0] != 0 ? 1 : 0), (void)Vrr::Take(Vrr::Ask(root)); };
+	const auto stood  = [] { Vrr::g_peg_changed = Vrr::SteadyNs() - 400'000'000; };
+	const auto peg    = [&](bool pegged) { Vrr::SetPegged(pegged), stood(); };
+	(void)Hz(root, {}, 120, true);
+	Is(kEnabled, 1);
+	Vrr::NoteVblankHz(60);
+	Vrr::Hold hold;
+	const auto round = [&] { return Vrr::HoldRound(root, hold); };
+	const bool vrr_timing = mode != 0, acts = on && vrr_timing;
+	CHECK(round() == HoldStep::None && is(kEnabled) == kOn);
+
+	// Not before it has stood a while, then once; the title is told of VRR all the time.
+	const auto told = Vrr::Told(false);
+	CHECK(told.Vrr() == vrr_timing);
+	Vrr::SetPegged(true);
+	CHECK(round() == HoldStep::None && is(kEnabled) == kOn);
+	stood();
+	CHECK(round() == (acts ? HoldStep::Leave : HoldStep::None) && is(kEnabled) == (acts ? kHeld : kOn));
+	CHECK(Vrr::Told(false) == told);
+	answer();
+	CHECK(Vrr::InUseOnDisplay() == !acts && !Vrr::Active() && Vrr::Told(false) == told);
+	CHECK(round() == HoldStep::None);
+	// Unpegged and pegged again in one breath: nothing.
+	Vrr::SetPegged(false);
+	CHECK(round() == HoldStep::None);
+	Vrr::SetPegged(true);
+	CHECK(round() == HoldStep::None && is(kEnabled) == (acts ? kHeld : kOn));
+	// Back, and told of VRR until it is there again too.
+	peg(false);
+	CHECK(round() == (acts ? HoldStep::Back : HoldStep::None) && is(kEnabled) == kOn);
+	CHECK(Vrr::Told(false) == told && round() == HoldStep::None && Vrr::Told(false) == told);
+	answer();
+	CHECK(round() == HoldStep::None && !Vrr::g_left_vrr && Vrr::Told(false) == told && Vrr::Active() == vrr_timing);
+	if (!acts) return;
+	const auto leaves = [&] { peg(true); CHECK(round() == HoldStep::Leave && is(kEnabled) == kHeld); answer(); };
+	const auto comes  = [&] { peg(false); CHECK(round() == HoldStep::Back && is(kEnabled) == kOn); answer(); CHECK(round() == HoldStep::None); };
+
+	// It does not come back: the title is told so after two seconds.
+	leaves();
+	peg(false);
+	CHECK(round() == HoldStep::Back);
+	hold.back_at -= 2'100'000'000;
+	CHECK(round() == HoldStep::None && !Vrr::Told(false).Vrr());
+	answer();
+	CHECK(Vrr::Told(false) == told);
+
+	// Somebody sets it meanwhile, on or off (the very value that is there): theirs stays, for this peg and after it, and the title is told what is.
+	for (const uint32_t theirs: {1u, 0u}) {
+		leaves();
+		Is(kEnabled, theirs);
+		CHECK(round() == HoldStep::GiveUp);
+		answer();
+		CHECK(round() == HoldStep::None);
+		hold.back_at = hold.back_at != 0 ? hold.back_at - 2'100'000'000 : 0;
+		CHECK(round() == HoldStep::None && is(kEnabled) == Values {theirs} && Vrr::Told(false).Vrr() == (theirs != 0));
+		peg(false);
+		CHECK(round() == HoldStep::None && is(kEnabled) == Values {theirs});
+		Is(kEnabled, 1);
+		answer();
+	}
+	// A headset takes over: back at once.
+	leaves();
+	Vrr::SetHeadset(true);
+	CHECK(round() == HoldStep::Back && is(kEnabled) == kOn);
+	answer();
+	CHECK(round() == HoldStep::None);
+	Vrr::SetHeadset(false);
+	peg(false);
+	// So does a rate that fits no longer.
+	leaves();
+	Vrr::NoteVblankHz(50);
+	CHECK(round() == HoldStep::Back);
+	answer();
+	CHECK(round() == HoldStep::None);
+
+	// A screen whose rate does not fit, one that is not in VRR, VRR switched off by the player: left alone.
+	for (const auto& [hz, vblank, fits]: {std::tuple {144u, 60u, false}, {100u, 60u, false}, {60u, 120u, false}, {0u, 60u, false}, {60u, 60u, true}, {120u, 120u, true}, {240u, 120u, true}}) {
+		(void)Hz(root, {}, hz, true);
+		Vrr::NoteVblankHz(vblank);
+		peg(true);
+		CHECK(round() == (fits ? HoldStep::Leave : HoldStep::None) && is(kEnabled) == (fits ? kHeld : kOn));
+		answer();
+		if (fits) comes();
+	}
+	Vrr::NoteVblankHz(60);
+	peg(true);
+	(void)Hz(root, {}, 120, false);
+	CHECK(round() == HoldStep::None && is(kEnabled) == kOn);
+	(void)Hz(root, {}, 120, true);
+	Is(kEnabled, 0);
+	CHECK(round() == HoldStep::None && is(kEnabled) == kOff);
+	// gamescope --adaptive-sync: VRR without the property.
+	Is(kEnabled, {});
+	leaves();
+	// The emulator ends there and the next one puts it back; not what the player has switched off.
+	CHECK(Vrr::PutLeftoverBack(root) && is(kEnabled) == kOn && !Vrr::PutLeftoverBack(root));
+	Is(kEnabled, 0);
+	CHECK(!Vrr::PutLeftoverBack(root) && is(kEnabled) == kOff);
+	CHECK(round() == HoldStep::GiveUp);
+	peg(false);
+	Is(kEnabled, 1);
+	answer();
+	CHECK(round() == HoldStep::None);
+
+	// The waiting between two looks. Without a fixed rate nothing is asked; one that comes is followed after its 0.3 s, and its end.
+	g_answers       = true;
+	const auto secs = [&] { const auto from = Vrr::SteadyNs(); Vrr::Rest(root, hold); return static_cast<double>(Vrr::SteadyNs() - from) * 1e-9; };
+	g_asked         = 0;
+	CHECK(secs() >= 0.99 && g_asked == 0);
+	for (const bool pegged: {true, false}) {
+		std::thread  title([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); Vrr::SetPegged(pegged); });
+		const double took = secs();
+		title.join();
+		CHECK(took >= 0.34 && took < 0.9 && is(kEnabled) == (pegged ? kHeld : kOn) && g_asked < 30);
+		(void)Vrr::Take(Vrr::Ask(root));
+		CHECK(Vrr::Told(false) == told && Vrr::InUseOnDisplay() == !pegged);
+	}
+	(void)round();
+	// Many of them in one breath cost nothing but the waking.
+	g_asked = 0;
+	for (int i = 0; i < 100; i++) Vrr::SetPegged(i % 2 == 0);
+	Vrr::SetPegged(false);
+	(void)secs();
+	CHECK(g_asked == 0);
+	// The emulator's end.
+	leaves();
+	Vrr::PutBackAtTheEnd();
+	CHECK(is(kEnabled) == kOn);
+	peg(true);
+	CHECK(round() == HoldStep::None && is(kEnabled) == kOn);
+}
+pid_t FixedRateInAnother(const char* value, const char* mode) { // (most of it is waiting: several at a time)
+	const pid_t child = fork();
+	if (child == 0) {
+		value != nullptr ? setenv("KYTY_VRR_PEG_DISPLAY", value, 1) : unsetenv("KYTY_VRR_PEG_DISPLAY");
+		mode != nullptr ? setenv("KYTY_VRR", mode, 1) : unsetenv("KYTY_VRR");
+		TheFixedRate(value == nullptr || value[0] != '0', mode == nullptr ? -1 : mode[0] - '0');
+		std::fflush(stdout);
+		_exit(g_failed != 0 ? 1 : 0);
+	}
+	return child;
+}
+int EndOf(pid_t child) {
+	int status = 1;
+	return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
 int InAnother(const char* value) { // the switch is read once a process
 	const pid_t child = fork();
 	if (child == 0) {
@@ -273,6 +449,11 @@ int main() {
 	for (const char* tell: {static_cast<const char*>(nullptr), "", "0", "1", "off", "console", "clamped", "real"}) {
 		for (const char* mode: {static_cast<const char*>(nullptr), "0", "1"}) CHECK(ToldInAnother(tell, mode) == 0);
 	}
+	std::vector<pid_t> rates;
+	for (const char* value: {static_cast<const char*>(nullptr), "1", "0"}) {
+		for (const char* mode: {static_cast<const char*>(nullptr), "0", "1"}) rates.push_back(FixedRateInAnother(value, mode));
+	}
+	for (const pid_t rate: rates) CHECK(EndOf(rate) == 0);
 	if (g_failed == 0) std::puts("VideoOutGamescopeTests: ok");
 	return g_failed == 0 ? 0 : 1;
 }
