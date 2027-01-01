@@ -4,6 +4,7 @@
 // it never sees a new upscaler with the old render size.
 #pragma once
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/optionValues.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "loader/renderResolution.h"
@@ -42,8 +43,15 @@ struct Change {
 	std::optional<int>          output_h {};
 	[[nodiscard]] Settings      Of(Settings now) const;
 };
+// KYTY_TONE_CURVE, and the Tone curve row in its options' order: the curve that brings the scene's light onto an HDR screen, where the title's profile knows the pass for it.
+enum class ToneCurve : uint8_t {
+	Game,
+	VanillaPlus, // vanilla_plus: adapters/tone/toneCurve.h
+};
+
 struct Choices: Settings {
 	FrameGenMode framegen  = FrameGenMode::Off;
+	ToneCurve    tone_curve = ToneCurve::Game;
 	int          despeckle = 1; // before the upscaler: 0 off, 1 single pixels, 2 bright pairs too
 	// The Render resolution row. `level` is what it came to.
 	RenderResolution::Kind row       = RenderResolution::Kind::Default;
@@ -88,6 +96,9 @@ private:
 // What the menu file and the environment ask for. Not set: the choice stays as it is.
 struct StartChoices {
 	std::optional<UpscalerKind> upscaler {};
+	// It was asked for, and a switch does not allow it: the game's own is `upscaler` then. Because::None: none was refused.
+	UpscalerKind                refused     = UpscalerKind::Game;
+	Cause                       refused_why {};
 	bool                        automatic          = false; // the game's own until its input is proven, then `automatic_upscaler`
 	UpscalerKind                automatic_upscaler = UpscalerKind::Hlx; // (only with `automatic`)
 	std::optional<int>          output_h {};
@@ -128,7 +139,10 @@ void LogStart(const Start& start, const Choices& now);
 struct ChangeFacts {
 	Titles::Sizing sizing {};
 	int            written_level = Titles::kNoLevel;
+	int            live_level    = Titles::kNoLevel; // sized_live: the size that is set in play
+	bool           sized_live    = false;
 	int            best_level    = Titles::kNoLevel;
+	bool           any_render_size = false; // the upscaler that runs takes pictures of any (Run::Upscaler::TakesAnyRenderSize): a level is no reason to begin it again
 };
 struct Changed {
 	Choices next;                   // sharpness is not touched: it depends on who sharpens

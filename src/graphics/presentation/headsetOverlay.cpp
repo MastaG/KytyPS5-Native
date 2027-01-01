@@ -3,7 +3,7 @@
 #include "common/logging/log.h"
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 #include "graphics/presentation/headsetLinkHost.h"
-#include "graphics/presentation/openxrHeadset.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/overlayCode.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 namespace Libs::Vr {
 
@@ -20,15 +21,60 @@ int64_t NowUs() {
 	return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// Whether the present thread still draws an overlay and the player wants the headset.
-bool Showing() {
-	return OpenXrSwitchedOn() && (Graphics::GetSystemOverlayVisualState().active || Graphics::PerformanceOverlayEnabled());
-}
+// By headsetLink.h, in messages of its own.
+class HeadsetLinkEnd final: public OverlayEnd {
+public:
+	explicit HeadsetLinkEnd(Link::Host& link): m_link(link) {}
+
+	bool Show(const uint8_t* pixels, OverlaySize size, bool wants_input, size_t& bytes) override {
+		const size_t               row = size_t {size.width} * 4;
+		std::optional<OverlayPart> part;
+		if (m_order.Whole(size) || m_sent.size() != row * size.height) {
+			m_sent.assign(pixels, pixels + row * size.height);
+			part = OverlayPart {0, 0, size.width, size.height};
+		} else if (part = ChangedPart(m_sent.data(), pixels, size); part) {
+			for (uint32_t y = part->y; y < part->y + part->height; y++) {
+				const size_t at = row * y + size_t {part->x} * 4;
+				std::memcpy(m_sent.data() + at, pixels + at, size_t {part->width} * 4);
+			}
+		}
+		for (const auto& message: m_order.Show(size, part, wants_input)) {
+			Link::EncodeOverlay(m_sent.data() + row * message.y + size_t {message.x} * 4, row, message.part_width, message.part_height, m_code);
+			if (!m_link.SendOverlay(message, m_code)) {
+				return false;
+			}
+			bytes += m_code.size();
+		}
+		return true;
+	}
+	void Gone() override {
+		if (const auto gone = m_order.Gone()) {
+			(void)m_link.SendOverlay(*gone, {});
+		}
+	}
+	void Forget() override {
+		m_sent = {};
+		m_code = {};
+	}
+
+private:
+	Link::Host&          m_link;
+	std::vector<uint8_t> m_sent; // what the app has
+	std::vector<uint8_t> m_code;
+	OverlayOrder         m_order;
+};
 
 } // namespace
 
-HeadsetOverlay::HeadsetOverlay(Graphics::GraphicContext& graphics, Link::Host& link)
-    : m_graphics(graphics), m_link(link), m_thread([this] { Main(); }) {}
+HeadsetOverlay::HeadsetOverlay(Graphics::GraphicContext& graphics, std::unique_ptr<OverlayEnd> end)
+    : m_graphics(graphics), m_end(std::move(end)), m_thread([this] { Main(); }) {}
+
+HeadsetOverlay::HeadsetOverlay(Graphics::GraphicContext& graphics, Link::Host& link): HeadsetOverlay(graphics, std::make_unique<HeadsetLinkEnd>(link)) {}
+
+// Whether the present thread still draws an overlay, and the player wants the headset if it goes to one.
+bool HeadsetOverlay::Showing() const {
+	return (HeadsetSwitchedOn() || !m_end->InRoom()) && (Graphics::GetSystemOverlayVisualState().active || Graphics::PerformanceOverlayEnabled());
+}
 
 void HeadsetOverlay::Stop() {
 	{
@@ -108,7 +154,7 @@ void HeadsetOverlay::Main() {
 			if (!WaitForGpu(semaphore, tick, 2000)) {
 				// What the app shows would stand there until the GPU is done, also after the menu closed.
 				LOGF("headset link: the GPU has not finished the menu's picture for 2 s: the menu is gone from the headset until it has\n");
-				SendGone();
+				m_end->Gone();
 				bool done = false;
 				lock.lock();
 				while (m_run && !done) {
@@ -165,7 +211,7 @@ void HeadsetOverlay::Main() {
 		if (gone) {
 			lock.unlock();
 			Free();
-			SendGone();
+			m_end->Gone();
 			lock.lock();
 		}
 		m_state = State::Free;
@@ -186,9 +232,8 @@ void HeadsetOverlay::Main() {
 		LOGF("headset link: the GPU still uses the menu's picture: its memory stays\n");
 	}
 	if (m_pictures != 0) {
-		LOGF("headset link: %llu pictures of the menu sent in %llu messages of %llu KB together, comparing, coding and sending took %.1f ms at most\n",
-		     static_cast<unsigned long long>(m_pictures), static_cast<unsigned long long>(m_messages), static_cast<unsigned long long>(m_bytes / 1024),
-		     static_cast<double>(m_most_ms));
+		LOGF("headset link: %llu pictures of the menu sent, about %llu KB together, comparing, coding and sending took %.1f ms at most\n",
+		     static_cast<unsigned long long>(m_pictures), static_cast<unsigned long long>(m_bytes / 1024), static_cast<double>(m_most_ms));
 	}
 }
 
@@ -243,8 +288,7 @@ void HeadsetOverlay::Free() {
 		m_memory = nullptr;
 	}
 	m_pixels = nullptr;
-	m_sent   = {};
-	m_code   = {};
+	m_end->Forget();
 }
 
 bool HeadsetOverlay::WaitForGpu(Graphics::MasterSemaphore& semaphore, uint64_t tick, int64_t ms) const {
@@ -260,37 +304,12 @@ bool HeadsetOverlay::WaitForGpu(Graphics::MasterSemaphore& semaphore, uint64_t t
 
 // What differs from what the app has. False when the connection is gone.
 bool HeadsetOverlay::Send(bool wants_input) {
-	const OverlaySize size {m_image.extent.width, m_image.extent.height};
-	const size_t      row = size_t {size.width} * 4;
 	(void)vmaInvalidateAllocation(m_graphics.allocator, m_memory, 0, VK_WHOLE_SIZE);
-	std::optional<OverlayPart> part;
-	if (m_order.Whole(size) || m_sent.size() != row * size.height) {
-		m_sent.assign(m_pixels, m_pixels + row * size.height);
-		part = OverlayPart {0, 0, size.width, size.height};
-	} else if (part = ChangedPart(m_sent.data(), m_pixels, size); part) {
-		for (uint32_t y = part->y; y < part->y + part->height; y++) {
-			const size_t at = row * y + size_t {part->x} * 4;
-			std::memcpy(m_sent.data() + at, m_pixels + at, size_t {part->width} * 4);
-		}
-	}
-	const auto messages = m_order.Show(size, part, wants_input);
-	for (const auto& message: messages) {
-		Link::EncodeOverlay(m_sent.data() + row * message.y + size_t {message.x} * 4, row, message.part_width, message.part_height, m_code);
-		if (!m_link.SendOverlay(message, m_code)) {
-			return false;
-		}
-		m_messages++;
-		m_bytes += m_code.size();
-	}
-	m_pictures += messages.empty() ? 0 : 1;
-	return true;
-}
-
-void HeadsetOverlay::SendGone() {
-	if (const auto gone = m_order.Gone()) {
-		(void)m_link.SendOverlay(*gone, {});
-		m_messages++;
-	}
+	size_t     bytes = 0;
+	const bool ok    = m_end->Show(m_pixels, {m_image.extent.width, m_image.extent.height}, wants_input, bytes);
+	m_bytes += bytes;
+	m_pictures += bytes != 0 ? 1 : 0;
+	return ok;
 }
 
 } // namespace Libs::Vr

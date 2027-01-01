@@ -2213,6 +2213,79 @@ uint32_t KYTY_SYSV_ABI AgcCbDispatchGetSize() {
 	return 20;
 }
 
+// sceAgcCbMemsetExclusive (6nths4DHNrs): the GPU fills memory with a pattern of 16 bytes; the size counts in whole patterns. A PS5 does it with a compute
+// shader. Here the command processor does it, in either kind of buffer and without touching the title's compute state: one repeated dword (all that a title is
+// known to ask for, zeros) by DMA_DATA; four different ones by WRITE_DATA for the first 64 bytes, then copies that double what is there. Each packet has
+// CP_SYNC, so that the fill is done before anything behind it, as the title's own barrier for shaders does not wait for the command processor's DMA.
+uint32_t* KYTY_SYSV_ABI AgcCbMemsetExclusive(CommandBuffer* buf, void* dst, const void* pattern, uint64_t size) {
+	PRINT_NAME();
+
+	constexpr uint64_t PatternBytes = 16;
+	constexpr uint64_t HeadBytes    = 64;
+	constexpr uint64_t MaxDmaBytes  = 0x1fffe0; // a multiple of 32 within the 21 bits the native path keeps account of
+	constexpr uint32_t DmaDw        = 7;
+	constexpr uint32_t WriteDw      = 4;
+	constexpr uint32_t CpSync       = 1u << 31u;
+	constexpr uint32_t DstL2        = 3u << 20u;
+	constexpr uint32_t SrcImmediate = 2u << 29u;
+	constexpr uint32_t SrcL2        = 3u << 29u;
+	constexpr uint32_t RawWait      = 1u << 30u;
+
+	const uint64_t bytes = size & ~(PatternBytes - 1);
+	if (buf == nullptr || dst == nullptr || pattern == nullptr || bytes == 0 || bytes > UINT32_MAX) {
+		return nullptr;
+	}
+
+	std::array<uint32_t, PatternBytes / 4> words {};
+	std::memcpy(words.data(), pattern, PatternBytes);
+	const auto address = reinterpret_cast<uint64_t>(dst);
+	const auto dma     = [](uint32_t* cmd, uint32_t from, uint64_t source, uint64_t to, uint64_t count) {
+		cmd[0] = KYTY_PM4(7, Pm4::IT_DMA_DATA, 0u);
+		cmd[1] = CpSync | DstL2 | from;
+		cmd[2] = static_cast<uint32_t>(source);
+		cmd[3] = static_cast<uint32_t>(source >> 32u);
+		cmd[4] = static_cast<uint32_t>(to);
+		cmd[5] = static_cast<uint32_t>(to >> 32u);
+		cmd[6] = static_cast<uint32_t>(count) | (from == SrcL2 ? RawWait : 0u);
+	};
+
+	if (words[1] == words[0] && words[2] == words[0] && words[3] == words[0]) {
+		auto* first = buf->AllocateDW(static_cast<uint32_t>((bytes + MaxDmaBytes - 1) / MaxDmaBytes) * DmaDw);
+		if (first == nullptr) {
+			return nullptr;
+		}
+		auto* cmd = first;
+		for (uint64_t done = 0; done < bytes; done += MaxDmaBytes, cmd += DmaDw) {
+			dma(cmd, SrcImmediate, words[0], address + done, std::min(MaxDmaBytes, bytes - done));
+		}
+		return first;
+	}
+
+	const uint64_t head  = std::min(HeadBytes, bytes);
+	const auto     step  = [bytes](uint64_t done) { return std::min({done & ~uint64_t {31}, bytes - done, MaxDmaBytes}); };
+	uint32_t       count = 0;
+	for (uint64_t done = head; done < bytes; done += step(done)) {
+		count++;
+	}
+	const auto head_dw = static_cast<uint32_t>(head / 4);
+	auto*      first   = buf->AllocateDW(WriteDw + head_dw + count * DmaDw);
+	if (first == nullptr) {
+		return nullptr;
+	}
+	first[0] = KYTY_PM4(WriteDw + head_dw, Pm4::IT_WRITE_DATA, 0u);
+	first[1] = (5u << 8u) | (1u << 20u); // memory through L2, confirmed
+	first[2] = static_cast<uint32_t>(address);
+	first[3] = static_cast<uint32_t>(address >> 32u);
+	for (uint32_t i = 0; i < head_dw; i++) {
+		first[WriteDw + i] = words[i % words.size()];
+	}
+	auto* cmd = first + WriteDw + head_dw;
+	for (uint64_t done = head; done < bytes; done += step(done), cmd += DmaDw) {
+		dma(cmd, SrcL2, address, address + done, step(done));
+	}
+	return first;
+}
+
 static constexpr uint32_t BranchPacketSizeDw = 14;
 
 static void write_branch_target(uint32_t* words, uint64_t address, uint8_t cache_policy,

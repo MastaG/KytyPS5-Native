@@ -27,22 +27,38 @@ struct Object {
 	bool        lent   = false; // the presenter's
 	VkExtent3D  extent = {};
 	VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VkFormat          format = VK_FORMAT_UNDEFINED; // (undefined: any view is right)
+	VkImageUsageFlags usage  = ~0u;
+	VkImage           seen   = VK_NULL_HANDLE; // a view's image
+	bool              linear = false;          // a sampler's filter
 
 	std::unique_ptr<std::vector<char>> mapped;
 };
+struct BoundImage {
+	VkDescriptorType      type;
+	VkDescriptorImageInfo info;
+};
+using BoundImages = std::map<std::pair<uint32_t, uint32_t>, BoundImage>; // by binding and element
 struct Device {
 	std::map<uint64_t, Object> objects;
+	std::map<uint64_t, BoundImages> sets;
+	std::vector<uint64_t>      bound; // the sets the next dispatch uses
 	uint64_t                   next  = 0x1000;
 	long                       calls = 0, fail_at = 0, last_image = 0;
 	long                       then_at = 0;
 	std::function<void()>      then;
-	int                        fills = 0;
+	int                        fills = 0, half_shaders = 0;
+	bool                       half  = false;
+	bool                       own_queue = false; // HasOwnQueue
+	int                        own_queue_waits = 0;
+	int                        usage_view_to_fail = 0; // FailUsageView
 	std::vector<uint8_t>       constants;
 	std::vector<Push>          pushes;
 	std::vector<bool>          scaled;
 	std::vector<std::string>   broken;
 };
 Device g;
+const auto kOwnQueue = reinterpret_cast<VkQueue>(0x14);
 
 struct SharedTimeline {
 	std::atomic<uint64_t> value {0}, awaited {0};
@@ -128,15 +144,52 @@ uint64_t ImageBytes(const VkImageCreateInfo& info) {
 Object Describe(const VkImageCreateInfo& info) {
 	Object o;
 	o.extent = info.extent;
+	o.format = (info.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0 ? VK_FORMAT_UNDEFINED : info.format;
+	o.usage  = info.usage;
 	return o;
 }
 
 #define MAKER(NAME, INFO, TYPE)                                                                                                        \
 	VkResult Create##NAME(VkDevice, const INFO*, const VkAllocationCallbacks*, TYPE* out) { return Make(#NAME, out); }                 \
 	void     Destroy##NAME(VkDevice, TYPE handle, const VkAllocationCallbacks*) { Destroy(#NAME, handle); }
-MAKER(ImageView, VkImageViewCreateInfo, VkImageView)
-MAKER(Sampler, VkSamplerCreateInfo, VkSampler)
-MAKER(ShaderModule, VkShaderModuleCreateInfo, VkShaderModule)
+VkResult CreateImageView(VkDevice, const VkImageViewCreateInfo* info, const VkAllocationCallbacks*, VkImageView* out) {
+	bool fails = false;
+	if (const Object* image = Find("Image", info->image); image != nullptr) {
+		const auto* only = static_cast<const VkImageViewUsageCreateInfo*>(info->pNext);
+		if (only != nullptr && only->sType == VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO && (only->usage & ~image->usage) != 0) {
+			Break("a view for usage 0x%x of an image made for 0x%x", only->usage, image->usage);
+		}
+		fails = only != nullptr && g.usage_view_to_fail > 0 && --g.usage_view_to_fail == 0;
+		if (image->format != VK_FORMAT_UNDEFINED && image->format != info->format) Break("a view in format %d of an image in %d", info->format, image->format);
+	}
+	Object o;
+	o.seen = info->image;
+	if (fails) return VK_ERROR_OUT_OF_HOST_MEMORY;
+	return Make("ImageView", out, std::move(o));
+}
+void DestroyImageView(VkDevice, VkImageView handle, const VkAllocationCallbacks*) {
+	Destroy("ImageView", handle);
+}
+VkResult CreateSampler(VkDevice, const VkSamplerCreateInfo* info, const VkAllocationCallbacks*, VkSampler* out) {
+	Object o;
+	o.linear = info->magFilter == VK_FILTER_LINEAR && info->minFilter == VK_FILTER_LINEAR;
+	return Make("Sampler", out, std::move(o));
+}
+void DestroySampler(VkDevice, VkSampler handle, const VkAllocationCallbacks*) {
+	Destroy("Sampler", handle);
+}
+VkResult CreateShaderModule(VkDevice, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks*, VkShaderModule* out) {
+	const auto word = [&](size_t i) { return info->pCode[i]; };
+	for (size_t i = 5, n = info->codeSize / 4; i < n && (word(i) & 0xffffu) == 17; i += word(i) >> 16u) { // OpCapability, all at its start
+		if (word(i + 1) != 9) continue;                                                                    // Float16
+		g.half_shaders++;
+		if (!g.half) Break("a shader with 16-bit floats on a device without");
+	}
+	return Make("ShaderModule", out);
+}
+void DestroyShaderModule(VkDevice, VkShaderModule module, const VkAllocationCallbacks*) {
+	Destroy("ShaderModule", module);
+}
 MAKER(DescriptorSetLayout, VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayout)
 MAKER(PipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineLayout)
 MAKER(DescriptorPool, VkDescriptorPoolCreateInfo, VkDescriptorPool)
@@ -149,7 +202,11 @@ VkResult CreateComputePipelines(VkDevice, VkPipelineCache, uint32_t, const VkCom
 void DestroyPipeline(VkDevice, VkPipeline handle, const VkAllocationCallbacks*) {
 	Destroy("Pipeline", handle);
 }
+void OfBothQueues(const char* what, VkSharingMode mode) {
+	if (g.own_queue && mode != VK_SHARING_MODE_CONCURRENT) Break("%s made for one queue", what);
+}
 VkResult CreateImage(VkDevice, const VkImageCreateInfo* info, const VkAllocationCallbacks*, VkImage* out) {
+	OfBothQueues("an image", info->sharingMode);
 	Object o = Describe(*info);
 	o.needs  = ImageBytes(*info);
 	if (info->pNext != nullptr) o.layout = VK_IMAGE_LAYOUT_GENERAL; // (shared with MAKO FG's program, which brings it there when its context opens)
@@ -159,6 +216,7 @@ void DestroyImage(VkDevice, VkImage handle, const VkAllocationCallbacks*) {
 	Destroy("Image", handle);
 }
 VkResult CreateBuffer(VkDevice, const VkBufferCreateInfo* info, const VkAllocationCallbacks*, VkBuffer* out) {
+	OfBothQueues("a buffer", info->sharingMode);
 	Object o;
 	o.needs = info->size;
 	return Make("Buffer", out, std::move(o));
@@ -223,8 +281,17 @@ VkResult AllocateDescriptorSets(VkDevice, const VkDescriptorSetAllocateInfo* inf
 VkResult FreeDescriptorSets(VkDevice, VkDescriptorPool, uint32_t, const VkDescriptorSet*) {
 	return VK_SUCCESS;
 }
-void     UpdateDescriptorSets(VkDevice, uint32_t, const VkWriteDescriptorSet*, uint32_t, const VkCopyDescriptorSet*) {}
-VkResult QueueWaitIdle(VkQueue) {
+void UpdateDescriptorSets(VkDevice, uint32_t n, const VkWriteDescriptorSet* writes, uint32_t, const VkCopyDescriptorSet*) {
+	for (uint32_t i = 0; i < n; i++) {
+		const auto& w     = writes[i];
+		const bool  image = w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || w.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+		                   w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		if (!image || w.pImageInfo == nullptr) continue;
+		for (uint32_t k = 0; k < w.descriptorCount; k++) g.sets[Id(w.dstSet)][{w.dstBinding, w.dstArrayElement + k}] = {w.descriptorType, w.pImageInfo[k]};
+	}
+}
+VkResult QueueWaitIdle(VkQueue queue) {
+	g.own_queue_waits += queue == kOwnQueue ? 1 : 0;
 	return VK_SUCCESS;
 }
 
@@ -260,12 +327,21 @@ void Move(VkImage image, VkImageLayout from, VkImageLayout to) {
 	if (from != VK_IMAGE_LAYOUT_UNDEFINED && from != o->layout) Break("barrier from layout %d, the image is in %d", from, o->layout);
 	o->layout = to;
 }
-void CmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t,
+void Stages(VkPipelineStageFlags2 before, VkPipelineStageFlags2 after) { // (the old flags have the same bits)
+	constexpr VkPipelineStageFlags2 kCompute = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+	                                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	const auto odd = (before | after) & ~kCompute;
+	if (g.own_queue && odd != 0) Break("a barrier with stages 0x%llx on a compute queue", static_cast<unsigned long long>(odd));
+}
+void CmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags before, VkPipelineStageFlags after, VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t,
                         const VkBufferMemoryBarrier*, uint32_t n, const VkImageMemoryBarrier* images) {
+	Stages(before, after);
 	for (uint32_t i = 0; i < n; i++) Move(images[i].image, images[i].oldLayout, images[i].newLayout);
 }
 void CmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo* d) {
+	for (uint32_t i = 0; i < d->bufferMemoryBarrierCount; i++) Stages(d->pBufferMemoryBarriers[i].srcStageMask, d->pBufferMemoryBarriers[i].dstStageMask);
 	for (uint32_t i = 0; i < d->imageMemoryBarrierCount; i++) {
+		Stages(d->pImageMemoryBarriers[i].srcStageMask, d->pImageMemoryBarriers[i].dstStageMask);
 		Move(d->pImageMemoryBarriers[i].image, d->pImageMemoryBarriers[i].oldLayout, d->pImageMemoryBarriers[i].newLayout);
 	}
 }
@@ -288,6 +364,7 @@ void CmdCopyImage(VkCommandBuffer, VkImage from, VkImageLayout from_layout, VkIm
 }
 void CmdBlitImage(VkCommandBuffer, VkImage from, VkImageLayout from_layout, VkImage to, VkImageLayout to_layout, uint32_t, const VkImageBlit* r, VkFilter) {
 	const auto side = [](int32_t v) { return static_cast<uint32_t>(v); };
+	if (g.own_queue) Break("a blit on a compute queue");
 	Use("scaling from an image", from, from_layout, side(r->srcOffsets[1].x), side(r->srcOffsets[1].y));
 	Use("scaling to an image", to, to_layout, side(r->dstOffsets[1].x), side(r->dstOffsets[1].y));
 	const Object* source = Find("Image", from);
@@ -300,25 +377,60 @@ void CmdCopyBuffer(VkCommandBuffer, VkBuffer, VkBuffer, uint32_t, const VkBuffer
 void CmdFillBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t) {
 	g.fills++;
 }
+void CmdUpdateBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, const void*) {}
 void CmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline pipeline) {
 	(void)Find("Pipeline", pipeline);
 }
-void CmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet*, uint32_t, const uint32_t*) {}
-void CmdPushDescriptorSetKHR(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkWriteDescriptorSet*) {}
+void CmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t n, const VkDescriptorSet* sets, uint32_t, const uint32_t*) {
+	g.bound.clear();
+	for (uint32_t i = 0; i < n; i++) g.bound.push_back(Id(sets[i]));
+}
+void CmdPushDescriptorSetKHR(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t n, const VkWriteDescriptorSet* writes) {
+	g.bound.clear();
+	for (uint32_t i = 0; i < n; i++) {
+		if (writes[i].pImageInfo == nullptr) continue;
+		const Object* view = Find("ImageView", writes[i].pImageInfo->imageView);
+		if (view != nullptr) Use("a pushed image", view->seen, writes[i].pImageInfo->imageLayout, 1, 1);
+	}
+}
 void CmdPushConstants(VkCommandBuffer, VkPipelineLayout, VkShaderStageFlags, uint32_t, uint32_t bytes, const void* data) {
 	const auto* p = static_cast<const uint8_t*>(data);
 	g.constants.assign(p, p + bytes);
 }
 void CmdDispatch(VkCommandBuffer, uint32_t x, uint32_t y, uint32_t) {
-	g.pushes.push_back({std::exchange(g.constants, {}), x, y});
+	Push push {std::exchange(g.constants, {}), x, y};
+	for (const uint64_t set: g.bound) { // what the dispatch reads and writes, as it is now
+		for (const auto& [at, b]: g.sets[set]) {
+			if (b.info.imageView == VK_NULL_HANDLE) { // (FidelityFX fills what a shader leaves unused with nothing, in no layout)
+				if (b.info.imageLayout != VK_IMAGE_LAYOUT_UNDEFINED) Break("a binding without its view");
+				continue;
+			}
+			const Object* view  = Find("ImageView", b.info.imageView);
+			const Object* image = view != nullptr ? Find("Image", view->seen) : nullptr;
+			if (image == nullptr) continue;
+			const bool written = b.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+			// (One to read that nothing was ever written to can be bound: FSR 3's check of the motion has the frame before the first one there, and tells its shader.)
+			if (written || image->layout != VK_IMAGE_LAYOUT_UNDEFINED) Use("a bound image", view->seen, b.info.imageLayout, 1, 1);
+			const auto needed = written ? VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_SAMPLED_BIT;
+			if ((image->usage & needed) == 0) Break("an image made for 0x%x is bound for 0x%x", image->usage, needed);
+			const Object* sampler = b.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? Find("Sampler", b.info.sampler) : nullptr;
+			push.images.push_back({image->extent.width, image->extent.height, sampler != nullptr && sampler->linear});
+		}
+	}
+	g.pushes.push_back(std::move(push));
 }
-void CmdDispatchIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize) {}
+void CmdDispatchIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize at) {
+	g.pushes.push_back({std::exchange(g.constants, {}), 0, 0, at});
+}
 
-// ---- The physical device: the board's two kinds of memory, no extension.
+// ---- The physical device: the board's two kinds of memory, no extension but the one of HasHalf.
 void GetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures* out) {
 	*out = {};
 }
-void GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2*) {}
+void GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2* out) {
+	auto* half = static_cast<VkPhysicalDeviceShaderFloat16Int8Features*>(out->pNext);
+	if (half != nullptr && half->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES) half->shaderFloat16 = g.half;
+}
 void GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties* out) {
 	*out                                        = {};
 	out->limits.minUniformBufferOffsetAlignment = 256;
@@ -333,8 +445,9 @@ void GetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryP
 	out->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 	out->memoryTypes[1].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 }
-VkResult EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties*) {
-	*count = 0;
+VkResult EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties* out) {
+	*count = g.half ? 1 : 0;
+	if (g.half && out != nullptr) *out = {VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, 1};
 	return VK_SUCCESS;
 }
 
@@ -346,7 +459,7 @@ VkResult EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint3
 	X(AllocateMemory) X(FreeMemory) X(BindBufferMemory) X(BindImageMemory) X(MapMemory) X(UnmapMemory) X(AllocateDescriptorSets)       \
 	X(FreeDescriptorSets) X(UpdateDescriptorSets) X(QueueWaitIdle) X(CmdPipelineBarrier) X(CmdPipelineBarrier2)                        \
 	X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBlitImage) X(CmdClearColorImage) X(CmdCopyBuffer)             \
-	X(CmdFillBuffer) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdDispatch) X(CmdDispatchIndirect)             \
+	X(CmdFillBuffer) X(CmdUpdateBuffer) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdDispatch) X(CmdDispatchIndirect)             \
 	X(CmdPushDescriptorSetKHR) X(GetMemoryFdKHR) X(CreateSemaphore) X(DestroySemaphore) X(GetSemaphoreFdKHR)                           \
 	X(GetSemaphoreCounterValue) X(SignalSemaphore) X(WaitSemaphores)
 #define PHYSICAL_FUNCTIONS(X)                                                                                                          \
@@ -428,6 +541,16 @@ vk::Image PresenterImage(vk::Extent2D extent, vk::Format /*format*/, vk::ImageLa
 	g.objects.emplace(g.next, std::move(o));
 	return reinterpret_cast<VkImage>(g.next);
 }
+vk::ImageView PresenterView(vk::Image image) {
+	std::lock_guard lock(g_lock);
+	g.next += 0x10;
+	Object o;
+	o.kind = "ImageView";
+	o.lent = true;
+	o.seen = image;
+	g.objects.emplace(g.next, std::move(o));
+	return reinterpret_cast<VkImageView>(g.next);
+}
 void MoveTo(vk::Image image, vk::ImageLayout layout) {
 	if (Object* o = Find("Image", static_cast<VkImage>(image)); o != nullptr) o->layout = static_cast<VkImageLayout>(layout);
 }
@@ -437,6 +560,13 @@ std::vector<Push> TakePushes() {
 }
 std::vector<bool> TakeScaled() {
 	return std::exchange(g.scaled, {});
+}
+void HasHalf(Libs::Graphics::GraphicContext& graphics) {
+	g.half                          = true;
+	graphics.shader_float16_enabled = true;
+}
+int HalfShaders() {
+	return g.half_shaders;
 }
 int Fills() {
 	return g.fills;
@@ -467,6 +597,18 @@ void Uuids(uint8_t (&device)[VK_UUID_SIZE], uint8_t (&driver)[VK_UUID_SIZE]) {
 	std::fill(std::begin(driver), std::end(driver), 0x2c);
 }
 
+void HasOwnQueue(Libs::Graphics::GraphicContext& graphics) {
+	g.own_queue                   = true;
+	graphics.present_queue        = kOwnQueue;
+	graphics.present_queue_family = 1;
+	graphics.both_queue_families  = {0, 1};
+}
+void FailUsageView(int which) {
+	g.usage_view_to_fail = which;
+}
+int OwnQueueWaits() {
+	return g.own_queue_waits;
+}
 void Prepare(Libs::Graphics::GraphicContext& graphics) {
 	auto& d = VULKAN_HPP_DEFAULT_DISPATCHER;
 #define X(N) d.vk##N = Locked<N>::Call;
@@ -494,6 +636,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& info, VulkanImage& o
 	o.bytes              = FakeVulkan::ImageBytes(i);
 	VkImage         image = VK_NULL_HANDLE;
 	std::lock_guard lock(FakeVulkan::g_lock);
+	FakeVulkan::OfBothQueues("an image", i.sharingMode);
 	if (FakeVulkan::Make("Image", &image, std::move(o)) != VK_SUCCESS) return false;
 	out.image  = image;
 	out.format = info.format;
@@ -510,6 +653,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 extern "C" {
 VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo* info, const VmaAllocationCreateInfo* how, VkBuffer* out, VmaAllocation* allocation,
                          VmaAllocationInfo* made) {
+	FakeVulkan::OfBothQueues("a buffer", info->sharingMode);
 	FakeVulkan::Object o;
 	o.bytes = info->size;
 	*made   = {};

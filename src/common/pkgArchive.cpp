@@ -1753,6 +1753,10 @@ struct PkgArchive::Impl {
 			             spans.size(), ident_files.size(),
 			             static_cast<unsigned long long>(total_uncompressed));
 		}
+		// The spans hold all that a read needs: nothing looks into the tables again.
+		std::vector<NapsFileOffset>().swap(fidx);
+		std::vector<std::array<uint8_t, 10>>().swap(u2c);
+		std::vector<NapsCblock>().swap(cbi);
 		return true;
 	}
 

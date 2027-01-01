@@ -9,6 +9,8 @@
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
 #include <FidelityFX/host/ffx_fsr3upscaler.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -39,6 +41,7 @@ struct Board {
 	int                        submitted = 0, dispatched = 0;
 	bool                       busy      = false; // the GPU has work
 	uint64_t                   waited_ns = 0;     // in waits that ran out
+	uint64_t                   last_wait_ns = 0, longest_wait_ns = 0; // of these
 
 	VkResult Answer(const char* name) const {
 		const auto it = fails.find(name);
@@ -196,6 +199,9 @@ VkResult WaitForFences(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t li
 	if (g_board->late != 0) {
 		g_board->late -= g_board->late > 0 ? 1 : 0;
 		g_board->waited_ns += limit;
+		g_board->last_wait_ns    = limit;
+		g_board->longest_wait_ns = std::max(g_board->longest_wait_ns, limit);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		return VK_TIMEOUT;
 	}
 	g_board->busy = false;
@@ -234,6 +240,10 @@ size_t ffxGetScratchMemorySizeVK(VkPhysicalDevice, size_t) {
 }
 FfxDevice ffxGetDeviceVK(VkDeviceContext* device) {
 	return device;
+}
+FfxErrorCode GetDeviceCapabilitiesVK(FfxInterface*, FfxDeviceCapabilities* out) {
+	*out = {};
+	return FFX_OK;
 }
 FfxErrorCode ffxGetInterfaceVK(FfxInterface* backend, FfxDevice device, void* scratch, size_t bytes, size_t) {
 	backend->device = device;
@@ -339,12 +349,12 @@ PICTURE_TEST(Fsr31ServerServes) {
 	CHECK(run.board.submitted == 3 && run.board.dispatched == 3 && run.board.Alive() == 0 && !Logged("error"));
 }
 
-// A frame that takes too long gets no picture. The server then waits for the end of its work, and gives everything back.
+// A frame that takes long is answered when it is done: Kyty decides what is too late.
 PICTURE_TEST(Fsr31ServerLateFrame) {
-	Run run({.fails = {}, .late = 1});
-	CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Refused);
+	Run run({.fails = {}, .late = 3});
+	CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Ok && run.Frame(2).end == FrameEnd::Ok);
 	run.End();
-	CHECK(run.board.submitted == 1 && run.board.Alive() == 0);
+	CHECK(run.board.submitted == 2 && run.board.Alive() == 0 && !Logged("error"));
 }
 
 // The device is lost: there is nothing to wait for any more.
@@ -358,13 +368,12 @@ PICTURE_TEST(Fsr31ServerLostDevice) {
 // On a GPU that hangs it ends too, within the 5 s that a stop waits for it. What the GPU was given stays, and the log says so.
 PICTURE_TEST(Fsr31ServerFrameNeverEnds) {
 	Run run({.fails = {}, .late = -1});
-	CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Refused);
+	CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Timeout);
+	run.link.reset(); // (Kyty gives it up)
 	run.server.join();
-	CHECK(run.board.waited_ns >= 3'000'000'000 && run.board.waited_ns < 5'000'000'000);
+	CHECK(run.board.last_wait_ns == 4'000'000'000 && run.board.longest_wait_ns + 450'000'000 < 5'000'000'000);
 	CHECK(run.board.alive["image"] == 9 && run.board.alive["context"] == 1 && run.board.alive["pool"] == 1 && run.board.alive["device"] == 1);
 	CHECK(Logged("the GPU is not done with the last frame"));
-	const FrameEnd next = run.Frame(2).end;
-	CHECK(next == FrameEnd::Send || next == FrameEnd::Closed); // Kyty is told by the end of the connection, as always
 }
 
 // Vulkan refuses a step of the frame: nothing half recorded goes to the GPU, and the log names the step.

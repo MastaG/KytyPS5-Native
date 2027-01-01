@@ -1,12 +1,22 @@
 #include "common/abi.h"
 #include "common/logging/log.h"
 #include "common/stringUtils.h"
+#include "kernel/pthread.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
+#include "libs/shareCapture.h"
 #include "loader/symbolDatabase.h"
+#include "loader/systemContent.h"
 
+#include <SDL3/SDL_filesystem.h>
+#include <atomic>
 #include <cinttypes>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <memory>
+#include <mutex>
+#include <string>
 
 namespace Libs {
 
@@ -29,6 +39,61 @@ union ShareCurrentStatus {
 	uint8_t                     reserved[16];
 };
 
+// As PPSA38500 reads it: the request, 2 for a screenshot, 0 or an error, and in the sixth place its own pointer. It leaves the fourth and the fifth alone; what
+// they are is not known, so they are null.
+using ShareContentEventCallback = KYTY_SYSV_ABI void (*)(int32_t req_id, int32_t event, int32_t result, const void* unknown4, const void* unknown5, void* user_data);
+constexpr int32_t SHARE_EVENT_SCREENSHOT = 2;
+
+static std::mutex                g_callback_mutex;
+static ShareContentEventCallback g_callback           = nullptr;
+static void*                     g_callback_user_data = nullptr;
+
+struct ScreenshotRequest {
+	int32_t                  id = SHARE_REQUEST_ID_INVALID;
+	std::shared_ptr<Capture> capture;
+};
+
+// <the user's Pictures>/KytyPS5-Native/<title id>/<date>_<time>.jpg
+static std::filesystem::path SaveScreenshot(const Picture& picture) {
+	const char* pictures = SDL_GetUserFolder(SDL_FOLDER_PICTURES);
+	if (pictures == nullptr) {
+		return {};
+	}
+	std::string title_id;
+	if (!Loader::SystemContentParamSfoGetString("TITLE_ID", &title_id) || title_id.empty()) {
+		title_id = "unknown";
+	}
+	const std::time_t now = std::time(nullptr);
+	std::tm           local {};
+	localtime_r(&now, &local);
+	char name[32] {};
+	(void)std::strftime(name, sizeof(name), "%Y-%m-%d_%H-%M-%S", &local);
+	return SaveJpeg(picture, std::filesystem::path(pictures) / "KytyPS5-Native" / title_id, name);
+}
+
+// A thread of the title's kind, since it runs the title's callback.
+static KYTY_SYSV_ABI void* ScreenshotThread(void* arg) {
+	const std::unique_ptr<ScreenshotRequest> request(static_cast<ScreenshotRequest*>(arg));
+
+	std::filesystem::path path;
+	if (const auto picture = request->capture->Wait(std::chrono::seconds(5))) {
+		path = SaveScreenshot(*picture);
+	}
+	std::fprintf(stderr, "share: screenshot %d: %s\n", request->id, path.empty() ? "not saved" : path.c_str());
+
+	ShareContentEventCallback callback  = nullptr;
+	void*                     user_data = nullptr;
+	{
+		std::lock_guard lock(g_callback_mutex);
+		callback  = g_callback;
+		user_data = g_callback_user_data;
+	}
+	if (callback != nullptr) {
+		callback(request->id, SHARE_EVENT_SCREENSHOT, path.empty() ? SHARE_ERROR_NOT_SUPPORTED : OK, nullptr, nullptr, user_data);
+	}
+	return nullptr;
+}
+
 static bool share_feature_flag_valid(uint32_t feature_flags) {
 	constexpr uint32_t share_feature_flag_all = 0xffffffffu;
 	return feature_flags != 0 && (feature_flags & share_feature_flag_all) == feature_flags;
@@ -41,11 +106,24 @@ static KYTY_SYSV_ABI int ShareCaptureScreenshot(const void* param, int32_t* req_
 	     "\t req_id = 0x%016" PRIx64 "\n",
 	     reinterpret_cast<uint64_t>(param), reinterpret_cast<uint64_t>(req_id));
 
-	if (req_id != nullptr) {
-		*req_id = SHARE_REQUEST_ID_INVALID;
+	if (param == nullptr || req_id == nullptr) {
+		return SHARE_ERROR_INVALID_PARAM;
 	}
 
-	return SHARE_ERROR_NOT_SUPPORTED;
+	static std::atomic<int32_t> last_id {0};
+	auto                        request = std::make_unique<ScreenshotRequest>(++last_id, std::make_shared<Capture>());
+	const auto                  capture = request->capture;
+	*req_id                             = request->id; // before the callback can say it
+
+	LibKernel::Pthread thread = nullptr;
+	if (LibKernel::PthreadCreate(&thread, nullptr, ScreenshotThread, request.get(), "SceShareScreenshot") != OK) {
+		*req_id = SHARE_REQUEST_ID_INVALID;
+		return SHARE_ERROR_NOT_SUPPORTED;
+	}
+	(void)request.release(); // the thread's now
+	LibKernel::PthreadDetach(thread);
+	Ask(capture);
+	return OK;
 }
 
 static KYTY_SYSV_ABI int ShareCaptureScreenshotExtended(const void* extended_param,
@@ -96,6 +174,10 @@ static KYTY_SYSV_ABI int ShareUnregisterContentEventCallback(void* callback) {
 	PRINT_NAME();
 
 	LOGF("\t callback = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(callback));
+
+	std::lock_guard lock(g_callback_mutex);
+	g_callback           = nullptr;
+	g_callback_user_data = nullptr;
 
 	return OK;
 }
@@ -166,6 +248,10 @@ static KYTY_SYSV_ABI int ShareRegisterContentEventCallback(void* callback, void*
 	LOGF("\t callback  = 0x%016" PRIx64 "\n"
 	     "\t user_data = 0x%016" PRIx64 "\n",
 	     reinterpret_cast<uint64_t>(callback), reinterpret_cast<uint64_t>(user_data));
+
+	std::lock_guard lock(g_callback_mutex);
+	g_callback           = reinterpret_cast<ShareContentEventCallback>(callback);
+	g_callback_user_data = user_data;
 
 	return OK;
 }

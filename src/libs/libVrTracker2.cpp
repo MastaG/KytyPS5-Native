@@ -5,12 +5,15 @@
 #include "libs/errno.h"
 #include "libs/hmd2.h"
 #include "libs/libs.h"
+#include "libs/systemService.h"
 #include "loader/symbolDatabase.h"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
+#include <optional>
 
 namespace Libs {
 
@@ -137,19 +140,51 @@ static std::atomic<bool> g_initialized = false;
 // Handle registered for each device type.
 static std::atomic<int32_t>  g_devices[DEVICE_TYPE_VR_CONTROLLER_LEFT + 1] = {-1, -1, -1};
 static std::atomic<uint32_t> g_coordinate_system = COORDINATE_SYSTEM_LOCAL_FLOOR;
+// The local system's origin in the tracking space: the tracking origin, or where the head was when the title last reset it.
+static std::mutex            g_local_mutex;
+static Vr::VrPose            g_local {true};
+static std::atomic<uint32_t> g_play_area_updates = 0; // told with each result; PPSA01556 takes a reset as done when it went up
+static uint32_t              g_recentred = 0; // Vr::Recentred at the last look, with g_local_mutex
+static std::optional<uint64_t> g_tell_after; // the title is to be told of it, once there is another state of the head than this one; with g_local_mutex
 
-// The tracking origin in the coordinate system: the local floor has its origin on the stage floor
-// below it, and without a stage every system is the local one.
-static Vr::VrPose OriginInCoordinateSystem() {
-	const auto system = g_coordinate_system.load();
-	const auto stage  = Vr::OpenXrGetOriginInStage();
-	if (!stage.valid || system == COORDINATE_SYSTEM_LOCAL) {
-		return {true};
+// The player looks straight ahead from another place: the tracking origin has moved there, and what the title had set as its own before is over.
+// The title keeps more than that (where its camera and its menus are), so it is asked to reset the view as when Options is held. It answers with
+// ResetLocalCoordinate, for which the head has to be seen from the new origin already: the word that it moved may come before the state that says so.
+static void LookForRecentring() {
+	{
+		std::scoped_lock lock {g_local_mutex};
+		const uint32_t   now = Vr::Recentred();
+		if (now != g_recentred) {
+			g_recentred = now;
+			g_local     = {true};
+			g_play_area_updates++;
+			g_tell_after = Vr::RecentresTogether() ? std::optional(Vr::ReadHead().state) : std::nullopt;
+			return;
+		}
+		if (!g_tell_after || *g_tell_after == Vr::ReadHead().state) {
+			return;
+		}
+		g_tell_after.reset();
 	}
-	if (system == COORDINATE_SYSTEM_LOCAL_FLOOR) {
-		return {true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, stage.position[1], 0.0f}};
+	if (Hmd2::InVrMode()) {
+		Log::WriteToConsoleAndLog("VR: the player has recentred: the title is asked to reset the view\n");
+		SystemService::NotifyEvent(SystemService::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
 	}
-	return stage;
+}
+
+// The tracking origin in a coordinate system: the local floor has its origin on the stage floor
+// below the local one's, and without a stage every system is the local one.
+static Vr::VrPose OriginInCoordinateSystem(uint32_t system) {
+	const auto stage = Vr::OriginInStage();
+	if (stage.valid && system == COORDINATE_SYSTEM_STAGE) {
+		return stage;
+	}
+	std::scoped_lock lock {g_local_mutex};
+	auto             origin = Vr::Inverse(g_local);
+	if (stage.valid && system == COORDINATE_SYSTEM_LOCAL_FLOOR) {
+		origin.position[1] += stage.position[1] + g_local.position[1];
+	}
+	return origin;
 }
 
 // Writes a pose moved along its own x axis by shift metres. w stays non-negative so that a
@@ -179,6 +214,22 @@ static int32_t KYTY_SYSV_ABI Initialize(const SceVrTracker2InitializeParam* para
 		return ERROR_ARGUMENT_INVALID;
 	}
 	return g_initialized.exchange(true) ? ERROR_ALREADY_INITIALIZED : OK;
+}
+
+// PPSA01556 calls it when it goes back to the TV, frees the memory and initializes anew for the next time. The devices and the reset of
+// the local system go with it.
+static int32_t KYTY_SYSV_ABI Finalize() {
+	PRINT_NAME();
+	if (!g_initialized.exchange(false)) {
+		return ERROR_NOT_INIT;
+	}
+	for (auto& device: g_devices) {
+		device.store(-1);
+	}
+	g_coordinate_system = COORDINATE_SYSTEM_LOCAL_FLOOR;
+	std::scoped_lock lock {g_local_mutex};
+	g_local = {true};
+	return OK;
 }
 
 static int32_t KYTY_SYSV_ABI RegisterDevice(int32_t device_type, int32_t handle) {
@@ -226,8 +277,10 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 	std::memset(result, 0, sizeof(*result));
 	result->handle  = param->handle;
 	result->flipArg = param->flipArg;
-	result->timestamp =
-	    param->predictionTime != 0 ? param->predictionTime : LibKernel::KernelGetProcessTime();
+	const uint64_t now    = LibKernel::KernelGetProcessTime();
+	result->timestamp     = param->predictionTime != 0 ? param->predictionTime : now;
+	LookForRecentring();
+	result->playAreaUpdateCounter = g_play_area_updates.load();
 	int32_t type = DEVICE_TYPE_HMD;
 	while (type <= DEVICE_TYPE_VR_CONTROLLER_LEFT && g_devices[type].load() != param->handle) {
 		type++;
@@ -235,7 +288,7 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 	if (param->handle < 0 || type > DEVICE_TYPE_VR_CONTROLLER_LEFT) {
 		return OK; // Not registered: not connected, tracking not started.
 	}
-	const bool there = Vr::OpenXrHeadsetState() != Vr::HeadsetState::Absent;
+	const bool there = Vr::HeadsetNow() != Vr::HeadsetState::Absent;
 	if (there) {
 		result->connected                  = 1;
 		result->status                     = STATUS_TRACKING;
@@ -245,17 +298,18 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 	}
 	// A headset that is there and does not see the device: connected, without a place. (KYTY_VR_VIRTUAL: the head stands at the origin.)
 	const auto unseen = [&](const Vr::VrPose& pose) {
-		if (there && !pose.valid && Vr::OpenXrConnected()) {
+		if (there && !pose.valid && Vr::HeadsetThere()) {
 			result->status          = STATUS_NOT_TRACKING;
 			result->positionQuality = result->orientationQuality = 0;
 		}
 	};
-	const auto origin                  = OriginInCoordinateSystem();
+	const auto origin                  = OriginInCoordinateSystem(g_coordinate_system.load());
 	if (type == DEVICE_TYPE_HMD) {
-		const auto head = Vr::OpenXrReadHead();
+		const auto head = Vr::ReadHead();
 		const auto pose = Vr::Compose(origin, head.pose);
 		unseen(head.pose);
-		Hmd2::KeepHead(param->flipArg, head);
+		// PPSA01556 asks twice for a picture: for the time it is shown, which it draws with, and for that of the last look of the eyes.
+		Hmd2::KeepHead(param->flipArg, head, param->predictionTime == 0 || param->predictionTime > now);
 		Hmd2::TraceFrame("Head", param->flipArg, head.state);
 		auto&      hmd  = result->hmdInfo;
 		SetPose(hmd.devicePose, pose);
@@ -267,10 +321,17 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 		return OK;
 	}
 	auto&      controller = result->vrControllerInfo;
-	const auto input      = there ? Vr::OpenXrGetController(type == DEVICE_TYPE_VR_CONTROLLER_LEFT ? 0 : 1) : Vr::VrControllerInput {};
+	const auto input      = there ? Vr::ReadController(type == DEVICE_TYPE_VR_CONTROLLER_LEFT ? 0 : 1) : Vr::VrControllerInput {};
 	unseen(input.pose);
 	SetPose(controller.devicePose, Vr::Compose(origin, input.pose));
-	controller.lastValidVisionTimestamp = result->timestamp;
+	// Of one that no camera sees: when it was seen last. It never runs back, though a title may ask for an earlier time.
+	static std::atomic<uint64_t> seen_at[2];
+	auto&                        seen = seen_at[type == DEVICE_TYPE_VR_CONTROLLER_LEFT ? 0 : 1];
+	if (!input.unseen) {
+		for (uint64_t was = seen; was < result->timestamp && !seen.compare_exchange_weak(was, result->timestamp);) {
+		}
+	}
+	controller.lastValidVisionTimestamp = input.unseen ? std::min(seen.load(), result->timestamp) : result->timestamp;
 	controller.lastValidSensorTimestamp = result->timestamp;
 	return OK;
 }
@@ -284,6 +345,40 @@ static int32_t KYTY_SYSV_ABI SetCoordinateSystem(int32_t type) {
 		return g_initialized.load() ? ERROR_ARGUMENT_INVALID : OK;
 	}
 	g_coordinate_system.store(type);
+	return OK;
+}
+
+// The local system starts anew where the head is and looks, upright. A head nobody sees leaves it where it was, and the title is told that
+// it is done all the same: it waits for that and for nothing else.
+static int32_t KYTY_SYSV_ABI ResetLocalCoordinate(int32_t handle) {
+	PRINT_NAME();
+	LOGF("\t handle      = %d\n", handle);
+	if (!g_initialized.load()) {
+		return ERROR_NOT_INIT;
+	}
+	if (handle < 0 || g_devices[DEVICE_TYPE_HMD].load() != handle) {
+		return ERROR_ARGUMENT_INVALID;
+	}
+	if (const auto head = Vr::ReadHead(); head.pose.valid) {
+		std::scoped_lock lock {g_local_mutex};
+		g_local = Vr::Upright(head.pose);
+	}
+	g_play_area_updates++;
+	return OK;
+}
+
+// Where another coordinate system's origin is in the one that was set. PPSA01556 asks the local one for the local floor: the floor's height.
+static int32_t KYTY_SYSV_ABI LocateCoordinateSystem(int32_t type, SceVrTracker2PoseData* pose) {
+	PRINT_NAME();
+	LOGF("\t type = %d\n", type);
+	if (!g_initialized.load()) {
+		return ERROR_NOT_INIT;
+	}
+	if (pose == nullptr || static_cast<uint32_t>(type) > COORDINATE_SYSTEM_STAGE) {
+		return ERROR_ARGUMENT_INVALID;
+	}
+	*pose = {};
+	SetPose(*pose, Vr::Compose(OriginInCoordinateSystem(g_coordinate_system.load()), Vr::Inverse(OriginInCoordinateSystem(static_cast<uint32_t>(type)))));
 	return OK;
 }
 
@@ -306,10 +401,13 @@ GetPlayAreaBoundaryGeometry(SceVrTracker2PlayAreaBoundaryGeometryData* geometry)
 LIB_DEFINE(InitVrTracker2_1) {
 	LIB_FUNC("TwqZnaIjWv4", VrTracker2::QueryMemory);
 	LIB_FUNC("6Jy73SRfG-o", VrTracker2::Initialize);
+	LIB_FUNC("IQ3UD6SZbXo", VrTracker2::Finalize);
 	LIB_FUNC("Dog+g25QYjw", VrTracker2::RegisterDevice);
 	LIB_FUNC("kFt4MB3SUEk", VrTracker2::UnregisterDevice);
 	LIB_FUNC("J4Vh3VVX0iU", VrTracker2::GetResult);
 	LIB_FUNC("UVCMLmS-Eas", VrTracker2::SetCoordinateSystem);
+	LIB_FUNC("IdI2f+xHIeA", VrTracker2::ResetLocalCoordinate);
+	LIB_FUNC("f7G97dWnEis", VrTracker2::LocateCoordinateSystem);
 	LIB_FUNC("SCph4ZbkqzU", VrTracker2::GetPlayAreaBoundaryGeometry);
 }
 

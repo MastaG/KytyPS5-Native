@@ -10,11 +10,12 @@
 
 namespace Picture::Control {
 
-// The options of the Upscaler and Frame generation rows, in the catalog's order: a number is a place in the row. Files hold their keys, never
-// the numbers.
+// The options of the Upscaler and Frame generation rows, in the catalog's order: a number is a place in the row, or, for an upscaler from Upscale::kInTheRow on, none.
+// Files hold their keys, never the numbers.
 using UpscalerKind = Upscale::Kind;
 using FrameGenMode = FrameGen::Mode;
 constexpr bool IsMako(FrameGenMode mode) { return Of(mode).maker == FrameGen::Maker::Mako; }
+constexpr bool IsHelix(FrameGenMode mode) { return Of(mode).maker == FrameGen::Maker::Helix; }
 // One computed frame after each of the game's, whatever its rate.
 constexpr bool IsDouble(FrameGenMode mode) { return Of(mode).maker != FrameGen::Maker::None && !Of(mode).dynamic; }
 // The mode at a cadence that the title takes. `dynamic_only`: its profile names that one, which counts for a generator that works with the profile.
@@ -45,8 +46,7 @@ int         StartSharpen(const char* sharpen, const char* upscaler, const char* 
 const char* SharpenTarget(int step, bool kyty_upscaler);
 int         PostFxSharpen(int sharpen); // the CAS strength (0..100) of a step without a Kyty upscaler
 
-// The render choice a former render preset (KYTY_UPSCALE_PRESET) comes to: its height at the 4K output, as a Scale step of the PS5 render
-// height `ps5_h` where that is exact, else Fixed. Default for an unknown preset.
-RenderResolution::Choice PresetChoice(const std::string& preset, int ps5_h, const std::vector<int>& scales);
+// The render choice a former render preset (KYTY_UPSCALE_PRESET) comes to: its height at the 4K output. Default for an unknown preset.
+RenderResolution::Choice PresetChoice(const std::string& preset);
 
 } // namespace Picture::Control

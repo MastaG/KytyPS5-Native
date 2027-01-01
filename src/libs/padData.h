@@ -5,6 +5,26 @@
 
 namespace Libs::Controller {
 
+struct PadVibrationParam {
+	uint8_t large_motor;
+	uint8_t small_motor;
+};
+
+struct PadTriggerEffectCommand {
+	uint32_t mode;
+	uint8_t  reserve[4];
+	uint8_t  data[48];
+};
+
+struct PadTriggerEffectParam {
+	uint8_t                 trigger_mask;
+	uint8_t                 reserve[7];
+	PadTriggerEffectCommand command[2];
+};
+
+static_assert(sizeof(PadTriggerEffectCommand) == 56);
+static_assert(sizeof(PadTriggerEffectParam) == 120);
+
 struct PadTouch {
 	uint16_t x;
 	uint16_t y;

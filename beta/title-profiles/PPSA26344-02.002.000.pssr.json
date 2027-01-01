@@ -1,0 +1,33 @@
+{
+ "schema": "kyty-pssr-route",
+ "schema_version": 1,
+ "game": {"title_id": "PPSA26344", "version": "02.002.000"},
+ "note": [
+  "The places are dmorazasanchez's (KytyPS5-Native-beta 4c781fc0b, 8ba050e7c), read again in the program on 2026-12-31: eboot.bin sha256 0c5377bb... The byte 0x464a5e4 says PS5 Pro; its other readers and the reported console keep the base console's answer.",
+  "0xddead4 loads the PSSR library and makes its context. 0xc155a7 and 0xc3313b keep PSSR among the upscalers that may be chosen, with the base console's budgets and presets. 0xde065b lets a change of the display mode release PSSR and make it again, in the library's order.",
+  "No blocks for the library: Kyty never reads them, and the title keeps them in a table of 67 (0xdddf88), which the library's usual 123 and 32 would overrun.",
+  "Its images are DCC compressed, the output through a view that keeps that right when a shader writes. No exposure image, only a constant pre-exposure of 4: an upscaler that is told this alone meters by itself.",
+  "Beside this route the executable has its own FSR 3, which its profile replaces: the choice between them is the Upscaling mode.",
+  "render_lines: the title's own dynamic resolution, in steps of 72 lines."
+ ],
+ "without_profile": false,
+ "code_bytes": "0x17e8d0c",
+ "image_bytes": "0x76797b0",
+ "patches": [
+  {"at": "0xddead4", "from": "803d09bb860301", "to": "803d09bb860300"},
+  {"at": "0xc155a7", "from": "803d3650a30300", "to": "803d3650a30301"},
+  {"at": "0xc3313b", "from": "803da274a10300", "to": "803da274a10301"},
+  {"at": "0xde065b", "from": "442225829f8603", "to": "0f1f8000000000"}
+ ],
+ "unchanged": [
+  {"at": "0xddead4", "bytes": 7},
+  {"at": "0xc155a7", "bytes": 7},
+  {"at": "0xc3313b", "bytes": 7},
+  {"at": "0xde065b", "bytes": 7}
+ ],
+ "blocks": {"shared": 0, "context": 0, "apart": true, "table": 67},
+ "output": [3840, 2160],
+ "render_lines": {"min": 720, "max": 2160, "default": 1440},
+ "render_size": "game",
+ "auto_exposure": true
+}

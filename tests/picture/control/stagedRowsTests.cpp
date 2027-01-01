@@ -55,6 +55,10 @@ PICTURE_TEST(StagedRowsLeaveOutWhatIsOff) {
 		const auto left = LeaveOut(Resolve(c, {.upscaler = upscaler, .output = output}, {}, {}), &size);
 		CHECK(size.out == left.empty() && (left.empty() ? std::string() : left[0].reason) == reason);
 	}
+	// What was staged for an upscaler that is left out goes with it, once the rest is judged without it.
+	StagedRows both {.up = true, .out = true, .upscaler = UpscalerKind::HlxDlss, .output = 1440};
+	CHECK(LeaveOut(Resolve(c, {.upscaler = both.upscaler, .output = 1440}, {.hdr = true}, {}), &both).size() == 1 && !both.up && both.out);
+	CHECK(LeaveOut(Resolve(c, {.output = 1440}, {.hdr = true}, {}), &both).size() == 1 && both.Count() == 0);
 	StagedRows none; // (what is not staged is not judged)
 	CHECK(LeaveOut(plan(true), &none).empty());
 }

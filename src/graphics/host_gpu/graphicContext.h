@@ -6,6 +6,8 @@
 #include "common/threads.h"
 #include "graphics/host_gpu/vulkanCommon.h" // IWYU pragma: export
 
+#include <array>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <span>
@@ -29,9 +31,9 @@ struct GraphicContext {
 	VmaAllocator                       allocator                             = nullptr;
 	bool                               memory_budget_ext_enabled             = false;
 	bool                               dma_buf_import_enabled                = false; // VK_EXT_external_memory_dma_buf
+	bool                               shader_float16_enabled                = false; // 16-bit floats in shaders (FSR 3 frame generation, LSFG)
 	bool                               external_semaphore_fd_enabled         = false; // KYTY_FRAMEGEN=mako, KYTY_FLIP_AHEAD_FENCE
-	// For LSFG's model on this device (picture/framegen/lsfg); the first and the last only where LSFG can be chosen
-	bool                               shader_float16_enabled                 = false;
+	// For LSFG's model on this device (picture/framegen/lsfg); the last only where LSFG can be chosen
 	bool                               robust_image_access2_enabled           = false;
 	bool                               storage_image_extended_formats_enabled = false;
 	// VK_EXT_image_drm_format_modifier, enabled only with KYTY_PRESENT_TILED_IMPORT=1 (swapchain.cpp)
@@ -39,6 +41,31 @@ struct GraphicContext {
 	Common::Mutex                      queue_mutex;
 	uint32_t                           queue_family = static_cast<uint32_t>(-1);
 	vk::Queue                          queue        = nullptr;
+	bool                               pass_times_enabled                    = false; // time stamps on the presenter's own queue, reset by the CPU (PassTimes)
+	// KYTY_PRESENT_QUEUE (0: off): a compute queue of the presenter's own (null: there is none, and all goes to `queue`). The title's native frame holds the one
+	// graphics ring for as long as it takes; what lies on a compute ring runs beside it.
+	Common::Mutex                      present_queue_mutex;
+	uint32_t                           present_queue_family = static_cast<uint32_t>(-1);
+	vk::Queue                          present_queue        = nullptr;
+	std::array<uint32_t, 2>            both_queue_families {}; // set with present_queue
+	// Another one of that family, for the copies of the title's display buffers (KYTY_PRESENT_QUEUE_FLIPS=0: none). Not the presenter's: such a copy waits in its queue
+	// until the title's frame is done, and what the presenter puts out meanwhile must not wait behind it. A copy that is queued ahead of its flip is ordered by the fence of
+	// the title's job (KYTY_FLIP_AHEAD_FENCE), any other by the flip's interrupt: nothing else holds it back, the kernel does not for every display buffer.
+	Common::Mutex                      flip_queue_mutex;
+	vk::Queue                          flip_queue = nullptr;
+	// All queues at once: for a shutdown.
+	void WaitIdle() {
+		Common::LockGuard graphics(queue_mutex), presents(present_queue_mutex), flips(flip_queue_mutex); // (nobody else holds two of them)
+		(void)device.waitIdle();
+	}
+	// An image or a buffer that both queues use, by turns.
+	template <class CreateInfo>
+	void ShareWithPresentQueue(CreateInfo& create) const {
+		if (present_queue == nullptr) return;
+		create.sharingMode           = vk::SharingMode::eConcurrent;
+		create.queueFamilyIndexCount = static_cast<uint32_t>(both_queue_families.size());
+		create.pQueueFamilyIndices   = both_queue_families.data();
+	}
 
 	[[nodiscard]] const vk::PhysicalDeviceProperties& GetPhysicalDeviceProperties() const {
 		return physical_device_properties;
@@ -51,6 +78,28 @@ struct GraphicContext {
 			physical_device.getFormatProperties(format, &it->second);
 		}
 		return it->second;
+	}
+
+	// A compute shader can write an image of this format with optimal tiling, also where it does not name the format (`writeonly image2D`).
+	[[nodiscard]] bool WritesWithoutFormat(vk::Format format) const {
+		// (asked for every picture, by several threads, about a handful of formats: remembered without a lock)
+		const auto asks = [&] {
+			vk::FormatProperties3 all {};
+			vk::FormatProperties2 properties {.pNext = &all};
+			physical_device.getFormatProperties2(format, &properties);
+			constexpr auto need = vk::FormatFeatureFlagBits2::eStorageImage | vk::FormatFeatureFlagBits2::eStorageWriteWithoutFormat;
+			return (all.optimalTilingFeatures & need) == need;
+		};
+		const uint64_t known = (uint64_t {static_cast<uint32_t>(format)} + 1) << 1u;
+		for (auto& one: m_writes_without_format) {
+			uint64_t had = one.load(std::memory_order_relaxed);
+			if (had == 0) {
+				const uint64_t now = known | (asks() ? 1u : 0u);
+				if (one.compare_exchange_strong(had, now, std::memory_order_relaxed)) had = now;
+			}
+			if ((had & ~uint64_t {1}) == known) return (had & 1u) != 0;
+		}
+		return asks();
 	}
 
 	[[nodiscard]] vk::Result GetImageFormatProperties(vk::Format format, vk::ImageType type,
@@ -101,6 +150,7 @@ struct GraphicContext {
 private:
 	mutable std::mutex                                 m_format_properties_mutex;
 	mutable std::map<vk::Format, vk::FormatProperties> m_format_properties;
+	mutable std::array<std::atomic<uint64_t>, 16>      m_writes_without_format {}; // 0: free; else the format + 1, and the lowest bit is the answer
 	mutable std::mutex                                 m_image_format_properties_mutex;
 	mutable std::map<std::tuple<vk::Format, vk::ImageType, vk::ImageTiling, vk::ImageUsageFlags,
 	                            vk::ImageCreateFlags>,

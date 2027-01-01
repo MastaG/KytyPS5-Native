@@ -202,6 +202,22 @@ PICTURE_TEST(GpuLinearTexture) {
 	CHECK(t.fields[2] == ((31u >> 2u) | (31u << 14u)) && t.fields[3] == (4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (9u << 28u)));
 }
 
+// The channels that a format does not hold are 0 and 1, as in the games' own images: a store goes by them too, and one into Kyty's 16_16 image lost the second.
+PICTURE_TEST(GpuImagesNameTheirChannels) {
+	constexpr uint32_t kZero = 0, kOne = 1, kX = 4, kY = 5, kZ = 6, kW = 7;
+	const auto select = [](uint32_t x, uint32_t y, uint32_t z, uint32_t w) { return x | (y << 3u) | (z << 6u) | (w << 9u); };
+	for (const auto& make: {+[](uint32_t format) { return LinearTexture(0x100000, 1920, 1080, format); }, +[](uint32_t format) { return TiledTexture(0x100000, {1920, 1080}, format); }}) {
+		CHECK(make(kRg16f).DstSelXYZW() == select(kX, kY, kZero, kOne));
+		for (const uint32_t one: {1u, 13u, kR32f}) CHECK(make(one).DstSelXYZW() == select(kX, kZero, kZero, kOne));
+		for (const uint32_t colours: {36u, 50u, kRgba16f}) CHECK(make(colours).DstSelXYZW() == select(kX, kY, kZ, kW));
+	}
+	// A format that Kyty learns to copy needs its place in SelectOf: with X, Y, Z, W by default one of two channels would lose the second.
+	for (uint32_t format = 0; format < 512; format++) {
+		const bool known = format == 1 || format == 13 || format == kR32f || format == kRg16f || format == 36 || format == 50 || format == kRgba16f;
+		CHECK((BytesPerElement(format) != 0) == known);
+	}
+}
+
 PICTURE_TEST(GpuPlainImages) {
 	CHECK(Plain2D(LinearTexture(0x10000, 32, 18, 71)));
 	CHECK(!Plain2D(LinearTexture(0x10000, 31, 18, 71)) && !Plain2D(LinearTexture(0x10000, 32, 17, 71)));
@@ -289,6 +305,8 @@ PICTURE_TEST(GpuControlMap) {
 	         {ProgramId::PssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, 0x23800, 0x200},
 	         {ProgramId::MvUe4, k_upscaler_mv_ue4, 0x27000, 0x200},
 	         {ProgramId::Scale4ExposedA1, k_upscaler_scale4_exposed_a1, 0x11800, 0x800},
+	         {ProgramId::Copy2Add, k_upscaler_copy2_add, 0x10800, 0x100},
+	         {ProgramId::TimesExposure, k_upscaler_times_exposure, 0x23E00, 0x200},
 	     }) {
 		CHECK(Get(o.id).words.data() == o.words && Get(o.id).at == o.at && Get(o.id).room == o.room);
 	}
@@ -306,10 +324,10 @@ PICTURE_TEST(GpuControlMap) {
 	         {SetId::PssrPack, 0x21800, 128, 64},   {SetId::PssrExposure, 0x23A00, 16, 64},   {SetId::PssrTm, 0x24000, 192, 64},
 	         {SetId::Mv, 0x27200, 128, 64},         {SetId::HistoryScale, 0x29200, 128, 64},
 	         {SetId::EarlyMv, 0x2B200, 128, 64},    {SetId::HistoryPlain, 0x2D200, 128, 64}, {SetId::Dump, 0x2F200, 384, 8},
-	         {SetId::Effects, 0x31000, 1280, 64}}) {
+	         {SetId::Effects, 0x31000, 1280, 64},   {SetId::Tone, 0x45000, 512, 16}}) {
 		CHECK(Get(o.id).at == o.at && Get(o.id).stride == o.stride && Get(o.id).count == o.count);
 	}
-	CHECK(kControlBytes == 0x45000 && kSlots == 64 && kTablesPerSlot == 10);
+	CHECK(kControlBytes == 0x47000 && kSlots == 64 && kTablesPerSlot == 10);
 }
 
 PICTURE_TEST(GpuControlMapCheck) { // what the static_assert would catch
@@ -334,7 +352,7 @@ PICTURE_TEST(GpuControlMapCheck) { // what the static_assert would catch
 	CHECK(!sound([](auto&, auto& s) { s[0].count++; }));        // Slot into Early
 	CHECK(!sound([](auto& p, auto&) { p[8].room = 0x801; }));   // FgGuides into Slot
 	CHECK(!sound([](auto&, auto& s) { s.back().at += 4; }));    // not at a multiple of 256
-	const auto last = static_cast<size_t>(SetId::Effects); // (it ends the buffer)
+	const auto last = static_cast<size_t>(SetId::Tone); // (it ends the buffer)
 	CHECK(sound([&](auto&, auto& s) { s[last].count = (kControlBytes - s[last].at) / s[last].stride; }));
 	CHECK(!sound([&](auto&, auto& s) { s[last].count = (kControlBytes - s[last].at) / s[last].stride + 1; })); // past the end
 }

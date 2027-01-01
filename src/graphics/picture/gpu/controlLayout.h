@@ -11,7 +11,7 @@
 
 namespace Picture::Gpu {
 
-inline constexpr uint32_t kControlBytes  = 0x45000;
+inline constexpr uint32_t kControlBytes  = 0x47000;
 inline constexpr uint32_t kSlots         = 64; // frames in flight, by id % kSlots
 inline constexpr uint32_t kTablesPerSlot = 10; // of SetId::Slot
 inline constexpr uint32_t kGuideSets     = 6;  // frame generation's guide sets in flight
@@ -43,6 +43,8 @@ enum class ProgramId : uint8_t {
 	MvUe4,         // a full motion field from velocity, depth and the camera
 	Stamp,         // KYTY_FRAME_LEDGER=stamp: a frame's number as blocks in its picture
 	Scale4ExposedA1, // Scale4A0 times an exposure, alpha 1
+	Copy2Add,      // Copy2 that adds two numbers: motion vectors without the camera's jitter
+	TimesExposure, // an image times an exposure image's pixel, where it is
 	Count
 };
 struct Program {
@@ -77,6 +79,8 @@ inline constexpr Program kPrograms[] = {
     {ProgramId::MvUe4, k_upscaler_mv_ue4, 0x27000, 0x200, 16},
     {ProgramId::Stamp, k_upscaler_stamp, 0x10900, 0x100, 8},
     {ProgramId::Scale4ExposedA1, k_upscaler_scale4_exposed_a1, 0x11800, 0x800, 64},
+    {ProgramId::Copy2Add, k_upscaler_copy2_add, 0x10800, 0x100, 8},
+    {ProgramId::TimesExposure, k_upscaler_times_exposure, 0x23E00, 0x200, 12},
 };
 
 enum class SetId : uint8_t {
@@ -101,14 +105,15 @@ enum class SetId : uint8_t {
 	Pssr,          // PSSR's plain scaling: a ring of its own, no frame id there
 	PssrPack,      // PssrPack
 	PssrExposure,  // the exposure a frame was compressed with (four floats)
-	PssrTm,        // PssrTmUnpackA0, and at +128 the copy of that exposure
+	PssrTm,        // PssrTmUnpackA0 and TimesExposure, and at +128 the copy of that exposure
 	FrameStamp,    // Stamp: by the frame's number in the ledger, more than a ring is ever behind
-	Mv,            // MvUe4
+	Mv,            // MvUe4, or Copy2Add
 	HistoryScale,  // Scale4ExposedA1, into the history of the game's TAA
 	EarlyMv,       // MvUe4 at the TAA of a frame whose last pass is upscaled: such a TAA run has a number of another count than the frames
 	HistoryPlain,  // as HistoryScale, but the scene, for a frame without a picture
 	Dump,          // the copies of a dump (KYTY_NATIVE_UPSCALER_DUMP_COUNT) beside an upscaler, a table an image; by the dump's number
 	Effects,       // the table of the pass that puts scene and effects together, with the raw scene in it (adapters/composite/effectsPass.h)
+	Tone,          // what a pass that makes a tone table is told, with a curve of Kyty's (adapters/tone/toneSettings.h): a new one only when it changes
 	Count
 };
 struct Set {
@@ -144,6 +149,7 @@ inline constexpr Set kSets[] = {
     {SetId::HistoryPlain, 0x2D200, 128, kSlots},
     {SetId::Dump, 0x2F200, 384, 8},
     {SetId::Effects, 0x31000, 1280, kSlots},
+    {SetId::Tone, 0x45000, 512, 16},
 };
 
 constexpr const Program& Get(ProgramId id) {

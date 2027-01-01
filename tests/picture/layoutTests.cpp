@@ -76,7 +76,7 @@ Expected Reference(const LayoutFacts& f, const Fit& fit) {
 		if (fixed && i == Role::Output && f.upscales && f.before_last_pass) {
 			const uint32_t h = f.output_lines;
 			if (h < 2160 && h >= f.fixed_render.h) {
-				r.w = out_h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(out_w) * h / out_h) : h * 16u / 9u;
+				r.w = h * 16u / 9u;
 				r.h = h;
 			}
 		}
@@ -180,6 +180,37 @@ PICTURE_TEST(LayoutKeeps4KWhereMoreIsRendered) { // before the last pass, whatev
 	}
 	f.fixed_render = {1920, 1080};
 	CHECK(Plan(f, {}).At(Role::Output).h == 1080 && Plan(f, {}).note == OutputNote::None);
+	// A render size whose fraction was dropped: the output is the one that was asked for, to the pixel.
+	for (const Size render: {Size {1715, 964}, Size {1720, 968}}) {
+		f.fixed_render = f.output = render;
+		for (const Size asked: {Size {1920, 1080}, Size {2560, 1440}, Size {3200, 1800}, Size {3840, 2160}}) {
+			f.output_lines   = asked.h;
+			const auto made = Plan(f, {}).At(Role::Output);
+			CHECK(made.w == asked.w && made.h == asked.h);
+		}
+	}
+}
+
+// An upscaler that reads the scene where the game has it: depth, motion and the picture, which is made in the format that the game's draw reads there.
+PICTURE_TEST(LayoutWithTheColourInPlace) {
+	const auto source = [](uint32_t format) { return Source {.extent = {2560, 1440}, .format = format, .present = true, .usable = true}; };
+	LayoutFacts f;
+	f.source[static_cast<size_t>(Role::Colour)] = f.source[static_cast<size_t>(Role::Output)] = source(71);
+	f.source[static_cast<size_t>(Role::Depth)]                                              = source(22);
+	f.source[static_cast<size_t>(Role::Motion)]                                             = source(29);
+	f.output       = {2560, 1440};
+	f.fixed_render = {2560, 1440};
+	f.output_lines = 2160;
+	f.taa = f.own_reactive = f.upscales = f.before_last_pass = true;
+	const auto with = Plan(f, {});
+	f.colour_in_place = true;
+	f.output_format   = 36;
+	const auto in_place = Plan(f, {});
+	for (const auto role: {Role::Depth, Role::Motion}) CHECK(in_place.At(role).w == 2560 && in_place.At(role).h == 1440 && in_place.At(role).format == with.At(role).format);
+	for (const auto role: {Role::Colour, Role::Reactive, Role::Composition}) CHECK(in_place.At(role).bytes == 0 && with.At(role).bytes != 0);
+	CHECK(in_place.At(Role::Output).w == 3840 && in_place.At(Role::Output).h == 2160 && in_place.At(Role::Output).format == 36 && with.At(Role::Output).format == 71);
+	f.output_lines = 1440;
+	CHECK(Plan(f, {}).At(Role::Output).w == 2560 && Plan(f, {}).At(Role::Output).h == 1440);
 }
 
 PICTURE_TEST(LayoutOfAPacket) {

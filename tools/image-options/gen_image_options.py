@@ -2,9 +2,11 @@
 """Writes everything that is made from beta/image-options.json (the image pipeline's catalog: rows, options, labels, texts,
 measured costs; image-pipeline-design.md section 5, "One catalog"):
   src/graphics/picture/control/imageOptionsCatalog.h   compiled into Kyty
+  src/graphics/picture/control/fallbackReasons.h       the same: why a choice does not run as asked, one enumerator a reason
   decky-plugin/src/imageOptions.json                   the Decky plugin's copy
-  tools/kytyps5-native/kytyps5-run.sh                  the upscalers' keys and labels and the outputs, between two marks (BEGIN, END)
+  tools/kytyps5-native/kytyps5-run.sh                  the upscalers' labels, the outputs and its fallbacks' reasons, between two marks (BEGIN, END)
   decky-plugin/main.py                                 the rows' keys and their values, likewise
+  decky-plugin/src/flagcatalog.ts                      the switches ("switches", "switch_rows") as rows of the flag manager, likewise
 
 Usage: gen_image_options.py [repository root]      (default: two levels above this script)
        gen_image_options.py --check [root]          (exit 1 when one of them differs)
@@ -13,15 +15,19 @@ They are checked in, so the script and the plugin need no catalog beside them wh
 the header with the JSON, the plugin's tests run --check. A catalog that leaves something out is not written (faults)."""
 import json
 import os
+import re
 import sys
 
 HEADER = "src/graphics/picture/control/imageOptionsCatalog.h"
+REASONS = "src/graphics/picture/control/fallbackReasons.h"
 SOURCE = "beta/image-options.json"
 DECKY = "decky-plugin/src/imageOptions.json"  # the Decky plugin's copy (rollup bundles files under its src only)
 RUN_SCRIPT = "tools/kytyps5-native/kytyps5-run.sh"
 PLUGIN = "decky-plugin/main.py"
+FLAGS = "decky-plugin/src/flagcatalog.ts"
 BEGIN = "# BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json\n"
 END = "# END image-options\n"
+IN_TS = "          // "  # (what the two lines begin with there, for "# ")
 
 
 def cstr(s):
@@ -48,6 +54,7 @@ def num(v, none):
     return none if v is None else repr(v) if isinstance(v, float) else str(int(v))
 
 
+MOST_SHORT = 18  # characters of a short reason: beside a row's value there is room for 26 today, and a translation is longer
 SIZES = {(r, o) for o in (1080, 1440, 2160) for r in (1080, 1440, 2160) if r <= o}  # (control/optionCosts.cpp, Bucket)
 
 
@@ -65,6 +72,8 @@ def faults(cat):
                 out.append("%s=%s: no label" % (key, o["value"]))
             if key in ("upscaler", "framegen") and not o.get("description"):
                 out.append("%s=%s: no description" % (key, o["value"]))
+            if "switch" in o and (o["switch"] not in cat["switches"] or o["switch"] not in cat["switch_rows"]):
+                out.append("%s=%s: %s is no switch" % (key, o["value"], o["switch"]))
             if o.get("missing", "") and o["missing"] not in reasons:
                 out.append("%s=%s: %s is no reason" % (key, o["value"], o["missing"]))
     upscalers = {o["value"] for o in rows["upscaler"][1:]}  # (the first is the game's own)
@@ -79,6 +88,13 @@ def faults(cat):
             out.append("memory of %s: measured, and counted as %s" % (u, counts_as[u]))
         if sorted(sizes) != sorted(SIZES):
             out.append("memory of %s: not one figure for each of %s" % (u, sorted(SIZES)))
+    codes = [x["code"] for x in cat["fallback_reasons"]]
+    out += ["fallback_reasons: %s twice" % c for c in sorted(set(codes)) if codes.count(c) > 1]
+    out += ["fallback_reasons: %r is no code" % c for c in codes if not re.fullmatch("[a-z][a-z0-9]*(_[a-z0-9]+)*", c)]
+    for x in cat["fallback_reasons"]:
+        out += ["fallback_reasons: %s has no %s" % (x["code"], k) for k in ("text", "short") if not x.get(k)]
+        if len(x.get("short", "").replace("{x}", "120")) > MOST_SHORT:
+            out.append("fallback_reasons: %s: %r is longer than %d" % (x["code"], x["short"], MOST_SHORT))
     for c in cat["costs"]:
         if c["option"] not in [o["value"] for o in rows.get(c["row"], [])]:
             out.append("costs: no option %s=%s" % (c["row"], c["option"]))
@@ -105,6 +121,7 @@ def generate(cat):
     w("\tconst char* label;")
     w("\tconst char* description;")
     w("\tconst char* missing; // the reason when its own files are not on this PC; \"\": it has none of its own")
+    w("\tconst char* keeps_speed = \"\"; // the description for a game that keeps its speed at any frame rate; \"\": the same one")
     w("};")
     w("struct Row {")
     w("\tconst char*   key;")
@@ -149,6 +166,8 @@ def generate(cat):
     w("\tconst char* region_of;  // another region's ID of the same game (its features and costs are keyed by that one), or \"\"")
     w("};")
     w("")
+    for name, on in cat["switches"].items():
+        w("inline constexpr bool k%s = %s; // that switch, where nobody has set it" % (enumerator(name.removeprefix("KYTY_").lower()) + "On", "true" if on else "false"))
     w("inline constexpr Group kGroups[] = {")
     for g in cat["groups"]:
         w("    {%s, %s}," % (cstr(g["key"]), cstr(g["label"])))
@@ -158,7 +177,8 @@ def generate(cat):
             continue
         w("inline constexpr Option kOptions_%s[] = {" % ident(r["key"]))
         for o in r["options"]:
-            w("    {%s, %s, %s, %s, %s}," % (cstr(o["key"]), cstr(o["value"]), cstr(o["label"]), cstr(o.get("description", "")), cstr(o.get("missing", ""))))
+            keeps = ", " + cstr(o["description_keeps_speed"]) if o.get("description_keeps_speed") else ""
+            w("    {%s, %s, %s, %s, %s%s}," % (cstr(o["key"]), cstr(o["value"]), cstr(o["label"]), cstr(o.get("description", "")), cstr(o.get("missing", "")), keeps))
         w("};")
     w("inline constexpr Row kRows[] = {")
     for r in cat["rows"]:
@@ -188,8 +208,6 @@ def generate(cat):
         w("    {%s, %s}," % (cstr(x["option"]), cstr(x["as"])))
     w("};")
     w("inline constexpr const char* kUpscalerMiBSource = %s;" % cstr(m["upscaler_source"]))
-    w("inline constexpr int         kPssrMiB           = %d;" % m["pssr"])
-    w("inline constexpr const char* kPssrSource        = %s;" % cstr(m["pssr_source"]))
     w("inline constexpr Title kTitles[] = {")
     for t in cat["titles"]:
         w("    {%s, %s, %s}," % (cstr(t["title"]), cstr(t["name"]), cstr(t.get("region_of", ""))))
@@ -217,12 +235,39 @@ def generate(cat):
     return "\n".join(L) + "\n"
 
 
+def enumerator(code):
+    return "".join(part.capitalize() for part in code.split("_"))
+
+
+def reasons_header(cat):
+    """fallbackReasons.h: the codes as an enumeration, and a table with its order."""
+    reasons = cat["fallback_reasons"]
+    return ("// Generated by tools/image-options/gen_image_options.py from beta/image-options.json: do not edit by hand.\n"
+            "// Why a choice does not run as asked (\"fallback_reasons\"). Code decides by the enumerator, never by a text.\n"
+            "#pragma once\n#include <cstdint>\n\nnamespace Picture::Control {\n\n"
+            "enum class Because : uint8_t {\n\tNone, // nothing is known, or there is nothing to say\n"
+            + "".join("\t%s,\n" % enumerator(x["code"]) for x in reasons)
+            + "\tCount\n};\n\nnamespace Catalog {\nstruct FallbackReason {\n"
+            "\tconst char* code; // in KYTY_FALLBACKS and the plan file\n"
+            "\tconst char* brief; // two or three words, after a colon. {x}: what Cause::detail has\n"
+            "\tconst char* text; // the same as sentences, without the last full stop\n};\n"
+            "inline constexpr FallbackReason kFallbackReasons[] = { // by Because\n    {\"\", \"\", \"\"},\n"
+            + "".join("    {%s, %s, %s},\n" % (cstr(x["code"]), cstr(x["short"]), cstr(x["text"])) for x in reasons)
+            + "};\n} // namespace Catalog\n\n} // namespace Picture::Control\n")
+
+
+def switch_lines(cat):
+    return "SWITCHES = %r  # what each is where nobody has set it\n" % (cat["switches"],)
+
+
 def run_script_lines(cat):
     """The part of the run script: Python, in single quotes (the script is a heredoc of the shell's, with quotes of its own)."""
     options = {r["key"]: r["options"] for r in cat["rows"]}
     outputs = tuple(sorted((o["value"] for o in options["output"] if o["value"]), key=int, reverse=True))
     return ("UPSCALER_LABEL = {\n%s}\n" % "".join("    %r: %r,\n" % (o["value"], o["label"]) for o in options["upscaler"])
-            + "KYTY_OUTPUTS = %r  # the outputs below 4K that Kyty's upscalers can fill\n" % (outputs,))
+            + switch_lines(cat)
+            + "KYTY_OUTPUTS = %r  # the outputs below 4K that Kyty's upscalers can fill\n" % (outputs,)
+            + "FALLBACK_REASONS = {\n%s}\n" % "".join("    %r: (%s, %s),\n" % (x["code"], json.dumps(x["short"]), json.dumps(x["text"])) for x in cat["fallback_reasons"] if x.get("start")))
 
 
 def plugin_lines(cat):
@@ -232,14 +277,21 @@ def plugin_lines(cat):
         values.setdefault(r["menu_key"], [])
         values[r["menu_key"]] += [o["value"] for o in r["options"]]
     lines = ["    %s: (%s),\n" % (json.dumps(k), ", ".join(json.dumps(v) for v in vs) + ("," if len(vs) == 1 else "")) for k, vs in values.items()]
-    return "IMAGE_ROWS = {\n%s}\n" % "".join(lines)
+    return switch_lines(cat) + "IMAGE_ROWS = {\n%s}\n" % "".join(lines)
 
 
-def with_lines(text, lines):
+def flag_lines(cat):
+    """The switches as rows of the flag manager, with what each is where nobody has set it."""
+    return "".join('          f("%s", "%s", "%s", "%s"),\n' % (name, cat["switch_rows"][name]["label"], "On" if on else "Off", cat["switch_rows"][name]["text"])
+                   for name, on in cat["switches"].items())
+
+
+def with_lines(text, lines, comment="# "):
     """The file `text` with these lines between its marks; None without the marks, or with more than one pair."""
-    if text.count(BEGIN) != 1 or text.count(END) != 1 or text.index(BEGIN) > text.index(END):
+    begin, end = (comment + m.removeprefix("# ") for m in (BEGIN, END))
+    if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
         return None
-    return text[:text.index(BEGIN) + len(BEGIN)] + lines + text[text.index(END):]
+    return text[:text.index(begin) + len(begin)] + lines + text[text.index(end):]
 
 
 def main(argv):
@@ -252,10 +304,10 @@ def main(argv):
     if faults(cat):
         print("\n".join(SOURCE + ": " + x for x in faults(cat)))
         return 1
-    outputs = {HEADER: generate(cat), DECKY: source}
-    for name, lines in ((RUN_SCRIPT, run_script_lines(cat)), (PLUGIN, plugin_lines(cat))):
+    outputs = {HEADER: generate(cat), REASONS: reasons_header(cat), DECKY: source}
+    for name, lines, comment in ((RUN_SCRIPT, run_script_lines(cat), "# "), (PLUGIN, plugin_lines(cat), "# "), (FLAGS, flag_lines(cat), IN_TS)):
         with open(os.path.join(root, name), encoding="utf-8", newline="") as f:
-            outputs[name] = with_lines(f.read(), lines)
+            outputs[name] = with_lines(f.read(), lines, comment)
         if outputs[name] is None:
             print("%s: not one pair of the lines %r and %r" % (name, BEGIN.strip(), END.strip()))
             return 1

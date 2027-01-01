@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Patches of Kyty's own for a title whose patch file is made of others' (beta/patches/merge.py adds them to it).
+
+     "District logo on every entry": the idea and the behaviour are those of clemtho's mod for another platform's version
+     (https://github.com/clemthohere/district-logos-always). Written anew for these two versions; nothing of the mod's code is in it. -->
+<Patch>
+  <TitleID>
+    <ID>PPSA38500</ID>
+    <ID>PPSA01547</ID>
+    <ID>PPSA29660</ID>
+  </TitleID>
+  <Metadata Title="PPSA38500" Name="District logo on every entry" Note="Shows a district's logo each time you enter a different district, not only the first time. Nothing more is marked or saved. After an idea by clemtho." Author="erewego" PatchVer="1.0" AppVer="01.003.001" AppElf="eboot.bin" CodeRoom="written">
+    <PatchList>
+      <!-- Once a frame the title looks whether the player is in another location, and whether that is a district. An undiscovered one gets the speed
+           check (40 m/s), is marked, and only a mark that is new shows the logo, for 4 seconds. A discovered one shows its name.
+           With this a discovered district that is not the last one entered takes the speed check too, and then goes to the logo past the mark. The title's
+           other checks stay: the HUD's comes before this, the setting for logos is asked here, and without it the name is shown as before.
+           Entered too fast, a discovered district shows its name and counts as the last one.
+           In the title's code: bl = 1, no district; r14b = 1, discovered; [rbp-578h], the location, its first word the hash of its name;
+           [rbp-588h], what follows the player's location, in rcx at name, hold and show.
+
+           new:     test bl, bl; jne name               ; no district
+                    mov rax, [rbp-578h]; mov eax, [rax]
+                    cmp [last], eax; mov [last], eax    ; (mov leaves the flags)
+                    jne check_speed                     ; another district
+                    test r14b, r14b; je check_speed     ; undiscovered: as before
+                    jmp name
+           waited:  test bl, bl; jne name               ; was too fast for a logo before, is not now; eax is the hash
+                    cmp [last], eax; mov [last], eax
+                    jne 1f
+                    test r14b, r14b; je mark
+                    jmp name
+                 1: test r14b, r14b; je mark
+                    jmp known
+           speed:   ja fast                             ; the speed check's result
+                    test r14b, r14b; jne known
+                    mov eax, [rax]; mov edx, [districts]; jmp mark       ; undiscovered: what the jump here replaced
+           fast:    test r14b, r14b; jne name
+                    jmp hold
+           known:   mov rax, [settings]; mov rdi, [rax+8]; mov rax, [rdi]; call [rax+50h]
+                    cmp byte ptr [rax+345h], 1          ; the setting for logos
+                    mov rcx, [rbp-588h]
+                    je show
+                    jmp name -->
+      <!-- The code, in a free part of the last code page. -->
+      <Line Type="bytes" Address="0x092cbe00"
+        Expect="00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        Value="84db0f85292ab5fc488b8588faffff8b003905a90166068905a30166060f858e2ab5fc4584f60f84852ab5fce9002ab5fc84db0f85f829b5fc39058101660689057b016606750e4584f60f84c528b5fce9dc29b5fc4584f60f84b728b5fceb2277124584f6751b8b008b15490e3f03e9a128b5fc4584f60f85b429b5fce9b42ab5fc488b05b7fd7b05488b7808488b07ff505080b84503000001488b8d78faffff0f84ef2ab5fce98529b5fc" />
+      <!-- The last district: a word behind the end of the program, in the rest of its last page. It is 0 at each start. -->
+      <Line Type="bytes" Address="0x0f92bfc0" Expect="00000000" Value="00000000" />
+      <!-- To "new", "waited" and "speed" of the code. -->
+      <Line Type="bytes" Address="0x05e1e825" Expect="4408f380fb010f8580000000" Value="e9d6d54a0390909090909090" />
+      <Line Type="bytes" Address="0x05e1e70c" Expect="4408f30f851c010000" Value="e920d74a0390909090" />
+      <Line Type="bytes" Address="0x05e1e927" Expect="770d8b008b1587e38906" Value="e934d54a039090909090" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="PPSA38500" Name="District logo on every entry" Note="Shows a district's logo each time you enter a different district, not only the first time. Nothing more is marked or saved. After an idea by clemtho." Author="erewego" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin" CodeRoom="written">
+    <PatchList>
+      <!-- The same for this version. -->
+      <!-- The code, in a free part of the last code page. -->
+      <Line Type="bytes" Address="0x0936be00"
+        Expect="00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        Value="84db0f8502babbfc488b8588faffff8b003905a9416a068905a3416a060f8567babbfc4584f60f845ebabbfce9d9b9bbfc84db0f85d1b9bbfc390581416a0689057b416a06750e4584f60f849eb8bbfce9b5b9bbfc4584f60f8490b8bbfceb2277124584f6751b8b008b15a9d23e03e97ab8bbfc4584f60f858db9bbfce98dbabbfc488b0587368005488b7808488b07ff505080b84503000001488b8d78faffff0f84c8babbfce95eb9bbfc" />
+      <!-- The last district: a word behind the end of the program, in the rest of its last page. It is 0 at each start. -->
+      <Line Type="bytes" Address="0x0fa0ffc0" Expect="00000000" Value="00000000" />
+      <!-- To "new", "waited" and "speed" of the code. -->
+      <Line Type="bytes" Address="0x05f277fe" Expect="4408f380fb010f8580000000" Value="e9fd45440390909090909090" />
+      <Line Type="bytes" Address="0x05f276e5" Expect="4408f30f851c010000" Value="e94747440390909090" />
+      <Line Type="bytes" Address="0x05f27900" Expect="770d8b008b150e188306" Value="e95b4544039090909090" />
+    </PatchList>
+  </Metadata>
+</Patch>

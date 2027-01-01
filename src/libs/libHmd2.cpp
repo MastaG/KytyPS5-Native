@@ -27,7 +27,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <new>
 #include <set>
 #include <string>
 #include <string_view>
@@ -96,6 +95,12 @@ struct SceHmd2ReprojectionInitializeParam {
 	void*    pSeeThroughBuff;
 	int32_t  reprojectionTiming;
 	uint32_t reserved[5];
+};
+
+// (as PPSA01556 fills it: the memory it allocated by the two functions for the sizes)
+struct SceHmd2ReprojectionMirroringParam {
+	void* pWorkMemory;
+	void* pDisplayBuff;
 };
 
 struct SceHmd2ReprojectionBuffer {
@@ -189,7 +194,10 @@ static_assert(sizeof(SceHmd2ReprojectionStatus) == 104);
 
 static std::atomic<bool> g_initialized = false;
 static std::mutex g_reprojection_mutex;
-static std::atomic<ReprojectionState*> g_reprojection_state {nullptr};
+// Kyty's own and not in the work memory the title gives: PPSA01556 frees that memory after sceHmd2ReprojectionTerminate, while a flip on
+// another thread may still ask for the mode.
+static ReprojectionState               g_reprojection;
+static std::atomic<ReprojectionState*> g_reprojection_state {nullptr}; // null: not initialized
 
 ReprojectionState* GetReprojectionState() {
 	return g_reprojection_state.load(std::memory_order_acquire);
@@ -222,6 +230,11 @@ static int32_t KYTY_SYSV_ABI Hmd2Initialize(const SceHmd2InitializeParam* param)
 	return OK;
 }
 
+static int32_t KYTY_SYSV_ABI Hmd2Terminate() {
+	PRINT_NAME();
+	return g_initialized.exchange(false) ? OK : ERROR_NOT_INITIALIZED;
+}
+
 static int32_t KYTY_SYSV_ABI Hmd2GetDeviceInformation(SceHmd2DeviceInformation* info) {
 	PRINT_NAME();
 	if (info == nullptr) {
@@ -231,7 +244,7 @@ static int32_t KYTY_SYSV_ABI Hmd2GetDeviceInformation(SceHmd2DeviceInformation* 
 	if (!g_initialized.load()) {
 		return ERROR_NOT_INITIALIZED;
 	}
-	const auto headset = Vr::OpenXrHeadsetState();
+	const auto headset = Vr::HeadsetNow();
 	// Titles ask this all the time and change between the TV and the headset by it: said when the answer changes.
 	static std::atomic<int> told {-1};
 	if (told.exchange(static_cast<int>(headset)) != static_cast<int>(headset)) {
@@ -240,7 +253,7 @@ static int32_t KYTY_SYSV_ABI Hmd2GetDeviceInformation(SceHmd2DeviceInformation* 
 	if (headset != Vr::HeadsetState::Absent) {
 		// READY; the lens separation and the field of view are the headset's (vrInput.h).
 		info->hmuMount               = headset == Vr::HeadsetState::Worn ? 1 : 0;
-		info->lensSeparationDistance = static_cast<uint8_t>(std::lround(Vr::OpenXrGetOptics().eye_offset_m * 2000.0f));
+		info->lensSeparationDistance = static_cast<uint8_t>(std::lround(Vr::ReadOptics().eye_offset_m * 2000.0f));
 		// Headset characteristics: 4000x2040 panel and 2 m virtual image distance.
 		info->deviceInfo.panelResolution = {PANEL_WIDTH, PANEL_HEIGHT};
 		info->virtualImageDistance       = 2.0f;
@@ -268,11 +281,16 @@ static int32_t KYTY_SYSV_ABI Hmd2GetFieldOfViewWithoutHandle(SceHmd2FieldOfView*
 	if (fov == nullptr) {
 		return ERROR_PARAMETER_NULL;
 	}
-	const auto optics = Vr::OpenXrGetOptics();
+	const auto optics = Vr::ReadOptics();
 	*fov              = {optics.out, optics.in, optics.top, optics.bottom};
 	LOGF("Hmd2: FOV tangents out=%f in=%f top=%f bottom=%f\n", fov->tanOut, fov->tanIn,
 	     fov->tanTop, fov->tanBottom);
 	return OK;
+}
+
+static int32_t KYTY_SYSV_ABI Hmd2GetFieldOfView(int32_t handle, SceHmd2FieldOfView* fov) {
+	PRINT_NAME();
+	return handle == HMD_HANDLE ? Hmd2GetFieldOfViewWithoutHandle(fov) : ERROR_HANDLE_INVALID;
 }
 
 static Graphics::SizeAlign KYTY_SYSV_ABI Hmd2ReprojectionQueryBufferSizeAlign() {
@@ -299,16 +317,54 @@ Hmd2ReprojectionInitialize(const SceHmd2ReprojectionInitializeParam* param, void
 	}
 	EXIT_NOT_IMPLEMENTED(param->pSeeThroughBuff != nullptr);
 	const auto display_size = ReprojectionDisplaySize();
-	auto* state = new (param->pReprojectionBuff) ReprojectionState;
-	if (param->reprojectionTiming != 0) {
-		state->timing_us.store(static_cast<uint32_t>(param->reprojectionTiming),
-		                      std::memory_order_relaxed);
-	}
-	g_reprojection_state.store(state, std::memory_order_release);
+	const auto timing       = param->reprojectionTiming != 0 ? static_cast<uint32_t>(param->reprojectionTiming) : REPROJECTION_TIMING_US;
+	g_reprojection.output_mode.store(0);
+	g_reprojection.timing_us.store(timing, std::memory_order_relaxed);
+	g_reprojection_state.store(&g_reprojection, std::memory_order_release);
 	LOGF("Hmd2: reprojection initialized work=%p display=%p size=%" PRIu64 " timing=%u\n",
-	     static_cast<void*>(state), param->pDisplayBuff, display_size.m_size,
-	     state->timing_us.load(std::memory_order_relaxed));
+	     param->pReprojectionBuff, param->pDisplayBuff, display_size.m_size, timing);
 	return OK;
+}
+
+static void LeaveVrMode(ReprojectionState& state) {
+	if (state.output_mode.exchange(0) != 0) {
+		std::fprintf(stderr, "Hmd2: VR mode off\n");
+		Vr::HeadsetShowsNothing();
+	}
+}
+
+// Leaves VR mode, too, if the title did not. PPSA01556 calls it when it goes back to the TV and initializes anew for the next time.
+static int32_t KYTY_SYSV_ABI Hmd2ReprojectionTerminate() {
+	PRINT_NAME();
+	std::scoped_lock lock {g_reprojection_mutex};
+	auto*            state = GetReprojectionState();
+	if (state == nullptr) {
+		return ERROR_REPROJECTION_NOT_INITIALIZED;
+	}
+	LeaveVrMode(*state);
+	g_reprojection_state.store(nullptr, std::memory_order_release);
+	return OK;
+}
+
+// Mirroring: the console shows the headset's picture on the TV, from memory of the title's. Kyty's TV shows it in VR mode anyway (videoOut.cpp,
+// HeadsetOnTv) and needs none, so the sizes are only the least a title can allocate, not a console's.
+static Graphics::SizeAlign KYTY_SYSV_ABI Hmd2ReprojectionGetMirroringSizeAlign() {
+	PRINT_NAME();
+	return {0x10000, 0x10000};
+}
+
+// Without a mirrored picture a title draws the TV's own: that one is not shown in VR mode.
+static int32_t KYTY_SYSV_ABI Hmd2ReprojectionEnableMirroring(const SceHmd2ReprojectionMirroringParam* param) {
+	PRINT_NAME();
+	if (GetReprojectionState() == nullptr) {
+		return ERROR_REPROJECTION_NOT_INITIALIZED;
+	}
+	return param != nullptr && param->pWorkMemory != nullptr && param->pDisplayBuff != nullptr ? OK : ERROR_PARAMETER_NULL;
+}
+
+static int32_t KYTY_SYSV_ABI Hmd2ReprojectionDisableMirroring() {
+	PRINT_NAME();
+	return GetReprojectionState() != nullptr ? OK : ERROR_REPROJECTION_NOT_INITIALIZED;
 }
 
 static int32_t KYTY_SYSV_ABI Hmd2ReprojectionEnableVrMode(uint64_t output_mode) {
@@ -319,7 +375,7 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionEnableVrMode(uint64_t output_mode) 
 	if (output_mode != OUTPUT_MODE_89_91HZ && output_mode != OUTPUT_MODE_119_88HZ) {
 		return VideoOut::VIDEO_OUT_ERROR_INVALID_VALUE;
 	}
-	if (Vr::OpenXrHeadsetState() == Vr::HeadsetState::Absent) { // (as sceHmd2GetDeviceInformation says)
+	if (Vr::HeadsetNow() == Vr::HeadsetState::Absent) { // (as sceHmd2GetDeviceInformation says)
 		return VideoOut::VIDEO_OUT_ERROR_NO_DEVICE;
 	}
 	uint64_t expected = 0;
@@ -338,10 +394,7 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionDisableVrMode() {
 	if (state == nullptr) {
 		return ERROR_REPROJECTION_NOT_INITIALIZED;
 	}
-	if (state->output_mode.exchange(0) != 0) {
-		std::fprintf(stderr, "Hmd2: VR mode off\n");
-		Vr::OpenXrShowNothing();
-	}
+	LeaveVrMode(*state);
 	return OK;
 }
 
@@ -372,7 +425,7 @@ static int32_t KYTY_SYSV_ABI Hmd2SetVibration(int32_t handle, int32_t frequency)
 		return ERROR_HANDLE_INVALID;
 	}
 	// A disconnected headset accepts any frequency.
-	return Config::VrEnabled() && static_cast<uint32_t>(frequency) > VIBRATION_FREQ_MAX
+	return Vr::HeadsetNow() != Vr::HeadsetState::Absent && static_cast<uint32_t>(frequency) > VIBRATION_FREQ_MAX
 	           ? ERROR_PARAMETER_INVALID
 	           : OK;
 }
@@ -418,28 +471,10 @@ static FlipPictures     g_flip_pictures;
 static Vr::HeadReadings g_heads;
 static std::atomic_bool g_stereo_seen {false};
 
-void KeepHead(int64_t flip_arg, const Vr::HeadReading& head) {
-	g_heads.Keep(PictureOfReading(flip_arg, g_open_picture.load(std::memory_order_relaxed)), head);
+void KeepHead(int64_t flip_arg, const Vr::HeadReading& head, bool to_come) {
+	g_heads.Keep(PictureOfReading(flip_arg, g_open_picture.load(std::memory_order_relaxed)), head, LibKernel::KernelGetProcessTime(), to_come);
 }
 
-
-static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParam(int32_t index, int64_t flip_arg,
-                                                      const SceHmd2ReprojectionParam* param,
-                                                      const void*                     option) {
-	PRINT_NAME();
-	if (GetReprojectionState() == nullptr) {
-		return ERROR_REPROJECTION_NOT_INITIALIZED;
-	}
-	if (param == nullptr || param->settings == nullptr) {
-		return ERROR_PARAMETER_NULL;
-	}
-	LOGF("\t index = %d, flip_arg = %" PRId64 ", layers = %d\n", index, flip_arg,
-	     param->settingCount);
-	// Without textures: the flip shows the registered ones, not what an earlier flip with this argument was given.
-	ReprojectionPicture dropped;
-	(void)g_flip_pictures.Take(index, flip_arg, dropped);
-	return option != nullptr ? ERROR_PARAMETER_INVALID : OK;
-}
 
 // What cannot be shown is said, each reason once a run.
 static void SayNotShown(const char* where, const char* why) {
@@ -451,9 +486,18 @@ static void SayNotShown(const char* where, const char* why) {
 	}
 }
 
-// KYTY_VR_TRACE=1: the layers a title gives, as they lie in memory: at each change of the layer type and every 300th
-// call, at most 60 a run. 472 bytes are what PPSA01317 fills.
-static void TraceLayer(int32_t index, int64_t flip_arg, const void* layer) {
+// KYTY_VR_LAYERS=0: of a title's picture only the first layer is shown. =room (test): panels are fixed to the room, where the title counts from, and
+// not to the head.
+enum class LayersMode { Off, Head, Room };
+static LayersMode Layers() {
+	const char*            e    = std::getenv("KYTY_VR_LAYERS");
+	const std::string_view mode = e != nullptr ? e : "";
+	return mode == "0" ? LayersMode::Off : mode == "room" ? LayersMode::Room : LayersMode::Head;
+}
+
+// KYTY_VR_TRACE=1: layer `number` of `count` of a picture as it lies in memory, whenever its type changes and at every 300th call, at most 30 times a
+// run. 472 bytes are what PPSA01317 fills.
+static void TraceLayer(int32_t index, int64_t flip_arg, int32_t number, int32_t count, const void* layer, size_t size) {
 	static const bool on = [] {
 		const char* e = std::getenv("KYTY_VR_TRACE");
 		return e != nullptr && e[0] == '1';
@@ -462,16 +506,20 @@ static void TraceLayer(int32_t index, int64_t flip_arg, const void* layer) {
 		return;
 	}
 	std::array<uint32_t, 118> w {};
-	std::memcpy(w.data(), layer, sizeof(w));
+	std::memcpy(w.data(), layer, std::min(size, sizeof(w)));
 	static std::mutex mutex;
-	static uint32_t   type = 0, calls = 0, lines = 0;
-	std::scoped_lock  lock {mutex};
-	if ((w[0] == type && ++calls % 300 != 0) || lines >= 60) {
+	struct Seen {
+		uint32_t type = 0, calls = 0, lines = 0;
+	};
+	static std::array<Seen, 8> all;
+	std::scoped_lock           lock {mutex};
+	auto&                      seen = all[std::min<size_t>(static_cast<size_t>(number), all.size() - 1)];
+	if ((w[0] == seen.type && ++seen.calls % 300 != 0) || seen.lines >= 30) {
 		return;
 	}
-	type = w[0];
-	lines++;
-	std::string text = fmt::format("vr trace: buffer {} flip_arg {}:", index, flip_arg);
+	seen.type = w[0];
+	seen.lines++;
+	std::string text = fmt::format("vr trace: buffer {} flip_arg {} layer {} of {}:", index, flip_arg, number + 1, count);
 	for (size_t i = 0; i < w.size(); i++) {
 		if (w[i] != 0) {
 			const float f = std::bit_cast<float>(w[i]);
@@ -479,6 +527,34 @@ static void TraceLayer(int32_t index, int64_t flip_arg, const void* layer) {
 		}
 	}
 	std::fprintf(stderr, "%s\n", text.c_str());
+}
+
+// The head a picture was drawn for, and what the log says about it and its field of view.
+static void GiveHead(const char* where, int64_t flip_arg, ReprojectionPicture& picture) {
+	picture.head = g_heads.Find(flip_arg);
+	if (picture.drawn && picture.head) {
+		const auto& drawn = *picture.drawn;
+		const auto& given = picture.head->optics;
+		// Said again when it is another by 0.02, and 30 times at most: the Steam Frame gives slightly other lenses with every picture.
+		static std::mutex           mutex;
+		static std::array<float, 2> told {};
+		static int                  lines = 0;
+		const std::array<float, 2>  now {drawn.out + drawn.in, given.out + given.in};
+		std::scoped_lock            lock {mutex};
+		if (lines < 30 && (std::abs(now[0] - told[0]) > 0.02f || std::abs(now[1] - told[1]) > 0.02f)) {
+			told = now;
+			lines++;
+			std::fprintf(stderr, "Hmd2: the title draws for %.3f out, %.3f in, %.3f up, %.3f down; the headset has %.3f, %.3f, %.3f, %.3f; eyes %.1f mm apart\n", drawn.out, drawn.in,
+			             drawn.top, drawn.bottom, given.out, given.in, given.top, given.bottom, given.eye_offset_m * 2000.0f);
+		}
+	}
+	if (picture.stereo) {
+		g_stereo_seen = true;
+		if (!picture.head) {
+			SayNotShown(where, "the head pose of this picture is not known: the last one is used");
+		}
+	}
+	TraceFrame("SetParam", flip_arg, picture.head ? picture.head->state : 0);
 }
 
 // As SetParam, with the layers' textures: what the flip of buffer `index` with this argument shows. PPSA01317 gives
@@ -500,7 +576,7 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParamWithBuffer(int32_t index, i
 	if (param->settingCount > 1) {
 		SayNotShown("sceHmd2ReprojectionSetParamWithBuffer", "layers after the first one");
 	}
-	TraceLayer(index, flip_arg, param->settings);
+	TraceLayer(index, flip_arg, 0, param->settingCount, param->settings, 472);
 	SceHmd2ReprojectionSettingHead head {};
 	std::memcpy(&head, param->settings, sizeof(head));
 	ReprojectionPicture picture;
@@ -517,27 +593,66 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParamWithBuffer(int32_t index, i
 			SayNotShown("sceHmd2ReprojectionSetParamWithBuffer", problem);
 		}
 	}
-	picture.head  = g_heads.Find(flip_arg);
 	picture.drawn = DrawnFieldOfView(param->settings);
-	if (picture.drawn && picture.head) {
-		const auto&                  drawn = *picture.drawn;
-		const auto&                  given = picture.head->optics;
-		static std::atomic<uint32_t> told {0}; // (the width, as a mark of a change)
-		const auto                   mark = static_cast<uint32_t>((drawn.out + drawn.in) * 1000.0f) << 16u | static_cast<uint32_t>((given.out + given.in) * 1000.0f);
-		if (told.exchange(mark) != mark) {
-			std::fprintf(stderr, "Hmd2: the title draws for %.3f out, %.3f in, %.3f up, %.3f down; the headset has %.3f, %.3f, %.3f, %.3f; eyes %.1f mm apart\n", drawn.out, drawn.in,
-			             drawn.top, drawn.bottom, given.out, given.in, given.top, given.bottom, given.eye_offset_m * 2000.0f);
-		}
-	}
-	if (picture.stereo) {
-		g_stereo_seen = true;
-		if (!picture.head) {
-			SayNotShown("sceHmd2ReprojectionSetParamWithBuffer", "the head pose of this picture is not known: the last one is used");
-		}
-	}
-	TraceFrame("SetParam", flip_arg, picture.head ? picture.head->state : 0);
+	GiveHead("sceHmd2ReprojectionSetParamWithBuffer", flip_arg, picture);
 	VideoOut::ReserveHeadsetPicture(index, picture);
 	g_flip_pictures.Set(index, flip_arg, picture); // (without textures when it cannot be shown: the flip is black)
+	return OK;
+}
+
+// As SetParamWithBuffer without textures: the flip shows those the buffer was registered with, for the head and the field of view said here.
+// PPSA01556 gives all its pictures so.
+static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParam(int32_t index, int64_t flip_arg,
+                                                      const SceHmd2ReprojectionParam* param,
+                                                      const void*                     option) {
+	PRINT_NAME();
+	if (GetReprojectionState() == nullptr) {
+		return ERROR_REPROJECTION_NOT_INITIALIZED;
+	}
+	if (param == nullptr || param->settings == nullptr) {
+		return ERROR_PARAMETER_NULL;
+	}
+	LOGF("\t index = %d, flip_arg = %" PRId64 ", layers = %d\n", index, flip_arg, param->settingCount);
+	if (option != nullptr) {
+		return ERROR_PARAMETER_INVALID;
+	}
+	const auto* layers = static_cast<const SceHmd2ReprojectionParamVr3d*>(param->settings);
+	const auto  count  = std::min(param->settingCount, static_cast<int32_t>(REPROJECTION_MAX_SOURCE_COUNT));
+	const auto  mode   = Layers();
+	if (param->settingCount > 1 && (count < param->settingCount || mode == LayersMode::Off)) {
+		SayNotShown("sceHmd2ReprojectionSetParam", mode == LayersMode::Off ? "layers after the first one (KYTY_VR_LAYERS=0)" : "layers after the fifth one");
+	}
+	for (int32_t i = 0; i < count; i++) {
+		TraceLayer(index, flip_arg, i, param->settingCount, layers + i, sizeof(SceHmd2ReprojectionParamVr3d));
+	}
+	ReprojectionPicture picture;
+	picture.registered = true;
+	if (count > 0) {
+		SceHmd2ReprojectionParamVr3d first {};
+		std::memcpy(&first.layerType, layers, sizeof(first.layerType));
+		if (first.layerType == REPROJECTION_LAYER_TYPE_VR3D) { // (a flat one is shorter)
+			std::memcpy(&first, layers, sizeof(first));
+		}
+		picture.stereo = first.layerType == REPROJECTION_LAYER_TYPE_VR3D;
+		picture.drawn  = DrawnFieldOfView<SceHmd2ReprojectionParamVr3d>(layers);
+		GiveHead("sceHmd2ReprojectionSetParam", flip_arg, picture);
+		for (int32_t i = 1; i < count && mode != LayersMode::Off; i++) {
+			auto&       layer = picture.layers[picture.layer_count];
+			const char* why   = nullptr;
+			if (!ReadLayerParam(layers + i, first, layer, &why)) {
+				SayNotShown("sceHmd2ReprojectionSetParam", why);
+				continue;
+			}
+			if (mode == LayersMode::Room && layer.type == REPROJECTION_LAYER_TYPE_PANEL) {
+				Vr::VrPose head {true};
+				std::copy_n(first.orientation, 4, head.orientation);
+				std::copy_n(first.position, 3, head.position);
+				layer.pose = Vr::Compose(Vr::Inverse(head), layer.pose);
+			}
+			picture.layer_count++;
+		}
+	}
+	g_flip_pictures.Set(index, flip_arg, picture);
 	return OK;
 }
 
@@ -557,30 +672,59 @@ void TraceFrame(const char* what, int64_t flip_arg, uint64_t value) {
 	}
 }
 
-bool TakeFlipPicture(int32_t index, int64_t flip_arg, ReprojectionPicture& out) {
+// The foveation tables of a picture that flips now.
+static void ReadSpread(ReprojectionPicture& picture) {
+	if (!picture.spread_from) {
+		return;
+	}
+	// The title gave their addresses some pictures ago; one that ends, or leaves the headset, may have given the memory back.
+	const char* problem = nullptr;
+	bool        there   = true;
+	for (const auto& eye: picture.spread_from->at) {
+		for (const auto& table: eye) {
+			there = there && LibKernel::Memory::IsGuestReadable(reinterpret_cast<uint64_t>(table.data()), table.size_bytes());
+		}
+	}
+	if (there) {
+		picture.spread = ReadSpreadTables(*picture.spread_from, &problem);
+	} else {
+		problem = "foveation tables whose memory is gone: the picture stays as it was drawn";
+	}
+	if (problem != nullptr) {
+		SayNotShown("a headset flip", problem);
+	}
+}
+
+ReprojectionPicture TakeFlipPicture(int32_t index, int64_t flip_arg, const ReprojectionPicture& registered) {
 	TraceFrame("Flip", flip_arg);
-	if (!g_flip_pictures.Take(index, flip_arg, out)) {
-		return false;
-	}
-	if (out.spread_from) {
-		// The title gave their addresses some pictures ago; one that ends, or leaves the headset, may have given the memory back.
-		const char* problem = nullptr;
-		bool        there   = true;
-		for (const auto& eye: out.spread_from->at) {
-			for (const auto& table: eye) {
-				there = there && LibKernel::Memory::IsGuestReadable(reinterpret_cast<uint64_t>(table.data()), table.size_bytes());
+	ReprojectionPicture given;
+	const bool          any = g_flip_pictures.Take(index, flip_arg, given);
+	ReprojectionPicture out = any && !given.registered ? std::move(given) : registered;
+	out.layer_count         = 0; // (a buffer's other layers are shown when they are named)
+	if (any && given.registered) {
+		out.head        = given.head;
+		out.drawn       = given.drawn;
+		const char* why = nullptr;
+		JoinLayers(given, registered, out, &why);
+		// As with the tables below: the title may have given the memory back since it registered the buffer.
+		const auto shown = std::remove_if(out.layers.begin(), out.layers.begin() + out.layer_count, [&](const ReprojectionLayer& layer) {
+			for (const auto& words: layer.textures) {
+				Graphics::ShaderTextureResource texture;
+				std::memcpy(texture.fields, words.data(), sizeof(texture.fields));
+				if (!LibKernel::Memory::IsGuestReadable(texture.Base40(), layer.bytes)) {
+					why = "a layer over the picture whose memory is gone";
+					return true;
+				}
 			}
-		}
-		if (there) {
-			out.spread = ReadSpreadTables(*out.spread_from, &problem);
-		} else {
-			problem = "foveation tables whose memory is gone: the picture stays as it was drawn";
-		}
-		if (problem != nullptr) {
-			SayNotShown("a headset flip", problem);
+			return false;
+		});
+		out.layer_count = static_cast<uint32_t>(shown - out.layers.begin());
+		if (why != nullptr) {
+			SayNotShown("a headset flip", why);
 		}
 	}
-	return true;
+	ReadSpread(out);
+	return out;
 }
 
 // No reprojection pass runs on the host, so every status field is zero.
@@ -614,7 +758,7 @@ static int32_t GazeResult(const SceHmd2GazeGetResultParam* param, Result* result
 	result->status        = GAZE_TRACKING_STATUS_DISABLE;
 	result->gazeDirection = {0.0f, 0.0f,
 	                         -1.0f}; // The display center; +z points away from the lens.
-	if (const auto gaze = Vr::OpenXrGetGaze(); Config::VrEnabled() && gaze.valid) {
+	if (const auto gaze = Vr::ReadGaze(); Config::VrEnabled() && gaze.valid) {
 		result->status        = GAZE_TRACKING_STATUS_ENABLE;
 		result->gazeDirection = {gaze.direction[0], gaze.direction[1], gaze.direction[2]};
 		if constexpr (std::is_same_v<Result, SceHmd2GazeResult>) {
@@ -651,6 +795,26 @@ bool GetRegisteredPicture(const void* reprojection_buffer, ReprojectionPicture& 
 		SayNotShown("a registered reprojection buffer", why);
 		return false;
 	}
+	const char* problem = nullptr;
+	out.spread_from     = FindSpreadTables(*buffer->src, &problem);
+	if (problem != nullptr) {
+		SayNotShown("a registered reprojection buffer", problem);
+	}
+	for (uint32_t i = 1; i < buffer->srcCount && out.stereo && Layers() != LayersMode::Off; i++) {
+		auto& layer = out.layers[out.layer_count];
+		if (!ReadRegisteredLayer(buffer->src[i], i, layer, &why)) {
+			SayNotShown("a registered reprojection buffer", why);
+			continue;
+		}
+		for (const auto& words: layer.textures) {
+			Graphics::ShaderTextureResource texture;
+			std::memcpy(texture.fields, words.data(), sizeof(texture.fields));
+			Graphics::TileSizeAlign size {};
+			Graphics::TileGetTextureTotalSize(texture.Format(), layer.width, layer.height, 1, 1, texture.TileMode(), false, size);
+			layer.bytes = std::max(layer.bytes, size.size * (uint64_t {texture.BaseArray5()} + 1));
+		}
+		out.layer_count++;
+	}
 	return true;
 }
 
@@ -670,12 +834,19 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetTiming(int32_t timing) {
 
 LIB_DEFINE(InitHmd2_1) {
 	LIB_FUNC("c812oYs7Vsc", Hmd2::Hmd2Initialize);
+	LIB_FUNC("QU2M1pPNbaY", Hmd2::Hmd2Terminate);
 	LIB_FUNC("bIi4YUfSRys", Hmd2::Hmd2GetDeviceInformation);
 	LIB_FUNC("4BlE4IPXP0Q", Hmd2::Hmd2GetDeviceInformationByHandle);
+	LIB_FUNC("E+b+c1Idyew", Hmd2::Hmd2GetFieldOfView);
 	LIB_FUNC("gF8+lvc7GuQ", Hmd2::Hmd2GetFieldOfViewWithoutHandle);
 	LIB_FUNC("U-CnbmeyYaA", Hmd2::Hmd2ReprojectionQueryBufferSizeAlign);
 	LIB_FUNC("-C2nkoEYOnU", Hmd2::Hmd2ReprojectionQueryDisplayBufferSizeAlign);
 	LIB_FUNC("C0rPwER-yxg", Hmd2::Hmd2ReprojectionInitialize);
+	LIB_FUNC("4Q11W4M2h5Q", Hmd2::Hmd2ReprojectionTerminate);
+	LIB_FUNC("Pb1d+j-bBSc", Hmd2::Hmd2ReprojectionGetMirroringSizeAlign); // the work memory
+	LIB_FUNC("wEO+gMHs9NU", Hmd2::Hmd2ReprojectionGetMirroringSizeAlign); // the display buffer
+	LIB_FUNC("Qx7SkcgAzok", Hmd2::Hmd2ReprojectionEnableMirroring);
+	LIB_FUNC("asilo8VNGvg", Hmd2::Hmd2ReprojectionDisableMirroring);
 	LIB_FUNC("VVvFh51o20s", Hmd2::Hmd2ReprojectionEnableVrMode);
 	LIB_FUNC("wj1kOyNF4vM", Hmd2::Hmd2ReprojectionDisableVrMode);
 	LIB_FUNC("FkQX7rjFomk", Hmd2::Hmd2ReprojectionSetTiming);

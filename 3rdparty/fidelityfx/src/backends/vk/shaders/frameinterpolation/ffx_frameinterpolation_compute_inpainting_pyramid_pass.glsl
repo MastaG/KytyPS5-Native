@@ -26,6 +26,9 @@
 #extension GL_EXT_samplerless_texture_functions : require
 
 #define FFX_FRAMEINTERPOLATION_BIND_SRV_OUTPUT                          0
+#if KYTY_FI_FILL_IMAGE
+#define FFX_FRAMEINTERPOLATION_BIND_SRV_INPAINTING_MASK                 17
+#endif
 
 #define FFX_FRAMEINTERPOLATION_BIND_UAV_COUNTERS                        1
 #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_PYRAMID_MIPMAP_0     2

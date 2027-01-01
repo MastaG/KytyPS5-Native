@@ -13,11 +13,16 @@
 #include "common/subsystems.h"
 #include "common/systemInfo.h"
 #include "common/threads.h"
+#include "graphics/native_gpu/libraryCall.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/titleExit.h"
+#include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window.h"
+#include "graphics/shader/shader.h"
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
@@ -29,6 +34,7 @@
 #include "libs/network.h"
 #include "loader/additionalContent.h"
 #include "loader/runtimeLinker.h"
+#include "loader/symbolDatabase.h"
 #include "loader/systemContent.h"
 #include "loader/vrSupport.h"
 #include "profileCounts.h"
@@ -71,6 +77,22 @@ static void KytyClose() {
 	LOGF("done!\n");
 
 	Common::Subsystems::EmergencyShutdownActive();
+}
+
+// The title has called exit: on the thread that did, before KytyClose.
+static void TitleExits(int status, void* /*context*/) {
+	const auto [how, because] = Libs::Link::HowItEnded({status, Libs::Graphics::UserLeft(), Libs::Vr::SinceFirstPictureMs(), Libs::Controller::SincePressMs()});
+	Log::WriteToConsoleAndLog(fmt::format("The title has ended itself (status {}): {}, for {}\n", status, how == Libs::Link::Ends::Quit ? "its player's wish" : "not known as its player's wish", because));
+	NativeUpscaler::GameWillEnd(); // (its two seconds and those of the next line run at the same time: a player waits for both)
+	const bool stopped = Libs::Link::StopWithin(Libs::Link::LEAVE_MS, how);
+	NativeUpscaler::GameEnds();
+	if (stopped) {
+		return;
+	}
+	// Its threads still run, and use what exit destroys next: who plays with which pad, the app's screen, the lenses. So nothing is destroyed.
+	KytyClose();
+	std::fflush(nullptr);
+	std::_Exit(status);
 }
 
 static void MountOrCreateDir(const std::filesystem::path& dir, const std::string& point) {
@@ -167,15 +189,15 @@ static void MountAppOverlay(const std::filesystem::path& app0_dir, const std::fi
 	}
 }
 
-// Whether this start may have a headset. The executable the title was started with says it: a second one (LoadExec) goes
-// on with what the first had, and with the headset unplugged if it was.
+// Whether this start may have a headset: one is wanted and may come. Where none can come from the title runs as without VR, to the last call. The executable the
+// title was started with says whether it supports VR: a second one (LoadExec) goes on with what the first had, and with the headset unplugged if it was.
 static void StartVr(const Config::ConfigOptions& cfg, const std::filesystem::path& title, bool second) {
-	Config::SetVrEnabled(Loader::VrForStart(cfg, title));
-	if (second && (cfg.vr_enabled || cfg.vr_if_supported)) {
+	Config::SetVrEnabled(Libs::Vr::HeadsetMayCome() && Loader::VrForStart(cfg, title)); // (in this order: with nothing of VR open the executable is not read for it)
+	if (second && (cfg.vr_enabled || cfg.vr_if_supported)) { // (also when no headset can come: the menu's row says it of the title, and this executable may not name the library)
 		Loader::SetTitleSupportsVr(Loader::SupportsVr(title).value_or(false));
 	}
 	if (Config::VrEnabled() && std::getenv(Libs::Vr::UnpluggedVariable) != nullptr) {
-		Libs::Vr::OpenXrSwitch(false);
+		Libs::Vr::SwitchHeadset(false);
 	}
 }
 
@@ -230,19 +252,40 @@ static void LoadElf(const std::filesystem::path& elf, bool dbg_print_reloc = fal
 	}
 }
 
-static void Execute(const std::filesystem::path& game_patch) {
-	std::thread([game_patch] {
-		Common::Singleton<Loader::RuntimeLinker>::Instance()->Execute(game_patch);
+static void Execute(const std::vector<std::filesystem::path>& game_patches) {
+	std::thread([game_patches] {
+		Common::Singleton<Loader::RuntimeLinker>::Instance()->Execute(game_patches);
 	}).detach();
 	Libs::Graphics::WindowRun();
 	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
 	const int status = Libs::Graphics::GameExitStatus();
+	// (the window's loop ends by the menu, by a signal that SDL takes, or because the window was closed)
+	using Libs::Link::Ends;
+	NativeUpscaler::GameWillEnd(); // (as in TitleExits)
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0 ? Ends::GoesOn : Libs::Graphics::UserLeft() ? Ends::Quit : Ends::Outside);
+	NativeUpscaler::GameEnds();
 	if (status != 0) {
 		Log::WriteToConsoleAndLog(
 		    fmt::format("Restart game: exit status {}, the launch wrapper starts the game again\n", status));
 		std::fflush(nullptr);
 	}
 	std::quick_exit(status);
+}
+
+int CheckQssr(bool missing) {
+	Common::Subsystems subsystems;
+	subsystems.Initialize<Config::Lifecycle>();
+	Config::ConfigOptions silent; // (the answer is on stdout: no log of calls between its lines)
+	silent.printf_direction = Config::LogDirection::Silent;
+	Config::Load(silent);
+	subsystems.Initialize<Log::Lifecycle>();
+	// The processor alone, whatever the environment says (a game's has this switch on): a game may be running, and its GPU memory is none of this one's business.
+	setenv("KYTY_NATIVE_GPU_GEM", "0", 1);
+	subsystems.Initialize<Libs::LibKernel::Memory::Lifecycle>();
+	Libs::Graphics::ShaderInit(); // (a part of the start of Graphics: the library makes its shaders known when it starts)
+	Loader::SymbolDatabase functions;
+	Libs::InitAll(&functions);
+	return NativeUpscaler::CheckQssr(functions, &Libs::Graphics::NativeGpu::WalkCall, missing);
 }
 
 void Run(const RunOptions& options) {
@@ -268,6 +311,7 @@ void Run(const RunOptions& options) {
 		Loader::SystemContentSetIconPath(over.empty() ? sce_sys / "icon0.png" : over);
 	}
 
+	NativeUpscaler::TakeQssr(options.app0_dir);
 	PrintSystemInfo();
 	std::string title_id;
 	Loader::SystemContentParamSfoGetString("TITLE_ID", &title_id);
@@ -287,6 +331,8 @@ void Run(const RunOptions& options) {
 	ProfileCounts::Start(title_id);
 
 	int ok = atexit(KytyClose);
+	EXIT_NOT_IMPLEMENTED(ok != 0);
+	ok = on_exit(TitleExits, nullptr);
 	EXIT_NOT_IMPLEMENTED(ok != 0);
 
 	// Guest threads are still running, so skip KytyClose() and only flush emergency state.
@@ -313,7 +359,7 @@ void Run(const RunOptions& options) {
 
 	LoadElf(options.elf);
 
-	Execute(options.game_patch);
+	Execute(options.game_patches);
 }
 
 } // namespace Emulator

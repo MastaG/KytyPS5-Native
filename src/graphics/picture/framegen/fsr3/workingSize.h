@@ -3,12 +3,14 @@
 #pragma once
 #include "graphics/picture/framegen/fsr3/images.h"
 #include "graphics/picture/framegen/fsr3/report.h"
+#include "graphics/picture/framegen/fsr3/scaler.h"
 
 namespace Picture::FrameGen::Fsr3 {
 
 class WorkingSize {
 public:
-	WorkingSize(GraphicContext& graphics, uint32_t height, bool exact, Health& health): g(graphics), height(height), exact(exact), health(health) {}
+	WorkingSize(GraphicContext& graphics, uint32_t height, bool exact, Health& health, Queues queues, Scaler& scaler)
+	    : g(graphics), height(height), exact(exact), health(health), queues(queues), scaler(scaler) {}
 
 	bool Takes(const Target& frame) const; // whether this frame is one to scale
 	bool Made() const { return current || previous || output; }
@@ -30,6 +32,8 @@ private:
 	const uint32_t  height; // 0: never
 	const bool      exact;  // a whole-number scale back up copies each pixel as a block
 	Health&         health;
+	const Queues    queues;
+	Scaler&         scaler;
 	OwnedImage      current, previous, output;
 };
 

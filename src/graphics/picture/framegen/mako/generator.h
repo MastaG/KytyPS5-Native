@@ -21,6 +21,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
+#include "graphics/picture/framegen/hud/rules.h"
 #include "graphics/picture/framegen/mako/settings.h"
 #include "graphics/picture/framegen/unusableFrames.h"
 
@@ -42,6 +43,7 @@ struct FrameRef {
 	vk::Format    format = vk::Format::eUndefined;
 	uint64_t      guides = 0;       // the boundary of the frame's guides (depth, motion, picture without HUD); 0: not known, kNoGuides: it has none
 	vk::Image     image  = nullptr; // the view's image: a dump copies the generated frame from it
+	vk::Rect2D    marked {};        // as Fsr3::Target's: belongs to the scene, though the picture without HUD does not have it; empty: nothing
 };
 
 // PRESENT only. Whatever a call records reads or writes images of the generator's own, so the presenter reports the tick of
@@ -52,6 +54,8 @@ public:
 
 	// It could not start or was lost: no frame generation until the presenter makes a new one.
 	[[nodiscard]] virtual bool Failed() const = 0;
+	// ... and what that says about another one.
+	[[nodiscard]] virtual Ended HowEnded() const { return Ended::ForGood; }
 	// False: it is not there yet, or has failed. It is given no frame then, and asked for none.
 	[[nodiscard]] virtual bool Ready() const = 0;
 	// The next frame starts a new history (a pause, an unusable frame): it is not interpolated with the one before.
@@ -70,6 +74,11 @@ public:
 	[[nodiscard]] virtual bool OutputReadsReal() const { return false; }
 	// The presenter's tick of a submission that used the generator's images (they are freed only after it).
 	virtual void Submitted(uint64_t tick) = 0;
+	// Before each real frame: whether HUD elements go with the scene in the generated ones (hud/step.h).
+	virtual void SetHudMoves(Hud::Wish wish) = 0;
+
+	// Records what a compute queue does not run (a blit).
+	[[nodiscard]] virtual bool NeedsGraphicsQueue() const { return true; }
 
 	// The dynamic cadence, in place of steps 1 to 3, only of one that CanDynamic: guides are taken when a real frame is queued (TakeGuides,
 	// held until its pair is formed; GuideSource::release drops them), each real frame goes in once, in order (RecordInputDynamic consumes `guides`; null:

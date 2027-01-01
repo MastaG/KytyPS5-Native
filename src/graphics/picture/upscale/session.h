@@ -9,12 +9,15 @@
 #include <string>
 
 #include "common/childLauncher.h"
+#include "common/standstill.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/memory/pressure.h"
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/inFrame.h"
 #include "graphics/picture/upscale/networkSize.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/sharedImages.h"
@@ -49,6 +52,8 @@ public:
 		// The FSR 3.1 server in this process: Kyty's end of its socket, or -1; and, once that is closed, the wait for its end.
 		std::function<int()>               fsr31_start;
 		std::function<bool(double seconds)> fsr31_join;
+		// The one of Server::InFrame, made at the first question. Null: this Kyty has none.
+		std::function<InFrame*()> in_frame;
 		// The network knows nothing of the game's frames any more: it was built again.
 		std::function<void()> network_new;
 		// The shared images of the run are no longer there.
@@ -58,8 +63,12 @@ public:
 		std::function<void(long mib, bool short_of_memory)> memory_back;
 		// There is something to stop: the frame worker, which does it, must run.
 		std::function<void()> wake_worker;
-		// Whether somebody looks for room for a run that ended for lack of memory (RoomAgain). If not it has failed as any other (Machine::waits).
+		// Whether somebody looks for room for a run that ended for lack of memory (RoomAgain). If not it has failed as any other (Machine::waits). One that was only
+		// late comes back in any case.
 		bool looks_for_room = true;
+		// A server that lives and is late is waited for (FrameFailed, TryOut), and one given up comes back; whether it was for lack of memory is told by how long
+		// memory was waited for. If not, its first late answer ends the run, for good unless the system was just seen short of memory, whatever was waited for.
+		bool patient = false;
 	};
 	Session(const Parts& parts, const Pipelining& pipelining): parts_(parts), pipelining_(pipelining), machine_ {.waits = parts.looks_for_room} {}
 
@@ -84,7 +93,7 @@ public:
 	[[nodiscard]] bool GpuStuckTwice() const { return parts_.images.Full(); }
 	struct Runs {
 		uint32_t    on = Wire::kRunsUnknown; // Wire::Runs
-		std::string why;                     // when that is not what was asked for
+		std::string why;                     // when that is not what was asked for. Of Server::InFrame: why it does not run
 	};
 	[[nodiscard]] Runs RunsOn() const;
 	// Frames in a row that this run has served, from its last failure or ForgetServed on.
@@ -96,10 +105,9 @@ public:
 	// The system has too little memory left for `run` (Machine::generation): it is over, and its server goes at once, before the images. False: that run is over
 	// already, or has not begun.
 	bool GiveWay(uint32_t run);
-	// The system has less than the margin at this moment (Memory::Pressure::BelowMargin). What fails within a second of it fails for lack of memory: a server that
-	// has just died has given its memory back already, so what there is then says nothing.
-	void NoteShort() { short_at_.store(MonoSec()); }
-	// There is room again for what `run` has lost, or was refused: a frame may start the next one. False: that is over, by another choice.
+	// What memory there is at this moment, from whoever has just looked: whether what fails next fails for lack of it (Memory::LackOfMemory).
+	void NoteMemory(const Memory::SystemMemory& now);
+	// There is room again for what `run` has lost, or was refused, or its time after being late is over: a frame may start the next one. False: that is over, by another choice.
 	bool RoomAgain(uint32_t run);
 	// The player has made another choice, and it is stored: a failure of the former one no longer counts.
 	void NewAttempt();
@@ -115,19 +123,30 @@ public:
 	// No frame is let in any more until the network has been built for the size of `numbers`, those of a frame that came in it; under the lock under which frames are
 	// let in. Never waits. Nothing when it does not run.
 	void AskBuild(const FrameNumbers& numbers);
+	// Server::InFrame: it is over, in play, for this reason. Never waits.
+	void EndInFrame(std::string why);
 
 	// ---- Within that work ----
 	// Starts the server, sends it the layout, maps its images and lets it make a trial over them. Nothing: that failed; the log says why, and nothing is
 	// left of it.
 	std::optional<SharedImages::Textures> Connect(const StartPlan& plan);
 	void                                  RefuseForMemory(); // there is too little memory for it
+	// Server::InFrame, in the place of Connect: it has its memory, and pictures may be recorded. False: RunsOn().why. `room`: InFrame::Start's.
+	bool StartInFrame(const InFrame::Ask& ask, const std::function<std::string(uint64_t bytes)>& room);
 
 	// ---- The frame worker ----
 	[[nodiscard]] HelperLink* Link(); // null: there is no server
 	[[nodiscard]] int         OutputFile() const { return parts_.images.OutputFile(); }
 	void                      FrameOk();
-	// No frame is let in any more, and the server goes. During a stop: that goes on. `no_room`: it was for lack of memory.
-	void                      FrameFailed(bool no_room = false); // (or so NoteShort says)
+	// A frame got no picture (not one that was Behind). Its server has failed when it is gone, or has answered wrongly: no frame is let in any more, and it goes. During
+	// a stop: that goes on.
+	// One that was late lives. No frame is let in until it has made a trial (AskBuild; kCatchUpMs), so that none stands at its gate for it meanwhile. But two are not
+	// kept: one that
+	// was late for lack of memory, for the kernel has taken its pages, and what its end brings back is what the game asks for (PPSA03671, a load: 36 MiB available,
+	// 351 came back); and one that was late kMostLate times while the machine ran, for each time stops the game for half a second. Whether the server was too slow
+	// or stood behind long work of the game's is not known then, so neither is a failure for good: both come back by themselves, after a longer and longer time
+	// (memory/returnRule.h).
+	void                      FrameFailed(const FrameAnswer& answer);
 	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a while ago: a second, or, where the
 	// images wait for proof themselves, long enough for a frame whose first passes were left out to come whole. `use` is asked after admission has been closed; it
 	// takes the lock under which a frame is let in and registered, so that it sees every one. With Unknown the server goes all the same, and the images as soon as
@@ -139,6 +158,9 @@ public:
 	void BuildWhenServed(const std::function<ImageUse()>& use);
 
 private:
+	static constexpr int    kMostLate    = 3;    // frames, each within ...
+	static constexpr double kLateSpanSec = 60.0; // ... this time of the one before
+
 	struct Attempt;
 	std::optional<SharedImages::Textures> TryConnect(const StartPlan& plan, Attempt& a);
 	bool                                  TryOut(const FrameNumbers& numbers, int limit_ms, const char* what, int* ends_ms);
@@ -147,19 +169,24 @@ private:
 	void                                  Abandon(const Attempt& a);
 	void                                  CloseServer();
 	void                                  EndServer();
+	void                                  StopInFrame(const std::function<ImageUse()>& use);
 	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
-	[[nodiscard]] bool                    ShortLately() const { return MonoSec() - short_at_.load() <= kShortSec; }
+	[[nodiscard]] bool                    ShortLately() const;
+	[[nodiscard]] bool                    LateTooOften(const FrameAnswer& answer);
+	[[nodiscard]] bool                    OnceMore(const FrameAnswer& trial) const;
+	void                                  NoteLate(bool for_memory = false);
 	Act                                   Tell(Event event, Kind kind = Kind::Game, std::optional<uint32_t> run = std::nullopt); // the present run
-
-	static constexpr double kShortSec = 1.0; // the longest wait for a frame, 0.5 s, and from one look at the memory to the next, 0.25 s
 
 	const Parts      parts_;
 	const Pipelining pipelining_;
 
-	mutable std::mutex mutex_; // for machine_ and runs_
+	mutable std::mutex mutex_; // for these
 	Machine            machine_;
 	Runs               runs_;
+	Memory::LackOfMemory lack_ {parts_.patient};
+	int                late_times_ = 0; // frames, by FrameFailed's count
+	double             late_at_    = -1e9;
 	std::atomic<Phase> phase_ {Phase::Off}; // machine_'s, for those who ask at each command. What a phase promises is there before it is set.
 
 	std::optional<FrameNumbers> to_build_;     // under mutex_: asked for, and not begun
@@ -167,10 +194,11 @@ private:
 	std::atomic<uint64_t>       built_for_ {0};   // NetworkSize::Packed; 0: every size
 	std::atomic<double>         build_asked_ {0.0};
 	int                         trial_ms_ = HelperLink::kTrialMs; // the start's
+	FrameNumbers                trial_;                           // the last one's: its network is for these
+	std::atomic<bool>           behind_ {false};                  // a frame was late since: the trial that follows is for that
 
 	std::atomic<uint32_t> served_ {0};
 	std::atomic<double>   last_use_ {0.0};
-	std::atomic<double>   short_at_ {-1e9}; // MonoSec()
 
 	// The start's thread has these while Starting, the worker from then on, but for link_ while at_work_.
 	std::unique_ptr<HelperLink>  link_;

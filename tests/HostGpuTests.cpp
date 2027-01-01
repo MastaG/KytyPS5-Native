@@ -20,6 +20,14 @@
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/guest_gpu/tile.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/presentation/window/copyRoute.h"
+#include "graphics/presentation/window/ownQueueWatch.h"
+#include "graphics/presentation/window/passTimes.h"
+#include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/presentation/window/detours.h"
+#include "graphics/presentation/window/frameGenDriver.h"
+#include "graphics/presentation/window/presentQueue.h"
+#include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
@@ -41,6 +49,7 @@
 #include "libs/hmd2Picture.h"
 #include "loader/symbolDatabase.h"
 
+#include <map>
 #include <vulkan/vulkan_format_traits.hpp>
 
 #include <algorithm>
@@ -58,6 +67,7 @@
 #include <numeric>
 #include <ranges>
 #include <semaphore>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -610,7 +620,7 @@ public:
     };
 
     // Black, 100-nit and 250-nit gray, then a color; every source alpha is zero. Flags:
-    // premultiplied (1), HDR target (2), PQ source (4), linear source (8), opaque main bus (16).
+    // premultiplied (1), HDR target (2), PQ source (4), linear source (8), opaque main bus (16), the former HDR to SDR (32).
     const auto pq = [](u32 r, u32 g, u32 b) { return r | (g << 10u) | (b << 20u); };
     auto pq_source = CreateImage2D(
         name, 4, 1, vk::Format::eA2B10G10R10UnormPack32, vk::ImageUsageFlagBits::eSampled,
@@ -618,8 +628,24 @@ public:
         vk::ImageLayout::eShaderReadOnlyOptimal);
     Require(name, "PQ source",
             pixelsMatch(render(pq_source, 4u | 16u),
+                        {0xff000000u, 0xffb9b9b9u, 0xfff5f5f5u, 0xff79a2f9u}),
+            "PQ pixels were not converted to opaque SDR");
+    Require(name, "PQ source, the former way",
+            pixelsMatch(render(pq_source, 4u | 16u | 32u),
                         {0xff000000u, 0xffaaaaaau, 0xfff0f0f0u, 0xff6e95e3u}),
             "PQ pixels were not converted to opaque sRGB");
+    // Shadows, 0.09, 0.50, 1.62, 5.46 nits.
+    auto dark_source = CreateImage2D(
+        name, 4, 1, vk::Format::eA2B10G10R10UnormPack32, vk::ImageUsageFlagBits::eSampled,
+        {pq(60, 60, 60), pq(120, 120, 120), pq(180, 180, 180), pq(260, 260, 260)}, 1, vk::ImageLayout::eShaderReadOnlyOptimal);
+    Require(name, "dark PQ source",
+            pixelsMatch(render(dark_source, 4u | 16u),
+                        {0xff070707u, 0xff111111u, 0xff1c1c1cu, 0xff313131u}),
+            "dark PQ pixels do not have the levels of a gamma 2.2 screen");
+    Require(name, "dark PQ source, the former way",
+            pixelsMatch(render(dark_source, 4u | 16u | 32u),
+                        {0xff010101u, 0xff070707u, 0xff131313u, 0xff292929u}),
+            "dark PQ pixels were not converted as before");
     // Half-float nits: 0, 100, 250 and (150, 90, 40).
     auto nit_source = CreateImage2D(
         name, 4, 1, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled,
@@ -627,8 +653,8 @@ public:
         vk::ImageLayout::eShaderReadOnlyOptimal);
     Require(name, "linear source",
             pixelsMatch(render(nit_source, 4u | 8u | 16u),
-                        {0xff000000u, 0xffaaaaaau, 0xfff0f0f0u, 0xff669ce4u}),
-            "linear-nit pixels were not converted to opaque sRGB");
+                        {0xff000000u, 0xffb9b9b9u, 0xfff5f5f5u, 0xff70aaf9u}),
+            "linear-nit pixels were not converted to opaque SDR");
     Require(name, "linear-nit HDR target",
             pixelsMatch(render(nit_source, 2u | 4u | 8u | 16u),
                         {0xff000000u, 0xff828282u, 0xff9a9a9au, 0xff6b7f8cu}),
@@ -658,6 +684,7 @@ public:
             "premultiplied PQ pixels above alpha did not saturate to SDR white");
 
     DestroyImage(&bright_pq_source);
+    DestroyImage(&dark_source);
     DestroyImage(&sdr_source);
     DestroyImage(&nit_source);
     DestroyImage(&pq_source);
@@ -826,6 +853,536 @@ public:
             reentrant == 2 && concurrent_completed.load(),
             "shutdown lost reentrant or concurrent deferred work");
     std::printf("[host]    %-32s ok\n", "SchedulerTimeline");
+  }
+
+  // KYTY_PRESENT_QUEUE: what waits for what when a scheduler has a queue of its own. The device here can have one queue: the two others are names that the
+  // recorder below puts on the real one, in the order in which they come.
+  struct Sent {
+    vk::Queue queue;
+    bool commands = false;
+    std::vector<std::pair<VkSemaphore, uint64_t>> waits, signals;
+  };
+  static inline std::vector<Sent> s_sent;
+  static inline PFN_vkQueueSubmit s_submit = nullptr;
+  static inline VkQueue s_real_queue = nullptr;
+  static VKAPI_ATTR VkResult VKAPI_CALL RecordSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *info, VkFence fence) {
+    const auto *values = static_cast<const VkTimelineSemaphoreSubmitInfo *>(info->pNext);
+    Sent sent;
+    sent.queue = queue;
+    sent.commands = info->commandBufferCount != 0;
+    for (uint32_t i = 0; i < info->waitSemaphoreCount; i++) sent.waits.emplace_back(info->pWaitSemaphores[i], values->pWaitSemaphoreValues[i]);
+    for (uint32_t i = 0; i < info->signalSemaphoreCount; i++) sent.signals.emplace_back(info->pSignalSemaphores[i], values->pSignalSemaphoreValues[i]);
+    s_sent.push_back(std::move(sent));
+    return s_submit(s_real_queue, count, info, fence);
+  }
+
+  // The stamps around a pass: nothing before the GPU has begun, the time it took afterwards, and nothing of a slot's last use.
+  void CheckPassTimes() {
+    constexpr const char *name = "PassTimes";
+    using State = OwnQueueWatch::Pass::State;
+    auto &gpu = m_runtime_context;
+    gpu.pass_times_enabled = m_pass_times;
+    if (!m_pass_times) {
+      std::printf("[host]    %-32s left out: no time stamps here\n", name);
+      return;
+    }
+    vk::SemaphoreTypeCreateInfo type{};
+    type.semaphoreType = vk::SemaphoreType::eTimeline;
+    vk::SemaphoreCreateInfo create{};
+    create.pNext = &type;
+    vk::Semaphore gate = nullptr;
+    RequireVk(name, "gate", m_device.createSemaphore(&create, nullptr, &gate), "vkCreateSemaphore");
+    {
+      PassTimes times(gpu);
+      CommandScheduler presenter(Renderer(), gpu);
+      for (const uint64_t number : {uint64_t{1}, uint64_t{1} + PassTimes::kSlots}) {
+        auto command = presenter.BeginCommand().Handle();
+        times.Begin(command, number);
+        times.End(command, number);
+        SubmitInfo waits;
+        waits.AddWait(gate, number);
+        const uint64_t tick = presenter.Submit(waits);
+        // (lavapipe waits for the whole device in vkGetQueryPoolResults, and so for this gate: not asked there)
+        Require(name, "waits", gpu.physical_device_properties.deviceType == vk::PhysicalDeviceType::eCpu || times.Of(number).state == State::Waits,
+                "a pass that has not begun has a time");
+        vk::SemaphoreSignalInfo open{};
+        open.semaphore = gate;
+        open.value = number;
+        RequireVk(name, "open the gate", m_device.signalSemaphore(&open), "vkSignalSemaphore");
+        presenter.Wait(tick);
+        const auto pass = times.Of(number);
+        Require(name, "done", pass.state == State::Done && pass.took >= 0 && pass.took < 1, "a pass that is done has no time, or a wrong one");
+      }
+      presenter.Shutdown();
+    }
+    m_device.destroySemaphore(gate, nullptr);
+    std::printf("[host]    %-32s ok\n", name);
+  }
+
+  // What a detour waits for on the presenter's own queue: all that was before it, or what it was told that it needs.
+  void CheckDetourWaits() {
+    constexpr const char *name = "DetourWaits";
+    using Behind = CommandScheduler::Behind;
+    using Waits = std::vector<std::pair<VkSemaphore, uint64_t>>;
+    EnsureRuntimeContext();
+    auto &gpu = m_runtime_context;
+    const vk::Queue graphics = gpu.queue, shows(reinterpret_cast<VkQueue>(uintptr_t{0x1000}));
+    gpu.present_queue = shows;
+    gpu.present_queue_family = gpu.queue_family;
+    s_real_queue = m_queue;
+    s_submit = std::exchange(VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit, &RecordSubmit);
+    vk::SemaphoreTypeCreateInfo type{};
+    type.semaphoreType = vk::SemaphoreType::eTimeline;
+    vk::SemaphoreCreateInfo create{};
+    create.pNext = &type;
+    vk::Semaphore gate = nullptr; // until it opens nothing is done
+    RequireVk(name, "gate", m_device.createSemaphore(&create, nullptr, &gate), "vkCreateSemaphore");
+    {
+      RenderContext context(gpu);
+      CommandScheduler presenter(context, gpu, CommandScheduler::Work::Presents);
+      const VkSemaphore shown = presenter.GetMasterSemaphore().Handle();
+      const auto pass = [&](SubmitInfo submit = {}) {
+        presenter.BeginCommand();
+        return presenter.Submit(submit);
+      };
+      uint64_t last = 0, signalled = 0;
+      // Whatever it waits for, the submission that takes its place waits for it and gives the tick: a tick says of all before it that it is done.
+      const auto sent = [&](uint64_t tick) {
+        Require(name, "its place", s_sent.size() == 2 && s_sent[0].queue == graphics && s_sent[0].commands && s_sent[0].signals.size() == 1 && s_sent[1].queue == shows && !s_sent[1].commands &&
+                s_sent[1].waits == Waits{s_sent[0].signals[0]} && s_sent[1].signals == Waits{{shown, tick}}, "a tick is reached before the detour is done");
+        Require(name, "ticks in order", s_sent[0].signals[0].second == tick && std::exchange(signalled, tick) < tick, "the detours' time line goes back");
+        last = tick;
+        return s_sent[0].waits;
+      };
+      const auto detour = [&](std::initializer_list<uint64_t> needs, Behind behind = Behind::Named) {
+        presenter.BeginCommand(true, behind);
+        for (const uint64_t tick : needs) presenter.Needs(tick);
+        s_sent.clear();
+        return sent(presenter.Submit());
+      };
+      const auto after = [&](uint64_t tick) { return Waits{{shown, tick}}; };
+
+      SubmitInfo closed;
+      closed.AddWait(gate, 1);
+      const uint64_t first = pass(closed);
+      Require(name, "switch off", detour({}) == after(first), "a detour goes ahead of a pass, though nobody asked for that");
+      presenter.DetoursWaitForNamed(true);
+      uint64_t shows_it = pass();
+      Require(name, "needs nothing", detour({}).empty(), "a detour waits for a pass that it has nothing to do with");
+      Require(name, "all, behind one that waited for less", detour({}, Behind::All) == after(shows_it), "a detour right behind another does not wait for a pass that that one did not wait for");
+      Require(name, "waited for already", detour({shows_it}).empty() && detour({}, Behind::All).empty(), "the graphics queue waits twice for the same");
+      shows_it = pass();
+      const uint64_t later = pass();
+      Require(name, "needs a pass", detour({shows_it}) == after(shows_it), "a detour does not wait for the pass that has its picture, or for more than that");
+      Require(name, "the next needs a later one", detour({shows_it, later, 0}) == after(later), "a detour right behind another does not wait for the pass it needs");
+      Require(name, "and that holds", detour({later, shows_it}).empty(), "waited for twice");
+      (void)pass();
+      (void)detour({});
+      const uint64_t made = last;
+      Require(name, "needs a detour", detour({made}).empty(), "one detour waits for another by the way over both queues");
+      for (int i = 0; i < 64; i++) (void)detour({});
+      Require(name, "of long ago", detour({made}) == after(made), "what nobody knows any more is not waited for");
+
+      // As a generator does it: a frame that a pass has read is read here, in another layout. It is waited for, and what comes later waits for this.
+      struct Reads final : FrameGen::Driver {
+        using Driver::Driver;
+        void Reset() override {}
+        Between Generate(Frame &) override { return {}; }
+        bool TakeGuides(Picture::FrameGen::GuideFrame *, uint64_t) override { return false; }
+        bool Give(vk::CommandBuffer, Frame &, Frame &, const Picture::FrameGen::GuideFrame &, bool) override { return false; }
+        bool GenerateAt(vk::CommandBuffer, Frame &, Frame &, float) override { return false; }
+        void Sent(uint64_t) override {}
+      } reads(presenter);
+      Presenter::Frame frame, other;
+      frame.present_tick = pass();
+      (void)pass();
+      const uint64_t read_by = frame.present_tick;
+      presenter.BeginCommand(true, Behind::Named);
+      reads.Use(frame);
+      reads.Use(other);
+      reads.Use(frame);
+      s_sent.clear();
+      const uint64_t tick = presenter.Submit();
+      Require(name, "a frame", sent(tick) == after(read_by), "a frame changes its layout under the pass that reads it");
+      reads.Submitted(tick);
+      Require(name, "used by it", frame.present_tick == tick && other.present_tick == tick && reads.Behind() == Behind::All, "it is not said who has the frame now, or a generator goes ahead without a word");
+      other.present_tick = 7;
+      reads.Submitted(tick + 1);
+      Require(name, "once", frame.present_tick == tick && other.present_tick == 7, "a frame of an earlier submission is counted in");
+
+      vk::SemaphoreSignalInfo open{};
+      open.semaphore = gate;
+      open.value = 1;
+      RequireVk(name, "open the gate", m_device.signalSemaphore(&open), "vkSignalSemaphore");
+      presenter.Wait(last);
+      const uint64_t done = pass();
+      presenter.Wait(done);
+      Require(name, "done", detour({done}).empty() && detour({}, Behind::All) == after(done), "what is done is waited for, or all is not all any more");
+      Require(name, "counted", presenter.Detours() > 70 && presenter.DetoursThatWaited() == 7, "the detours that waited are not counted");
+      presenter.Shutdown();
+    }
+    gpu.present_queue = nullptr;
+    gpu.present_queue_family = static_cast<uint32_t>(-1);
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit = s_submit;
+    m_device.destroySemaphore(gate, nullptr);
+
+    DetourNeeds unset(nullptr), zero("0"), on("1"), turns("alternate");
+    Require(name, "switch", unset.At(1) && !unset.Alternates() && !zero.At(1) && !zero.Alternates() && on.At(1) && !on.Alternates() && turns.Alternates(), "the switch is read wrong");
+    Require(name, "in turn", !turns.At(100) && !turns.At(104.9) && turns.At(105.1) && turns.At(109.9) && !turns.At(110.1), "the two do not take turns");
+    std::printf("[host]    %-32s ok\n", name);
+  }
+
+  // Which family of queues shows the pictures, and which pictures go by the compute pass.
+  static void CheckPresentQueueChoice() {
+    constexpr const char *name = "PresentQueueChoice";
+    using Bits = vk::QueueFlagBits;
+    const auto family = [](vk::QueueFlags flags, uint32_t count) {
+      vk::QueueFamilyProperties f{};
+      f.queueFlags = flags;
+      f.queueCount = count;
+      return f;
+    };
+    const std::array radv{family(Bits::eGraphics | Bits::eCompute | Bits::eTransfer, 1), family(Bits::eCompute | Bits::eTransfer, 4), family(Bits::eSparseBinding, 1)};
+    const auto all = [](uint32_t) { return true; };
+    Require(name, "the compute rings", PresentQueueFamily(radv, all) == 1, "the compute family is not taken");
+    Require(name, "one that cannot present", PresentQueueFamily(radv, [](uint32_t f) { return f == 0; }) == kNoQueueFamily, "a family that cannot show pictures is taken");
+    Require(name, "one queue for all", PresentQueueFamily(std::span(radv).first(1), all) == kNoQueueFamily, "the graphics queue counts as another one");
+    const std::array empty{radv[0], family(Bits::eCompute, 0)};
+    Require(name, "no queues in it", PresentQueueFamily(empty, all) == kNoQueueFamily, "an empty family is taken");
+
+    const PictureNeeds alone{.own_queue = true, .storage = true, .picture = true};
+    Require(name, "a picture alone", ByComputePass(alone), "a picture alone is drawn");
+    const auto drawn = [&](bool PictureNeeds::*what, bool value) {
+      PictureNeeds n = alone;
+      n.*what = value;
+      return !ByComputePass(n);
+    };
+    Require(name, "what is drawn", drawn(&PictureNeeds::own_queue, false) && drawn(&PictureNeeds::storage, false) && drawn(&PictureNeeds::picture, false) &&
+            drawn(&PictureNeeds::second_bus, true) && drawn(&PictureNeeds::post_effects, true) && drawn(&PictureNeeds::marks, true) && drawn(&PictureNeeds::taken, true),
+            "a picture that needs draws goes by the compute pass");
+    PictureNeeds format = alone;
+    format.marks_format = true;
+    Require(name, "marks by the pass", ByComputePass(format), "without a mark to draw a picture is drawn");
+    format.marks = true;
+    Require(name, "a format that no pass writes", NeedsDraws(format) == WhyDrawn::MarksFormat && CopyNeedsGraphics({.marks = true, .marks_format = true}, nullptr) == WhyCopyDrawn::MarksFormat, "it reads as if the switch were off");
+    // The app's picture: with a drawn one, behind one by the pass, and for the title's frame ahead of its time not at all.
+    Require(name, "the app's place", WhereForApp(true, true, false, true) == ForApp::BehindIt && WhereForApp(false, true, false, true) == ForApp::WithIt && WhereForApp(false, true, false, false) == ForApp::WithIt &&
+            WhereForApp(true, true, false, false) == ForApp::Not && WhereForApp(true, true, true, true) == ForApp::Not && WhereForApp(false, false, false, true) == ForApp::Not, "the display waits for the app's picture, or the app gets none");
+    StreamOrder order;
+    Require(name, "ahead", order.MayGoAhead(), "nothing waits, and yet none goes ahead");
+    order.Waits(7);
+    Require(name, "none before an older one", !order.MayGoAhead(), "a frame goes to the app before an older one that is not finished");
+    order.Waits(8);
+    order.Went(7);
+    Require(name, "still one", !order.MayGoAhead(), "the second one that waits is forgotten");
+    order.Went(8);
+    Require(name, "ahead again", order.MayGoAhead(), "nothing waits any more, and yet none goes ahead");
+    order.Waits(9), order.Went(10); // (the flip of 9 is gone)
+    Require(name, "one that is gone", order.MayGoAhead(), "a frame that never comes is waited for");
+    SeenOnce<2> once;
+    Require(name, "once for each", once.First(0) && once.First(64) && !once.First(0) && !once.First(64) && !once.First(65), "told twice, or not at all, or more than there is room for");
+    // Why, and how often: each reason has words of its own, is told the first time, and stands in the line with its number.
+    PictureNeeds two = alone;
+    two.marks = two.taken = true;
+    Require(name, "why it is drawn", NeedsDraws(alone) == WhyDrawn::Not && NeedsDraws(two) == WhyDrawn::Marks && NeedsDraws({}) == WhyDrawn::OwnQueue &&
+            CopyNeedsGraphics({}, nullptr) == WhyCopyDrawn::Not && CopyNeedsGraphics({.follows = true}, nullptr) == WhyCopyDrawn::Follows, "another reason than there is");
+    std::set<std::string> words;
+    for (int i = 1; i < static_cast<int>(WhyDrawn::Count); i++) words.insert(Name(static_cast<WhyDrawn>(i)));
+    Require(name, "words for each", words.size() == static_cast<size_t>(WhyDrawn::Count) - 1 && !words.contains(""), "a reason without words, or two with the same");
+    Detours<WhyDrawn> ways;
+    Require(name, "nothing counted", ways.Text().empty() && ways.All() == 0, "a reason that was not there");
+    Require(name, "told once", !ways.Count(WhyDrawn::Not) && ways.Count(WhyDrawn::Menu) && !ways.Count(WhyDrawn::Menu) && ways.Count(WhyDrawn::Marks), "a reason is told twice, or not at all, or no reason is told");
+    Require(name, "counted", ways.None() == 1 && ways.All() == 3 && ways.Text() == " (KYTY_FKAT's marks are drawn 1, a menu or a notice 2)", "the numbers in the line");
+
+    // KYTY_PRESENT_QUEUE_HIGH: asked for with the switch on alone, as kytyps5-run.sh reads it (decky-plugin/tests/test_gpu_right.py), and why it is not had.
+    Require(name, "priority", !HighPriorityAsked(nullptr) && !HighPriorityAsked("") && !HighPriorityAsked("0") && HighPriorityAsked("1"), "high priority is asked for with the switch off, or not with it on");
+    using Picture::Control::Because;
+    const auto why = [](const HighPriority &h) { return NoHighPriority(h); };
+    const HighPriority had {.asked = true, .own = true, .queue = true, .offered = true};
+    HighPriority off = had, no_own = had, no_queue = had, not_offered = had, no_right = had, refused = had;
+    off.asked = false, off.made = vk::Result::eErrorNotPermitted;
+    no_own.own = no_own.queue = no_own.offered = false;
+    no_queue.queue = no_queue.offered = false;
+    not_offered.offered = false;
+    no_right.made = vk::Result::eErrorNotPermitted;
+    refused.made = vk::Result::eErrorInitializationFailed;
+    Require(name, "priority had or not asked for", why(had) == Because::None && why(off) == Because::None && why({}) == Because::None, "a notice though nothing is wrong");
+    Require(name, "priority not had", why(no_own) == Because::GameQueue && why(no_queue) == Because::NoQueue && why(not_offered) == Because::NotOffered &&
+            why(no_right) == Because::NoRight && why(refused) == Because::DriverRefused, "the player is not told why, or told something else");
+
+    // The copy of the display buffer. 0x80208 is a compression that the texture unit reads, 0x48 one that it does not (PPSA12544).
+    Require(name, "a plain copy", !CopyOnGraphics({}, nullptr), "a plain copy goes over the graphics queue");
+    for (bool CopyNeeds::*what : {&CopyNeeds::headset, &CopyNeeds::other_bits, &CopyNeeds::marks, &CopyNeeds::follows}) {
+      CopyNeeds n;
+      n.*what = true;
+      Require(name, "a copy that draws", CopyOnGraphics(n, nullptr), "a copy that needs the graphics queue does not go there");
+    }
+    const auto undone = [](uint64_t dcc, uint32_t control) {
+      NativeGpu::NativeDisplayDcc d;
+      d.dcc = dcc;
+      d.control = control;
+      return CopyOnGraphics({}, &d);
+    };
+    Require(name, "compression", undone(0x1000, 0x48) && !undone(0x1000, 0x80208) && !undone(0, 0x48), "the wrong display buffers are decompressed");
+    // Every layout that is imported: of all of them the texture unit reads one, with constant encode or without.
+    int layouts = 0;
+    for (uint32_t bits = 0; bits < 128; bits++) {
+      const uint32_t control = (bits & 3u) << 2u | (bits >> 2u & 3u) << 5u | (bits >> 4u & 1u) << 9u | (bits >> 5u & 1u) << 19u | (bits >> 6u & 1u) << 20u;
+      if (!NativeGpu::DisplayDccImportable(control)) continue;
+      layouts++;
+      Require(name, "every layout", undone(0x1000, control) == (control != 0x208 && control != 0x80208), "a layout goes over the wrong queue");
+    }
+    Require(name, "layouts", layouts == 24, "not every layout was asked for");
+    std::printf("[host]    %-32s ok\n", name);
+  }
+
+  // When the presenter leaves its own queue, and when it comes back. A pass begins once what it waits for is there, and takes its time then.
+  static void CheckOwnQueueWatch() {
+    constexpr const char *name = "OwnQueueWatch";
+    using Change = OwnQueueWatch::Change;
+    using Pass = OwnQueueWatch::Pass;
+    struct Times { double begins, ends; };
+    double now = 0, free = 0; // free: when the queue is done with the last one
+    uint64_t number = 0;
+    std::map<uint64_t, Times> passes;
+    int left = 0, back = 0;
+    // For so many seconds a picture every `apart`, whose copy or image comes `waits` later, and whose pass takes `takes`.
+    const auto run = [&](OwnQueueWatch &watch, double seconds, double apart, double waits, double takes) {
+      for (const double end = now + seconds; now < end; now += apart) {
+        const auto change = watch.Look(now, [&](uint64_t n) {
+          const Times &t = passes[n];
+          return now < t.begins ? Pass{Pass::State::Waits, 0} : now < t.ends ? Pass{Pass::State::Runs, 0} : Pass{Pass::State::Done, t.ends - t.begins};
+        });
+        left += change == Change::Leaves ? 1 : 0;
+        back += change == Change::Returns ? 1 : 0;
+        if (watch.Away()) continue;
+        const double begins = std::max(now + waits, free);
+        free = begins + takes;
+        passes[++number] = {begins, free};
+        watch.Sent(number, now);
+      }
+    };
+    OwnQueueWatch watch(0.025);
+    run(watch, 60, 0.03, 0, 0.005);
+    Require(name, "in time", left == 0 && watch.Slow() == 0, "a queue that is well was left");
+    run(watch, 10, 0.15, 0.14, 0.005); // the title's frames, and so the copies, take 140 ms
+    run(watch, 5, 0.03, 0.5, 0.002);   // the display holds its images
+    Require(name, "what it waits for", left == 0 && watch.Slow() == 0, "a late copy or a held image counts as the queue's fault");
+    now += 1; // Kyty stands for a second with pictures on the way
+    run(watch, 1, 0.03, 0, 0.005);
+    now += 30; // a title that loads shows nothing
+    run(watch, 1, 0.03, 0, 0.005);
+    Require(name, "pauses", left == 0 && watch.Slow() == 0, "a pause counts as the queue's fault");
+    for (int i = 0; i < 20; i++) { // one long job of the title's holds up a few passes, again and again
+      run(watch, 0.1, 0.03, 0, 0.15);
+      run(watch, 1, 0.03, 0, 0.005);
+    }
+    Require(name, "hitches", left == 0 && watch.Slow() > 0, "a hitch made it leave the own queue");
+    for (int i = 0; i < 5; i++) { // a slow one, ten seconds without a picture, and two slow ones from one hitch
+      run(watch, 0.03, 0.03, 0, 0.1);
+      now += 10;
+      run(watch, 0.06, 0.03, 0, 0.1);
+      now += 10;
+    }
+    Require(name, "across a pause", left == 0, "slow passes on both sides of a pause were taken for one row");
+    run(watch, 1, 0.03, 0, 0.005);
+    run(watch, 4, 0.1, 0, 0.38);
+    Require(name, "starved", left == 1 && back == 0 && watch.Away(), "a queue that starves is not left");
+    run(watch, 50, 0.03, 0, 0.38);
+    Require(name, "stays", left == 1 && back == 0, "it came back at once");
+    free = now;
+    run(watch, 20, 0.03, 0, 0.005);
+    Require(name, "returns", left == 1 && back == 1 && !watch.Away(), "it did not come back");
+    run(watch, 2000, 0.1, 0, 0.38);
+    Require(name, "no to and fro", left == 3 && back == 2 && watch.Away() && watch.ForGood(), "it does not settle");
+    OwnQueueWatch evening(0.025); // three bad moments, far apart
+    left = back = 0, free = now;
+    for (int i = 0; i < 3; i++) {
+      run(evening, 4, 0.1, 0, 0.38);
+      free = now;
+      run(evening, 1200, 0.1, 0, 0.005);
+    }
+    Require(name, "far apart", left == 3 && back == 3 && !evening.Away(), "moments that lie far apart add up");
+    // One that is never done.
+    OwnQueueWatch stuck(0.025);
+    left = 0, free = now;
+    run(stuck, 0.1, 0.03, 0, 1e9);
+    Require(name, "one stuck pass", left == 0 && stuck.Slow() == 1, "one pass was counted more than once");
+    OwnQueueWatch at_once(0); // KYTY_PRESENT_QUEUE_SLOW_MS=0
+    left = 0, free = now;
+    run(at_once, 3, 0.03, 0, 0.005);
+    Require(name, "for a test", left == 1, "it cannot be made to leave");
+    // What the log says of the passes: those of the time since it was last asked.
+    OwnQueueWatch times(0.025);
+    left = 0, free = now;
+    run(times, 3, 0.03, 0, 0.002);
+    run(times, 0.03, 0.03, 0, 0.02);
+    run(times, 1, 0.03, 0, 0.002);
+    const auto took = times.TakeTimes();
+    Require(name, "their times", took.passes > 100 && std::abs(took.middle - 0.002) < 1e-6 && std::abs(took.longest - 0.02) < 1e-6, "the middle or the longest pass is wrong");
+    Require(name, "their times, once", times.TakeTimes().passes == 0, "passes are told of twice");
+    run(times, 400, 0.03, 0, 0.002);
+    Require(name, "so many at most", times.TakeTimes().passes == OwnQueueWatch::kTimes, "the times are kept without end");
+    std::printf("[host]    %-32s ok\n", name);
+  }
+
+  void CheckSchedulerQueues() {
+    constexpr const char *name = "SchedulerQueues";
+    EnsureRuntimeContext();
+    auto &gpu = m_runtime_context;
+    const vk::Queue graphics = gpu.queue, shows(reinterpret_cast<VkQueue>(uintptr_t{0x1000})), copies(reinterpret_cast<VkQueue>(uintptr_t{0x2000}));
+    gpu.present_queue = shows;
+    gpu.flip_queue = copies;
+    gpu.present_queue_family = gpu.queue_family;
+    s_real_queue = m_queue;
+    s_submit = std::exchange(VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit, &RecordSubmit);
+    s_sent.clear();
+    using Waits = std::vector<std::pair<VkSemaphore, uint64_t>>;
+
+    vk::SemaphoreTypeCreateInfo type{};
+    type.semaphoreType = vk::SemaphoreType::eTimeline;
+    vk::SemaphoreCreateInfo create{};
+    create.pNext = &type;
+    vk::Semaphore gate = nullptr; // the title's frame
+    RequireVk(name, "gate", m_device.createSemaphore(&create, nullptr, &gate), "vkCreateSemaphore");
+    {
+      RenderContext context(gpu);
+      CommandScheduler &maker = context.GetCommandScheduler();
+      CommandScheduler presenter(context, gpu, CommandScheduler::Work::Presents);
+      const VkSemaphore made = maker.GetMasterSemaphore().Handle(), shown = presenter.GetMasterSemaphore().Handle();
+      Require(name, "queues", maker.OwnQueue() && presenter.OwnQueue(), "a scheduler did not take the queue that was there for it");
+
+      // A copy that waits for the title's frame, and the next one, still being recorded.
+      maker.Begin();
+      (void)maker.Current().Handle();
+      SubmitInfo behind_title;
+      behind_title.AddWait(gate, 1);
+      const uint64_t copy = maker.CurrentTick();
+      maker.Flush(behind_title);
+      Require(name, "copy", s_sent.size() == 1 && s_sent[0].queue == copies && s_sent[0].signals == Waits{{made, copy}}, "the copy is not on its own queue");
+
+      // A pass that reads the frame waits for the copy, once and for the latest it was told of.
+      Presenter::Frame frame, older;
+      frame.made_tick = copy;
+      older.made_tick = 0;
+      presenter.BeginCommand();
+      frame.WhenMade(presenter);
+      older.WhenMade(presenter);
+      const uint64_t pass = presenter.Submit();
+      Require(name, "pass", s_sent.size() == 2 && s_sent[1].queue == shows && s_sent[1].commands && s_sent[1].waits == Waits{{made, copy}} &&
+              s_sent[1].signals == Waits{{shown, pass}}, "a pass does not wait for the copy it reads");
+      presenter.BeginCommand();
+      const uint64_t second = presenter.Submit();
+      Require(name, "own order", second == pass + 1 && s_sent[2].waits.empty(), "a wait was carried over to the next submission");
+
+      // A detour: the graphics queue runs it behind all before it, and an empty submission takes its place and gives the caller's signal.
+      vk::Semaphore ready = nullptr;
+      RequireVk(name, "ready", m_device.createSemaphore(&create, nullptr, &ready), "vkCreateSemaphore");
+      SubmitInfo with_signal;
+      with_signal.AddSignal(ready, 1);
+      presenter.BeginCommand(true);
+      frame.WhenMade(presenter);
+      const uint64_t detour = presenter.Submit(with_signal);
+      Require(name, "detour", s_sent.size() == 5 && s_sent[3].queue == graphics && s_sent[3].commands && s_sent[3].signals.size() == 1 &&
+              s_sent[3].waits == Waits{{made, copy}, {shown, detour - 1}}, "a detour does not wait for what was before it");
+      const auto over = s_sent[3].signals[0];
+      Require(name, "place", s_sent[4].queue == shows && !s_sent[4].commands && s_sent[4].waits == Waits{over} && over.second == detour &&
+              s_sent[4].signals == Waits{{ready, 1}, {shown, detour}}, "nothing takes the detour's place on the scheduler's queue");
+
+      // Right behind it another: that queue's order is enough. A frame that was filled on that queue is not waited for either.
+      frame.made_on_graphics = true;
+      presenter.BeginCommand(true);
+      frame.WhenMade(presenter);
+      (void)presenter.Submit();
+      Require(name, "second detour", s_sent.size() == 7 && s_sent[5].queue == graphics && s_sent[5].waits.empty(), "two detours in a row are pulled apart");
+      // With a pass in between it waits for that one.
+      presenter.BeginCommand();
+      const uint64_t between = presenter.Submit();
+      presenter.BeginCommand(true);
+      (void)presenter.Submit();
+      Require(name, "detour after a pass", s_sent.size() == 10 && s_sent[8].queue == graphics && s_sent[8].waits == Waits{{shown, between}},
+              "a detour went ahead of a pass before it");
+      Require(name, "detours", presenter.Detours() == 3, "the detours are not counted");
+
+      // For a scheduler that is always open: what was recorded goes ahead, what follows goes over the graphics queue, also after a wait in between.
+      (void)maker.Current().Handle();
+      const uint64_t before = maker.CurrentTick();
+      maker.NeedGraphics();
+      Require(name, "asked", maker.CurrentTick() == before + 1 && s_sent.size() == 11 && s_sent[10].queue == copies, "what came before was not sent ahead");
+      vk::SemaphoreSignalInfo open{};
+      open.semaphore = gate;
+      open.value = 1;
+      RequireVk(name, "open the gate", m_device.signalSemaphore(&open), "vkSignalSemaphore");
+      (void)maker.Current().Handle();
+      maker.Wait(maker.CurrentTick());
+      (void)maker.Current().Handle();
+      maker.Flush();
+      Require(name, "after a wait", s_sent.size() == 15 && s_sent[11].queue == graphics && s_sent[13].queue == graphics, "a wait in between ended the detour");
+      maker.Finish();
+
+      // A copy whose recording made the scheduler submit in between is there with the last part.
+      {
+        const Presenter::Frame::Filling filling(older, maker);
+        (void)maker.Current().Handle();
+        maker.Wait(maker.CurrentTick());
+        (void)maker.Current().Handle();
+      }
+      Require(name, "last part", older.made_tick == maker.CurrentTick(), "a frame is said to be there before its last part is");
+      maker.Finish();
+
+      // What is done is not waited for.
+      frame.made_on_graphics = false;
+      s_sent.clear();
+      presenter.BeginCommand();
+      frame.WhenMade(presenter);
+      (void)presenter.Submit();
+      Require(name, "done", s_sent.size() == 1 && s_sent[0].waits.empty(), "a copy that is done is waited for");
+
+      // The own queue starves: everything makes the detour, also what never asked for the graphics queue; and back.
+      s_sent.clear();
+      presenter.AllOverGraphics(true);
+      presenter.BeginCommand();
+      (void)presenter.Submit();
+      presenter.AllOverGraphics(false);
+      presenter.BeginCommand();
+      (void)presenter.Submit();
+      Require(name, "all over graphics", s_sent.size() == 3 && s_sent[0].queue == graphics && s_sent[0].commands && !s_sent[1].commands && s_sent[2].queue == shows && s_sent[2].commands,
+              "the way over the graphics queue is not taken for all, or not left again");
+      presenter.Shutdown();
+      maker.Shutdown();
+      m_device.destroySemaphore(ready, nullptr);
+    }
+    gpu.present_queue = nullptr;
+    gpu.flip_queue = nullptr;
+    gpu.present_queue_family = static_cast<uint32_t>(-1);
+    {
+      // A device without such a queue, or KYTY_PRESENT_QUEUE=0: one submission each on the graphics queue, and nothing waits for anything.
+      RenderContext context(gpu);
+      CommandScheduler presenter(context, gpu, CommandScheduler::Work::Presents);
+      s_sent.clear();
+      Presenter::Frame frame;
+      frame.made_tick = context.GetCommandScheduler().CurrentTick();
+      for (const bool draws : {false, true, true, false}) {
+        presenter.BeginCommand(draws);
+        frame.WhenMade(presenter);
+        (void)presenter.Submit();
+      }
+      Require(name, "no other queue", !presenter.OwnQueue() && presenter.Detours() == 0 && s_sent.size() == 4 &&
+              std::ranges::all_of(s_sent, [&](const Sent &s) { return s.queue == graphics && s.commands && s.waits.empty() && s.signals.size() == 1; }),
+              "without another queue it is not as it always was");
+      presenter.Shutdown();
+    }
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit = s_submit;
+    m_device.destroySemaphore(gate, nullptr);
+
+    CheckOwnQueueWatch();
+    CheckPresentQueueChoice();
+    CheckPassTimes();
+    CopyRoute route;
+    Require(name, "route", !route.OnGraphics(0) && route.OnGraphics(1), "a copy does not follow the presenter to the graphics queue");
+    for (uint32_t i = 1; i < CopyRoute::kPictures; i++) Require(name, "route stays", route.OnGraphics(1), "the copy left the graphics queue at once");
+    Require(name, "route back", !route.OnGraphics(1) && route.OnGraphics(2), "the copy does not go back, or not there again");
+    std::printf("[host]    %-32s ok\n", name);
   }
 
   void CheckGpuMappedRangeLifecycle() {
@@ -3092,6 +3649,15 @@ private:
     Require("VulkanHarness", "dispatch", m_physical_device != nullptr,
             "no Vulkan graphics+compute device meeting the test requirements");
     m_physical_device.getMemoryProperties(&m_memory_properties);
+    vk::PhysicalDeviceVulkan12Features has12{};
+    vk::PhysicalDeviceFeatures2 has{.pNext = &has12};
+    m_physical_device.getFeatures2(&has);
+    u32 families = 0;
+    m_physical_device.getQueueFamilyProperties(&families, nullptr);
+    std::vector<vk::QueueFamilyProperties> family(families);
+    m_physical_device.getQueueFamilyProperties(&families, family.data());
+    m_pass_times = has12.hostQueryReset && family[m_queue_family].timestampValidBits != 0;
+    features12.hostQueryReset = m_pass_times;
     CreateDevice({.pNext = &features11, .enabledExtensionCount = 1,
                   .ppEnabledExtensionNames = &extension});
   }
@@ -3618,6 +4184,7 @@ private:
   vk::Queue m_queue = nullptr;
   vk::CommandPool m_command_pool = nullptr;
   u32 m_queue_family = 0;
+  bool m_pass_times = false; // time stamps that the CPU can reset
   vk::PhysicalDeviceMemoryProperties m_memory_properties{};
   GraphicContext m_runtime_context{};
   std::unique_ptr<RenderContext> m_renderer;
@@ -5228,14 +5795,20 @@ void CheckHmd2() {
     const void *option;
   } picture{&layer, 1, nullptr};
   Hmd2::ReprojectionPicture shown;
+  // Of a buffer that was registered without a picture.
+  const auto take = [](int32_t index, int64_t flip_arg,
+                       Hmd2::ReprojectionPicture &out) {
+    out = Hmd2::TakeFlipPicture(index, flip_arg, {});
+    return out.count != 0;
+  };
   Require(name, "picture of a flip",
           set_picture(2, 7, nullptr, nullptr) == -1972240376 && // 0x8a720008
               set_picture(2, 7, &picture, nullptr) == 0 &&
-              !Hmd2::TakeFlipPicture(1, 7, shown) &&
-              Hmd2::TakeFlipPicture(2, 7, shown) && shown.count == 1 &&
+              !take(1, 7, shown) &&
+              take(2, 7, shown) && shown.count == 1 &&
               shown.width == 3840 && shown.height == 2160 &&
               shown.textures[0] == layer.texture &&
-              !Hmd2::TakeFlipPicture(2, 7, shown),
+              !take(2, 7, shown),
           "the flip did not get the picture the title gave for it");
   // Foveated eyes: their tables are read at the flip, unless the title has given the memory back meanwhile.
   constexpr uint64_t table_bytes = 0x10000;
@@ -5262,7 +5835,7 @@ void CheckHmd2() {
   foveated.layers = &eyes;
   Require(name, "foveation tables",
           set_picture(2, 8, &foveated, nullptr) == 0 &&
-              Hmd2::TakeFlipPicture(2, 8, shown) && shown.count == 2 &&
+              take(2, 8, shown) && shown.count == 2 &&
               shown.spread != nullptr && shown.spread->rows[1].size() == 64,
           "the flip did not get its tables");
   // Memory that only the GPU may read and the CPU write is readable for Kyty, as every title's buffers are.
@@ -5282,14 +5855,267 @@ void CheckHmd2() {
   gpu_foveated.layers = &gpu_eyes;
   Require(name, "foveation tables in the GPU's memory",
           set_picture(2, 10, &gpu_foveated, nullptr) == 0 &&
-              Hmd2::TakeFlipPicture(2, 10, shown) && shown.spread != nullptr,
+              take(2, 10, shown) && shown.spread != nullptr,
           "tables in memory with protection 0x32 were not read");
   Require(name, "foveation tables that are gone",
           set_picture(2, 9, &foveated, nullptr) == 0 &&
               LibKernel::Memory::FreeGuestMemory(tables, table_bytes) &&
-              Hmd2::TakeFlipPicture(2, 9, shown) && shown.count == 2 &&
+              take(2, 9, shown) && shown.count == 2 &&
               shown.spread == nullptr,
           "tables were read from memory that is not mapped");
+  // Pictures without textures of their own, as PPSA01556 gives them: those the
+  // buffer was registered with, for the head and the field of view said here.
+  const uint64_t eye_tables = LibKernel::Memory::AllocateRuntimeMemory(
+      0, table_bytes, Common::VirtualMemory::Mode::ReadWrite, "tables");
+  Require(name, "table memory", eye_tables != 0, "no memory for the tables");
+  for (int i = 0; i < 64; i++) {
+    reinterpret_cast<float *>(eye_tables)[i] = static_cast<float>(i) / 63.0f;
+  }
+  Hmd2::SceHmd2ReprojectionSourceVr3d own{};
+  own.layerType = 0x10;
+  own.foveated = 1;
+  for (int eye = 0; eye < 2; eye++) { // side by side in one texture
+    std::copy(layer.texture.begin(), layer.texture.end(), own.textures[eye]);
+    for (auto &table : own.spread[eye].textures) {
+      std::copy_n(eyes.spread[0].textures[0], 8, table);
+      table[0] = static_cast<uint32_t>(eye_tables >> 8u);
+      table[1] = (table[1] & ~0xffu) | static_cast<uint32_t>((eye_tables >> 40u) & 0xffu);
+    }
+  }
+  std::array<Hmd2::SceHmd2ReprojectionSource, 2> sources{};
+  std::memcpy(&sources[0], &own, sizeof(own));
+  sources[1].layerType = 0x11; // (another layer of the same buffer)
+  const struct {
+    const void *sources;
+    uint32_t count;
+  } buffer{sources.data(), 2};
+  Hmd2::ReprojectionPicture registered;
+  Require(name, "registered eyes",
+          Hmd2::GetRegisteredPicture(&buffer, registered) &&
+              registered.count == 1 && registered.stereo &&
+              registered.spread_from.has_value() && !registered.spread,
+          "the buffer's eyes or their tables were not found");
+  const auto set_param =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(int32_t, int64_t, const void *,
+                                            const void *)>(func("xMo9ENEu2E0"));
+  std::array<Hmd2::SceHmd2ReprojectionParamVr3d, 2> said{};
+  said[0].layerType = 0x10;
+  const float fov[2][4] = {{1.4f, 0.9f, 1.2f, 1.1f}, {0.9f, 1.4f, 1.2f, 1.1f}};
+  std::memcpy(said[0].fov, fov, sizeof(fov));
+  said[1].layerType = 0x11;
+  auto params = picture;
+  params.layers = said.data();
+  params.count = 2;
+  Vr::HeadReading head;
+  head.state = 77;
+  Hmd2::KeepHead(20, head, true);
+  head.state = 78; // for the time of the eyes' last look: not drawn with
+  Hmd2::KeepHead(20, head, false);
+  head.state = 79;
+  Hmd2::KeepHead(21, head, false); // (nothing better is known for this one)
+  Require(name, "arguments of the parameters",
+          set_param(0, 20, nullptr, nullptr) == -1972240376 && // 0x8a720008
+              set_param(0, 20, &params, &params) == -1972240375,
+          "a missing or an unknown argument was taken");
+  Require(name, "registered eyes with parameters",
+          set_param(0, 20, &params, nullptr) == 0 &&
+              set_param(1, 21, &params, nullptr) == 0,
+          "the parameters were refused");
+  shown = Hmd2::TakeFlipPicture(0, 20, registered);
+  Require(name, "head and field of view",
+          shown.count == 1 && shown.textures[0] == layer.texture &&
+              shown.head && shown.head->state == 77 && shown.drawn &&
+              shown.drawn->out == 1.4f && shown.drawn->bottom == 1.1f &&
+              shown.spread != nullptr && shown.spread->columns[1].size() == 64,
+          "the flip lost what the title said about it");
+  shown = Hmd2::TakeFlipPicture(1, 21, registered);
+  Require(name, "the only head known", shown.head && shown.head->state == 79,
+          "a reading for a time that has passed was thrown away");
+  shown = Hmd2::TakeFlipPicture(0, 20, registered);
+  Require(name, "parameters of another flip",
+          shown.count == 1 && !shown.head && !shown.drawn,
+          "a flip got what the title said about an earlier one");
+  // The layers over the picture: a panel in the buffer, shown when it is named,
+  // as long as its memory is there and KYTY_VR_LAYERS is not 0.
+  constexpr uint64_t panel_bytes = 0x100000;
+  const uint64_t panel_memory = LibKernel::Memory::AllocateRuntimeMemory(
+      0, panel_bytes + 0x10000, Common::VirtualMemory::Mode::ReadWrite, "panel");
+  const uint64_t panel_at = (panel_memory + 0xffffu) & ~uint64_t{0xffff};
+  Require(name, "panel memory", panel_memory != 0, "no memory for the panel");
+  const std::array<uint32_t, 8> panel_texture{
+      static_cast<uint32_t>(panel_at >> 8u),
+      static_cast<uint32_t>((panel_at >> 40u) & 0xffu) | (56u << 20u) | (3u << 30u),
+      (255u >> 2u) | (255u << 14u), 0x91b00fac, 0, 0x00700000, 0, 0};
+  std::copy(panel_texture.begin(), panel_texture.end(), sources[1].data);
+  Hmd2::SceHmd2ReprojectionParamPanel panel{};
+  panel.layerType = 0x11;
+  panel.source = 1;
+  panel.part[0] = panel.part[1] = 256;
+  panel.blend = 1;
+  panel.metres[0] = panel.metres[1] = 2.0f;
+  panel.position[2] = -2.0f;
+  panel.orientation[3] = 1.0f;
+  std::memcpy(static_cast<void *>(&said[1]), &panel, sizeof(panel));
+  const auto flip = [&](int64_t flip_arg) {
+    Hmd2::ReprojectionPicture all;
+    return Hmd2::GetRegisteredPicture(&buffer, all) &&
+                   set_param(0, flip_arg, &params, nullptr) == 0
+               ? Hmd2::TakeFlipPicture(0, flip_arg, all)
+               : Hmd2::ReprojectionPicture{};
+  };
+  shown = flip(30);
+  Require(name, "a panel over the picture",
+          shown.count == 1 && shown.layer_count == 1 &&
+              shown.layers[0].type == 0x11 && shown.layers[0].bytes == 256 * 256 * 4 &&
+              shown.layers[0].textures[1] == panel_texture &&
+              shown.layers[0].metres[0] == 2.0f && shown.layers[0].blend == 1 &&
+              shown.layers[0].pose.position[2] == -2.0f,
+          "the flip did not get the panel");
+  Hmd2::ReprojectionPicture unnamed;
+  Require(name, "a panel that is not named",
+          Hmd2::GetRegisteredPicture(&buffer, unnamed) && unnamed.layer_count == 1 &&
+              Hmd2::TakeFlipPicture(0, 31, unnamed).layer_count == 0,
+          "a panel was shown without being named");
+  // Fixed to the room it comes nearer with the head, and stays where it is
+  // when the head turns.
+  said[0].position[2] = -0.5f;
+  said[0].orientation[3] = 1.0f;
+  ::setenv("KYTY_VR_LAYERS", "room", 1);
+  shown = flip(32);
+  ::unsetenv("KYTY_VR_LAYERS");
+  const auto still = flip(33);
+  Require(name, "a panel in the room",
+          shown.layer_count == 1 && shown.layers[0].pose.position[2] == -1.5f &&
+              still.layer_count == 1 && still.layers[0].pose.position[2] == -2.0f,
+          "the head's place was counted wrongly");
+  ::setenv("KYTY_VR_LAYERS", "0", 1);
+  Hmd2::ReprojectionPicture off;
+  const bool registered_off = Hmd2::GetRegisteredPicture(&buffer, off);
+  shown = flip(34);
+  ::unsetenv("KYTY_VR_LAYERS");
+  Require(name, "KYTY_VR_LAYERS=0",
+          registered_off && off.layer_count == 0 && shown.count == 1 && shown.layer_count == 0,
+          "layers were shown though they are turned off");
+  // More layers than there can be, and one of an unknown type.
+  std::array<Hmd2::SceHmd2ReprojectionParamVr3d, 9> many{};
+  many[0] = said[0];
+  std::fill(many.begin() + 1, many.end(), said[1]);
+  many[1].layerType = 0x7f;
+  params.layers = many.data();
+  params.count = 9;
+  shown = flip(35);
+  Require(name, "too many layers", shown.count == 1 && shown.layer_count == 3,
+          "not the known ones of the first five were shown");
+  params.count = 2;
+  params.layers = said.data();
+  LibKernel::Memory::FreeGuestMemory(panel_memory, panel_bytes + 0x10000);
+  shown = flip(36);
+  Require(name, "a panel whose memory is gone",
+          shown.count == 1 && shown.layer_count == 0,
+          "a panel is shown from memory that is not mapped");
+  LibKernel::Memory::FreeGuestMemory(eye_tables, table_bytes);
+  std::printf("[host]    %-32s ok\n", name);
+}
+
+// The headset library as PPSA01556 starts it, call by call, when it goes into
+// VR, and as it leaves it: the second start is like the first one. Its work
+// memory is given back in between, so nothing of Kyty's may lie in it.
+void CheckHmd2Rounds() {
+  constexpr const char *name = "Hmd2 rounds";
+  constexpr int not_initialized = -1972240382;    // 0x8a720002
+  constexpr int handle_invalid = -1972240381;     // 0x8a720003
+  constexpr int parameter_null = -1972240376;     // 0x8a720008
+  constexpr int no_reprojection = Hmd2::ERROR_REPROJECTION_NOT_INITIALIZED;
+  ::setenv("KYTY_VR_VIRTUAL", "1", 1); // a worn headset nobody has
+  Config::Load({.vr_enabled = true});
+  Loader::SymbolDatabase hmd2;
+  Libs::InitHmd2_1(&hmd2);
+  const auto func = [&](const char *nid) {
+    return hmd2.FindByNid(nid, Loader::SymbolType::Func)->vaddr;
+  };
+  const auto call = [&](const char *nid) {
+    return reinterpret_cast<int(KYTY_SYSV_ABI *)()>(func(nid))();
+  };
+  const auto call_with = [&](const char *nid, const void *param) {
+    return reinterpret_cast<int(KYTY_SYSV_ABI *)(const void *)>(func(nid))(
+        param);
+  };
+  const auto size = [&](const char *nid) {
+    return reinterpret_cast<SizeAlign(KYTY_SYSV_ABI *)()>(func(nid))();
+  };
+  const auto field_of_view =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(int32_t, float *)>(
+          func("E+b+c1Idyew"));
+  const auto enable =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(uint64_t)>(func("VVvFh51o20s"));
+  const auto set_timing =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(int32_t)>(func("FkQX7rjFomk"));
+  const auto open = reinterpret_cast<int(KYTY_SYSV_ABI *)(
+      int32_t, int32_t, int32_t, const void *)>(func("f3kPeoTZnIE"));
+  constexpr const char *initialize = "c812oYs7Vsc", *terminate = "QU2M1pPNbaY",
+                       *start = "C0rPwER-yxg", *end = "4Q11W4M2h5Q",
+                       *disable = "wj1kOyNF4vM", *mirror = "Qx7SkcgAzok",
+                       *no_mirror = "asilo8VNGvg";
+  float fov[4]{};
+  Require(name, "before the start",
+          call(terminate) == not_initialized && call(end) == no_reprojection &&
+              call(no_mirror) == no_reprojection &&
+              call_with(mirror, nullptr) == no_reprojection &&
+              field_of_view(0x0f000001, fov) == not_initialized,
+          "something ended that had not begun");
+  const std::array<uint64_t, 2> plain{};
+  for (int round = 0; round < 3; round++) {
+    if (round != 1) { // (the second time the title keeps the library)
+      Require(name, "initialize", call_with(initialize, plain.data()) == 0,
+              "the library does not start again");
+    }
+    for (const char *nid : {"U-CnbmeyYaA", "-C2nkoEYOnU", "Pb1d+j-bBSc",
+                            "wEO+gMHs9NU"}) {
+      const auto [bytes, align] = size(nid);
+      Require(name, "size", bytes != 0 && std::has_single_bit(align),
+              "a size no memory can be allocated for");
+    }
+    std::vector<uint8_t> work(64, 0xa5), display(64, 0xa5);
+    std::array<uint64_t, 9> param{reinterpret_cast<uint64_t>(work.data()),
+                                  reinterpret_cast<uint64_t>(display.data()),
+                                  0x1fff00000100, 0, 1};
+    Require(name, "start",
+            call_with(start, param.data()) == 0 && !Hmd2::InVrMode() &&
+                enable(0x2000f) == 0 && Hmd2::InVrMode() &&
+                set_timing(3000) == 0,
+            "VR mode does not start");
+    const int handle = open(Config::GetUserId(), 0, 0, nullptr);
+    std::fill(std::begin(fov), std::end(fov), 0.0f);
+    Require(name, "field of view",
+            handle > 0 && field_of_view(handle, fov) == 0 && fov[0] > 0.3f &&
+                fov[1] > 0.3f && fov[2] > 0.3f && fov[3] > 0.3f &&
+                field_of_view(handle, nullptr) == parameter_null &&
+                field_of_view(handle + 1, fov) == handle_invalid,
+            "the field of view by handle is not the headset's");
+    const std::array<const void *, 2> mirrored{work.data(), display.data()},
+        half{work.data(), nullptr};
+    Require(name, "mirroring",
+            call_with(mirror, mirrored.data()) == 0 && call(no_mirror) == 0 &&
+                call_with(mirror, nullptr) == parameter_null &&
+                call_with(mirror, half.data()) == parameter_null,
+            "the TV's picture was not taken or left as the title asks");
+    // PPSA01556 leaves VR mode first; one that does not is out of it, too.
+    Require(name, "end",
+            (round == 2 || call(disable) == 0) && call(end) == 0 &&
+                !Hmd2::InVrMode() && call(end) == no_reprojection &&
+                call(disable) == no_reprojection &&
+                enable(0x2000f) == no_reprojection,
+            "reprojection does not end");
+    Require(name, "the title's memory",
+            std::all_of(work.begin(), work.end(),
+                        [](uint8_t b) { return b == 0xa5; }),
+            "something of Kyty's lies in memory the title frees");
+    if (round != 0) {
+      Require(name, "terminate",
+              call(terminate) == 0 && call(terminate) == not_initialized,
+              "the library does not end");
+    }
+  }
   std::printf("[host]    %-32s ok\n", name);
 }
 
@@ -5635,6 +6461,8 @@ int main(int argc, char **argv) {
       CheckShaderFusion();
     } else if (selector == "--scheduler-only") {
       VulkanHarness().CheckSchedulerTimeline();
+      VulkanHarness().CheckSchedulerQueues();
+      VulkanHarness().CheckDetourWaits();
     } else if (selector == "--host-image-allocation-only") {
       VulkanHarness().CheckHostImageAllocation();
     } else if (selector == "--video-out-only") {
@@ -5683,6 +6511,7 @@ int main(int argc, char **argv) {
     } else if (selector == "--flip-only") {
       CheckPm4Flip();
     } else if (selector == "--hmd2-only") {
+      CheckHmd2Rounds();
       CheckHmd2();
     } else if (selector == "--flip-rate-only") {
       CheckFlipRate();
@@ -5720,6 +6549,8 @@ int main(int argc, char **argv) {
     CheckPm4MemSemaphore(renderer);
     CheckPm4RewindResume(renderer);
     vulkan.CheckSchedulerTimeline();
+    vulkan.CheckSchedulerQueues();
+    vulkan.CheckDetourWaits();
     vulkan.CheckHostImageAllocation();
     vulkan.CheckVideoOutHdr10ToSdr();
     vulkan.CheckGpuMappedRangeLifecycle();
@@ -5738,6 +6569,7 @@ int main(int argc, char **argv) {
     std::printf("HostGpuTests: window checks skipped, no video device: %s\n",
                 SDL_GetError());
   }
+  CheckHmd2Rounds();
   CheckHmd2(); // (changes the configuration: last)
   std::printf("HostGpuTests: all cases passed\n");
   return 0;

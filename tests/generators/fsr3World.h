@@ -13,7 +13,7 @@ namespace Fsr3 = Picture::FrameGen::Fsr3;
 
 // What the game hands over with each frame, and what the generator says to the player. One world at a time.
 struct Fsr3World {
-	explicit Fsr3World(Fsr3::Settings settings = {}, long fail_at = 0);
+	explicit Fsr3World(Fsr3::Settings settings = {}, long fail_at = 0, bool has_half = false); // `has_half`: FakeVulkan::HasHalf
 	~Fsr3World(); // the generator goes; every guide set has to be back
 
 	// ---- The game's next frame
@@ -21,10 +21,13 @@ struct Fsr3World {
 	vk::Format   format        = vk::Format::eA2B10G10R10UnormPack32;
 	float        fov_y = 1.0f, mv_scale = 1.0f;
 	bool         has_guides    = true;
+	uint64_t     guide_buffer  = 1; // its generation: another number is another buffer
 	bool         hud_free      = true;
 	uint32_t     depth_flags   = 3;
 	bool         title_hudless = true;
 	uint32_t     output_h      = 2160;
+	bool         hud_moves     = false; // the player's switch: HUD elements go with the scene
+	bool         hud_skip      = false; // the other: the work only where there is HUD
 
 	bool Fixed();                         // one real frame at fixed 2x, as FixedFrameGen::FlipFsr3 drives it. True: a generated one to show
 	bool Dynamic(float phase = 0.5f);     // one at the dynamic cadence, with one picture between it and the one before
@@ -32,7 +35,7 @@ struct Fsr3World {
 
 	// ---- What came of it
 	bool                     off = false; // the player's status
-	std::string              why;
+	Picture::FrameGen::Trouble why {};
 	int                      told_off = 0, told_running = 0, told_unusable = 0; // (the last: frames)
 	int                      dumps    = 0;
 

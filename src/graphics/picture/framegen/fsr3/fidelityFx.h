@@ -3,6 +3,7 @@
 #pragma once
 #include "graphics/picture/framegen/fsr3/images.h"
 #include "graphics/picture/framegen/fsr3/report.h"
+#include "graphics/picture/framegen/fsr3/settings.h"
 
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
 #include <FidelityFX/host/ffx_frameinterpolation.h>
@@ -23,11 +24,15 @@ FfxResource WriteResource(const Target& frame, const wchar_t* name); // GENERAL
 struct Encoding {
 	bool pq = false, linear = false;
 };
+float MaxLuminance(Encoding e); // as FidelityFX is told
 
 class FidelityFx {
 public:
-	// `local`: Fallbacks(settings).
-	FidelityFx(GraphicContext& graphics, Health& health, std::array<float, 3> local): g(graphics), health(health), local(local) {}
+	// `local`: Fallbacks(settings). `half`: with 16-bit floats (Settings::half_precision), if the device has them.
+	// `filtered_reads`, `fill_image`: Settings'.
+	FidelityFx(GraphicContext& graphics, Health& health, std::array<float, 3> local, bool half, bool filtered_reads, Settings::FillImage fill_image, Queues queues)
+	    : g(graphics), health(health), local(local), half(half && graphics.shader_float16_enabled), filtered_reads(filtered_reads),
+	      fill_image(fill_image), queues(queues) {}
 
 	struct Sizes {
 		vk::Extent2D frame, guides, flow; // the guides': the largest there will be
@@ -38,6 +43,7 @@ public:
 	[[nodiscard]] bool Make(const Sizes& sizes); // false: nothing is left
 	void               Free();                   // once the GPU is idle
 	bool               Made() const { return created; }
+	bool               Half() const { return half; }
 
 	// The steps of a frame, in this order. `id` is FidelityFX's number of the pair of frames, one more at each.
 	[[nodiscard]] bool StorePrevious(vk::CommandBuffer command, const FfxResource& previous); // only before a pair made with keep_previous
@@ -64,6 +70,9 @@ private:
 	GraphicContext&            g;
 	Health&                    health;
 	const std::array<float, 3> local;
+	const bool                 half, filtered_reads;
+	const Settings::FillImage  fill_image;
+	const Queues               queues;
 
 	VkDeviceContext                          device_context {};
 	std::unique_ptr<uint8_t, AlignedFree>    scratch; // the backend's own memory

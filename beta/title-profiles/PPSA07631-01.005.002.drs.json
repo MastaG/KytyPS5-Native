@@ -1,0 +1,31 @@
+{
+ "schema": "kyty-drs-grid",
+ "schema_version": 1,
+ "game": {
+  "title_id": "PPSA07631",
+  "version": "01.005.002",
+  "sha256": "6d383b3837ff06b8a24e8c09b32587349c2ba62b3a78ad961f7bd397c60758ee"
+ },
+ "note": [
+  "Read in the executable on 2026-12-31. The function works out one fraction for each thing the engine scales: average, smallest change, slower way up, then the limits (0xd1a7fd to 0xd1a818). The store at 0xd1a828 puts it into the array of new fractions, which becomes the current one at 0xd1b4af.",
+  "The number of the one it works at is in r12d, the picture's in r14d. The current fractions are at 40 in the object (r9), or where the pointer at 104 says. r8b is 1 after too many frames over the time.",
+  "The view's rectangle (0xd1792a) and the engine's record of what a size has cost (0xd190d2) both take the fraction that is stored here. A view can have a scale of its own (view + 0x318), and the lens distortion's scale is multiplied in later: neither goes through here."
+ ],
+ "drs_grid": {
+  "function": {
+   "at": "0xd1a37e",
+   "bytes": 4918,
+   "sha256": "be5f0bc014d0763ae9bcd1928f5679727a6e5e15cbdc6bc5603ee15a768d8361"
+  },
+  "kind": "store_indexed",
+  "at": "0xd1a828",
+  "from": "c5fa110488",
+  "next": "e9d2fcffff",
+  "panic": 8,
+  "object": 9,
+  "current": 40,
+  "heap": 104,
+  "budget": 12,
+  "picture": 14
+ }
+}

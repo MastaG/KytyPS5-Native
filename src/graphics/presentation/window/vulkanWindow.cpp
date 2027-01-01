@@ -1,3 +1,4 @@
+#include "common/gpuPriorityRight.h"
 #include "libs/hdrCalibrationStore.h"
 #include "common/assert.h"
 #include "common/common.h"
@@ -12,19 +13,24 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/nativeShadow.h"
-#include "graphics/presentation/openxrHeadset.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window.h"
+#include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "graphics/native_gpu/renderNode.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/lsfgSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "kernel/memory.h"
 #include "libs/controller.h"
 #include "loader/systemContent.h"
 
+#include <cstdlib>
+#include <array>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <algorithm>
@@ -140,6 +146,38 @@ static uint32_t VulkanFindQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR 
 	return static_cast<uint32_t>(-1);
 }
 
+// KYTY_PRESENT_QUEUE (read once at the start; on, 0: off): the presenter has a compute queue of its own, if the device has one that can present.
+static bool PresentQueueAsked() {
+	const char* v = std::getenv("KYTY_PRESENT_QUEUE");
+	return v == nullptr || !(v[0] == '0' && v[1] == '\0');
+}
+
+static uint32_t FindPresentQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR surface) {
+	uint32_t count = 0;
+	device.getQueueFamilyProperties(&count, nullptr);
+	std::vector<vk::QueueFamilyProperties> families(count);
+	device.getQueueFamilyProperties(&count, families.data());
+	return PresentQueueFamily(families, [&](uint32_t family) {
+		vk::Bool32 presents = VK_FALSE;
+		return device.getSurfaceSupportKHR(family, surface, &presents) == vk::Result::eSuccess && presents == VK_TRUE;
+	});
+}
+
+// KYTY_PRESENT_QUEUE_FLIPS=0: the copies of the title's display buffers stay on the graphics queue. So they do without KYTY_FLIP_AHEAD_FENCE: one that is queued ahead has
+// that queue's order alone then.
+static bool FlipQueueToo(const GraphicContext& graphics) {
+	const char* v = std::getenv("KYTY_PRESENT_QUEUE_FLIPS");
+	if (graphics.present_queue_family == static_cast<uint32_t>(-1) || (v != nullptr && v[0] == '0' && v[1] == '\0') ||
+	    !Libs::Graphics::NativeGpu::FlipAheadFenceOn()) {
+		return false;
+	}
+	uint32_t count = 0;
+	graphics.physical_device.getQueueFamilyProperties(&count, nullptr);
+	std::vector<vk::QueueFamilyProperties> families(count);
+	graphics.physical_device.getQueueFamilyProperties(&count, families.data());
+	return families[graphics.present_queue_family].queueCount >= 2;
+}
+
 // On failure out_device is null and out_rejections says why each device was skipped.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surface,
@@ -162,7 +200,7 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 			LOGF("Vulkan GPU index %d is unavailable; selecting automatically\n",
 			     Config::GetGpuIndex());
 		}
-	} else if (vk::PhysicalDevice headset; Vr::OpenXrPhysicalDevice(instance, headset)) {
+	} else if (vk::PhysicalDevice headset; Vr::HeadsetGpu(instance, headset)) {
 		devices = {headset}; // The headset runtime renders on this GPU.
 	}
 
@@ -383,7 +421,10 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	if (!add(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
 		supported.unlink<vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
 	}
-	Vr::OpenXrAppendExtensions(device_extensions, available_extensions, true);
+	Vr::HeadsetExtensions(device_extensions, available_extensions, true);
+	HighPriority high_state {.asked = HighPriorityAsked(std::getenv("KYTY_PRESENT_QUEUE_HIGH")), .own = PresentQueueAsked(), .queue = graphics.present_queue_family != kNoQueueFamily};
+	high_state.offered       = high_state.asked && high_state.queue && add(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
+	const bool high_priority = high_state.offered;
 	if (Libs::SystemService::HdrCalibration::Store::MetadataWanted()) {
 		(void)add(VK_EXT_HDR_METADATA_EXTENSION_NAME); // (swapchain.cpp sets it on an HDR10 swapchain)
 	}
@@ -391,6 +432,16 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 
 	auto features12                     = WindowContext::RequiredVulkan12Features();
 	features12.shaderSharedInt64Atomics = supported12.shaderSharedInt64Atomics;
+	features12.shaderFloat16            = supported12.shaderFloat16; // (only shaders that ask for it change)
+	graphics.shader_float16_enabled     = supported12.shaderFloat16 == VK_TRUE;
+	if (graphics.present_queue_family != kNoQueueFamily && supported12.hostQueryReset == VK_TRUE) {
+		uint32_t count = 0;
+		physical_device.getQueueFamilyProperties(&count, nullptr);
+		std::vector<vk::QueueFamilyProperties> families(count);
+		physical_device.getQueueFamilyProperties(&count, families.data());
+		graphics.pass_times_enabled = families[graphics.present_queue_family].timestampValidBits != 0;
+		features12.hostQueryReset   = graphics.pass_times_enabled ? VK_TRUE : VK_FALSE;
+	}
 
 	vk::StructureChain<
 	    vk::PhysicalDeviceProperties2, vk::PhysicalDeviceFloatControlsProperties,
@@ -436,10 +487,8 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 
 	// The model of LSFG runs on this device (picture/framegen/lsfg/backend.h).
 	if (Picture::Control::Lsfg::Offered()) {
-		features12.shaderFloat16                          = supported12.shaderFloat16;
 		device_features.shaderStorageImageExtendedFormats = supported2.features.shaderStorageImageExtendedFormats;
 	}
-	graphics.shader_float16_enabled                 = features12.shaderFloat16 == VK_TRUE;
 	graphics.storage_image_extended_formats_enabled = device_features.shaderStorageImageExtendedFormats == VK_TRUE;
 	graphics.robust_image_access2_enabled           = robustness2.robustImageAccess2 == VK_TRUE;
 
@@ -453,11 +502,13 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	     robust_buffer_access ? "robustBufferAccess2" : "shader checks");
 
 	const float                     queue_priority = 1.0f;
-	const vk::DeviceQueueCreateInfo queue_create_info {
-	    .queueFamilyIndex = queue_family, .queueCount = 1, .pQueuePriorities = &queue_priority};
+	const std::array                both_priorities {1.0f, 1.0f};
+	std::array<vk::DeviceQueueCreateInfo, 2> queue_create_info {{
+	    {.queueFamilyIndex = queue_family, .queueCount = 1, .pQueuePriorities = &queue_priority},
+	    {.queueFamilyIndex = graphics.present_queue_family, .queueCount = FlipQueueToo(graphics) ? 2u : 1u, .pQueuePriorities = both_priorities.data()}}};
 	const auto                 extension_count = static_cast<uint32_t>(device_extensions.size());
-	const vk::DeviceCreateInfo create_info {.queueCreateInfoCount    = 1,
-	                                        .pQueueCreateInfos       = &queue_create_info,
+	const vk::DeviceCreateInfo create_info {.queueCreateInfoCount    = graphics.present_queue_family != static_cast<uint32_t>(-1) ? 2u : 1u,
+	                                        .pQueueCreateInfos       = queue_create_info.data(),
 	                                        .enabledExtensionCount   = extension_count,
 	                                        .ppEnabledExtensionNames = device_extensions.data(),
 	                                        .pEnabledFeatures        = &device_features};
@@ -478,9 +529,32 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	if (!extended_dynamic_state) {
 		create.unlink<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>();
 	}
+	// The presenter's queues ahead of the title's work on the compute units: beside a made-up pass that fills them all a picture then took 1 ms and not 177.
+	vk::DeviceQueueGlobalPriorityCreateInfo high {};
+	high.globalPriority = vk::QueueGlobalPriority::eHigh;
+	if (high_priority) queue_create_info[1].pNext = &high;
 	vk::Device device = nullptr;
-	RequireVulkanSuccess(physical_device.createDevice(&create.get(), nullptr, &device),
-	                     "vkCreateDevice");
+	vk::Result made   = vk::Result::eErrorUnknown;
+	if (Common::GpuPriorityRight::Run([&] { made = physical_device.createDevice(&create.get(), nullptr, &device); })) {
+		const int left = Common::GpuPriorityRight::ThreadsWithIt();
+		const auto has = left < 0 ? std::string("not known whether a thread still has") : fmt::format("{} of Kyty's threads still {}", left, left == 1 ? "has" : "have");
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: the right to a higher priority is given up: %s it\n", has.c_str());
+	}
+	if (high_priority) {
+		high_state.made = made;
+		if (made == vk::Result::eSuccess) {
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: at high priority\n");
+		} else {
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: at normal priority: %s (%s)\n",
+			             made == vk::Result::eErrorNotPermitted ? "Kyty has no right to a higher one, CAP_SYS_NICE" : "the driver makes no device with a higher one", vk::to_string(made).c_str());
+			queue_create_info[1].pNext = nullptr;
+			made                       = physical_device.createDevice(&create.get(), nullptr, &device);
+		}
+	}
+	if (const auto why = NoHighPriority(high_state); why != Picture::Control::Because::None) {
+		Picture::Control::ReportFallback("present_priority", {.asked = "High GPU priority", .runs = {"normal", "normal priority"}, .why = {why}});
+	}
+	RequireVulkanSuccess(made, "vkCreateDevice");
 #if defined(__linux__)
 	// KYTY_PRESENT_DCC_IMPORT / KYTY_PRESENT_DCC_COMPARE: the registration carve (videoOut.cpp) and the whole-block plain
 	// copies only pay off when this driver offers the DCC import modifier (RADV with patch 0008 and
@@ -677,11 +751,11 @@ void WindowContext::CreateVulkan() {
 	}
 	VULKAN_HPP_DEFAULT_DISPATCHER.init(get_instance_proc_addr);
 
-	Vr::OpenXrInit();
+	Vr::HeadsetInit();
 
 	VulkanExtensions r;
 	VulkanGetExtensions(r);
-	Vr::OpenXrAppendExtensions(r.required_extensions, r.available_extensions, false);
+	Vr::HeadsetExtensions(r.required_extensions, r.available_extensions, false);
 	VulkanCheckInstanceVersion();
 
 	const vk::ApplicationInfo app_info {.pApplicationName   = "Kyty",
@@ -753,10 +827,29 @@ void WindowContext::CreateVulkan() {
 	}
 
 	graphic_ctx.physical_device.getMemoryProperties(&graphic_ctx.physical_device_memory_properties);
+	if (PresentQueueAsked()) {
+		graphic_ctx.present_queue_family = FindPresentQueueFamily(graphic_ctx.physical_device, surface);
+	}
 	graphic_ctx.device = VulkanCreateDevice(graphic_ctx, std::move(device_extensions));
 	VULKAN_HPP_DEFAULT_DISPATCHER.init(graphic_ctx.device);
 	graphic_ctx.device.getQueue(graphic_ctx.queue_family, 0, &graphic_ctx.queue);
 	EXIT_IF(graphic_ctx.queue == nullptr);
+	if (graphic_ctx.present_queue_family != static_cast<uint32_t>(-1)) {
+		graphic_ctx.device.getQueue(graphic_ctx.present_queue_family, 0, &graphic_ctx.present_queue);
+		EXIT_IF(graphic_ctx.present_queue == nullptr);
+		graphic_ctx.both_queue_families = {graphic_ctx.queue_family, graphic_ctx.present_queue_family};
+		if (FlipQueueToo(graphic_ctx)) graphic_ctx.device.getQueue(graphic_ctx.present_queue_family, 1, &graphic_ctx.flip_queue);
+	}
+	if (PresentQueueAsked()) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", graphic_ctx.present_queue != nullptr
+		             ? "pictures for the display go to a compute queue of their own; what needs draws makes a detour over the graphics queue"
+		             : "asked for, not there: the device has no compute queue that can present; everything stays on the graphics queue");
+		if (graphic_ctx.present_queue != nullptr) {
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE_FLIPS: the copies of the display buffers go %s\n", graphic_ctx.flip_queue != nullptr
+			             ? "to another one"
+			             : "over the graphics queue (=0, KYTY_FLIP_AHEAD_FENCE=0, or the device has only one compute queue)");
+		}
+	}
 
 	if (!graphic_ctx.CreateAllocator()) {
 		EXIT("Could not create Vulkan memory allocator");
@@ -765,7 +858,8 @@ void WindowContext::CreateVulkan() {
 	render_context = std::make_unique<RenderContext>(graphic_ctx);
 	LibKernel::Memory::InstallGpuResources(render_context.get());
 	presenter = std::make_unique<Presenter>(*this);
-	Vr::OpenXrStartSession(graphic_ctx);
+	Vr::HeadsetStart(graphic_ctx);
+	Link::Start(graphic_ctx);
 }
 
 void WindowContext::RefreshSurfaceCapabilities() {
@@ -788,7 +882,8 @@ void WindowContext::RecreateSurface() {
 }
 
 WindowContext::~WindowContext() {
-	Vr::OpenXrShutdown();
+	Link::Stop();
+	Vr::HeadsetStop();
 	ShutdownSystemOverlayInput();
 	presenter.reset();
 	LibKernel::Memory::InstallGpuResources(nullptr);
@@ -800,6 +895,8 @@ WindowContext::~WindowContext() {
 		graphic_ctx.device.destroy(nullptr);
 		graphic_ctx.device = nullptr;
 		graphic_ctx.queue  = nullptr;
+		graphic_ctx.present_queue = nullptr;
+		graphic_ctx.flip_queue    = nullptr;
 	}
 	if (surface != nullptr) {
 		graphic_ctx.instance.destroySurfaceKHR(surface, nullptr);

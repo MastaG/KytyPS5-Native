@@ -1,0 +1,39 @@
+{
+ "schema": "kyty-pssr-route",
+ "schema_version": 1,
+ "game": {"title_id": "PPSA01341", "version": "01.007.000"},
+ "note": [
+  "eboot.bin sha256 d499226c.... The way of opening a PS5 Pro path from a file is dmorazasanchez's (KytyPS5-Native-beta 1c53e545a); these places were read in the program on 2026-12-31.",
+  "The console's kept answer stays the base console's. 0x9e4b3a leaves the library's memory and its start out when it is not a Pro. 0xa5370a takes the PSSR pass for upscaler 5, a value nothing sets on a base console: with 3, the game's TAA, it takes it in that one's place. 0x90a687 jumps past the choice of the picture formats that PSSR's output needs, 0x90abae is the flag of that choice.",
+  "interface: the older library with near and far plane in its dispatch. inputs: motion_curve, the dispatch's gamma field is the constant 1. reactive_mask: it gives an 8-bit image that a compute pass of its own makes; what its values mean is not in the program, so no upscaler gets it.",
+  "blocks: one for each, the least it can live with, for it treats a count of 0 as an error. held_back_mib: at its start (0x80c200) it takes all direct memory that it is told of, and the library's blocks come after that. Two blocks of 2 MiB, each on a 2 MiB boundary, need 6 at the most.",
+  "display_mirror_x: its last pass mirrors the picture when this setting of its own is 1. PSSR's output is before that pass and never mirrored.",
+  "output_exposed: its TAA (0x9e8800) writes the colour times the exposure of the frame, and what follows (from 0x9eecc0 on) is the same behind the TAA and behind PSSR (0xa52eb0), in SDR and HDR, and applies none. PSSR gets the exposure as an image and its output is taken for the same.",
+  "render_lines: its code runs the PSSR pass only from 1080 lines on (0xa53719 compares with a constant), and below that its TAA, which writes no more than the render size into the 4K output that PSSR needs. 0xa5371d lets the same comparison read the program's 720.0 (0x237e6c8): the smallest size of the Render resolution rows, which choose it as on its own path (loader/renderModeTable.h). The pass itself has no other limit."
+ ],
+ "without_profile": false,
+ "interface": "psml",
+ "inputs": {"motion_curve": "gamma_1", "reactive_mask": "left_out"},
+ "code_bytes": "0x1e7848c",
+ "image_bytes": "0x3371000",
+ "patches": [
+  {"at": "0x9e4b3a", "from": "7446", "to": "9090"},
+  {"at": "0xa5370a", "from": "83783c05", "to": "83783c03"},
+  {"at": "0xa5371d", "from": "5bb09201", "to": "a7af9201"},
+  {"at": "0x90a687", "from": "eb22", "to": "eb10"},
+  {"at": "0x90abae", "from": "00", "to": "01"}
+ ],
+ "unchanged": [
+  {"at": "0x9e4b20", "bytes": 48},
+  {"at": "0xa53700", "bytes": 48},
+  {"at": "0x90a680", "bytes": 48},
+  {"at": "0x90aba0", "bytes": 32}
+ ],
+ "output_exposed": true,
+ "blocks": {"shared": 1, "context": 1, "apart": false, "memory_type": 12},
+ "held_back_mib": 8,
+ "output": [3840, 2160],
+ "render_lines": {"min": 720, "max": 2160, "default": 1440},
+ "render_size": "game",
+ "display_mirror_x": {"pointer": "0x2ee5588", "value": 1}
+}

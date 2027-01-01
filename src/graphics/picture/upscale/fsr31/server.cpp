@@ -30,7 +30,7 @@ public:
 	void HangUp() { kyty_ = Connection(OwnedFd()); }
 
 private:
-	// With a frame's own wait less than the 5 s that a stop waits for this server's end (session.cpp).
+	// With GpuJob::kWaitNs less than the 5 s that a stop waits for this server's end (session.cpp).
 	static constexpr uint64_t kLastWaitNs = 4'000'000'000;
 
 	// Of what has just failed.
@@ -47,7 +47,7 @@ private:
 	Device           device_ {shortage_};
 	Images           images_ {device_};
 	GpuJob           job_ {device_};
-	Context          context_ {device_, images_};
+	Context          context_ {device_, images_, settings_.half_precision};
 };
 
 // Makes the images Kyty asks for and all that a frame needs but FidelityFX's context, and sends the images. A layout it cannot serve is refused.
@@ -81,7 +81,7 @@ Fault Server::Render(const Wire::WireFrame& f, Wire::WireDone* done) {
 	job_.StopClock();
 	if (!job_.End() || !recorded) return Fault::Record;
 	if (!job_.Submit()) return Fault::Submit;
-	if (!job_.Wait(f.id)) return Fault::Wait;
+	if (!job_.Wait(f.id, [this] { return !kyty_.Closed(); })) return Fault::Wait;
 	done->gpu_ms_total = done->gpu_ms_hlx = job_.GpuMs();
 	done->cpu_ms                          = static_cast<float>((MonoSec() - began) * 1e3);
 	times_.Add(f, done->gpu_ms_hlx, done->cpu_ms);

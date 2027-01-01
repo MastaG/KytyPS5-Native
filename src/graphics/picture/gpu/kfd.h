@@ -31,6 +31,7 @@ public:
 	OwnedBuffer(OwnedBuffer&& from) noexcept; // `from` has none afterwards; whether it keeps what it makes stays with both
 	OwnedBuffer(const OwnedBuffer&)            = delete;
 	OwnedBuffer& operator=(const OwnedBuffer&) = delete;
+	OwnedBuffer& operator=(OwnedBuffer&& from) noexcept; // it frees what it had, unless that is to be kept
 
 	// False: refused. `uncached`: GPU caches pass it by, for what the CPU rewrites while the GPU runs. One it had is released first.
 	bool Create(uint64_t bytes, bool uncached);

@@ -1,6 +1,7 @@
 #include "graphics/picture/framegen/mako/passes.h"
 
 #include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/picture/framegen/fgScale.spv.h"
 #include "graphics/picture/framegen/mako/gpuBuffer.h"
 #include "graphics/picture/framegen/mako/shaders/makoCopy.spv.h"
 #include "graphics/picture/framegen/mako/shaders/makoFill.spv.h"
@@ -11,23 +12,25 @@
 
 namespace Picture::FrameGen::Mako {
 
+vk::Sampler Passes::MakeSampler(vk::Filter filter) const {
+	vk::SamplerCreateInfo info {};
+	info.magFilter = info.minFilter = filter;
+	info.addressModeU = info.addressModeV = info.addressModeW = vk::SamplerAddressMode::eClampToEdge;
+	const auto made = m_graphics.device.createSampler(info);
+	return made.result == vk::Result::eSuccess ? made.value : vk::Sampler {};
+}
+
 const char* Passes::Create(const Model& model) {
-	vk::SamplerCreateInfo nearest {};
-	nearest.magFilter    = vk::Filter::eNearest;
-	nearest.minFilter    = vk::Filter::eNearest;
-	nearest.addressModeU = vk::SamplerAddressMode::eClampToEdge;
-	nearest.addressModeV = vk::SamplerAddressMode::eClampToEdge;
-	nearest.addressModeW = vk::SamplerAddressMode::eClampToEdge;
-	const auto sampler   = m_graphics.device.createSampler(nearest);
-	if (sampler.result != vk::Result::eSuccess) return "sampler";
-	m_sampler = sampler.value;
+	m_sampler = MakeSampler(vk::Filter::eNearest);
+	if (m_both_queues) m_linear = MakeSampler(vk::Filter::eLinear);
+	if (!m_sampler || (m_both_queues && !m_linear)) return "sampler";
 	if (!MakeLayouts()) return "pipeline layouts";
 	if (!MakePipelines(model)) return "pipelines";
 	vk::DescriptorPoolCreateInfo          info {};
-	std::array<vk::DescriptorPoolSize, 3> sizes {{{vk::DescriptorType::eCombinedImageSampler, kRing * 8},
-	                                              {vk::DescriptorType::eStorageImage, kRing * 5},
+	std::array<vk::DescriptorPoolSize, 3> sizes {{{vk::DescriptorType::eCombinedImageSampler, kRing * (m_both_queues ? 9u : 8u)},
+	                                              {vk::DescriptorType::eStorageImage, kRing * (m_both_queues ? 6u : 5u)},
 	                                              {vk::DescriptorType::eStorageBuffer, kRing * 8}}};
-	info.maxSets       = kRing * static_cast<uint32_t>(Pass::Count);
+	info.maxSets       = kRing * Count();
 	info.poolSizeCount = static_cast<uint32_t>(sizes.size());
 	info.pPoolSizes    = sizes.data();
 	const auto pool    = m_graphics.device.createDescriptorPool(info);
@@ -45,6 +48,7 @@ bool Passes::MakeLayouts() {
 	ok &= MakeLayout(Pass::Transport, {kImage, kBuffer, kSampled, kSampled, kBuffer, kBuffer, kBuffer}, 36);
 	ok &= MakeLayout(Pass::Hudless, {kBuffer, kImage, kSampled}, 28);
 	ok &= MakeLayout(Pass::Paste, {kImage, kSampled, kSampled}, 16);
+	if (m_both_queues) ok &= MakeLayout(Pass::Scale, {kSampled, kImage}, 8);
 	return ok;
 }
 
@@ -81,6 +85,7 @@ bool Passes::MakePipelines(const Model& model) {
 	ok &= MakePipeline(Program::Hudless, Pass::Hudless, kMakoHudlessSpv);
 	ok &= MakePipeline(Program::PasteSdr, Pass::Paste, kMakoHudPasteSdrSpv);
 	ok &= MakePipeline(Program::PasteHdr, Pass::Paste, kMakoHudPasteHdrSpv);
+	if (m_both_queues) ok &= MakePipeline(Program::Scale, Pass::Scale, kFgScaleSpv);
 	return ok;
 }
 
@@ -104,15 +109,15 @@ bool Passes::MakePipeline(Program program, Pass pass, std::span<const uint32_t> 
 
 bool Passes::MakeSets() {
 	std::array<vk::DescriptorSetLayout, static_cast<size_t>(Pass::Count)> layouts;
-	for (size_t i = 0; i < layouts.size(); i++) layouts[i] = m_layouts[i].set;
+	for (size_t i = 0; i < Count(); i++) layouts[i] = m_layouts[i].set;
 	for (auto& r: m_ring) {
 		vk::DescriptorSetAllocateInfo info {};
 		info.descriptorPool     = m_pool;
-		info.descriptorSetCount = static_cast<uint32_t>(layouts.size());
+		info.descriptorSetCount = Count();
 		info.pSetLayouts        = layouts.data();
 		const auto sets         = m_graphics.device.allocateDescriptorSets(info);
 		if (sets.result != vk::Result::eSuccess) return false;
-		for (size_t i = 0; i < layouts.size(); i++) r.sets[i] = sets.value[i];
+		for (size_t i = 0; i < Count(); i++) r.sets[i] = sets.value[i];
 	}
 	return true;
 }
@@ -131,9 +136,11 @@ void Passes::Destroy() {
 		l.set = nullptr;
 	}
 	if (m_pool) m_graphics.device.destroyDescriptorPool(m_pool);
-	if (m_sampler) m_graphics.device.destroySampler(m_sampler);
-	m_pool    = nullptr;
-	m_sampler = nullptr;
+	for (auto* s: {&m_sampler, &m_linear}) {
+		if (*s) m_graphics.device.destroySampler(*s);
+		*s = nullptr;
+	}
+	m_pool = nullptr;
 }
 
 const Passes::Sets& Passes::Next() {
@@ -157,6 +164,7 @@ Passes::Program Passes::Of(Pass pass, bool hdr) {
 		case Pass::Fill: return Program::Fill;
 		case Pass::Hudless: return Program::Hudless;
 		case Pass::Paste: return hdr ? Program::PasteHdr : Program::PasteSdr;
+		case Pass::Scale: return Program::Scale;
 		case Pass::Count: break;
 	}
 	return Program::Count;

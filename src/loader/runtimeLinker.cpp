@@ -7,7 +7,6 @@
 #include "common/file.h"
 #include "common/fpEnv.h"
 #include "common/hostException.h"
-#include "loader/demonsScreamRecovery.h"
 #include "common/logging/log.h"
 #include "common/platform/sysDbg.h"
 #include "graphics/picture/control/fallbackStore.h"
@@ -22,6 +21,7 @@
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
+#include "libs/qssrMeasure.h"
 #include "loader/elf.h"
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
@@ -36,7 +36,11 @@
 #include "loader/renderModeTable.h"
 #include "loader/renderStepTable.h"
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
+#include "loader/fadePattern.h"
+#include "loader/drsGrid.h"
+#include "loader/noiseOrder.h"
 #include "loader/pssrUnlockInstall.h" // KYTY_PSSR_BASE: PSSR on the base console (PPSA38500 01.002.001)
+#include "loader/taaJitterOrder.h"
 #endif
 #include "loader/selfStop.h"
 #include "loader/symbolDatabase.h"
@@ -150,6 +154,8 @@ float                   g_live_game    = 0.0f; // the setter's own at start (the
 float                   g_live_target  = 0.0f; // the last request
 float                   g_live_applied = 0.0f; // the last one stored with a reset asked for
 bool                    g_live_busy    = false;
+LiveRenderScale::Output g_live_output  = LiveRenderScale::Output::NotSeen; // once seen it stays, until another one is
+std::atomic<uint64_t>   g_live_asked {0}; // LiveRenderScale::SizeAsked: width << 32 | height
 bool                    g_live_pssr    = false; // KYTY_PSSR_LIVE: the scale is PssrUnlock::g_scale (set once at setup)
 
 // KYTY_LIVE_RENDER_SCALE_SYNC (on with the live render scale; 0: off, a change waits for the next start): the frame check
@@ -229,6 +235,11 @@ uint64_t LiveScalePair(float s) {
 	return (static_cast<uint64_t>(b) << 32u) | b;
 }
 
+void LivePublish() { // g_live_mutex is held
+	const auto [w, h] = !g_live_pssr && g_live_output == LiveRenderScale::Output::Is4K ? LiveRenderScale::SizeOf(g_live_target, 3840, 2160) : std::pair {0u, 0u};
+	g_live_asked.store((static_cast<uint64_t>(w) << 32u) | h, std::memory_order_relaxed);
+}
+
 void LiveScaleWorker(uint64_t base) {
 	const auto* flag = reinterpret_cast<const volatile uint8_t*>(base + g_live_sites->flag);
 	auto*      size = reinterpret_cast<volatile uint32_t*>(base + g_live_sites->size);
@@ -244,7 +255,19 @@ void LiveScaleWorker(uint64_t base) {
 		{
 			std::unique_lock lock(g_live_mutex);
 			g_live_busy = false;
-			g_live_cv.wait(lock, [] { return g_live_target != g_live_applied; });
+			const auto asked = [] { return g_live_target != g_live_applied; };
+			while (!asked()) {
+				const auto seen = LiveRenderScale::OutputOf({size[0], size[1]}, g_live_applied);
+				if (seen != LiveRenderScale::Output::NotSeen && seen != g_live_output) {
+					g_live_output = seen;
+					LivePublish();
+				}
+				if (g_live_pssr || g_live_output != LiveRenderScale::Output::NotSeen) {
+					g_live_cv.wait_for(lock, std::chrono::seconds(1), asked); // (a first look can meet a size that is not the last one)
+				} else {
+					g_live_cv.wait_for(lock, std::chrono::milliseconds(250), asked); // (the title has not chosen its size yet)
+				}
+			}
 			s              = g_live_target;
 			g_live_applied = s;
 			g_live_busy    = true;
@@ -362,10 +385,11 @@ void LiveRenderScaleSetup(const Program* program) {
 			return;
 		}
 		game = s0;
-		// The Render resolution rows' choice for this start (KYTY_RENDER_RESOLUTION from the menu file), with the game's
-		// own TAA only: an HLX or FSR 3.1.4 (Kyty) start sizes its upscaler for the render preset ("auto" switches to HLX).
+		// The Render resolution rows' choice for this start (KYTY_RENDER_RESOLUTION from the menu file). A start with one of Kyty's upscalers has a
+		// render preset beside it, which lays out the game's render memory and the upscaler; the size asked for is set here all the same, and the
+		// upscaler follows the game to it, as after a change in play (Picture::Run::Frames::FollowRenderSize).
 		const char* rr = std::getenv("KYTY_RENDER_RESOLUTION");
-		const auto  c  = RenderResolution::Parse(rr);
+		auto        c  = RenderResolution::Parse(rr);
 		if (c.kind == RenderResolution::Kind::Scale || c.kind == RenderResolution::Kind::Fixed) {
 			const char* up  = std::getenv("KYTY_UPSCALER");
 			const char* nu  = std::getenv("KYTY_NATIVE_UPSCALER");
@@ -373,28 +397,38 @@ void LiveRenderScaleSetup(const Program* program) {
 			const char* vo  = std::getenv("KYTY_VIDEO_OUT_RESOLUTION");
 			const int   out = vo != nullptr && std::strcmp(vo, "1080") == 0 ? 1080 : 2160;
 			const float top = std::max(kLivePs5Scale, game);
-			if (taa) {
-				s0 = static_cast<float>(RenderResolution::ScaleFor(c, game, top, out));
-			}
-			::printf("render resolution: KYTY_RENDER_RESOLUTION=%s: %s (the game's scale %.7f, up to %.7f, output %d lines)\n", rr,
-			         taa ? "applied at start" : "not applied: the start's upscaler is not the game's TAA", game, top, out);
-			// With a Kyty upscaler the render size is its startup preset's (the run script picks the preset nearest the
-			// choice: G39): said when it is not the size asked (gaps.md G47 B5).
 			const char* pre = std::getenv("KYTY_UPSCALE_PRESET");
 			int         ph  = 0;
 			for (const auto& e: Picture::Control::Catalog::kPresetHeights) {
 				if (pre != nullptr && std::strcmp(pre, e.preset) == 0) ph = e.height;
 			}
-			// A Scale the preset matches is no fallback: Scale is a percent of the PS5's own size here, not of the patched
-			// setter (gaps.md G61; Scale 50 % = 720p = ultra_performance).
+			// (a Scale line of before the table is a percent of the PS5's own size, not of the patched setter: gaps.md G61)
 			const char*  patch = std::getenv("KYTY_RENDER_PRESET_PATCH");
 			const double base  = RenderResolution::BaseScale(game, kLivePs5Scale, patch != nullptr && *patch != '\0');
-			const int    want  = c.kind == RenderResolution::Kind::Fixed ? c.value : RenderResolution::HeightOf(RenderResolution::ScaleFor(c, base, top, out), out);
+			c                  = RenderResolution::AsHeight(c, base * out, RenderResolution::HeightOf(top, out));
+			const double scale = RenderResolution::ScaleFor(c, base, top, out); // (no larger than what the preset laid the render memory out for)
+			const int    want  = c.value;
+			// Another preset than the choice comes to is the env file's KYTY_UPSCALE_PRESET, which goes over it.
+			const char* follow = std::getenv("KYTY_UPSCALER_LIVE_FOLLOW");
+			const char* scaled = std::getenv("KYTY_RENDER_PRESET_SCALED"); // (its plan is for another output)
+			const char* any    = std::getenv("KYTY_UPSCALER_ANY_SIZE");
+			const bool  exact  = !taa && out == 2160 && ph != 0 && ph == RenderResolution::PresetLinesFor(Picture::Control::Catalog::kPresetHeights, want) &&
+			                     (follow == nullptr || std::strcmp(follow, "0") != 0) && (scaled == nullptr || std::strcmp(scaled, "1") != 0) &&
+			                     (any == nullptr || std::strcmp(any, "0") != 0);
+			if (taa) {
+				s0 = static_cast<float>(RenderResolution::ScaleFor(c, game, top, out));
+			} else if (exact) {
+				s0 = LiveRenderScale::SnapScale(static_cast<float>(scale));
+				ph = RenderResolution::HeightOf(s0, out);
+			}
+			::printf("render resolution: KYTY_RENDER_RESOLUTION=%s: %s (the game's scale %.7f, up to %.7f, output %d lines)\n", rr,
+			         taa ? "applied at start" : exact ? "applied at start, the upscaler follows" : "not applied: the start's preset decides", game, top, out);
+			// Said when it is not the size asked (gaps.md G47 B5).
 			if (!taa && want != ph) {
-				const std::string asked = c.kind == RenderResolution::Kind::Fixed ? std::to_string(c.value) + "p" : "Scale " + std::to_string(c.value) + " %";
-				::printf("render resolution: the start's render preset is %s (%d lines), %s was asked for\n", pre != nullptr ? pre : "not set", ph, asked.c_str());
-				Picture::Control::ReportFallback("render", asked, ph > 0 ? std::to_string(ph) + "p" : "the upscaler's own size",
-				                                 "with a Kyty upscaler the game starts only at sizes Kyty has for it");
+				const std::string asked = std::to_string(c.value) + "p";
+				::printf("render resolution: the start renders at %d lines (preset %s), %s was asked for\n", ph, pre != nullptr ? pre : "not set", asked.c_str());
+				const Picture::Control::Runs runs = ph > 0 ? Picture::Control::Runs {"fixed:" + std::to_string(ph), std::to_string(ph) + "p"} : Picture::Control::Runs {"", "the upscaler's own size"};
+				Picture::Control::ReportFallback("render", {.asked = asked, .runs = runs, .why = {Picture::Control::Because::NearestSize}});
 			}
 		}
 	}
@@ -479,24 +513,13 @@ std::pair<uint32_t, uint32_t> RenderSize() {
 	const auto* size = reinterpret_cast<const volatile uint32_t*>(g_live_base + g_live_sites->size);
 	return {size[0], size[1]};
 }
+std::pair<uint32_t, uint32_t> SizeAsked() {
+	const uint64_t size = g_live_asked.load(std::memory_order_relaxed);
+	return {static_cast<uint32_t>(size >> 32u), static_cast<uint32_t>(size)};
+}
 bool Pssr() {
 	std::scoped_lock lock(g_live_mutex);
 	return g_live_base != 0 && g_live_pssr;
-}
-// The title takes output * scale and drops the fraction: a scale a hair under a whole size (0.3333333 for a third: the
-// float is 0.33333331) gave 1279x719, a size no upscaler preset has. Such a scale is raised by the few float steps that
-// reach the whole size it means, on both axes of both outputs; a scale that means a fraction stays as it is.
-float SnapScale(float scale) {
-	for (int i = 0; i < 16; i++) {
-		bool under = false;
-		for (const float axis: {3840.0f, 2160.0f, 1920.0f, 1080.0f}) {
-			const float px = axis * scale;
-			under = under || (std::ceil(px) - px > 0.0f && std::ceil(px) - px < 0.02f);
-		}
-		if (!under) break;
-		scale = std::nextafter(scale, 2.0f);
-	}
-	return scale;
 }
 void Request(float scale) {
 	{
@@ -504,6 +527,7 @@ void Request(float scale) {
 		if (g_live_base == 0 || g_live_pending == nullptr || !(scale >= 0.2f && scale <= 1.0f)) return;
 		scale = std::min(SnapScale(scale), 1.0f);
 		g_live_target = scale;
+		LivePublish();
 	}
 	g_live_cv.notify_one();
 }
@@ -517,6 +541,7 @@ float Scale() { return 0.0f; }
 bool Busy() { return false; }
 bool Changes() { return false; }
 std::pair<uint32_t, uint32_t> RenderSize() { return {0, 0}; }
+std::pair<uint32_t, uint32_t> SizeAsked() { return {0, 0}; }
 void Request(float /*scale*/) {}
 bool Pssr() { return false; }
 #endif
@@ -947,8 +972,8 @@ bool TestModuleRelocationUsesWritableHostMapping() {
 	if (base == 0) {
 		return false;
 	}
-	Libs::LibKernel::Memory::SetProgramMemoryProtection(base, page_size,
-	                                                    Common::VirtualMemory::Mode::Read);
+	EXIT_IF(!Libs::LibKernel::Memory::SetProgramMemoryProtection(base, page_size,
+	                                                             Common::VirtualMemory::Mode::Read));
 
 	Libs::LibKernel::Memory::VirtualQueryInfo before {};
 	Libs::LibKernel::Memory::VirtualQueryInfo after {};
@@ -1210,10 +1235,6 @@ static std::optional<SelfStop::Store> SelfStopAt(const Common::HostException::Ex
 
 static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exception_info) {
 	const auto* info = &exception_info;
-#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && defined(__x86_64__)
-	if (DemonsScreamRecovery::TryRecoverDemonsScreamAssert(info)) return true;
-#endif
-
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
 	if (SetGuestThreadPointer(*info)) {
 		return true;
@@ -1512,6 +1533,7 @@ static RelocationInfo GetRelocationInfo(Elf64_Rela* r, Program* program) {
 					ret.name = names + sym.st_name;
 					program->rt->Resolve(ret.name, ret.type, program, &sr, &ret.bind_self);
 					symbol_vaddr = sr.vaddr;
+					if (Libs::QssrMeasure::On() && !ret.bind_self) symbol_vaddr = Libs::QssrMeasure::Bind(sr.name, symbol_vaddr);
 				} break;
 				default: EXIT("unknown bind: %d\n", (int)bind);
 			}
@@ -2039,7 +2061,23 @@ void RuntimeLinker::SaveProgram(Program* program, const std::filesystem::path& e
 	}
 }
 
-void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
+// The zeros behind the title's code are what its patches use (codeRoom.h). With such a file Kyty's fixes get a block of their own, behind the executable and apart from
+// the pages next to it, which a patch may ask for (GamePatch, AllocateCave). KYTY_FIXES_OWN_ROOM=0, or no memory there: they share the title's, and come first.
+static void GiveFixesTheirRoom(Program* program) {
+	const char* const set = std::getenv("KYTY_FIXES_OWN_ROOM");
+	if (set != nullptr && std::strcmp(set, "0") == 0) return;
+	constexpr uint64_t kApart = 0x100000, kBytes = 0x4000;
+	const uint64_t     want = AlignUp(program->base_vaddr + program->mapped_size, kBytes) + kApart;
+	const uint64_t     got  = Libs::LibKernel::Memory::AllocateRuntimeMemory(want, kBytes, Common::VirtualMemory::Mode::ExecuteReadWrite, "kyty_fixes", true);
+	if (got != want) {
+		if (got != 0) Libs::LibKernel::Memory::FreeGuestMemory(got, kBytes);
+		::printf("Kyty's fixes: no memory behind the title, they use the room behind its code\n");
+		return;
+	}
+	program->code_room.GiveOwn(got - program->base_vaddr, got - program->base_vaddr + kBytes);
+}
+
+void RuntimeLinker::Execute(const std::vector<std::filesystem::path>& game_patches) {
 	KYTY_PROFILER_THREAD("Thread_Main");
 
 	Libs::LibKernel::PthreadInitSelfForMainThread();
@@ -2065,7 +2103,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	// Profile-derived render presets apply before the title constructs its render graph. Keep this plan separate
 	// from the user's cheats, so their original file remains the source of live cheat selections.
 	if (const char* preset = std::getenv("KYTY_RENDER_PRESET_PATCH"); preset != nullptr && *preset != '\0') {
-		if (!GamePatch::Apply(preset, m_programs.empty() ? nullptr : m_programs.front(), m_programs)) {
+		if (!GamePatch::Apply({preset}, m_programs.empty() ? nullptr : m_programs.front(), m_programs)) {
 			EXIT("Failed to apply render preset\n");
 		}
 		const auto applied = GamePatch::ListCheats();
@@ -2093,11 +2131,28 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		RenderFixedTier::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
 	}
 #endif
+	if (!game_patches.empty() && !m_programs.empty()) GiveFixesTheirRoom(m_programs.front());
 	TimeStep::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_REAL_TIME_STEP; before the player's patches, which may change the bytes it looks for
 	AddressProbe::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_PROBE / KYTY_POKE, diagnosis only
 
-	if (!game_patch.empty()) {
-		if (!GamePatch::Apply(game_patch, m_programs.empty() ? nullptr : m_programs.front(),
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__) && defined(__x86_64__)
+	// KYTY_TAA_JITTER_ORDER. Behind the render preset, which keeps what it has changed, and before the player's patches (codeRoom.h). No render size is asked for: the change is the same for all.
+	if (!TaaJitterOrder::Setup(m_programs.empty() ? nullptr : m_programs.front(), PssrUnlock::Enabled())) {
+		EXIT("Order of the TAA's jitters: instruction cache flush failed after the code was changed\n");
+	}
+	if (!FadePattern::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_FADE_PATTERN_ORDER=0 leaves it, behind the same
+		EXIT("Pattern of fading objects: instruction cache flush failed after the code was changed\n");
+	}
+	if (!NoiseOrder::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_NOISE_ORDER, behind the same
+		EXIT("Order of the noise: instruction cache flush failed after the code was changed\n");
+	}
+	if (!DrsGrid::Setup(m_programs.empty() ? nullptr : m_programs.front())) { // KYTY_RENDER_DRS_GRID=0 leaves it; the sizes come from RenderDrsBounds
+		EXIT("Steps of the render size: instruction cache flush failed after the code was changed\n");
+	}
+#endif
+	// The patch files, behind Kyty's fixes: a patch that needs the place of a fix is left out, and the player is told (GamePatch::TakeNotice).
+	if (!game_patches.empty()) {
+		if (!GamePatch::Apply(game_patches, m_programs.empty() ? nullptr : m_programs.front(),
 		                      m_programs)) {
 			EXIT("Failed to apply game cheat\n");
 		}
@@ -2680,9 +2735,6 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 		LOGF("tls_handler_size       = 0x%016" PRIx64 "\n", tls_handler_size);
 	}
 
-#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && defined(__x86_64__)
-	DemonsScreamRecovery::ConfigureFromEnvironment();
-#endif
 	if (!Common::HostException::InstallHandler(KytyExceptionHandler)) {
 		EXIT("Failed to install the required vectored exception handler\n");
 	}
@@ -2728,8 +2780,8 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			}
 
 			if (!skip_protect) {
-				Libs::LibKernel::Memory::SetProgramMemoryProtection(segment_addr,
-				                                                    segment_memory_size, mode);
+				EXIT_IF(!Libs::LibKernel::Memory::SetProgramMemoryProtection(segment_addr,
+				                                                             segment_memory_size, mode));
 
 				if (Common::VirtualMemory::IsExecute(mode)) {
 					Common::VirtualMemory::FlushInstructionCache(segment_addr, segment_memory_size);

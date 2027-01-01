@@ -1,4 +1,5 @@
 #include "graphics/picture/adapters/guideCopy.h"
+#include "graphics/picture/adapters/motionInput.h"
 #include "picture/guideWorld.h"
 
 #include <bit>
@@ -110,6 +111,12 @@ PICTURE_TEST(GuideNumbersMirrored) {
 	CHECK(f.jitter[0] == 0.25f && f.jitter[1] == 0.125f && f.mv_scale[0] == -1280.0f && f.mv_scale[1] == -720.0f);
 	frame.stage = kLastPassStage; // upscaled before the pass that mirrors: the scene's own orientation
 	CHECK(NumbersOf(frame, title, world.images.Layout(), 0, 2).jitter[0] == -0.25f);
+	frame.stage            = kPssrStage; // a game that says itself what its setting is now
+	frame.display_mirrored = false;
+	CHECK(NumbersOf(frame, title, world.images.Layout(), 0, 2).jitter[0] == -0.25f);
+	title.framegen.mirrored = false;
+	frame.display_mirrored  = true;
+	CHECK(NumbersOf(frame, title, world.images.Layout(), 0, 2).jitter[0] == 0.25f);
 }
 
 PICTURE_TEST(GuideNumbersOfAPacket) {
@@ -151,6 +158,43 @@ PICTURE_TEST(GuideCopyWords) {
 	const uint32_t values[] = {2559, 0, 1, 0};
 	CHECK(world.Holds(SetId::Slot, entry, 24, values, 4));
 	CHECK(world.images.sets.Newest() == 61 && world.images.sets.At(c.set).frame.jitter[0] == -0.25f && !world.images.sets.At(c.set).luminance.valid);
+	const uint32_t none[] = {0, 0};
+	CHECK(world.Holds(SetId::Slot, entry, 28, none, 2));
+}
+
+// Vectors that hold the camera's jitter: the program adds what takes it out.
+PICTURE_TEST(GuideCopyWithAMotionBias) {
+	GuideWorld         world;
+	GuideCopy          copy(world.page, world.images);
+	const TitleProfile title;
+	auto               frame = Frame();
+	frame.n.motion_bias[0]   = 0.25f;
+	frame.n.motion_bias[1]   = -2.0f;
+	(void)Copy(world, copy, frame, {.title = title, .lines = 720, .depth_inverted = true}, 3, true);
+	const uint32_t bias[] = {0x3e800000, 0xc0000000};
+	CHECK(world.Holds(SetId::Slot, 61 * Gpu::kTablesPerSlot + 3, 28, bias, 2));
+}
+
+// So does the copy for an upscaler; without a bias it is the plain one, through its own table.
+PICTURE_TEST(MotionInputWithAMotionBias) {
+	GuideWorld             world;
+	auto                   frame = Frame();
+	const Gpu::Texture     image = Gpu::LinearTexture(0x750000000, 2560, 1440, kRg16f);
+	const Gpu::LinearPlane plane {.format = kRg16f};
+	const auto             emit = [&] {
+		Gpu::Words out;
+		EmitMotionInput(out, world.page, frame, {.image = image, .plane = plane, .size = {2560, 1440}}, {SetId::Passthrough, 5}, {SetId::Mv, 5}, nullptr, false);
+		return out;
+	};
+	CHECK(Runs(emit(), world.page, ProgramId::Copy2).size() == 1);
+	frame.n.motion_bias[0] = 0.25f;
+	frame.n.motion_bias[1] = -2.0f;
+	const auto words       = emit();
+	const auto ran         = Runs(words, world.page, ProgramId::Copy2Add);
+	CHECK(ran.size() == 1 && Runs(words, world.page, ProgramId::Copy2).empty());
+	CHECK(ran[0].table == world.page.TableVa(SetId::Mv, 5) && ran[0].w == 2560 && ran[0].h == 1440);
+	const uint32_t bias[] = {0x3e800000, 0xc0000000};
+	CHECK(world.Holds(SetId::Mv, 5, 0, frame.res[kMotion].t.fields, 8) && world.Holds(SetId::Mv, 5, 8, image.fields, 8) && world.Holds(SetId::Mv, 5, 16, bias, 2));
 }
 
 PICTURE_TEST(GuideCopyOfATitle) {
@@ -180,6 +224,9 @@ PICTURE_TEST(GuideCopyTakesOnlyWhatItKnows) {
 	auto wide_motion                 = Frame();
 	wide_motion.res[kMotion].t       = Motion(kRgba16f);
 	CHECK(!Taken(wide_motion, title) && Taken(wide_motion, raster) && Taken(wide_motion, calibrated));
+	auto packet  = wide_motion; // a PSSR packet's, whose check has looked at it
+	packet.stage = kPssrStage;
+	CHECK(Taken(packet, title));
 	auto other_depth                 = Frame();
 	other_depth.res[kDepth].t        = Tiled(2560, 1440, 13, 0x720000000);
 	CHECK(!Taken(other_depth, title) && !Taken(other_depth, raster) && Taken(other_depth, calibrated));

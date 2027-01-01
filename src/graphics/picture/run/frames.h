@@ -9,6 +9,7 @@
 // It is held for emitting words and for bookkeeping: under it nobody touches a file or waits, but for the reads of a last pass's inputs, which give up after
 // some 1.5 ms (Gpu::TryRead). A line of the log that is made under it, here or in whatever is called, is written after it (QuietLock). What takes long
 // goes to a thread that is made under it: the upscaler's start, what follows the check of the first frames, the way back of the game's memory.
+// An upscaler that works in the game's own frame writes its commands outside of it, though not outside of the translator's own lock (upscale/inFrame.h; CallInFrame); under it is only told what the GPU has passed (InFrame::Passed).
 // Out of the picture path, and to HudPicture, go only these calls under it, each of which stores or reads a few words: of Run::Emulator picture_made,
 // pssr_session, pro_mode and mako_variant, and HudPicture::CopyUpscaled and LastPassShows. The golden test ends at most others, and at a line written under the lock.
 // It is taken before the locks of Session, FrameWorker, LentMemory, RoleImages and the adapters, never after one of them. Nothing outside this class can
@@ -42,6 +43,7 @@
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/pssr/scenePass.h"
 #include "graphics/picture/adapters/taa/adapter.h"
+#include "graphics/picture/adapters/taa/jitterRound.h"
 #include "graphics/picture/adapters/taa/keepTaa.h"
 #include "graphics/picture/adapters/taa/run.h"
 #include "graphics/picture/adapters/writerChoice.h"
@@ -51,6 +53,7 @@
 #include "graphics/picture/control/turns.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/run/answers.h"
+#include "graphics/picture/run/callsInFrame.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/dump.h"
 #include "graphics/picture/run/emulator.h"
@@ -65,6 +68,7 @@
 #include "graphics/picture/run/written.h"
 #include "graphics/picture/titles/drsWatch.h"
 #include "graphics/picture/titles/resolutionTable.h"
+#include "graphics/picture/upscale/inFrame.h"
 
 namespace Picture::Run {
 
@@ -137,8 +141,20 @@ public:
 	[[nodiscard]] Size                          RefusedSize() const { return render_size_.RefusedSize(); } // Composite::RenderSizeFollower
 	void                                        EndRefusals() { render_size_.EndRefusals(); }
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
-	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler. Not on the way of the packets, which tell themselves (Packets)
+	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler; on the way of the packets: without one, whatever became of them
+	[[nodiscard]] double                        GameSec() const { return game_time_.At(MonoSec()); } // for how long the game does something, or no more
+	struct OwnMade { // heights
+		uint32_t render = 0, output = 0;
+	};
+	[[nodiscard]] OwnMade                       Own() const { return own_made_.load(std::memory_order_relaxed); } // what the game's TAA had and wrote in its last run that could be read, shown or not; 0: none yet
+	[[nodiscard]] uint32_t                      SceneLines() const { return scene_lines_.At(GameSec()); } // of the last frame read from the game's own FSR 3 or TAA; 0: none yet, or none any more
+	[[nodiscard]] double                        OwnTaaSeconds() const; // on a base console's PSSR route: for how long the game has run its own TAA all the same. 0: it does not
+	// The height that the game's PSSR packets are rendered at, for a line that the player reads. None once they have stopped and the game's pictures go on without
+	// them, for as long as the row takes to say so, or at once where the game is seen to make its picture another way: at what height, nothing here knows.
+	[[nodiscard]] Adapters::Pssr::PacketRoute::RenderLines PacketLines() const;
 	[[nodiscard]] bool                          JitterRefused() { return Taa().JitterRefused(); } // for so long that the player is told
+	[[nodiscard]] Adapters::Taa::UpscaledSizes  Upscaled(); // the last frame that the present run of the upscaler has taken from the game's TAA
+	void                                        JitterRoundBegins(Facts::JitterSteps steps) { Taa().JitterRoundBegins(steps); } // the game's jitters are about to come in these
 
 private:
 	using Frame    = Adapters::CapturedFrame;
@@ -204,17 +220,36 @@ private:
 	void                         TakeRun(const Adapters::Taa::Run& run, Frame s, WrittenNow written);
 	void                         TakeConverted(const Adapters::Taa::Pass& pass, const Adapters::Resource& image);
 	void                         NoteRun(Size render, bool captured, WrittenNow written);
+	void                         NoteOwn(const Adapters::CapturedFrame& s);
 	// pssrRoute.cpp
+	[[nodiscard]] Adapters::PassRoles Roles() const;
 	bool                         LiveFovWanted();
+	bool                         KeepsHistoryOverSizes() const;
 	Adapters::Pssr::Reason       PacketsClosed() const;
 	FramePtr                     FrameOfPacket(const Adapters::Pssr::Arrival& p, uint64_t packet, uint64_t id);
 	Adapters::Pssr::Reason       UpscalePacket(const Adapters::Pssr::Arrival& p, const FramePtr& s, Boundary* out);
+	struct AskedInFrame { // of an upscaler that works in the game's own frame, for one packet or one last pass
+		uint64_t                frame = 0; // 0: nothing
+		Upscale::InFramePicture picture;
+		bool                    reset = false;
+		std::optional<Adapters::Pssr::PacketRoute::Step> step; // a packet's
+	};
+	Adapters::Pssr::Reason       AskInFrame(const Adapters::Pssr::Arrival& p, const Frame& s, AskedInFrame* asked);
+	Adapters::Pssr::Reason       CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu::Call>* call);
 	void                         InsertPacketGuides(const Adapters::Pssr::Arrival& p, const FramePtr& s, Adapters::FrameTables& at, Boundary* out);
 	// compositeRoute.cpp
 	void     NoteLastPass(Adapters::Composite::LastPass pass);
 	void     NoteStrictFrame(const Frame& s) const;
 	void     NoteEffectsPass();
-	bool     TakeLastPass(const Adapters::Taa::Pass& draw, Adapters::Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud, WrittenNow written);
+	struct LastPassInFrame { // for an upscaler that works in the game's own frame
+		AskedInFrame  asked;
+		FramePtr      frame;
+		Gpu::TableRef plain; // of the plain scaling that stands by
+	};
+	bool     TakeLastPass(const Adapters::Taa::Pass& draw, Adapters::Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud, LastPassInFrame* in_frame,
+	                      WrittenNow written);
+	void     InsertInFrame(const FramePtr& s, Boundary* out, LastPassInFrame* in_frame);
+	void     CallAtLastPass(const LastPassInFrame& in_frame, Boundary* out);
 	// takeBack.cpp
 	class LastPassChange {
 	public:
@@ -250,6 +285,12 @@ private:
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 	IdleTime                                idle_;
+	GameTime                                game_time_;
+	RunsFor                                 own_taa_; // on a base console's PSSR route (PacketDispatch)
+	std::atomic<OwnMade>                    own_made_ {OwnMade {}}; // (TaaDispatch)
+	LastLines                               scene_lines_; // (TakeJob, NoteOwn)
+	std::atomic<bool>                       packet_since_flip_ {false}, packets_come_ {false}; // the second: the frame before the last flip had one, or this one has
+	Adapters::Taa::UpscaledSizes            upscaled_; // under mutex_
 	bool                                    history_ends_ = false; // frames that the upscaler was to get were thrown away for good
 	std::vector<uint64_t>                   withdrawn_;            // or may be: until the buffer is through
 	std::atomic<bool>                       taken_back_ {false};   // something waits for another translation of its buffer
@@ -259,6 +300,7 @@ private:
 	std::deque<FramePtr>         pending_;  // until the pass comes that their work goes before
 	std::deque<Stray>            strays_;   // jobs of the game's FSR 3 that belong to no frame: they too must not run without its memory
 	Adapters::Pssr::OutputSlots  packet_outputs_;
+	CallsInFrame                 calls_in_frame_;
 	uint64_t                     sequence_ = 0;          // the last frame's id
 	InFlight                     flight_;
 	Adapters::Fsr3Images         fsr3_images_;           // what is known of its memory, until Upscaler::GameMemory is located
@@ -278,6 +320,7 @@ private:
 	Late<Adapters::PassFilter>            filter_;
 
 	std::once_flag         code_checked_, taa_seen_;
+	std::once_flag         meters_told_; // (KYTY_QSSR_AUTO_EXPOSURE)
 	Control::Turns         turns_; // under mutex_
 	DumpTurns              dumps_; // likewise
 	Titles::DrsDiagnostics drs_;   // the game's thread alone

@@ -4,6 +4,7 @@
 #                                [--addcont-dir=<folder>]
 #        (the launcher's Run): kytyps5-run.sh "<game>" --launcher -- <the emulator's arguments, --game included>
 #        (gamescope-session-plus): kytyps5-run.sh --install-session-wrapper | --remove-session-wrapper
+#        (KytyLink without the Decky plugin): kytyps5-run.sh --kytylink on | off
 #
 # --launcher: started from the launcher window. The game gets what a Steam shortcut gives it (the title defaults, the
 # env file, the in-game menu's last choices, the patch file, HLX's setup) with the launcher's own settings (screen,
@@ -42,12 +43,17 @@
 # the global one, and both over Steam's language (--console-language in the shortcut). The plugin writes them.
 # ~/.config/KytyPS5-Native/hdr/<title id> holds on or off: the game's HDR, over the plugin's switch for all
 # games ($CONFIG/sdr). The plugin's game page writes it.
-# ~/.config/KytyPS5-Native/kytylink holds on or off: KytyLink, the link Kyty's headset app connects to, for the whole
-# system. No file: off. The plugin's side panel writes it.
+# ~/.config/KytyPS5-Native/steam-frame-limit holds the frame limit that is set in Steam, in frames a second, 0 for none
+# (without the file it is not known, or not switched on). The plugin writes it, from Steam's own settings. A game that runs
+# without Steam gets it (steam_frame_limit below).
+# ~/.config/KytyPS5-Native/kytylink holds network or nothing: KytyLink, by which another device in the home network shows a
+# game and plays it, for the whole system (KYTY_KYTYLINK=1 for every game; a KYTY_KYTYLINK of the env file stays). No file:
+# off. The plugin's side panel writes it, or --kytylink, by kytyps5-link.py beside this script, which also brings KytyLink's service and its
+# list of games. The plugin keeps that list up to date; without it --kytylink on is said again when there are other games. "on" is a plugin's of before, and meant the link to the headset app at 127.0.0.1
+# alone. It opens no port in the home network that nobody has agreed to: it counts as off.
 # ~/.config/KytyPS5-Native/vr/<title id> holds automatic or off (on: automatic, as it was called before): with automatic
-# the game finds a headset when one comes (--vr), if KytyLink is on (KYTY_VR_LINK=1, on 127.0.0.1 only) or the env file
-# has a KYTY_VR_LINK of its own. No file: automatic for a game that supports VR, which Kyty finds out (--vr-auto). The
-# plugin's game page and the Home menu ("VR headset") write it.
+# the game finds a headset when one comes (--vr), wherever it comes from; KytyLink is one way of several. No file: automatic for
+# a game that supports VR, which Kyty finds out (--vr-auto). The plugin's game page and the Home menu ("VR headset") write it.
 # ~/.config/KytyPS5-Native/user-name holds the PS5 user name games see (its first line, 1 to 16 bytes); without it,
 # ~/.config/KytyPS5-Native/user-name-steam (an empty file) takes the Steam name of the account last signed in.
 # Neither: Kyty's own name, "Kyty". The plugin's "PS5 user name" row writes them.
@@ -57,6 +63,8 @@
 # group, systemd unit and lock), with the arguments and environment it was started with: the env file, the menu file
 # and the title defaults are read anew, so the menu's (next start) choices apply. The Steam unload and the boot video
 # are not done again. More than 3 restarts in 60 s: the game is not started again (a loop guard), the log says why.
+# KytyLink's service (kyty_emulator --link-service) starts games by this script, too, and learns from it what goes on: .running-title beside the lock and
+# data/.ended-<title id> in the share, kytyps5-next-start, kytyps5-steam-back and kytyps5-stopped in the user's runtime folder. What is in them: src/link_service/titleRun.h.
 set -u
 RESTART_STATUS=75
 START_DIR=$PWD
@@ -116,6 +124,21 @@ case ${1:-} in
 	;;
 esac
 
+if [ "${1:-}" = --kytylink ]; then
+	case ${2:-} in
+	on) # Whether a game supports VR takes some seconds for each: that is looked for afterwards, in a unit of its own.
+		python3 "$HERE/kytyps5-link.py" on --no-look || exit
+		firewall=$HERE/kytylink-firewall.sh
+		if [ -f "$firewall" ] && ! said=$(sh "$firewall" status 2>&1); then
+			echo "$said. To open it: sudo sh ${firewall@Q} open"
+		fi
+		systemd-run --user --collect --quiet python3 "$HERE/kytyps5-link.py" list ;;
+	off) exec python3 "$HERE/kytyps5-link.py" off ;;
+	*) echo "Usage: $0 --kytylink on | off" >&2; exit 2 ;;
+	esac
+	exit
+fi
+
 GAME=${1:?game folder}
 GAME_OPTIONS=("${@:2}") # (as started, for the report of a crash: end_details)
 KEEP_STEAM=0
@@ -155,6 +178,64 @@ CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/KytyPS5-Native
 SHARE=${XDG_DATA_HOME:-$HOME/.local/share}/KytyPS5-Native
 mkdir -p "$SHARE/data" "$SHARE/logs"
 LOG=$SHARE/logs/$TITLE.log
+RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+NEXT=$RUNTIME/kytyps5-next-start
+RUN_SHELL= RUN_LINK= EMU_STATUS= WATCH= LEFT=0
+# Beside the lock: which game this is, by which process and unit, and whether it runs or has ended and is still being put away.
+running_is() { # <runs | ended>
+	local fields unit
+	fields=$(cat /proc/$$/stat 2>/dev/null)
+	read -r -a fields <<< "${fields##*) }" # (from the third on: the 22nd is when it began)
+	unit=$(sed -n 's|.*/\(kytyps5-[^/]*\)\.service$|\1|p' /proc/self/cgroup 2>/dev/null | head -1)
+	printf 'title=%s\npid=%s\nbegan=%s\nunit=%s\nshell=%s\nlink=%s\nstate=%s\n' "$TITLE" "$$" "${fields[19]:-0}" "$unit" "$RUN_SHELL" "$RUN_LINK" "$1" > "$SHARE/.running-title.new" &&
+		mv "$SHARE/.running-title.new" "$SHARE/.running-title"
+}
+ended_by() { # <status> <quit | stopped | crashed | memory | not-started | unknown> [a few words for the player]
+	printf 'status=%s\nwhy=%s\ntext=%s\n' "$1" "$2" "${3:-}" > "$SHARE/data/.ended-$TITLE.new" && mv "$SHARE/data/.ended-$TITLE.new" "$SHARE/data/.ended-$TITLE" && HAS_SAID=1
+}
+HAS_SAID=
+# The player has left from the menu, now that the emulator is gone: the exit video's watcher has seen it, or it is still to be seen. (Without the mark no video plays, and the watcher
+# goes at once.)
+has_left() { [ -e "$MARKER" ] || { [ -n "$WATCH" ] && { wait "$WATCH"; [ $? = 10 ]; }; }; }
+# Also one that this shell has not heard of yet (Z): when both come in one moment, bash runs the trap first.
+has_ended() { ! kill -0 "$1" 2>/dev/null || [[ $(cat "/proc/$1/stat" 2>/dev/null) = *') Z '* ]]; } # <process of this shell>
+# This script is told to end (its unit is stopped, or a test ends its run), mostly with the game. How that has ended before stays said, and is
+# said now when the game has crashed since this script looked last.
+stopped() {
+	[ -z "$HAS_SAID" ] || return
+	if [ -n "$RUN_SHELL" ] && has_ended "$RUN_SHELL"; then
+		[ -n "$EMU_STATUS" ] || { wait "$RUN_SHELL"; EMU_STATUS=$?; }
+		has_left && LEFT=1
+		case $LEFT$EMU_STATUS in
+		?"$RESTART_STATUS" | 0129 | 0130 | 0143) ;; # (it may have been told the same, a moment before)
+		*)
+			end_reason "$EMU_STATUS" "$LEFT"
+			say_ended "$EMU_STATUS" "$LEFT"
+			return ;;
+		esac
+	fi
+	ended_by 143 stopped
+}
+# The set-up of HLX DLSS that runs before this start (helix_dlss_first_start) ends with the script, and puts away what is half made.
+SETUP_JOB=
+stop_setup() {
+	[ -n "$SETUP_JOB" ] || return 0
+	kill "$SETUP_JOB" 2>/dev/null
+	wait "$SETUP_JOB" 2>/dev/null
+	SETUP_JOB=
+}
+# What KytyLink's service says of the next start: next_id and next_word. Whether that was not longer ago than so many seconds.
+next_says() { # <seconds>
+	local at
+	next_id='' next_word=''
+	[ -f "$NEXT" ] && read -r next_id next_word at < "$NEXT" && [[ $at =~ ^[0-9]+$ ]] && [ $((EPOCHSECONDS - at)) -lt "$1" ]
+}
+# KytyLink's service has ended this game from outside: no emulator is to come any more.
+is_unwanted() { [ "$(cat "$RUNTIME/kytyps5-stopped" 2>/dev/null)" = "$TITLE" ]; }
+# It was for one start of this game.
+next_is_over() {
+	[ "$next_id" != "$TITLE" ] || rm -f "$NEXT"
+}
 ADDCONT_ARGS=()
 if [ -f "$CONFIG/addcont/$TITLE" ]; then
 	while IFS= read -r line || [ -n "$line" ]; do
@@ -174,43 +255,66 @@ for dir in "${ADDCONT_DIRS[@]}"; do
 	[ -d "$dir" ] && [ -z "${addcont_seen[$key]:-}" ] && ADDCONT_ARGS+=(--addcont-dir "$dir")
 	addcont_seen[$key]=1
 done
-# Shipped PS Patch System files (patches/ next to this script, or /usr/share/kytyps5-native/patches from the package):
-# a game without a patch file of its own gets the one naming its title id, copied to $CONFIG/patches/<title id>.xml with
-# none of its patches on (the in-game menu, or <title id>.xml.enabled, turns them on). A copy left as it was follows the
-# shipped file's later versions ($CONFIG/patches/.<title id>.xml.shipped holds its checksum); an edited one stays.
-# A shipped <title id>.xml.enabled names patches that are on from the start (a title that does not start without one). It
-# is copied only while the player has no such file, with that patch file: the menu writes one at the first change, also
-# when it turns the last patch off.
-for shipped in "$HERE"/patches/*.xml /usr/share/kytyps5-native/patches/*.xml; do
-	[ -f "$shipped" ] && grep -q "<ID>$TITLE</ID>" "$shipped" || continue
-	mine=$CONFIG/patches/$TITLE.xml
-	stamp=$CONFIG/patches/.$TITLE.xml.shipped
-	[ -e "$CONFIG/patches/$TITLE.json" ] && break
-	if [ ! -e "$mine" ] || { [ -f "$stamp" ] && [ "$(sha256sum < "$mine" | cut -d' ' -f1)" = "$(cat "$stamp")" ]; }; then
-		if ! cmp -s "$shipped" "$mine"; then
-			mkdir -p "$CONFIG/patches" && cp "$shipped" "$mine.new" && mv "$mine.new" "$mine" &&
-				sha256sum < "$mine" | cut -d' ' -f1 > "$stamp"
-		fi
-	fi
-	if [ -f "$shipped.enabled" ] && [ ! -e "$mine.enabled" ] && cmp -s "$shipped" "$mine"; then
-		cp "$shipped.enabled" "$mine.enabled.new" && mv "$mine.enabled.new" "$mine.enabled"
-	fi
-	break
-done
-# Patches switched on in the Decky plugin. Kyty stops a game given patches for another version of
-# it (the game was updated since): then they are left out.
+# The game's patch files, all given to Kyty in this order; a patch that needs a place of an earlier file's is left out, and the menu says so.
 PATCH_ARGS=()
+# 1. The PS Patch System file that comes with Kyty (patches/ next to this script, or /usr/share/kytyps5-native/patches from the package) and names the
+# title id: copied to $CONFIG/patches/kyty/<title id>.xml, since the menu and the Decky plugin keep beside it which of its patches are on
+# (<title id>.xml.enabled). A shipped .enabled names those that are on from the start (a title that does not start without one); it is copied only
+# while there is none: the menu writes one at the first change, also when it turns the last patch off.
+# Until 2026-12-31 the copy was $CONFIG/patches/<title id>.xml, now the player's own file alone; .<title id>.xml.shipped has the checksum of such a copy,
+# and marks it also where a deploy has put a newer one there: the shipped file, or one before it that the deploy kept beside it (<file>.pre-*). What was on is taken over, and nothing is removed before its successor is in place.
+kytys=$CONFIG/patches/kyty/$TITLE.xml
+old=$CONFIG/patches/$TITLE.xml
+stamp=$CONFIG/patches/.$TITLE.xml.shipped
+shipped=
+for f in "$HERE"/patches/*.xml /usr/share/kytyps5-native/patches/*.xml; do
+	[ -f "$f" ] && grep -q "<ID>$TITLE</ID>" "$f" && { shipped=$f; break; }
+done
+put() { cp "$1" "$2.new" && cmp -s "$1" "$2.new" && mv "$2.new" "$2" || { rm -f "$2.new"; return 1; }; } # whole or not at all
+[ -z "$shipped" ] && [ ! -f "$stamp" ] || mkdir -p "$CONFIG/patches/kyty"
+kytys_copy() { # whether $old is one of Kyty's
+	local f
+	[ "$(sha256sum < "$old" | cut -d' ' -f1)" != "$(cat "$stamp")" ] || return 0
+	[ -n "$shipped" ] || return 1
+	for f in "$shipped" "$shipped".pre-*; do cmp -s "$old" "$f" && return 0; done
+	return 1
+}
+if [ -f "$stamp" ]; then
+	if [ ! -f "$old" ] || kytys_copy; then
+		{ [ ! -f "$old" ] || [ -f "$kytys" ] || put "$old" "$kytys"; } &&
+			{ [ ! -f "$old.enabled" ] || [ -f "$kytys.enabled" ] || put "$old.enabled" "$kytys.enabled"; } &&
+			rm -f "$old" "$old.enabled" "$stamp"
+	else
+		rm -f "$stamp" # changed by the player: it is theirs
+	fi
+fi
+if [ -n "$shipped" ]; then
+	cmp -s "$shipped" "$kytys" || put "$shipped" "$kytys"
+	# (not while what was on is still to be taken over: the next start would find these and drop it)
+	[ ! -f "$shipped.enabled" ] || [ -e "$kytys.enabled" ] || [ -f "$stamp" ] || put "$shipped.enabled" "$kytys.enabled"
+fi
+[ -f "$kytys" ] && PATCH_ARGS+=(--game-patch "$kytys")
+KYTYS_PATCH=("${PATCH_ARGS[@]}")
+# 2. The collection's patches switched on in the Decky plugin. Kyty stops a game given patches for another version of
+# it (the game was updated since): then they are left out.
 PATCH=$CONFIG/patches/$TITLE.json
+PATCH_OTHER= # that file when it is left out, for the log
 if [ -f "$PATCH" ]; then
 	version_of() { grep -o "\"$1\" *: *\"[^\"]*\"" | head -1 | sed 's/.*"\([^"]*\)"$/\1/'; }
 	game_version=$(printf '%s' "$PARAM" | version_of contentVersion)
 	patch_version=$(version_of version < "$PATCH")
-	[ -n "$patch_version" ] && [ "$patch_version" = "$game_version" ] && PATCH_ARGS=(--game-patch "$PATCH")
-elif [ -f "$CONFIG/patches/$TITLE.xml" ]; then
-	# A PS Patch System XML file as downloaded; the patches that are on are the names in $TITLE.xml.enabled. Kyty
-	# leaves out patches for another version of the game itself (patches by pattern work on any version).
-	PATCH=$CONFIG/patches/$TITLE.xml
-	PATCH_ARGS=(--game-patch "$PATCH")
+	if [ -n "$patch_version" ] && [ "$patch_version" = "$game_version" ]; then PATCH_ARGS+=(--game-patch "$PATCH"); else PATCH_OTHER=$PATCH; fi
+fi
+# 3. A PS Patch System XML file of the player's own, as downloaded; the patches that are on are the names in $TITLE.xml.enabled.
+# Kyty leaves out patches for another version of the game itself (patches by pattern work on any version). One that Kyty comes
+# with too, by its name, is this file's.
+[ -f "$old" ] && PATCH_ARGS+=(--game-patch "$old")
+takes_several() { grep -qaF "More than once: applied in this order" "$EMU"; }
+PATCH_ONE= # the one file that an emulator from before 2026-12-31 gets, which refuses a second: as then, the collection's, else the player's, else Kyty's
+if [ ${#PATCH_ARGS[@]} -gt 2 ] && ! takes_several; then
+	PATCH_ONE=${PATCH_ARGS[-1]}
+	[[ " ${PATCH_ARGS[*]} " != *" "$PATCH" "* ]] || PATCH_ONE=$PATCH
+	PATCH_ARGS=(--game-patch "$PATCH_ONE")
 fi
 # The game's present mode, when its page in the Decky plugin sets one; Kyty's default otherwise.
 PRESENT_ARGS=()
@@ -284,6 +388,10 @@ if [ -z "${KYTYPS5_RESTARTS:-}" ] || [ ! -e /proc/self/fd/9 ]; then
 fi
 if ! flock -n 9; then
 	echo "== $(date) $GAME: another game is running" >> "$LOG"
+	next_says 0
+	next_is_over
+	# (last: whoever hears it may ask for this game again at once, and what is said of that start has to stay)
+	[ "$(sed -n 's/^title=//p' "$SHARE/.running-title" 2>/dev/null)" = "$TITLE" ] || ended_by 1 not-started 'Another game runs'
 	exit 1
 fi
 
@@ -352,6 +460,21 @@ if [ "$KEEP_STEAM" = 0 ] && [ -z "${KYTYPS5_DETACHED:-}" ] && can_unload; then
 	exec systemd-run --user --collect --quiet --unit="$unit" -p "$swap" -p OOMPolicy=continue -E KYTYPS5_DETACHED=1 -E DISPLAY="$DISPLAY" \
 		-E KYTYPS5_ROOT_DISPLAY="$KYTYPS5_ROOT_DISPLAY" -E HOME="$HOME" "${session_args[@]}" "$0" "$@"
 fi
+rm -f "$SHARE/data/.ended-$TITLE"
+[ -n "${KYTYPS5_RESTARTS:-}" ] || rm -f "$RUNTIME/kytyps5-stopped" # (of a run whose script was ended before it could take it away)
+running_is runs
+trap 'stop_setup; stopped; exit 143' TERM INT HUP
+# On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.
+PLAY_ON=${KYTYPS5_PLAY_ON:-}
+if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
+	PLAY_ON=
+	if next_says 180 && [ "$next_id" = "$TITLE" ]; then
+		case $next_word in screen | headset) PLAY_ON=$next_word ;; esac
+	fi
+	next_is_over
+fi
+unset KYTYPS5_PLAY_ON
+[ -z "$PLAY_ON" ] || export KYTYPS5_PLAY_ON=$PLAY_ON
 # ~/.config/KytyPS5-Native/env/<title id>: environment variables for this game's Kyty only, a NAME=VALUE a
 # line (# starts a comment). Read here, after the detach above, so the game unit gets these settings too.
 if [ -f "$CONFIG/env/$TITLE" ]; then
@@ -385,6 +508,26 @@ stop_session_steam() {
 	# With its owner gone, the wrapper honours it for five minutes and then starts Steam again.
 	return 1
 }
+# gamescope's frame limit (GAMESCOPE_FPS_LIMIT on its root window, 0: none) as the player has set it in Steam. Seen on 2026-12-29, on one
+# box: 3.6 s after Steam's start the property became 60 and stayed so, while Steam's own settings and its Performance page said 120. Kyty
+# goes by the property, so at 60 frame generation 2x had 30 real frames. Nothing is put back afterwards: the property is written anew after Steam's start.
+steam_frame_limit() {
+	local want is
+	want=$(head -1 "$CONFIG/steam-frame-limit" 2>/dev/null | tr -d '[:space:]')
+	[[ $want =~ ^(0|[1-9][0-9]{0,3})$ ]] || return 0
+	is=$(DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root GAMESCOPE_FPS_LIMIT 2>/dev/null)
+	case $is in
+	*' = '*) is=${is##* = } ;;
+	*'not found'* | *'no such atom'*) is=0 ;; # (never set: no limit)
+	*) return 0 ;; # (no xprop, or no display)
+	esac
+	[ "$is" != "$want" ] || return 0
+	if DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root -f GAMESCOPE_FPS_LIMIT 32c -set GAMESCOPE_FPS_LIMIT "$want" 2>/dev/null; then
+		echo "== $(date) frame limit: from $is to $want, as set in Steam (0: none)" >> "$LOG"
+	else
+		echo "== $(date) frame limit: left at $is, $want as set in Steam could not be set" >> "$LOG"
+	fi
+}
 # KYTYPS5_SERIES_STEAM_DOWN=1 (with KYTYPS5_DETACHED=1): a test series unloaded Steam once (series-steam.sh) and
 # brings it back itself: show the game as without Steam, but leave Steam and Decky alone here.
 if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; then
@@ -405,15 +548,16 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 			rm -f "$state.pause"
 			return
 		fi
+		touch "$RUNTIME/kytyps5-steam-back" 2>/dev/null
 		systemd-run --user --collect --quiet /bin/sh -c \
 			'timeout 90 python3 "$1" enable >> "$2" 2>&1; timeout 240 python3 "$1" install --pending >> "$2" 2>&1
 			systemctl --user unmask --runtime steam-launcher.service; systemctl --user start steam-launcher.service
-			if [ -e "$3" ]; then rm -f "$3"; systemctl --user start gamescope-mangoapp.service; fi' \
-			sh "$HERE/kytyps5-decky.py" "$LOG" "$SHARE/.mangoapp-was-on"
+			if [ -e "$3" ]; then rm -f "$3"; systemctl --user start gamescope-mangoapp.service; fi; rm -f "$4"' \
+			sh "$HERE/kytyps5-decky.py" "$LOG" "$SHARE/.mangoapp-was-on" "$RUNTIME/kytyps5-steam-back"
 	}
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
-	trap 'trap - EXIT; restore_steam; exit 143' TERM INT HUP
+	trap 'trap - EXIT; stop_setup; stopped; restore_steam; exit 143' TERM INT HUP
 	# A restart: Steam, mangoapp and Decky's plugins are down already (the traps above bring them back at the end).
 	if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
 		# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
@@ -434,7 +578,14 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 		# kytyps5-decky.py) and come back when the game is left. Steam is stopped by now, so no frontend
 		# holds Decky's websocket.
 		timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
+		steam_frame_limit
 	fi
+fi
+# (between the two emulators of a restart there was none that the service could end)
+if is_unwanted; then
+	rm -f "$RUNTIME/kytyps5-stopped"
+	stopped
+	exit 143
 fi
 
 # The window is fullscreen at the connected display's native mode, so the swapchain matches the screen.
@@ -515,10 +666,10 @@ case $(head -1 "$CONFIG/hdr/$TITLE" 2>/dev/null | tr -d '[:space:]') in
 on) hdr_want=1 ;;
 off) hdr_want=0 ;;
 esac
-HDR_FB= HDR_FB_DETAIL=  # (HDR asked for and not given: the python block below reports it, gaps.md G47)
+HDR_FB= HDR_FB_DETAIL=  # (HDR asked for and not given, as a code of FALLBACK_REASONS: the python block below reports it, gaps.md G47)
 hdr_display=$(DISPLAY=$ROOT_DISPLAY xprop -root GAMESCOPE_DISPLAY_HDR_ENABLED 2>/dev/null | awk '{print $NF}')
 [ "$(head -1 "$CONFIG/hdr/$TITLE" 2>/dev/null | tr -d '[:space:]')" = on ] && [ "$hdr_display" != 1 ] &&
-	HDR_FB="the screen is not in HDR. Turn HDR on in Steam, Settings, Display"
+	HDR_FB=screen_not_hdr
 if [ "$hdr_want" = 1 ] && [ "$hdr_display" = 1 ]; then
 	# Fall back to the session file if Steam did not supply the Wayland socket name.
 	: "${GAMESCOPE_WAYLAND_DISPLAY:=$(sed -n 's/^GAMESCOPE_WAYLAND_DISPLAY=//p' \
@@ -527,7 +678,7 @@ if [ "$hdr_want" = 1 ] && [ "$hdr_display" = 1 ]; then
 		HDR_ARGS=--hdr
 		export ENABLE_GAMESCOPE_WSI=1 GAMESCOPE_WAYLAND_DISPLAY
 	else
-		HDR_FB="Kyty could not reach Steam's HDR output" HDR_FB_DETAIL="no gamescope Wayland socket"
+		HDR_FB=hdr_unreached HDR_FB_DETAIL="no gamescope Wayland socket"
 	fi
 fi
 # The PS5 user name (--user-name): what a game shows as the player and may write into its saves' descriptions.
@@ -606,6 +757,9 @@ fi
 # unpacked into ~/.local/share/KytyPS5-Native/hlx) and Proton 11.0 (proton-cachyos-native-bc250, or Steam's Proton 11.0). Without them an HLX upscaler falls back to the game's own.
 # Variables from the env file above win.
 EXTRA_ARGS=()
+DLSS_CHOSEN=
+mapfile -d '' SETTINGS_ENV < <(env -0) # (choose_settings_again)
+choose_settings() {
 SETUP=$(HDR=$HDR_ARGS HDR_FB=$HDR_FB HDR_FB_DETAIL=$HDR_FB_DETAIL HERE=$HERE CONFIG=$CONFIG SHARE=$SHARE TITLE=$TITLE GAME=$GAME EMU=$EMU PRESENT_SET=${#PRESENT_ARGS[@]} \
 	python3 -I - "$PARAM" 2>>"$LOG" <<'PY'
 import filecmp, glob, hashlib, json, os, shlex, shutil, subprocess, sys, time, zipfile
@@ -615,13 +769,17 @@ user_preset = E.get('KYTY_UPSCALE_PRESET', '')  # likewise: the env file's (or t
 env_preset = user_preset  # (the env file's alone: the menu file's is added to user_preset below)
 here, config, share, title, game = E['HERE'], E['CONFIG'], E['SHARE'], E['TITLE'], E['GAME']
 out = []
-# An upscaler of Kyty's (UPSCALER_LABEL): HLX's (helper, their names begin with hlx_) or FSR 3.1.4 (Kyty), both served at the profile's composite (nativeUpscaler.cpp
-# GetMode, Mode::Hlx). The render presets, the title's output and the HDR check below are theirs alike.
-def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL
+# An upscaler of Kyty's (UPSCALER_LABEL): HLX's (helper, their names begin with hlx_) or FSR 3.1.6 (Kyty), both served at the profile's composite (nativeUpscaler.cpp
+# GetMode, Mode::Hlx). The render presets, the title's output and the HDR check below are theirs alike. QSSR where its switches let it run (qssr_may): without
+# them Kyty runs the game's own and says why, so the start is one for that. The choice is passed on as it is.
+def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL and (v != 'qssr' or qssr_may)
 
 
-def export(name, value, force=False):
-    if force or not E.get(name):
+# An empty line in the game's env file (NAME=) is a value too: "as Kyty does without it". The title's defaults and env-default leave it so (#109);
+# env_stock_kernel does not, it keeps the title from running into a kernel without the BC-250 patches. Kyty does not see such a name (the end of this).
+EMPTY = {k for k in E if k.startswith('KYTY') and E[k] == ''}
+def export(name, value, force=False, over_empty=True):
+    if force or (not E.get(name) and (over_empty or name not in EMPTY)):
         E[name] = str(value)
         out.append('export %s=%s' % (name, shlex.quote(str(value))))
 # Switches that were called something else. Each file's line gets the new name where the file is read: Kyty itself sees the names, not the files,
@@ -634,40 +792,89 @@ def name_now(name):
     return FORMER_NAMES.get(name, name)
 for k in FORMER_NAMES:
     if E.get(k): export(name_now(k), E[k])
+    elif k in EMPTY: EMPTY.add(name_now(k))
 # No silent fallbacks (gaps.md G47, design decision 9): a choice that does not run as asked is logged, shown as a notice
 # once the game is up, and passed to Kyty as KYTY_FALLBACKS ("row|asked|running|why;...", picture/control/fallbacks.h
 # ParseFallbacks), whose menu status line and plan file (Decky) say it. Labels as the catalog's.
 # why: for the player, without a final full stop. detail: the technical cause, for the log only.
 # BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
 UPSCALER_LABEL = {
-    'game': "Game's own",
-    'fsr3': 'FSR 3.1.4 (Kyty)',
+    'game': 'Game',
+    'qssr': 'QSSR',
+    'fsr3': 'FSR 3.1.6 (Kyty)',
     'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
     'hlx_fsr4_full': 'HLX FSR 4.1.2 Full',
     'hlx_dlss_e': 'HLX DLSS (Model E)',
 }
+SWITCHES = {'KYTY_QSSR': True}  # what each is where nobody has set it
 KYTY_OUTPUTS = ('1800', '1440', '1080')  # the outputs below 4K that Kyty's upscalers can fill
+FALLBACK_REASONS = {
+    'files_missing': ("files missing", "Its files are missing on this PC"),
+    'only_sdr': ("only without HDR", "It works only without HDR in this game. HDR: Decky, Settings"),
+    'other_version': ("other game version", "It isn't available for this version of the game"),
+    'hdr_unreached': ("no HDR from Steam", "Kyty could not reach Steam's HDR output"),
+    'set_up_stopped': ("set-up stopped", "Its set-up was stopped"),
+    'set_up_failed': ("set-up failed", "Its set-up failed"),
+    'set_up_off': ("not set up", "It is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set"),
+    'no_set_up': ("not set up", "It is not set up, and this Kyty has no set-up for it"),
+    'screen_not_hdr': ("screen not in HDR", "The screen is not in HDR. Turn HDR on in Steam, Settings, Display"),
+    'no_proton': ("no Proton 11.0", "Proton 11.0 is missing. Install it from Steam"),
+    'plan_failed': ("couldn't prepare", "The size could not be prepared"),
+    'needs_fixed': ("needs Fixed", "{x} needs one fixed size"),
+    'own_size_only': ("only its own size", "This version of the game renders at its own size only"),
+    'flag_off': ("off by a flag", "A flag switches it off: Decky, Flags"),
+    'needs_game': ("Kyty upscaler on", "It works only with Upscaler: Game"),
+    'not_this_game': ("not in this game", "It is not available for this game"),
+}
 # END image-options
-FALLBACKS = []
-def fallback(row, asked, running, why, detail=''):
-    print('kytyps5-run: %s: asked %s, running %s: %s%s' % (row, asked, running, why, ' (%s)' % detail if detail else ''), file=sys.stderr)
+FALLBACKS, NOTICES = [], []
+# runs: (the menu file's value of what runs, its name). code: FALLBACK_REASONS; x is its {x}, more follows its text. waits: it comes by itself at
+# another start, so the choice stays the player's. The fields: picture/control/fallbacks.h, ParseFallbacks.
+def fallback(row, asked, runs, code, detail='', waits=False, x='', more=''):
+    brief, why = (t.replace('{x}', x) for t in FALLBACK_REASONS.get(code, (code, code)))
+    why += more
+    print('kytyps5-run: %s: asked %s, running %s: %s%s' % (row, asked, runs[1], why, ' (%s)' % detail if detail else ''), file=sys.stderr)
     clean = lambda s: ' '.join(str(s).replace('|', '/').replace(';', ',').split())[:120]
-    if len(FALLBACKS) < 16: FALLBACKS.append('|'.join(clean(x) for x in (row, asked, running, why)))
+    if len(FALLBACKS) == 16: return
+    FALLBACKS.append('|'.join(clean(f) for f in (row, asked, runs[1], why, 'paused' if waits else 'off', runs[0], code)))
+    # "Upscaler: Game" / "Not HLX FSR 4.1.2 Lite: files missing"; one that comes by itself: "Upscaler" / "HLX DLSS (Model E) paused: set-up stopped"
+    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Upscaling mode', 'hdr': 'HDR',
+             'render': 'Render resolution', 'hlx_backend': 'HLX DLSS backend'}.get(row, row.replace('_', ' ').capitalize())
+    # (HDR's title is its row; and without a set-up nothing comes by itself, though the choice stays)
+    NOTICES.append((label, 'SDR, not HDR: ' + brief) if row == 'hdr' else (label, '%s paused: %s' % (asked, brief)) if waits and code not in ('set_up_off', 'no_set_up') else ('%s: %s' % (label, runs[1][:1].upper() + runs[1][1:]), 'Not %s: %s' % (asked, brief)))
+def upscaler_runs(key): return key, UPSCALER_LABEL.get(key, key)
+KYTYS_PICK = ('', "Kyty's pick")  # (Kyty itself says which: upscalerPick.h)
+# A switch as Kyty will see it: the game's env file, else the title's defaults, else the first line of env-default that has a value (both are taken over further
+# below). And read as Kyty reads it (picture/control/switches.cpp, On and NotOff; the plugin's _qssr too): the first character counts.
+def every_game(name):
+    try:
+        with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
+            lines = (line.split('#', 1)[0].strip().partition('=') for line in f.read(1 << 20).splitlines())
+            return next((v.strip() for k, _, v in lines if k == name and v.strip()), '')
+    except OSError: return ''
+def switch_on(name, usual):
+    title_has = (defaults.get('env') or {}).get(name) if isinstance(defaults, dict) else None
+    v = '' if name in EMPTY else E.get(name) or str(title_has or '') or every_game(name)
+    return not v.startswith('0') if usual else v.startswith('1')
 def load(path):
     try:
         with open(path, encoding='utf-8') as f: return json.load(f)
     except (OSError, ValueError): return None
-# The in-game menu's last choice of upscaler, FSR 3.1.4 sharpening, frame generation and flip rate cap (Kyty writes $CONFIG/menu/<title id> when they are
+# Of HLX DLSS's set-up, from the menu file: that the player has asked for it, and the upscaler that ran when HLX DLSS was chosen
+dlss_asked, dlss_before = False, ''
+# The in-game menu's last choice of upscaler, FSR 3.1.6 sharpening, frame generation and flip rate cap (Kyty writes $CONFIG/menu/<title id> when they are
 # switched there): it wins over title-defaults and over the env file's line for the same name (below). KYTY_UPSCALE_PRESET (render resolution) and
 # KYTY_UPSCALE_OUTPUT (output resolution) lines there are the player's choices, from the menu's rows for the next start
 # or the Decky plugin; no line = the game's own size (as on a PS5). KYTY_HLX_BACKEND (d3d12 or vulkan): the menu's HLX
-# DLSS backend row (no line: D3D12, the default). KYTY_RENDER_RESOLUTION (game, scale:<N>, fixed:<H>): the menu's and
+# DLSS backend row (no line: D3D12, the default). KYTY_RENDER_RESOLUTION (game, fixed:<H>; scale:<N> where the engine has limits to set): the menu's and
 # the plugin's Render resolution rows, read by Kyty itself for a title with a backend for them (PPSA38500's live render
 # scale with its own TAA, Ghost of Yotei's mapped table); no line: the title default. KYTY_HLX_DESPECKLE (0 or 2):
 # the menu's and the plugin's Despeckle row (the composite route's scene clean-up; Kyty's menu changes it live); no line: 1.
+# KYTY_TONE_CURVE (game, vanilla_plus): their Tone curve row, of a title whose tone table is known (live too); no line: game.
 # KYTY_PAD_GLYPHS (0, auto, ps, xbox, steam, switch): the menu's Controller prompts row; no line: auto (the default).
 # The image pipeline's rows (beta/image-options.json): KYTY_SHARPEN (game, off, 1..10; Kyty moves the former
 # KYTY_UPSCALER_SHARPNESS / KYTY_POSTFX_SHARPEN lines to it at the first start), KYTY_IMAGE_SOURCE (standard, pssr: below),
+# KYTY_QSSR_AGAIN=<when that run began> (the plugin's Try again): QSSR may start although that run with it did not end in order,
 # and frame generation's under Advanced (KYTY_MAKO_FG_VARIANT, _HUD_MASK, KYTY_FRAMEGEN_DRAW_AHEAD, _PACE_LEAD; a menu file from before
 # the variant row may still hold KYTY_MAKO_FG_RUNTIME / _MOTION lines, taken until Kyty rewrites the file).
 user_output = E.get('KYTY_UPSCALE_OUTPUT', '')  # the env file's output resolution (title-defaults' is not the player's)
@@ -682,9 +889,9 @@ menu_set = set()  # the keys taken from the menu file
 # test compares them) that are set. Names only.
 PINNED = {FORMER_NAMES.get(x.strip(), x.strip()) for x in E.get('KYTYPS5_PIN', '').split(',') if x.strip()}
 def pinned(k): return 'all' in PINNED or k in PINNED
-IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE',
+IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE', 'KYTY_TONE_CURVE',
                   'KYTY_FRAMEGEN', 'KYTY_UPSCALE_OUTPUT', 'KYTY_FLIP_RATE', 'KYTY_HLX_BACKEND',
-                  'KYTY_MAKO_FG_VARIANT', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_FRAMEGEN_PACE_LEAD',
+                  'KYTY_HELIXSR_FG_SIZE', 'KYTY_MAKO_FG_VARIANT', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_FRAMEGEN_PACE_LEAD',
                   'KYTYPS5_TRINITY')
 export('KYTY_ENV_FILE_KEYS', ','.join(k for k in IMAGE_ROW_KEYS if E.get(k) and pinned(k)), force=True)
 try:
@@ -693,11 +900,13 @@ try:
             k, _, v = line.strip().partition('=')
             if FORMER_NAMES.get(k) in menu_set: continue  # (both names: the new one counts)
             k = FORMER_NAMES.get(k, k)
+            if k == 'KYTY_DLSS_SETUP_ASKED': dlss_asked = v == '1'
+            if k == 'KYTY_UPSCALER_BEFORE' and v in UPSCALER_LABEL: dlss_before = v
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
                      'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION',
-                     'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
+                     'KYTY_HLX_DESPECKLE', 'KYTY_TONE_CURVE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
                      'KYTY_MAKO_FG_VARIANT', 'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_MOTION', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK',
-                     'KYTY_FRAMEGEN_PACE_LEAD')
+                     'KYTY_FRAMEGEN_PACE_LEAD', 'KYTY_HELIXSR_FG_SIZE', 'KYTY_QSSR_AGAIN')
                     or k.startswith('KYTY_POSTFX_')) \
                     and v and not (E.get(k) and pinned(k)):
                 if E.get(k) and E[k] != v:
@@ -713,7 +922,7 @@ lut = os.path.join(config, 'lut', title + '.cube')
 if os.path.isfile(lut): export('KYTY_POSTFX_LUT', lut)
 try: version = json.loads(sys.argv[1]).get('contentVersion', '')
 except ValueError: version = ''
-# Image source PSSR (the menu's and Decky's row, KYTY_IMAGE_SOURCE=pssr): the PSSR route for a title that has one
+# Upscaling mode PS5 Pro (the menu's and Decky's row, KYTY_IMAGE_SOURCE=pssr): the PSSR route for a title that has one
 # (its file is there: loader/pssrUnlockFile.h). Kyty checks the rest at start (pssrUnlockInstall.h) and logs why
 # it refuses. An env file's KYTY_PSSR_BASE wins.
 # Another region's ID of a title Kyty's features are keyed by (beta/image-options.json "region_of"; the Decky tests check
@@ -732,11 +941,80 @@ def pssr_route():
     print('kytyps5-run: %s cannot be read: no PSSR route' % path, file=sys.stderr)
     return None
 _route = pssr_route()
-if _route is not None and (E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and kyty_upscaler(E.get('KYTY_UPSCALER', '')))):
+defaults = None
+for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title-defaults'):
+    path = os.path.join(d, title + '.json')
+    defaults = load(path)
+    if defaults is None and os.path.exists(path):
+        print('kytyps5-run: %s is not readable JSON: this title runs without its defaults' % path, file=sys.stderr)
+    if defaults is not None: break
+if defaults is None: defaults = {}  # (a title with a profile or a PSSR route and no file: the helper is set up for it below too)
+# HLX DLSS is built on this PC before a start of the game (helix_dlss_first_start, after this). Here: what the shell needs for that,
+# DLSS_CHOSEN=1 when the player has chosen what is not built (then also where it does not come by itself), =now when it is
+# to be tried whatever became of the last try.
+# KYTYPS5_DLSS_SETUP: this is the second time (choose_settings_again), for it has not come about; the value says why (DLSS_WHY). Then this start gets what ran
+# before, the size and the output of that too, and the choice stays in the menu file for the next one.
+def start_of(key, default): return E.get(key) or (defaults.get(default) if isinstance(defaults, dict) else '') or ''
+dlss_built = os.path.isfile(os.path.join(share, 'hlx/dlls/hlx-dlss/helixsr.dll'))
+try:
+    with open(os.path.join(share, 'hlx', 'dlls', 'hlx-dlss', 'helixsr_setup.json'), encoding='utf-8', errors='replace') as f:
+        hlx_vk_built = '"vulkan": true' in f.read()
+except OSError: hlx_vk_built = False
+hlx_vk_built = hlx_vk_built and dlss_built
+dlss_due = start_of('KYTY_UPSCALER', 'upscaler') == 'hlx_dlss_e' and not dlss_built
+dlss_vk_due = (E.get('KYTYPS5_HLX_BACKEND') or E.get('KYTY_HLX_BACKEND')) == 'vulkan' and not hlx_vk_built
+if not (dlss_due or dlss_vk_due): dlss_chosen = ''
+elif dlss_asked: dlss_chosen = 'now'
+else: dlss_chosen = '1' if dlss_due and 'KYTY_UPSCALER' in menu_set or dlss_vk_due and 'KYTY_HLX_BACKEND' in menu_set else ''
+out.append('DLSS_CHOSEN=' + dlss_chosen)
+# On the PSSR route Kyty picks the upscaler that the player has not chosen, and one in the place of his that cannot run (upscalerPick.h; KYTY_QSSR and
+# KYTY_QSSR_PICK). Nobody has chosen one where neither the menu file nor the env file has a KYTY_UPSCALER line; the pick gets none, here or in Kyty. A line
+# "game" is a choice, also one from before: the game's own upscaler, for which the route stays closed. The route is asked for by Upscaling mode PS5 Pro, by one of
+# Kyty's upscalers where nothing else takes it (_route is True), or by the env file's KYTY_PSSR_BASE, which wins; Kyty sees only that, and picks on each of them.
+qssr_on = switch_on('KYTY_QSSR', SWITCHES['KYTY_QSSR'])
+qssr_may = qssr_on and switch_on('KYTY_QSSR_STORE', True) and (switch_on('KYTY_QSSR_PSSR', True) or switch_on('KYTY_QSSR_TAA', True)) # (as switches.cpp, QssrNotAllowed)
+asked_for = start_of('KYTY_UPSCALER', 'upscaler')
+wants_route = _route is not None and (E['KYTY_PSSR_BASE'] == '1' if E.get('KYTY_PSSR_BASE') else
+                                      E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and kyty_upscaler(asked_for)))
+picks = wants_route and qssr_on and switch_on('KYTY_QSSR_PICK', True) and (not E.get('KYTY_UPSCALER') or E['KYTY_UPSCALER'] in UPSCALER_LABEL and E['KYTY_UPSCALER'] != 'game')
+dlss_why, _, dlss_more = E.get('KYTYPS5_DLSS_SETUP', '').partition('|')
+if dlss_why and dlss_due and picks:
+    fallback('upscaler', UPSCALER_LABEL['hlx_dlss_e'], KYTYS_PICK, dlss_why, waits=True, more=dlss_more)
+elif dlss_why and dlss_due:
+    runs = next(u for u in (dlss_before, defaults.get('upscaler') if isinstance(defaults, dict) else '', 'game') if u in UPSCALER_LABEL and u != 'hlx_dlss_e')
+    fallback('upscaler', UPSCALER_LABEL['hlx_dlss_e'], upscaler_runs(runs), dlss_why, waits=True, more=dlss_more)
+    export('KYTY_UPSCALER', runs, force=True)
+    user_upscaler = dlss_before
+if dlss_why and dlss_vk_due:
+    if not dlss_due: fallback('hlx_backend', 'Vulkan', ('d3d12', 'D3D12'), dlss_why, waits=True, more=dlss_more)
+    for k in ('KYTYPS5_HLX_BACKEND', 'KYTY_HLX_BACKEND'):
+        if E.get(k): export(k, 'd3d12', force=True)
+# A choice that another one of the player's is in the way of stays in the menu file and does nothing at this start (I109): the
+# Home menu greys it with the reason, so nothing is told here, and it is back once the other choice allows it.
+# - PSSR beside the game's own upscaler: the route feeds Kyty's upscalers only.
+# - MAKO FG's own program beside the dynamic cadence, or on the route where Kyty's runtime can take its place (a profile gives it
+#   depth and motion): Kyty's runtime. Without a profile (_route is True) the program goes with the game's own upscaler only: MAKO FG is off.
+# - An output below 4K that only the game's own upscaler takes: at KYTY_VIDEO_OUT_RESOLUTION below.
+# Lines of the menu file only: one from the env file is not kept anywhere the player sees it, so what runs instead is told as before.
+none_chosen = picks and not E.get('KYTY_UPSCALER')
+on_route = wants_route and (picks or kyty_upscaler(asked_for))
+if not on_route and not switch_on('KYTY_QSSR_TAA', True): qssr_may = False  # (the other of its two ways is the PSSR path's)
+def unused(name, runs, why):
+    print('kytyps5-run: %s=%s is kept and not used: %s' % (name, E.get(name), why), file=sys.stderr)
+    if runs is not None: export(name, runs, force=True)
+if on_route:
     export('KYTY_PSSR_BASE', '1')
+elif E.get('KYTY_IMAGE_SOURCE') == 'pssr' and _route is not None:
+    unused('KYTY_IMAGE_SOURCE', None, "it goes with Kyty's upscalers")
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
-    fallback('source', 'PSSR (as on PS5 Pro)', 'Standard', "it isn't available for this version of the game",
+    fallback('source', 'PS5 Pro', ('standard', 'PS5'), 'other_version',
              'no PSSR route for %s %s' % (title, version or '?'))
+if E.get('KYTY_MAKO_FG_VARIANT') == 'program':
+    fg = start_of('KYTY_FRAMEGEN', 'framegen')
+    if fg == 'mako' and on_route and _route:
+        if 'KYTY_FRAMEGEN' in menu_set: unused('KYTY_FRAMEGEN', 'off', "MAKO FG's own program goes with the game's upscaler here")
+    elif 'KYTY_MAKO_FG_VARIANT' in menu_set and (fg == 'mako_dynamic' or (fg == 'mako' and on_route)):
+        unused('KYTY_MAKO_FG_VARIANT', 'flow', 'the program has no dynamic cadence' if fg == 'mako_dynamic' else 'the program does not go with PSSR')
 _exe = []
 def executable():  # the game's eboot.bin (read once, only when needed)
     if not _exe:
@@ -788,6 +1066,58 @@ def hlx_full_setup(archive, release, dlls):
     except (OSError, KeyError, zipfile.BadZipFile) as e:
         print('kytyps5-run: HLX FSR 4 Full not set up (%s); HLX FSR 4 stays available' % e, file=sys.stderr)
 
+# HelixSR's frame generation (KYTY_FRAMEGEN=helixsr, helixsr_dynamic): its library and settings file out of the same release, into dlls/hlx-fg, as HLX FSR 4 Full's
+# above: a settings file the player changed is kept. A release without it: no library, and Kyty does not offer it.
+HLX_FG = 'helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/'
+def hlx_replace(path, data):
+    with open(path + '.new', 'wb') as f: f.write(data)
+    os.replace(path + '.new', path)
+def hlx_fg_setup(archive, release, dlls):
+    stamp, dll, ini = (os.path.join(dlls, f) for f in ('.release', 'nvngx_dlssg.dll', 'helixsr.ini'))
+    try:
+        if os.path.exists(stamp) and open(stamp).read().strip() == release and os.path.exists(dll): return
+        with zipfile.ZipFile(archive) as z:
+            names = set(z.namelist())
+            src, ini_src = ('%s/%s%s' % (release, HLX_FG, f) for f in ('nvngx_dlssg.dll', 'helixsr.ini'))
+            if src not in names:
+                if os.path.exists(dll): os.remove(dll)
+                return
+            os.makedirs(dlls, exist_ok=True)
+            hlx_replace(dll, z.read(src))
+            if ini_src in names:
+                shipped, new = ini + '.release', z.read(ini_src)
+                if not os.path.exists(ini) or (os.path.exists(shipped) and filecmp.cmp(ini, shipped, False)): hlx_replace(ini, new)
+                else: print('kytyps5-run: HelixSR FG keeps your %s' % ini, file=sys.stderr)
+                hlx_replace(shipped, new)
+        hlx_replace(stamp, (release + '\n').encode())
+    except (OSError, KeyError, zipfile.BadZipFile) as e:
+        print("kytyps5-run: HelixSR's frame generation not set up (%s)" % e, file=sys.stderr)
+
+# The same library with the setting that makes its pictures at the frame's size (KYTY_HELIXSR_FG_SIZE=full): it reads helixsr.ini next to itself, so it has a
+# folder of its own, made of the first one at every start. QuickFlow is not in HelixSR's own list of settings: Kyty checks the size that comes of it.
+def hlx_fg_full_setup(half, full):
+    library = os.path.join(full, 'nvngx_dlssg.dll')
+    try:
+        if not os.path.exists(os.path.join(half, 'nvngx_dlssg.dll')):
+            if os.path.exists(library): os.remove(library)
+            return
+        with open(os.path.join(half, 'nvngx_dlssg.dll'), 'rb') as f: data = f.read()
+        try:
+            with open(os.path.join(half, 'helixsr.ini'), encoding='utf-8-sig', errors='replace') as f: lines = f.read().splitlines()
+        except FileNotFoundError: lines = []
+        lines = [l for l in lines if l.partition('=')[0].strip().lower() != 'quickflow']
+        section = next((i for i, l in enumerate(lines) if l.strip().lower().startswith('[dlssframegeneration]')), None)
+        if section is None: lines.append('[DlssFrameGeneration]'); section = len(lines) - 1
+        lines.insert(section + 1, 'QuickFlow = best')
+        os.makedirs(full, exist_ok=True)
+        for path, new in ((os.path.join(full, 'helixsr.ini'), ('\n'.join(lines) + '\n').encode('utf-8')), (library, data)):
+            if os.path.exists(path):
+                with open(path, 'rb') as f:
+                    if f.read() == new: continue
+            hlx_replace(path, new)
+    except OSError as e:
+        print("kytyps5-run: HelixSR's frame generation at full size not set up (%s)" % e, file=sys.stderr)
+
 # HLX home: the helper, the FSR 4 DLL out of the HelixSR release, Proton 11.0.
 hlx_why = []  # (why hlx_setup failed, for the fallback line)
 def hlx_setup():
@@ -835,6 +1165,8 @@ def hlx_setup():
         hlx_why[:] = [('HLX could not be set up (%s)' % e, 'missing:hlx_helper')]
         return False
     hlx_full_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-full'))
+    hlx_fg_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-fg'))
+    hlx_fg_full_setup(os.path.join(home, 'dlls/hlx-fg'), os.path.join(home, 'dlls/hlx-fg-full'))
     # The helper's Wine prefix, made once before the game starts: Kyty waits 40 s for the helper, less than a first
     # prefix takes beside a loading game.
     prefix = os.path.join(home, 'wine-prefix')
@@ -1042,22 +1374,14 @@ if stock_kernel:
           '(KYTY_NATIVE_GPU_VA_DEFER=0, KYTY_NATIVE_GPU_CHUNK=off; the env file overrides them)', file=sys.stderr)
     for k, v in (('KYTY_NATIVE_GPU_VA_DEFER', '0'), ('KYTY_NATIVE_GPU_CHUNK', 'off')): export(k, v)
 
-defaults = None
-for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title-defaults'):
-    path = os.path.join(d, title + '.json')
-    defaults = load(path)
-    if defaults is None and os.path.exists(path):
-        print('kytyps5-run: %s is not readable JSON: this title runs without its defaults' % path, file=sys.stderr)
-    if defaults is not None: break
-if defaults is None: defaults = {}  # (a title with a profile or a PSSR route and no file: the helper is set up for it below too)
 if isinstance(defaults, dict):
-    for k, v in (defaults.get('env') or {}).items(): export(k, v)
+    for k, v in (defaults.get('env') or {}).items(): export(k, v, over_empty=False)
     # env_16cpu: only on a host with 16 or more CPUs for Kyty (an 8-core BC-250). A layout that keeps CPUs for Kyty's own
     # threads leaves a 6-core board (12 CPUs) too few for the game; those boards keep Kyty's default.
     try: ncpu = len(os.sched_getaffinity(0))
     except OSError: ncpu = os.cpu_count() or 0
     if ncpu >= 16:
-        for k, v in (defaults.get('env_16cpu') or {}).items(): export(k, v)
+        for k, v in (defaults.get('env_16cpu') or {}).items(): export(k, v, over_empty=False)
     elif defaults.get('env_16cpu'):
         print('kytyps5-run: %d CPUs, title defaults for 16 CPUs left out (%s)' % (ncpu, ', '.join(defaults['env_16cpu'])), file=sys.stderr)
     # env_stock_kernel: only on a kernel without the BC-250 page-table patches (stock_kernel above), where DCBs are not
@@ -1071,18 +1395,18 @@ if isinstance(defaults, dict):
         hlx_ok = hlx_setup()  # also when the game starts with its own: the menu can switch to HLX during play
         # (not set up: the menu greys HLX with the reason, catalog missing:hlx_helper / missing:helixsr / missing:proton)
         export('KYTY_HLX_MISSING', '' if hlx_ok else (hlx_why or [('', 'missing:hlx_helper')])[0][1], force=True)
-        if E.get('KYTY_UPSCALER', up).startswith('hlx_') and not hlx_ok:
+        if none_chosen: up = ''  # (a title's default is no choice of the player's)
+        if E.get('KYTY_UPSCALER', up).startswith('hlx_') and not hlx_ok and not picks:
             asked = E.get('KYTY_UPSCALER', up)
             detail, code = (hlx_why or [('HLX is not set up', '')])[0]
-            fallback('upscaler', UPSCALER_LABEL.get(asked, asked), UPSCALER_LABEL['game'],
-                     'Proton 11.0 is not installed. Install it from Steam' if code == 'missing:proton' else 'its files are missing on this PC', detail)
+            fallback('upscaler', UPSCALER_LABEL.get(asked, asked), upscaler_runs('game'), *(('no_proton', detail) if code == 'missing:proton' else ('files_missing', detail)))
             up = 'game'; E['KYTY_UPSCALER'] = 'game'; out.append('export KYTY_UPSCALER=game')
         if up: export('KYTY_UPSCALER', up)
         # A tested title's preset and output are those of Kyty's upscalers (HLX or FSR 3.1; the menu's choice sticks, and
         # they apply from the next start): with the game's own upscaler, the default, the game keeps its own resolution,
         # also where the profile maps its resolution controller (ApplyLevel would otherwise fix the preset's render size
         # under the game's TAA).
-        if kyty_upscaler(E.get('KYTY_UPSCALER', 'game')):
+        if picks or kyty_upscaler(E.get('KYTY_UPSCALER', 'game')):
             if defaults.get('upscale_preset'): export('KYTY_UPSCALE_PRESET', defaults['upscale_preset'])
             # The PSSR route's own output ("upscale_output_pssr"; PPSA38500: 1440p, HLX's cost at 4K is the larger part of
             # its frame there). Without a player's line only: the menu's and Decky's 4K is the line 2160.
@@ -1091,7 +1415,7 @@ if isinstance(defaults, dict):
             if defaults.get('upscale_output'): export('KYTY_UPSCALE_OUTPUT', str(defaults['upscale_output']).split('x')[-1])
         if defaults.get('framegen'): export('KYTY_FRAMEGEN', defaults['framegen'])
         if E.get('KYTY_FRAMEGEN', 'off') != 'off':
-            for k, v in (defaults.get('env_framegen') or {}).items(): export(k, v)
+            for k, v in (defaults.get('env_framegen') or {}).items(): export(k, v, over_empty=False)
     if defaults.get('present') in ('Fifo', 'Mailbox', 'Immediate') and E.get('PRESENT_SET') == '0':
         out.append('PRESENT_ARGS=(--present-mode %s)' % defaults['present'])
 
@@ -1102,12 +1426,13 @@ OWN = {'KYTY_UPSCALER', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT', 'KYTY_UPSC
        'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH', 'KYTY_RENDER_RESOLUTION', 'KYTYPS5_TRINITY'}
 # The Home menu's rows for every game (Console tab: Pause in menu, Headphones) write env-default too. A value this game
 # already has here (its env file) wins: Kyty is told which, and greys those rows.
-export('KYTY_EVERY_GAME_OVERRIDDEN', ','.join(k for k in ('KYTY_MENU_PAUSE', 'KYTY_AUDIO_HEADPHONES') if E.get(k)), force=True)
+EVERY_GAME = ('KYTY_MENU_PAUSE', 'KYTY_AUDIO_HEADPHONES', 'KYTY_OVERLAY_LEVEL', 'KYTY_OVERLAY_SCALE', 'KYTY_OVERLAY_POSITION')
+export('KYTY_EVERY_GAME_OVERRIDDEN', ','.join(k for k in EVERY_GAME if E.get(k)), force=True)
 try:
     with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
         for line in f.read(1 << 20).splitlines():
             k, eq, v = line.split('#', 1)[0].strip().partition('=')
-            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(name_now(k), v.strip())
+            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(name_now(k), v.strip(), over_empty=k in EVERY_GAME)
             elif eq and k in OWN:
                 print('kytyps5-run: env-default %s not taken (this script decides it: the env file or the menu sets it)' % k, file=sys.stderr)
 except OSError: pass
@@ -1121,7 +1446,7 @@ comp = taa.get('upscale_composite') or {}
 if E.get('HDR') == '--hdr' and comp and not comp.get('hdr') and not kyty_upscaler(user_upscaler) \
         and kyty_upscaler(E.get('KYTY_UPSCALER', 'game')):
     asked = E.get('KYTY_UPSCALER', 'game')
-    fallback('upscaler', UPSCALER_LABEL.get(asked, asked), UPSCALER_LABEL['game'], "Kyty's upscalers work only without HDR in this game",
+    fallback('upscaler', UPSCALER_LABEL.get(asked, asked), upscaler_runs('game'), 'only_sdr',
              "HDR output, and the game's profile has no HDR composite")
     export('KYTY_UPSCALER', 'game', force=True)
 # Render presets: the shipped profile's patch for the preset, applied once at boot. With an HLX upscaler: the preset in
@@ -1135,7 +1460,7 @@ if E.get('HDR') == '--hdr' and comp and not comp.get('hdr') and not kyty_upscale
 # and the game asserts at start (measured 2026-12-11); shipped at the user's choice, for an output below 4K once that
 # reaches the title. ultra_quality's patch raises that budget (728 -> 896 MiB) and runs.
 fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')
-hlx_run = kyty_upscaler(E.get('KYTY_UPSCALER', 'game'))  # (HLX or FSR 3.1: Kyty's upscaler at the composite)
+hlx_run = picks or kyty_upscaler(E.get('KYTY_UPSCALER', 'game'))  # (HLX or FSR 3.1: Kyty's upscaler at the composite; or the one that Kyty picks)
 # With the game's own TAA, a Render resolution line in the menu file decides the render size (Kyty's live render scale
 # starts at it): a render preset the menu file also holds (the preset row's, which shows with HLX) is for HLX then.
 if not hlx_run and 'KYTY_RENDER_RESOLUTION' in menu_set and 'KYTY_UPSCALE_PRESET' in menu_set and user_preset:
@@ -1146,7 +1471,7 @@ if not hlx_run and 'KYTY_RENDER_RESOLUTION' in menu_set and 'KYTY_UPSCALE_PRESET
 # route, nativeUpscaler.cpp StartupSized; the live render scale applies a choice at start only with the game's TAA,
 # runtimeLinker.cpp). A Render resolution line (menu file or env file) picks that preset (gaps.md G39): game = the
 # game's own size (the preset of its height), fixed:<H> = the largest preset not above H (the smallest when none is),
-# scale:<N> = N % of the game's own height, then the same. The env file's KYTY_UPSCALE_PRESET still wins; one from the
+# scale:<N> (a menu file from before the table of heights) = the height of the table nearest to N % of the game's own, then the same. The env file's KYTY_UPSCALE_PRESET still wins; one from the
 # menu file or title-defaults gives way. A title whose own height is not known here takes fixed:<H> only.
 PRESET_HEIGHTS = {'dlaa': 2160, 'ultra_quality': 1656, 'quality': 1440, 'balanced': 1296, 'performance': 1080,
                   'ultra_performance': 720}  # (beta/image-options.json preset_heights; the Decky tests compare them)
@@ -1156,11 +1481,19 @@ own_h = rp['game_lines'] if isinstance(rp.get('game_lines'), int) else 0  # the 
 export('KYTY_MENU_GAME_LINES', str(own_h) if own_h else '', force=True)
 
 
+RENDER_HEIGHTS = (2160, 1800, 1656, 1440, 1296, 1152, 1080, 1008, 936, 864, 720)  # (loader/renderResolution.h kFixedHeights; the Decky tests compare them)
+
+
+def rr_height(own_h, percent):  # the nearest, and of two as near the larger one (renderResolution.h NearestHeight)
+    lines = own_h * percent / 100
+    return min(RENDER_HEIGHTS, key=lambda h: (abs(h - lines), -h)) if lines > 0 else 0
+
+
 def rr_preset(value, own_h, offered):
     v = (value or '').split(',')[0].strip().lower()
     kind, _, n = v.partition(':')
     try:
-        h = own_h if kind == 'game' else int(n) if kind == 'fixed' else round(own_h * int(n) / 100) if kind == 'scale' else 0
+        h = own_h if kind == 'game' else int(n) if kind == 'fixed' else rr_height(own_h, int(n)) if kind == 'scale' else 0
     except ValueError:
         h = 0
     offered = [p for p in offered if p in PRESET_HEIGHTS]
@@ -1170,17 +1503,17 @@ def rr_preset(value, own_h, offered):
 
 
 offered = [p for p in fixed if rp.get('patch') and os.path.isfile(os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', p)))]
-OWN_SIZE = "the game's own size"
+OWN_SIZE = "the game's size"
 asked_size = ''  # the choice in the player's words, where it is no fixed size
 has_preset = True  # ... and a preset stands for it
 if shipped and hlx_run and not env_preset and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_RENDER_RESOLUTION'):
     p = rr_preset(E['KYTY_RENDER_RESOLUTION'], own_h, offered)
     kind, _, n = E['KYTY_RENDER_RESOLUTION'].split(',')[0].strip().lower().partition(':')
-    asked_size = OWN_SIZE if kind == 'game' else 'Scale %s %%' % n if kind == 'scale' and n.isdigit() else ''
+    asked_size = OWN_SIZE if kind == 'game' else ('%dp' % rr_height(own_h, int(n)) if own_h else 'Scale %s %%' % n) if kind == 'scale' and n.isdigit() else ''
     has_preset = bool(p)
     if p:
         print('kytyps5-run: render preset %s from the Render resolution choice %s (%s; %dp)' % (p, E['KYTY_RENDER_RESOLUTION'],
-              E.get('KYTY_UPSCALER'), PRESET_HEIGHTS[p]), file=sys.stderr)
+              E.get('KYTY_UPSCALER') or KYTYS_PICK[1], PRESET_HEIGHTS[p]), file=sys.stderr)
         export('KYTY_UPSCALE_PRESET', p, force=True)
         user_preset = p  # (the player's choice: KYTY_RENDER_PRESET_PLAYER below)
 if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):
@@ -1214,7 +1547,7 @@ if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hl
                 print('kytyps5-run: %s at output %sp renders %dx%d, above the %dp the game plans its memory for: the shipped plan stays'
                       % (preset, out_req, rw, rh, own_h), file=sys.stderr)
         except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
-            fallback('render', '%s scaled for the %sp output' % (preset, out_req), '%s as shipped' % preset, 'the scaled plan was not generated (%s)' % e)
+            fallback('render', 'the size for %sp output' % out_req, ('', '%dp' % PRESET_HEIGHTS[preset]), 'plan_failed', str(e))
     plan = load(patch) if patch else None
     if isinstance(plan, dict):
         exe = executable()
@@ -1227,12 +1560,12 @@ if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hl
             print('kytyps5-run: render preset %s (%s, %s)' % (preset, 'the player\'s' if preset == user_preset else 'default',
                   E.get('KYTY_UPSCALER') if hlx_run else 'the game\'s TAA'), file=sys.stderr)
             if not has_preset and asked_size:
-                fallback('render', asked_size, '%dp' % PRESET_HEIGHTS[preset],
-                         '%s needs one fixed size' % UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
+                fallback('render', asked_size, ('fixed:%d' % PRESET_HEIGHTS[preset], '%dp' % PRESET_HEIGHTS[preset]), 'needs_fixed',
+                         x=UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
         elif asked_size == OWN_SIZE:  # (what was asked for is what runs)
             print('kytyps5-run: no render preset: %s does not match this executable' % os.path.basename(patch), file=sys.stderr)
         else:
-            fallback('render', asked_size or '%dp' % PRESET_HEIGHTS[preset], OWN_SIZE, 'this version of the game renders at its own size only',
+            fallback('render', asked_size or '%dp' % PRESET_HEIGHTS[preset], ('game', OWN_SIZE), 'own_size_only',
                      '%s does not match this executable' % os.path.basename(patch))
 # Render and output resolution per game: what this title offers, for the Upscaling page's two rows (choices for the next
 # start, written to the menu file) and the Decky plugin. title-defaults "resolution" lists what a check run showed to work:
@@ -1277,21 +1610,33 @@ eng_out = eng_prof and E.get('KYTY_RENDER_DRS_UPSAMPLING') != '0' and E.get('KYT
 out_kyty = KYTY_OUTPUTS if hlx_out or _route is not None or eng_out else ()
 export('KYTY_MENU_OUTPUT_HLX', ','.join(out_kyty), force=True)
 # The menu's HLX DLSS backend row (next start) needs a helper with the Vulkan route: 1, or "built" when HelixSR's
-# Vulkan kernels are built already (helixsr_setup.json beside the DLL, as helix_dlss_first_start checks below).
+# Vulkan kernels are built already (hlx_vk_built, above).
 try:
     with open(os.path.join(share, 'hlx', 'helper', 'hlx_server.exe.so'), 'rb') as f: hlx_vk = b'HLX_SERVER backend vulkan' in f.read()
 except OSError: hlx_vk = False
-try:
-    with open(os.path.join(share, 'hlx', 'dlls', 'hlx-dlss', 'helixsr_setup.json'), encoding='utf-8', errors='replace') as f:
-        hlx_vk_built = '"vulkan": true' in f.read()
-except OSError: hlx_vk_built = False
 export('KYTY_MENU_HLX_VULKAN', ('built' if hlx_vk_built else '1') if hlx_vk else '', force=True)
+# What a start could still build of HLX DLSS, for the menu's question (src/graphics/presentation/dlssSetup.h): how long it takes, in the words
+# of the set-up's own clock, or why it cannot. Nothing: all is built.
+def dlss_setup():
+    script = next((p for p in (os.path.join(here, 'kytyps5-setup-helix-dlss.sh'), '/usr/lib/kytyps5-native/kytyps5-setup-helix-dlss.sh') if os.access(p, os.X_OK)), None)
+    if script is None: return 'missing:dlss_setup'
+    # (HelixSR's release 0.6 GB unpacked, its tools 1 GB, once; then the shaders and the DLL)
+    there = glob.glob(os.path.join(share, 'helixsr-release/*/helixsr-setup.sh')) and os.path.isdir(os.path.join(os.path.dirname(share), 'HelixSR/dxc-win'))
+    try:
+        if shutil.disk_usage(share).free < (500 << 20 if there else 2 << 30): return 'missing:dlss_space'
+    except OSError: pass
+    try:
+        words = subprocess.run([sys.executable, os.path.join(os.path.dirname(script), 'kytyps5-setup-progress.py'), '--words', os.path.join(share, 'hlx/dlss-setup-times')],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError): words = ''
+    return (words or '|') + ('|auto' if E.get('KYTYPS5_HLX_DLSS_AUTO') != '0' else '')
+export('KYTY_MENU_DLSS_SETUP', '' if dlss_built and (hlx_vk_built or not hlx_vk) else dlss_setup(), force=True)
 # The player's output resolution with the game's own upscaler: the title is told of a 1080p output
 # (KYTY_VIDEO_OUT_RESOLUTION, videoOut.cpp) and sizes its frame for it. Only for a title checked at 1080; the env file's
 # KYTY_VIDEO_OUT_RESOLUTION wins. With HLX the emulator reads KYTY_UPSCALE_OUTPUT itself (KYTY_OUTPUTS; 2160 = 4K).
 out_h = user_output.lower().removesuffix('p')
 if eng_prof and not eng_out and not hlx_out and _route is None and hlx_run and E.get('KYTY_UPSCALE_OUTPUT', '') in KYTY_OUTPUTS:
-    fallback('output', E['KYTY_UPSCALE_OUTPUT'] + 'p', '4K', 'a flag switches it off (Decky, Flags)',
+    fallback('output', E['KYTY_UPSCALE_OUTPUT'] + 'p', ('2160', '4K'), 'flag_off',
              'KYTY_RENDER_DRS_UPSAMPLING or KYTY_RENDER_DRS_BOUNDS is 0')
     export('KYTY_UPSCALE_OUTPUT', '', force=True)
 elif out_h == '1080' and '1080' in out_game and not hlx_run:
@@ -1299,20 +1644,19 @@ elif out_h == '1080' and '1080' in out_game and not hlx_run:
         export('KYTY_VIDEO_OUT_RESOLUTION', '1080', force=True)
         print('kytyps5-run: output 1080p (the player\'s, the game\'s own upscaler)', file=sys.stderr)
 elif out_h == '1080' and out_h not in out_kyty:  # (else it is Kyty's upscaler's, or waits for one)
-    fallback('output', '1080p', '4K', "it works only with Upscaler: Game's own" if '1080' in out_game else 'it is not available for this game')
-    export('KYTY_UPSCALE_OUTPUT', '', force=True)
+    if '1080' in out_game and 'KYTY_UPSCALE_OUTPUT' in menu_set:
+        unused('KYTY_UPSCALE_OUTPUT', '', "it goes with the game's upscaler")
+    else:
+        fallback('output', '1080p', ('2160', '4K'), 'needs_game' if '1080' in out_game else 'not_this_game')
+        export('KYTY_UPSCALE_OUTPUT', '', force=True)
 # E1: HDR asked for and not given (the shell part above)
-if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'], E.get('HDR_FB_DETAIL', ''))
+if E.get('HDR_FB'): fallback('hdr', 'HDR', ('sdr', 'SDR'), E['HDR_FB'], E.get('HDR_FB_DETAIL', ''))
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)
-for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
-    row, asked, running, why = f.split('|')
-    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
-             'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
-    # (picture/control/fallbacks.cpp FallbackText: a size does not "run")
-    text = "%s is used instead of %s: %s." % (running[:1].upper() + running[1:], asked, why) if row in ('render', 'output') else \
-           "%s isn't running. Using %s instead: %s." % (asked, running, why)
-    for k, v in (('KYTY_NOTICE_TITLE', label + ' changed'), ('KYTY_NOTICE_TEXT', text)):
+for notice in NOTICES:  # after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
+    for k, v in zip(('KYTY_NOTICE_TITLE', 'KYTY_NOTICE_TEXT'), notice):
         export(k, (E[k] + '\n' if E.get(k) else '') + v, force=True)
+# What is still empty is not there for Kyty: some of its readers take a variable that is there but empty for an answer of its own.
+out += ['unset ' + k for k in sorted(EMPTY) if not E.get(k) and k.isidentifier() and k.isascii() and not any(o.startswith('export %s=' % k) for o in out)]
 print('\n'.join(out))
 PY
 ) && eval "$SETUP"
@@ -1321,57 +1665,131 @@ PY
 # needs. On by default for Kyty's process only, for wider testing (2026-12-17); after the env file, env-default and the
 # title defaults, so RADV_BC250_KYTY_DCC_IMPORT=0 in any of them turns it off. Stock RADV ignores the variable.
 export RADV_BC250_KYTY_DCC_IMPORT=${RADV_BC250_KYTY_DCC_IMPORT:-1}
+}
+# Once more from the environment before it, with these added: what was exported for another upscaler goes.
+choose_settings_again() { # <NAME=VALUE>...
+	local e
+	for e in $(compgen -e); do unset "$e" 2>/dev/null; done
+	for e in "${SETTINGS_ENV[@]}" "$@"; do export "$e" 2>/dev/null; done
+	choose_settings
+}
+choose_settings
 # HLX DLSS, once per PC, before the game: HelixSR's own setup builds its network here from NVIDIA's DLSS DLL (its
 # files are never shipped). Unattended, behind a full-screen progress window (kyty_emulator --progress-screen; under
-# gamescope in front like the videos), so nobody looks at a black screen. A failure (no network, ...) is shown for a
-# few seconds, the game starts anyway, and the next start tries again. KYTYPS5_HLX_DLSS_AUTO=0 (the env file) skips it.
+# gamescope in front like the videos), so nobody looks at a black screen. The player can stop it there (Circle, then Cross): the
+# screen makes the file <status>.stop, on which the set-up is ended here (its exit 3).
+# It is due when it is not built, for everybody (KYTYPS5_HLX_DLSS_AUTO=0 in the env file: only for a player who has chosen it), and once more for
+# KYTY_HLX_BACKEND=vulkan. A failure or a stop is shown for a few seconds, the game starts anyway, and the next start tries again; only a
+# rebuild for Vulkan that failed by itself waits a day (the file $VULKAN_FAILED, with the reason). KYTY_DLSS_SETUP_ASKED=1 in the menu
+# file (Kyty's menu, "Set up HLX DLSS?") is for one try without that wait.
+# When it has not come about and this start was to run it, the settings are chosen once more (KYTYPS5_DLSS_SETUP, in the Python above): the
+# upscaler of before runs, the choice stays, and Kyty's menu says why it waits.
+# The game never starts beside a set-up: one that the Decky plugin runs, or that a killed run of this script has left, is
+# waited for on the same screen.
+
+# A line of the status file.
+setup_says() { sed -n "s/^$1=//p" "$status" 2>/dev/null | head -1; }
+# The menu file without these lines.
+menu_without() { # <name>...
+	local f=$CONFIG/menu/$TITLE names
+	names=$(IFS='|'; echo "$*")
+	grep -qsE "^($names)=" "$f" || return 0
+	sed -E "/^($names)=/d" "$f" > "$f.new" && mv -f "$f.new" "$f"
+}
+# The full-screen progress window until the set-up <pid> has ended, and the player's stop.
+watch_setup() { # <pid>
+	local screen i link=${KYTY_KYTYLINK:-}
+	# (KytyLink's switch, as for the game below: who has started it from another device sees there that it goes on, link/setupThere.h)
+	[ -n "$link" ] || [ "$(head -1 "$CONFIG/kytylink" 2>/dev/null | tr -d '[:space:]')" != network ] || link=1
+	rm -f "$status.stop"
+	touch "$VIDEO_FLAG"
+	front "$VIDEO_APPID"
+	SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_GAMESCOPE_APPID=$VIDEO_APPID KYTY_KYTYLINK=$link KYTY_SETUP_TITLE=$TITLE "$EMU" --progress-screen "$status" >> "$LOG" 2>&1 9>&- &
+	screen=$!
+	while kill -0 "$1" 2>/dev/null; do
+		[ -e "$status.stop" ] && rm -f "$status.stop" && kill "$1" 2>/dev/null
+		sleep 0.5
+	done
+	# The screen closes by itself on done, a few seconds after failed and cancelled; it never outlives this.
+	for ((i = 0; i < 30; i++)); do kill -0 $screen 2>/dev/null || break; sleep 0.5; done
+	kill $screen 2>/dev/null
+	wait $screen 2>/dev/null
+	rm -f "$status.stop" "$VIDEO_FLAG"
+}
+# DLSS_WHY: why this start does not have what it was to run, as a code of FALLBACK_REASONS and, after a |, what follows its text; empty: it has it, or was not to.
 helix_dlss_first_start() {
-	[ "${KYTYPS5_HLX_DLSS_AUTO:-1}" = 0 ] && return 0
-	local hlx=$SHARE/hlx script status rc
+	local hlx=$SHARE/hlx script status pid rc=0 args=() due=1 again='at the next game start' reason
+	local dll=$hlx/dlls/hlx-dlss/helixsr.dll json=$hlx/dlls/hlx-dlss/helixsr_setup.json VULKAN_FAILED=$hlx/.vulkan-build-failed
+	DLSS_WHY=
 	[ -f "$hlx/helper/hlx_server.exe.so" ] || return 0     # HLX is not set up here (no helper, release or Proton)
-	# The Decky plugin's Setup tab builds it (pid next to its status file): not a second one beside it
-	local pid; pid=$(cat "$SHARE/hlx-dlss-setup.status.pid" 2>/dev/null) || pid=
-	if [ -n "$pid" ] && grep -qs kytyps5-setup-helix-dlss "/proc/$pid/cmdline"; then
-		echo "== $(date) HLX DLSS: the Decky plugin's set-up runs (pid $pid): not started here" >> "$LOG"
+	for status in "$SHARE/hlx-dlss-setup.status" "$SHARE/.helix-dlss-status"; do
+		pid=$(cat "$status.pid" 2>/dev/null)
+		if [ -n "$pid" ] && grep -qs kytyps5-setup-helix-dlss "/proc/$pid/cmdline"; then
+			echo "== $(date) HLX DLSS: a set-up runs already (pid $pid): the game waits for it" >> "$LOG"
+			watch_setup "$pid"
+			case $(setup_says state) in done) ;; cancelled) rc=3 ;; *) rc=1 ;; esac
+			break
+		fi
+	done
+	local vulkan=0 title='Setting up HLX DLSS (one time)'
+	[ "${KYTYPS5_HLX_BACKEND:-${KYTY_HLX_BACKEND:-}}" = vulkan ] && vulkan=1
+	if [ -f "$dll" ] && { [ $vulkan = 0 ] || grep -qs '"vulkan": true' "$json"; }; then # all is built
+		menu_without KYTY_DLSS_SETUP_ASKED KYTY_UPSCALER_BEFORE
+		rm -f "$VULKAN_FAILED"
 		return 0
 	fi
-	local args=() stamp=$hlx/.vulkan-build-failed title='Setting up HLX DLSS (one time)'
-	if [ -f "$hlx/dlls/hlx-dlss/helixsr.dll" ]; then        # built already
-		# KYTY_HLX_BACKEND=vulkan needs HelixSR's Vulkan kernels: built once more with --vulkan when its
-		# helixsr_setup.json (copied beside the DLL) does not say so. After a failed try, the next waits a day.
-		[ "${KYTYPS5_HLX_BACKEND:-${KYTY_HLX_BACKEND:-}}" = vulkan ] || return 0
-		grep -qs '"vulkan": true' "$hlx/dlls/hlx-dlss/helixsr_setup.json" && return 0
-		[ -n "$(find "$stamp" -mmin -1440 2>/dev/null)" ] && return 0
-		args=(--rebuild --vulkan) title='Building HLX DLSS for Vulkan (one time)'
-	elif [ "${KYTYPS5_HLX_BACKEND:-${KYTY_HLX_BACKEND:-}}" = vulkan ]; then   # the first setup builds them too
+	if [ $vulkan = 1 ]; then # (HelixSR's Vulkan kernels too, which its helixsr_setup.json names; the first set-up builds them with the rest)
 		args=(--vulkan) title='Building HLX DLSS for Vulkan (one time)'
+		[ -f "$dll" ] && args=(--rebuild --vulkan)
+	fi
+	if [ -f "$dll" ] && [ "$DLSS_CHOSEN" != now ] && [ -n "$(find "$VULKAN_FAILED" -mmin -1440 2>/dev/null)" ]; then
+		due=0
+		reason=$(head -1 "$VULKAN_FAILED")
+		DLSS_WHY="set_up_failed|${reason:+: $reason}. Kyty tries again a day after that"
+	elif [ "${KYTYPS5_HLX_DLSS_AUTO:-1}" = 0 ] && [ -z "$DLSS_CHOSEN" ]; then
+		due=0 DLSS_WHY=set_up_off
 	fi
 	for script in "$HERE/kytyps5-setup-helix-dlss.sh" /usr/lib/kytyps5-native/kytyps5-setup-helix-dlss.sh; do
 		[ -x "$script" ] && break
 	done
-	[ -x "$script" ] || return 0
-	status=$SHARE/.helix-dlss-status
-	printf 'title=%s\nstate=running\npercent=-1\ntext=Starting...\nnote=The game starts by itself when it is done.\n' "$title" > "$status"
-	touch "$VIDEO_FLAG"
-	front "$VIDEO_APPID"
-	KYTY_GAMESCOPE_APPID=$VIDEO_APPID "$EMU" --progress-screen "$status" >> "$LOG" 2>&1 &
-	local screen=$!
-	echo "== $(date) HLX DLSS: first-time setup ($hlx/logs/helix-dlss-setup.log)" >> "$LOG"
-	rc=0
-	"$script" --auto --status "$status" "${args[@]}" || rc=$?
-	if [ ${#args[@]} -gt 0 ]; then
-		if [ $rc = 0 ]; then rm -f "$stamp"; else touch "$stamp"; fi
+	[ -x "$script" ] || due=0 DLSS_WHY=no_set_up
+	if [ $rc = 0 ] && [ $due = 1 ]; then # (not again right after another one was stopped or failed)
+		status=$SHARE/.helix-dlss-status
+		printf 'title=%s\nstate=running\npercent=-1\ntext=Starting...\nnote=The game starts by itself when it is done.\n' "$title" > "$status"
+		echo "== $(date) HLX DLSS: first-time setup ($hlx/logs/helix-dlss-setup.log), $([ -n "$DLSS_CHOSEN" ] && echo "chosen by the player" || echo "not chosen, for later")" >> "$LOG"
+		# In the background, so that a stop is taken at once: the player's, and one of this script, whose traps end it (Ctrl-C does not
+		# reach what a script has in the background). Without the lock, which a leftover of it must not hold.
+		"$script" --auto --status "$status" "${args[@]}" 9>&- &
+		SETUP_JOB=$!
+		watch_setup "$SETUP_JOB"
+		wait "$SETUP_JOB" || rc=$?
+		SETUP_JOB=
+		[ $rc = 143 ] && rc=3 # (stopped before it had begun)
 	fi
-	echo "== $(date) HLX DLSS setup: $([ $rc = 0 ] && echo ready || echo "failed (exit $rc), tried again at the next start")" >> "$LOG"
-	# The screen closes by itself on done, a few seconds after failed; it never outlives this.
-	( sleep 15; kill $screen 2>/dev/null ) 9>&- & # (without the lock: its sleep outlives the kill below)
-	local guard=$!
-	wait $screen 2>/dev/null
-	kill $guard 2>/dev/null
-	rm -f "$status" "$VIDEO_FLAG"
+	if [ $rc != 0 ]; then
+		reason=$(setup_says reason)
+		if [ $rc = 3 ]; then
+			DLSS_WHY='set_up_stopped|'
+		else
+			DLSS_WHY="set_up_failed|${reason:+: $reason}"
+			[ "$(setup_says retry)" = day ] && echo "$reason" > "$VULKAN_FAILED" && again='in a day'
+		fi
+		echo "== $(date) HLX DLSS: ${DLSS_WHY/|/} (exit $rc), tried again $again" >> "$LOG"
+		DLSS_WHY="$DLSS_WHY. Kyty tries again $again"
+	elif [ $due = 1 ]; then
+		echo "== $(date) HLX DLSS setup: ready" >> "$LOG"
+		rm -f "$VULKAN_FAILED"
+		menu_without KYTY_UPSCALER_BEFORE
+	fi
+	rm -f "$SHARE/.helix-dlss-status"
+	menu_without KYTY_DLSS_SETUP_ASKED
+	# (it has all it needs after all, or was not to run it)
+	{ [ -f "$dll" ] || [ "${KYTY_UPSCALER:-}" != hlx_dlss_e ]; } && { [ $vulkan = 0 ] || grep -qs '"vulkan": true' "$json"; } && DLSS_WHY=
 	return 0
 }
 helix_dlss_first_start
+[ -z "$DLSS_WHY" ] || choose_settings_again "KYTYPS5_DLSS_SETUP=$DLSS_WHY"
+unset KYTYPS5_DLSS_SETUP
 # Per-launch flip traces: with KYTY_NATIVE_GPU_FLIP_TRACE Kyty writes flips.csv into its working directory and each
 # launch starts it anew. Before a launch and after the game exits, a flips.csv there goes to
 # logs/flips-<title>-<start>.csv, named from flips.owner (written at each launch; a launch stopped with its unit leaves
@@ -1397,10 +1815,19 @@ rm -f "$MARKER" "$VIDEO_FLAG" "$END_NOTICE"
 # A game that crashed or ended by an error (G377): the reason from its exit status, in the same file. Nothing for Exit game
 # (0), Restart game, a stop from outside (HUP, INT, TERM), a player who had already left from the Home menu, and exit 70
 # without a reason of Kyty's: that is a GPU that did not come free, and the screen needs the GPU.
+status_words() { # <exit status>
+	case $1 in 129 | 130 | 137 | 143) echo "Ended from outside (status $1)"; return ;; esac
+	if [ "$1" -gt 128 ] && [ "$1" -lt 193 ]; then echo "It crashed (SIG$(kill -l $(($1 - 128)) 2>/dev/null))"; else echo "It ended with the error status $1"; fi
+}
 end_reason() { # <exit status> <1: the player left from the menu>
 	local title='Your game ran into a problem and had to close.' face=crash text where refused
 	local note="Anything you hadn't saved is lost." again='Start again'
 	KYTYS_REASON=0
+	# By KytyLink's service: whoever wanted it knows. (The word may come at any moment. A restart leaves it alone: the next start sees it before there is an emulator.)
+	if [ "$1" != "$RESTART_STATUS" ] && is_unwanted; then
+		rm -f "$RUNTIME/kytyps5-stopped" "$END_NOTICE"
+		return 0
+	fi
 	[ -s "$END_NOTICE" ] && { KYTYS_REASON=1; return 0; }
 	# (an end without a problem: the next crash is no "same as last time")
 	[ "$2" = 1 ] && { rm -f "$LAST_END"; return 0; }
@@ -1419,7 +1846,7 @@ end_reason() { # <exit status> <1: the player left from the menu>
 			title="Kyty can't find this game." face=missing note='Is its drive connected?' again='Try again'
 		fi
 		text=${refused:-Not started (status $1)} ;;
-	137*) text='Ended from outside (status 137)'
+	137*) text=$(status_words "$1")
 		if [ "$(oom_kills)" -gt "$OOM_KILLS" ]; then
 			title='Memory ran out, so your game was closed.' face=memory
 			note='Lower the render resolution in the Decky plugin.'
@@ -1427,7 +1854,7 @@ end_reason() { # <exit status> <1: the player left from the menu>
 			title='Something outside the game closed it.'
 		fi ;;
 	65*) text=${where:-Kyty found an error it cannot go on from} ;; # (its assert's _Exit(321))
-	*) if [ "$1" -gt 128 ] && [ "$1" -lt 193 ]; then text="It crashed (SIG$(kill -l $(($1 - 128)) 2>/dev/null))"; else text="It ended with the error status $1"; fi ;;
+	*) text=$(status_words "$1") ;;
 	esac
 	# The same end as the last one of this game: starting it again is not the whole advice any more.
 	# Only for a place that is known, with the same Kyty and the same version of the game.
@@ -1435,6 +1862,20 @@ end_reason() { # <exit status> <1: the player left from the menu>
 	[ -n "$where" ] && [ "$(cat "$LAST_END" 2>/dev/null)" = "$where" ] && note='Same as last time. Please send the report.'
 	printf '%s\n' "$where" > "$LAST_END"
 	printf 'title=%s\nstate=ended\ntext=%s\nnote=%s\nagain=%s\nface=%s\n' "$title" "$text" "$note" "$again" "$face" > "$END_NOTICE"
+}
+# The same for KytyLink's service. Nothing for Restart game: the game goes on. "quit" is only for a player who left from the menu, for an app says nothing about it then; when it did not end well after
+# that, the words are for the service's log. The status 0 alone does not tell who ended it (Kyty itself says so to the service when it was the game).
+say_ended() { # <exit status> <1: the player left from the menu>
+	local why=crashed text
+	text=$(sed -n 's/^text=//p' "$END_NOTICE" 2>/dev/null | head -1)
+	case $1 in "$RESTART_STATUS") return 0 ;; 0) why=unknown ;; 129 | 130 | 137 | 143) why=stopped ;; esac
+	if [ "$2" = 1 ]; then
+		[ "$1" = 0 ] || text=${text:-$(status_words "$1")}
+		why=quit
+	fi
+	grep -qx 'face=memory' "$END_NOTICE" 2>/dev/null && why=memory
+	grep -qx 'face=missing\|title=The game did not start\.' "$END_NOTICE" 2>/dev/null && why=not-started
+	ended_by "$1" "$why" "$text"
 }
 LAST_END=$SHARE/data/.last-end-$TITLE
 # How often the kernel's out-of-memory killer took a process of this unit.
@@ -1555,7 +1996,12 @@ end_notice() { # <exit status>
 		echo "log=$log"
 	} >> "$END_NOTICE"
 	echo "== $(date) $([ "$KYTYS_REASON" = 1 ] && echo 'ended by Kyty' || echo 'ended unexpectedly'): $(sed -n 's/^text=//p' "$END_NOTICE")" >> "$LOG"
-	if [ "$LAUNCHER" = 0 ]; then
+	# KYTYPS5_END_SCREEN=0: the reason goes to the log only, for test runs, where nobody is there to put the screen away and each crash would
+	# cost its minute. A test series (KYTYPS5_SERIES_STEAM_DOWN) has it off unless this says 1.
+	local shown=${KYTYPS5_END_SCREEN:-}
+	[ -n "$shown" ] || { [ -n "${KYTYPS5_SERIES_STEAM_DOWN:-}" ] && shown=0 || shown=1; }
+	[ "$shown" = 0 ] && echo "== $(date) end screen not shown (test run)" >> "$LOG"
+	if [ "$LAUNCHER" = 0 ] && [ "$shown" != 0 ]; then
 		touch "$VIDEO_FLAG"
 		front "$VIDEO_APPID"
 		# In the background with a wait, so a stop of this script is not held up by the screen (it closes when we end). It
@@ -1566,7 +2012,11 @@ end_notice() { # <exit status>
 		# Not longer than 70: on a GPU that hangs the window never opens, and the process may not even take a kill. Steam comes
 		# back without it then.
 		local i=0
-		while kill -0 $screen 2>/dev/null && [ $i -lt 140 ]; do sleep 0.5; i=$((i + 1)); done
+		while kill -0 $screen 2>/dev/null && [ $i -lt 140 ]; do
+			next_says 10 && [ "$next_word" = waits ] && kill -KILL $screen 2>/dev/null # (a start from another device waits for this one to be put away, and says so each second)
+			sleep 0.5
+			i=$((i + 1))
+		done
 		if [ $i -lt 140 ]; then
 			wait $screen 2>/dev/null
 			[ $? = 10 ] && EMU_STATUS=$RESTART_STATUS AGAIN=1
@@ -1631,11 +2081,9 @@ oom_adj() {
 	fi
 	oom_adj
 	[ ${#ADDCONT_ARGS[@]} -gt 0 ] && echo "add-ons: ${ADDCONT_ARGS[*]}"
-	if [ ${#PATCH_ARGS[@]} -gt 0 ]; then
-		echo "patches from $PATCH"
-	elif [ -f "$PATCH" ]; then
-		echo "patches in $PATCH are for version '$patch_version', the game is '$game_version': left out"
-	fi
+	[ ${#PATCH_ARGS[@]} -eq 0 ] || echo "patches from ${PATCH_ARGS[*]}" | sed 's/ --game-patch//g'
+	[ -z "$PATCH_ONE" ] || echo "this emulator takes one patch file: the others are left out"
+	[ -z "$PATCH_OTHER" ] || echo "patches in $PATCH_OTHER are for version '$patch_version', the game is '$game_version': left out"
 	if [ ${#VBLANK_ARGS[@]} -gt 0 ]; then
 		echo "refresh rate from $VBLANK_FILE: $vblank_hz Hz"
 	elif [ -n "$VBLANK_FILE" ]; then
@@ -1653,19 +2101,30 @@ oom_adj() {
 	fi
 	# KYTYPS5_LOG=0 (the env file): Kyty's own output is dropped and its diagnostics that cost time are off (the GEM
 	# lock statistics, the page-table journal); this log keeps the start and exit lines.
+	# KYTY_PRESENT_QUEUE_HIGH=1: kyty-gpu-right (install-helper.sh --gpu-priority, or the Decky plugin) starts Kyty with the right to a GPU queue of high priority, which Kyty uses once at its start and gives up.
+	RIGHT=()
+	if [ "${KYTY_PRESENT_QUEUE:-1}" != 0 ] && [ "${KYTY_PRESENT_QUEUE_HIGH:-0}" != 0 ] && [ "${EMU:0:1}" = / ] &&
+		grep -qaF KYTY_GPU_RIGHT "$EMU"; then # (an emulator from before it would keep the right, and the title's code with it)
+		for a in /usr/local/bin /var/usrlocal/bin /var/lib/kyty-lodhw; do
+			# (Tried first: a starter that does not work must not keep the game from starting.)
+			[ -x "$a/kyty-gpu-right" ] && "$a/kyty-gpu-right" /bin/sh -c : 2>/dev/null && RIGHT=("$a/kyty-gpu-right") && break
+		done
+	fi
+	unset KYTY_GPU_RIGHT
+	[ ${#RIGHT[@]} -eq 0 ] || export KYTY_GPU_RIGHT=${RIGHT[0]} # (for the title's next program: loadExec.cpp)
 	run_emu() {
 		if [ "$LAUNCHER" = 1 ]; then
-			# The launcher's arguments, then the title's patch file unless the launcher names one (its cheats) and
-			# the title defaults' flags.
+			# The title's patch files (with one that the launcher names, its cheats, only the file that comes with Kyty),
+			# the launcher's arguments and the title defaults' flags.
 			local patch=("${PATCH_ARGS[@]}") a
-			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && patch=(); done
+			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && { patch=("${KYTYS_PATCH[@]}") && takes_several || patch=(); }; done
 			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
-				KYTY_END_NOTICE="$END_NOTICE" "$EMU" \
-				"${LAUNCHER_ARGS[@]}" "${patch[@]}" "${EXTRA_ARGS[@]}"
+				KYTY_END_NOTICE="$END_NOTICE" "${RIGHT[@]}" "$EMU" \
+				"${patch[@]}" "${LAUNCHER_ARGS[@]}" "${EXTRA_ARGS[@]}"
 			return
 		fi
 		SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
-			KYTY_END_NOTICE="$END_NOTICE" KYTY_GAMESCOPE_APPID=$GAME_APPID "$EMU" --game "$GAME" \
+			KYTY_END_NOTICE="$END_NOTICE" KYTY_GAMESCOPE_APPID=$GAME_APPID "${RIGHT[@]}" "$EMU" --game "$GAME" \
 			--screen-width "${SCREEN%x*}" --screen-height "${SCREEN#*x}" --fullscreen --no-splash --skip-notice-screen $HDR_ARGS $LANGUAGE_ARGS \
 			"${ADDCONT_ARGS[@]}" "${PATCH_ARGS[@]}" "${PRESENT_ARGS[@]}" "${VBLANK_ARGS[@]}" "${USER_ARGS[@]}" "${EXTRA_ARGS[@]}"
 	}
@@ -1679,10 +2138,17 @@ oom_adj() {
 		EXTRA_ARGS+=(--trinity)
 		echo "PS5 Pro mode requested (KYTYPS5_TRINITY=1)"
 	fi
-	# The game's VR headset setting and KytyLink, the system's switch. There is no KytyLink service yet: for now "on" means
-	# that the game itself opens the link, unless its own setting is off. Without a setting only a game that supports VR
-	# does: Kyty looks (--vr-auto), any other game runs as with KytyLink off.
-	# A KYTY_VR_LINK of the env file stays: another port, or 0 for a headset on this PC.
+	# KytyLink, the system's switch: every game can be shown on another device. Its service has the door when there is one, else the
+	# game itself listens (docs/KYTYLINK.md).
+	link_word=
+	[ ! -f "$CONFIG/kytylink" ] || link_word=$(head -1 "$CONFIG/kytylink" | tr -d '[:space:]')
+	case $link_word in
+	network) export KYTY_KYTYLINK=${KYTY_KYTYLINK:-1} ;;
+	on) [ -n "${KYTY_KYTYLINK:-}" ] || echo "KytyLink is off: 'on' in $CONFIG/kytylink is from before it was open to the home network. Switch it on in the Decky plugin" ;;
+	esac
+	# The game's VR headset setting: with automatic, or without a setting for a game that supports VR (Kyty looks, --vr-auto),
+	# it is played in a headset when one is there, wherever that comes from: a device of KytyLink's, the headset app before it
+	# (KYTY_VR_LINK in the env file), or this PC (KYTY_OPENXR=1). When none can come it runs as with off.
 	vr_word=
 	if [ -f "$CONFIG/vr/$TITLE" ]; then
 		vr_word=$(head -1 "$CONFIG/vr/$TITLE" | tr -d '[:space:]')
@@ -1695,22 +2161,30 @@ oom_adj() {
 			;;
 		esac
 	fi
-	if [ -n "${KYTY_VR_LINK:-}" ] || { [ -f "$CONFIG/kytylink" ] && [ "$(head -1 "$CONFIG/kytylink" | tr -d '[:space:]')" = on ]; }; then
-		[ -z "$vr_word" ] || export KYTY_VR_SETTING=$vr_word # (for the menu: what this start was given)
-		for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --vr ] && export KYTY_VR_LAUNCHER=1; done # (the same: Off does not last)
-		[ "$vr_word" = off ] || [ -n "${KYTY_VR_LINK:-}" ] || export KYTY_VR_LINK=1
-		case $vr_word in
-		off) ;;
-		automatic)
-			EXTRA_ARGS+=(--vr)
-			echo "VR headset automatic (from $CONFIG/vr/$TITLE, KYTY_VR_LINK=$KYTY_VR_LINK)"
-			;;
-		*) EXTRA_ARGS+=(--vr-auto) ;;
-		esac
-	elif [ "$vr_word" = automatic ]; then
-		export KYTY_VR_SETTING=automatic
-		echo "VR headset automatic, but KytyLink is off: on the TV"
-	fi
+	case $PLAY_ON in
+	screen) vr_word=off ;;
+	headset) vr_word=automatic ;;
+	esac
+	[ -z "$PLAY_ON" ] || echo "started from another device: on the $PLAY_ON, for this one time"
+	[ -z "$vr_word" ] || export KYTY_VR_SETTING=$vr_word # (for the menu: what this start was given)
+	for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --vr ] && export KYTY_VR_LAUNCHER=1; done # (the same: Off does not last)
+	case $vr_word in
+	off) ;;
+	automatic)
+		EXTRA_ARGS+=(--vr)
+		# (--vr by hand looks for a headset on this PC, which starts SteamVR. This one was not given by hand.)
+		[ -n "${KYTY_VR_LAUNCHER:-}" ] || export KYTY_OPENXR=${KYTY_OPENXR:-0}
+		echo "VR headset automatic (from $CONFIG/vr/$TITLE)"
+		;;
+	*) EXTRA_ARGS+=(--vr-auto) ;;
+	esac
+	# KytyLink's service ends the game as this shell's child: it has to know the shell before there is one. And whether the
+	# game will come to it at all.
+	RUN_SHELL=$BASHPID
+	RUN_LINK=0
+	[ "${KYTY_KYTYLINK:-}" != 1 ] || RUN_LINK=1
+	running_is runs
+	is_unwanted && exit 143
 	if [ "${KYTYPS5_LOG:-1}" = 0 ]; then
 		EXTRA_ARGS+=(--printf-direction Silent)
 		export KYTY_GEM_LOCK_STATS=${KYTY_GEM_LOCK_STATS:-0} KYTY_NATIVE_GPU_VA_JOURNAL=${KYTY_NATIVE_GPU_VA_JOURNAL:-0}
@@ -1725,24 +2199,27 @@ oom_adj() {
 	exit $rc # this block runs in a subshell: its status is Kyty's (wait below)
 } >> "$LOG" 2>&1 &
 EMUPID=$!
-# The exit video starts as soon as the user leaves from the menu, while the game shuts down.
-( while :; do
+RUN_SHELL=$EMUPID # (which has said so itself, above)
+# Beside the game, until it is gone: the exit video starts as soon as the user leaves from the menu, while the game shuts down.
+# And without Steam nothing else sets the base layer: every 2 s the game is put in front, unless the user left or a video plays.
+( n=0
+while :; do
 	[ -e "$MARKER" ] && { play_video "$CONFIG/exit.webm"; rm -f "$MARKER"; exit 10; }
 	kill -0 $EMUPID 2>/dev/null || break
+	n=$(((n + 1) % 20))
+	[ $n = 0 ] && [ ! -e "$VIDEO_FLAG" ] && front "$GAME_APPID"
 	sleep 0.1
 done ) &
 WATCH=$!
-# Without Steam nothing else sets the base layer; keep the game in front unless the user left or a
-# video plays.
-while kill -0 $EMUPID 2>/dev/null; do
-	sleep 2
-	[ ! -e "$MARKER" ] && [ ! -e "$VIDEO_FLAG" ] && front "$GAME_APPID"
-done
-wait $EMUPID
+wait $EMUPID # (its end is seen at once)
 EMU_STATUS=$?
-wait $WATCH
-[ $? = 10 ] || [ -e "$MARKER" ] && LEFT=1 || LEFT=0 # (the exit video's watcher saw the player leave)
+has_left && LEFT=1
+[ "$EMU_STATUS" = "$RESTART_STATUS" ] && is_unwanted && EMU_STATUS=143 # (both in one moment: it does not go on)
 end_reason "$EMU_STATUS" "$LEFT"
+say_ended "$EMU_STATUS" "$LEFT"
+running_is ended
+# Only now: of a title that has not said itself how it ends KytyLink's service asks for five seconds, and takes it for crashed then. The exit video may be longer.
+wait $WATCH
 end_notice "$EMU_STATUS"
 keep_flips
 # Restart game from the Home menu (see the top), or Cross on the screen above: once more as started, unless 3 restarts happened in the last 60 s.
@@ -1763,8 +2240,10 @@ if [ "$EMU_STATUS" = "$RESTART_STATUS" ]; then
 		echo "== $(date) restart from the Home menu or the end screen (status $RESTART_STATUS): starting the game again (${#recent[@]} in the last 60 s)" >> "$LOG"
 		env=()
 		for e in "${START_ENV[@]}"; do
-			case $e in KYTYPS5_RESTARTS=*) ;; *) env+=("$e") ;; esac
+			case $e in KYTYPS5_RESTARTS=* | KYTYPS5_PLAY_ON=* | KYTY_KYTYLINK_GOES_ON=*) ;; *) env+=("$e") ;; esac
 		done
+		[ -z "$PLAY_ON" ] || env+=("KYTYPS5_PLAY_ON=$PLAY_ON")
+		[ "${AGAIN:-0}" = 1 ] || env+=(KYTY_KYTYLINK_GOES_ON=1) # (KytyLink: whoever sees the game from another device may wait for it)
 		# $0 as it was started (a relative path is relative to the directory it was started in). A failed exec falls
 		# through to the end of the script, so the EXIT trap still brings Steam back.
 		cd "$START_DIR" 2>/dev/null || cd /
@@ -1774,6 +2253,7 @@ if [ "$EMU_STATUS" = "$RESTART_STATUS" ]; then
 		fi
 		echo "== $(date) restart failed: $0 could not be started again" >> "$LOG"
 	fi
+	ended_by "$RESTART_STATUS" not-started 'Not restarted' # (the player wanted it to go on)
 fi
 # The Home menu's "After the game" for the Decky plugin (Settings > System) with Steam kept running (--keep-steam,
 # --launcher): done here, the game has ended. With Steam unloaded the EXIT trap does it (restore_steam).

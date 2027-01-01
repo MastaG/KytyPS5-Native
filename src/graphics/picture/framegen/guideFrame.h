@@ -11,6 +11,13 @@ struct GuidePlane {
 	uint64_t offset = 0;                       // in the guide buffer
 	uint32_t width = 0, height = 0, pitch = 0; // of this frame; the pitch in elements of 4 bytes
 };
+// Whether a picture without HUD can stand for a frame of this size: as large, or smaller in the same shape (to a pixel), as an upscaler leaves it to the title's last pass to scale.
+// One of another shape was not stretched over the whole frame (black bars): scaled so, all of it would differ from the real frame, and be taken for HUD.
+[[nodiscard]] constexpr bool CanBeScaledTo(const GuidePlane& hudless, uint32_t width, uint32_t height) {
+	if (hudless.width == 0 || hudless.height == 0 || hudless.width > width || hudless.height > height) return false;
+	const uint64_t a = uint64_t {hudless.width} * height, b = uint64_t {hudless.height} * width;
+	return (a > b ? a - b : b - a) <= (width > height ? width : height);
+}
 struct GuideFrame {
 	uint64_t seq = 0; // the frame's number, the one its upscaling has
 	int      set = -1;
@@ -22,7 +29,8 @@ struct GuideFrame {
 	uint32_t   output_w = 0, output_h = 0;
 	float      jitter[2] {}, mv_scale[2] {}, near_plane = 0, far_plane = 0, fov_y = 0, frame_ms = 0;
 	bool       reset = false; // nothing of the previous frames belongs to this one
-	// The frame without its HUD as the display holds the real one: R8G8B8A8, or A2B10G10R10 for a 2_10_10_10 display. Only with hudless_ok.
+	// The frame without its HUD in the display's format: R8G8B8A8, or A2B10G10R10 for a 2_10_10_10 display. Its size can be another than the
+	// display's (an upscaler's output below it). Only with hudless_ok.
 	GuidePlane hudless {};
 	bool       hudless_ok = false;
 };

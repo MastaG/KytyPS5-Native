@@ -33,13 +33,19 @@ Kept& TheKept() {
 	static Kept kept;
 	return kept;
 }
+// Whether the generator's commands go to the presenter's own queue: asked for, and there is one.
+bool OnOwnQueue(const DriverParts& parts) {
+	return TheKept().settings.own_queue && parts.scheduler.OwnQueue();
+}
 Fsr3::Setup NewSetup(const DriverParts& parts) {
 	const Fsr3::Front front {.guides = kGuides, .running = NativeUpscaler::FgWorks, .off = NativeUpscaler::FgBroke, .unusable = NativeUpscaler::FgUnusable};
-	return {TheKept().settings, front, g_started, &TheKept().frames_told, &parts.errands, [&scheduler = parts.scheduler](uint64_t tick) { return scheduler.IsFree(tick); }};
+	auto settings      = TheKept().settings;
+	settings.own_queue = OnOwnQueue(parts);
+	return {settings, front, g_started, &TheKept().frames_told, &parts.errands, [&scheduler = parts.scheduler](uint64_t tick) { return scheduler.IsFree(tick); }};
 }
 
 Fsr3::Target Real(const Presenter::Frame& f) {
-	return {f.image.image, f.image.format, ExtentOf(f), f.image.usage, f.fg_boundary, f.IsLinear()};
+	return {f.image.image, f.image.format, ExtentOf(f), f.image.usage, f.fg_boundary, f.IsLinear(), f.mark.area};
 }
 Fsr3::Target Output(const Presenter::Frame& f) {
 	return {f.image.image, f.image.format, ExtentOf(f), f.image.usage};
@@ -47,8 +53,11 @@ Fsr3::Target Output(const Presenter::Frame& f) {
 
 class Fsr3Driver final: public Driver {
 public:
-	explicit Fsr3Driver(const DriverParts& parts): parts_(parts), generator_(parts.graphics, NewSetup(parts)) {}
+	explicit Fsr3Driver(const DriverParts& parts): Driver(parts.scheduler), parts_(parts), own_queue_(OnOwnQueue(parts)), generator_(parts.graphics, NewSetup(parts)) {
+		if (TheKept().settings.own_queue) std::fprintf(stderr, "[frame generation] FSR 3 goes to %s\n", own_queue_ ? "Kyty's own queue" : "the graphics queue: Kyty has none of its own");
+	}
 
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return !own_queue_; }
 	void Reset() override { generator_.Reset(); }
 	void Retire() override {
 		generator_.Retire([this](uint64_t tick) { return parts_.scheduler.IsFree(tick); });
@@ -58,10 +67,16 @@ public:
 	bool TakeGuides(Picture::FrameGen::GuideFrame* out, uint64_t boundary) override { return generator_.TakeGuides(out, boundary); }
 	bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) override;
 	bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) override;
-	void Submitted(uint64_t tick) override;
+	[[nodiscard]] CommandScheduler::Behind Behind() const override { // (made for the own queue, its images are used on both: over the graphics queue it goes too while pictures are drawn)
+		return NeedsGraphicsQueue() ? CommandScheduler::Behind::Named : CommandScheduler::Behind::All;
+	}
+
+protected:
+	void Sent(uint64_t tick) override;
 
 private:
 	const DriverParts parts_;
+	const bool        own_queue_;
 	Fsr3::Generator   generator_;
 	bool              dumping_ = false; // the commands that are being recorded copy a dump
 };
@@ -78,7 +93,9 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 		return {};
 	}
 	generator_.SetHdr(real.IsHdr());
-	const vk::CommandBuffer command = parts_.scheduler.BeginCommand().Handle();
+	generator_.SetHudMoves(NativeUpscaler::FgHudMoves());
+	const vk::CommandBuffer command = parts_.scheduler.BeginCommand(NeedsGraphicsQueue(), Behind()).Handle();
+	Use(real);
 	// (KYTY_PRESENT_GPU_TIMES) Frame generation's own GPU time: its inputs (Begin) and its interpolation (Record), the
 	// diagnostic dump's copies left out. A frame Begin refuses leaves its record incomplete: counted as skipped.
 	auto&          times  = PresentGpuTimes::Get();
@@ -90,6 +107,7 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 	if (generator_.Begin(command, source)) {
 		times.Mark(command, record, 1);
 		generated = &NewGenerated(parts_.graphics, parts_.frames, real);
+		Use(*generated);
 		real.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 		generated->Transit(command, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
 		const auto output = Output(*generated);
@@ -99,24 +117,27 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 		generated->image.state = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, vk::ImageLayout::eGeneral};
 	}
 	// (Submitted even when nothing was generated: the recorded transitions are the frames' tracked state.)
-	const uint64_t tick = parts_.scheduler.Submit();
-	Submitted(tick);
-	real.present_tick = std::max(real.present_tick, tick); // read by this submission
-	if (generated != nullptr) generated->present_tick = tick;
+	real.WhenMade(parts_.scheduler);
+	if (generated != nullptr) generated->WhenMade(parts_.scheduler); // (thrown away unshown as a real one, its copy can still be under way)
+	Submitted(parts_.scheduler.Submit());
 	if (made) return {.picture = generated, .given = true};
 	if (generated != nullptr) parts_.frames.Release(generated);
 	return {.given = true};
 }
 
 bool Fsr3Driver::Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) {
+	Use(a);
+	Use(b);
 	b.Transit(command, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
 	a.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	const auto previous = Real(a);
 	generator_.SetHdr(b.IsHdr());
+	generator_.SetHudMoves(NativeUpscaler::FgHudMoves());
 	return generator_.Advance(command, follows ? &previous : nullptr, Real(b), guides, !follows);
 }
 
 bool Fsr3Driver::GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) {
+	Use(b);
 	b.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	const auto real = Real(b), output = Output(generated);
 	const bool made = CanBeOutput(generated) && generator_.Generate(command, real, output, phase);
@@ -124,7 +145,7 @@ bool Fsr3Driver::GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generate
 	return made;
 }
 
-void Fsr3Driver::Submitted(uint64_t tick) {
+void Fsr3Driver::Sent(uint64_t tick) {
 	generator_.Submitted(tick);
 	if (!std::exchange(dumping_, false)) return;
 	parts_.scheduler.Wait(tick);

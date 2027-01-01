@@ -218,6 +218,69 @@ class Launch(unittest.TestCase):
         self.assertEqual((info["defaults"]["KYTY_FRAMEGEN"], info["defaults"]["KYTY_SHARPEN"], info["defaults"]["KYTY_FLIP_RATE"]), ("fsr3", "3", "title"))
         self.assertEqual((info["env_sets"], info["env_starts"]), ({"KYTY_FLIP_RATE": "2"}, {"KYTY_FRAMEGEN": "fsr3", "KYTY_SHARPEN": "3"}))
 
+    def test_qssr(self):
+        """The Upscaler row's QSSR: whether it is there, when Kyty picks the upscaler itself, and that a pick is never written as the player's choice."""
+        saved = main.ENV_DEFAULT, main.PLAN_DIR, main.QSSR_STATE, main._ids, main._game_pids
+        self.addCleanup(lambda: [setattr(main, k, v) for k, v in zip(("ENV_DEFAULT", "PLAN_DIR", "QSSR_STATE", "_ids", "_game_pids"), saved)])
+        main.ENV_DEFAULT, main.PLAN_DIR, main.QSSR_STATE = (os.path.join(self.root, x) for x in ("env-default", "plan", "state.json"))
+        main._ids, main._game_pids = (lambda: (os.getuid(), os.getgid())), (lambda: [])
+        tid, p = "PPSA00001", main.Plugin()
+        info = lambda: main._image_plan(tid)
+        choose = lambda key, value: self.assertTrue(asyncio.run(p.set_image_option(tid, key, value))["ok"])
+        menu = lambda: main._keys_read(os.path.join(main.MENU_DIR, tid))
+        self.put("kyty/title-defaults/PPSA00001.json", {"upscale_output_pssr": "2560x1440"})
+        self.put("menu/PPSA00001", "KYTY_IMAGE_SOURCE=pssr\n")
+        usual = main.SWITCHES["KYTY_QSSR"]
+        self.assertEqual(info()["qssr"], {"on": usual, "may_pick": False, "picks": False, "bad_end": "", "again": False})  # (no PSSR path here)
+        self.put("kyty/title-profiles/PPSA00001-01.000.000.pssr.json", {"schema": "kyty-pssr-route"})
+        self.put("env/PPSA00001", "KYTY_QSSR=0\n")
+        self.put("env-default", "KYTY_QSSR=1\n")
+        self.assertFalse(info()["qssr"]["on"] or info()["qssr"]["picks"])  # (the game's own file first)
+        for value, on in (("1x", True), ("10", True), ("true", usual), ("0x", False), ("00", False)):  # (as Kyty reads it: the first character)
+            self.put("env/PPSA00001", "KYTY_QSSR=%s\n" % value)
+            self.assertEqual((info()["qssr"]["on"], info()["qssr"]["picks"]), (on, on), value)
+        self.put("env/PPSA00001", "KYTY_QSSR_PICK=00\n")
+        self.assertEqual((info()["qssr"]["on"], info()["qssr"]["picks"]), (True, False))
+        os.remove(os.path.join(main.ENV_DIR, tid))
+        # None chosen: Kyty picks, and the title's output for that path counts.
+        self.assertEqual((info()["qssr"]["picks"], info()["defaults"]["KYTY_UPSCALE_OUTPUT"]), (True, "1440"))
+        self.assertNotIn("KYTY_UPSCALER", info()["values"])
+        # A choice, and back to none. "Game" beside PS5 Pro in a file is a choice; PS5 Pro chosen after it is one against it.
+        choose("KYTY_UPSCALER", "qssr")
+        self.assertFalse(info()["qssr"]["picks"])
+        choose("KYTY_UPSCALER", "default")
+        self.assertTrue(info()["qssr"]["picks"] and menu() == {"KYTY_IMAGE_SOURCE": "pssr"})
+        choose("KYTY_UPSCALER", "game")
+        self.assertFalse(info()["qssr"]["picks"])
+        self.assertEqual(menu()["KYTY_UPSCALER"], "game")
+        choose("KYTY_IMAGE_SOURCE", "standard")
+        self.assertEqual(menu()["KYTY_UPSCALER"], "game")
+        choose("KYTY_IMAGE_SOURCE", "pssr")
+        self.assertTrue(info()["qssr"]["picks"] and "KYTY_UPSCALER" not in menu())
+        for upscaler, line in (("hlx_fsr4", ""), ("game", "KYTY_QSSR_PICK=0\n")):  # (his own stays; and without the pick both do)
+            choose("KYTY_UPSCALER", upscaler)
+            self.put("env/PPSA00001", line)
+            choose("KYTY_IMAGE_SOURCE", "pssr")
+            self.assertEqual((menu()["KYTY_UPSCALER"], info()["qssr"]["picks"]), (upscaler, False))
+        self.put("env/PPSA00001", "")
+        # The last run with it did not end in order: it is asked for that run alone, and not while a game runs.
+        self.put("menu/PPSA00001", "KYTY_IMAGE_SOURCE=pssr\n")
+        for since in ("2026-12-30T10:00:00Z", "2026-12-31T10:00:00Z"):
+            self.put("state.json", {"in_use": {"title": tid, "since": since}})
+            self.assertEqual((info()["qssr"]["bad_end"], info()["qssr"]["again"]), (since, False))
+            self.assertTrue(asyncio.run(p.set_qssr_again(tid))["ok"])
+            self.assertEqual((menu()["KYTY_QSSR_AGAIN"], info()["qssr"]["again"]), (since, True))
+        main._game_pids = lambda: [1]
+        self.assertEqual(info()["qssr"]["bad_end"], "")
+        self.assertFalse(asyncio.run(p.set_qssr_again(tid))["ok"])
+        main._game_pids = lambda: []
+        choose("KYTY_UPSCALER", "hlx_fsr4")  # (nobody is waiting for it)
+        self.assertEqual(info()["qssr"]["bad_end"], "")
+        choose("KYTY_UPSCALER", "default")
+        for text in ('{"in_use": {"since": "x\\nKYTY_UPSCALER=game"}}', '{"in_use": 1}', "[]", "{", '{"copies": []}'):
+            self.put("state.json", text)
+            self.assertEqual(info()["qssr"]["bad_end"], "", text)
+
     def test_title_rates(self):
         """The rates the Frame rate cap row counts in, by the rate set by hand and who gets 120 Hz (Kyty's vrr.h)."""
         saved = (main.ENV_DEFAULT, main.PLAN_DIR)
@@ -318,15 +381,21 @@ class Launch(unittest.TestCase):
         k = main._upscaler_kind
         self.assertEqual((k("PPSA00001", "01.000.000"), k("PPSA00001", "01.001.000"), k("PPSA00002", "01.000.000"),
                           k("PPSA00003", "01.000.000"), k("PPSA00004", "01.000.000"),
-                          k("PPSA09999", "01.000.000")), ("TAA", "", "FSR3", "", "", ""))
-        self.assertEqual(main._launch_settings("PPSA00002", "01.000.000")["upscaler_game_kind"], "FSR3")
+                          k("PPSA09999", "01.000.000")), ("TAA", "", "FSR 3", "", "", ""))
+        self.assertEqual(main._launch_settings("PPSA00002", "01.000.000")["upscaler_game_kind"], "FSR 3")
         # The env file's profile in the config wins; one outside it is not read.
         os.makedirs(os.path.join(self.root, "upscaler-profiles"))
         self.put("upscaler-profiles/mine.json", {"runtime": {"adapter": "taa_paths_v1"}})
         self.put("env/PPSA00002", "KYTY_UPSCALER_PROFILE=" + os.path.join(self.root, "upscaler-profiles/mine.json") + "\n")
         self.assertEqual(k("PPSA00002", "01.000.000"), "TAA")
         self.put("env/PPSA00002", "KYTY_UPSCALER_PROFILE=/etc/passwd\n")
-        self.assertEqual(k("PPSA00002", "01.000.000"), "FSR3")
+        self.assertEqual(k("PPSA00002", "01.000.000"), "FSR 3")
+        # The title-defaults file's word wins, in every version; one that is no name is not used.
+        self.put("kyty/title-defaults/PPSA00002.json", {"own_upscaler": "TSR"})
+        self.assertEqual((k("PPSA00002", "01.000.000"), k("PPSA00002", "09.000.000")), ("TSR", "TSR"))
+        for bad in (3, "", "much too long a name", "a\nb"):
+            self.put("kyty/title-defaults/PPSA00002.json", {"own_upscaler": bad})
+            self.assertEqual(k("PPSA00002", "01.000.000"), "FSR 3")
 
     def test_resolution_pair(self):
         six = "fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')\n"
@@ -425,7 +494,7 @@ class Launch(unittest.TestCase):
         s = main._launch_settings("PPSA26344", "02.002.000")
         self.assertTrue(s["size_table"])
         self.assertEqual((s["presets"][:2], len(s["presets"]), s["outputs_hlx"]), (["dynamic", "dlaa"], 7, ["1800", "1440"]))
-        self.assertEqual((s["upscaler_supported"], s["upscaler_game_kind"]), (True, "FSR3"))
+        self.assertEqual((s["upscaler_supported"], s["upscaler_game_kind"]), (True, "FSR 3"))
         s = main._launch_settings("PPSA26344", "02.003.000")
         self.assertEqual((s["upscaler_supported"], s["upscaler_game_kind"], s["presets"], s["outputs_hlx"]), (False, "", [], []))
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
@@ -683,8 +752,13 @@ class Launch(unittest.TestCase):
         self.assertFalse(main._launch_settings("PPSA38500", "01.002.001")["rr_supported"])  # older wrapper
         self.put("kyty/kytyps5-run.sh", "'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION')\n")
         s = main._launch_settings("PPSA38500", "01.002.001")
-        self.assertEqual((s["rr_supported"], s["rr_scales"][0], s["rr_scales"][-1], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
-                         (True, 100, 50, [1440, 1296, 1080, 720], 1440, False))
+        self.assertEqual((s["rr_supported"], s["rr_scales"], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
+                         (True, [], [1440, 1296, 1152, 1080, 1008, 936, 864, 720], 1440, False))
+        # A percentage of its size from before the table of heights: the nearest height, of two as near the larger one.
+        for line, rr in (("scale:100", "fixed:1440"), ("scale:85", "fixed:1296"), ("scale:75", "fixed:1080"), ("scale:67", "fixed:936"), ("scale:50", "fixed:720")):
+            self.put("menu/PPSA38500", "KYTY_RENDER_RESOLUTION=%s\n" % line)
+            self.assertEqual(main._launch_settings("PPSA38500", "01.002.001")["rr"], rr, line)
+        os.remove(os.path.join(self.root, "menu/PPSA38500"))
         self.assertEqual(main._launch_settings("PPSA38500", "01.003.000")["rr_backend"], "")
         self.put("env/PPSA38500", "KYTY_LIVE_RENDER_SCALE=0\n")
         self.assertEqual(main._launch_settings("PPSA38500", "01.002.001")["rr_backend"], "")
@@ -701,6 +775,16 @@ class Launch(unittest.TestCase):
         self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_heights"][0], s["rr_ps5"], s["rr_drs"], s["rr_default"]),
                          ("table", True, 2160, 0, True, ""))
         self.assertEqual(main._launch_settings("PPSA26344", "02.001.000")["rr_backend"], "")
+        # On its PSSR route nothing holds that table: the page says so instead of a size that the start does not take.
+        route = "PPSA26344-02.002.000.pssr.json"
+        self.put("menu/PPSA26344", "KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALER=hlx_fsr4\nKYTY_RENDER_RESOLUTION=fixed:1080\n")
+        by_game = lambda: (lambda s: (s["rr_backend"], s["rr"], s["rr_by_game"]))(main._launch_settings("PPSA26344", "02.002.000"))
+        self.assertEqual(by_game(), ("table", "fixed:1080", False))  # (a Kyty without the route)
+        shutil.copy(os.path.join(REPO, "beta", "title-profiles", route), os.path.join(self.root, "kyty/title-profiles"))
+        self.assertEqual(by_game(), ("table", "fixed:1080", True))
+        self.put("menu/PPSA26344", "KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALER=game\nKYTY_RENDER_RESOLUTION=fixed:1080\n")
+        self.assertEqual(by_game(), ("table", "fixed:1080", False))  # (nothing takes the packets: the route stays closed)
+        os.remove(os.path.join(self.root, "kyty/title-profiles", route))
         # Written to the menu file in the Home menu's key, other lines kept; refused while a game runs.
         self.put("menu/PPSA26344", "KYTY_UPSCALER=hlx_fsr4\n")
         p = main.Plugin()
@@ -748,17 +832,28 @@ class Launch(unittest.TestCase):
         with open(emu, "wb") as f:
             f.write(b"\0" + main.RENDER_RES_MARK + b"%s\0" + main.RENDER_RES_MODE_MARK + b"%s\n\0")
         s = main._launch_settings("PPSA01341", "01.007.000")
-        self.assertEqual((s["rr_supported"], s["rr_scales"][0], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
-                         (True, 150, [2160, 1800, 1656, 1440, 1296, 1080, 720], 1440, False))
-        for v in ("fixed:1800", "scale:115", "game"):
+        self.assertEqual((s["rr_supported"], s["rr_scales"], s["rr_heights"], s["rr_ps5"], s["rr_drs"]),
+                         (True, [], [2160, 1800, 1656, 1440, 1296, 1152, 1080, 1008, 936, 864, 720], 1440, False))
+        for v, rr in (("scale:100", "game"), ("scale:150", "fixed:2160"), ("scale:67", "fixed:936"), ("scale:50", "fixed:720")):  # (100 %: each mode as it is)
+            self.assertTrue(run(p.set_render_resolution("PPSA01341", v))["ok"], v)
+            self.assertEqual(main._launch_settings("PPSA01341", "01.007.000")["rr"], rr, v)
+        for v in ("fixed:1800", "fixed:1152", "game"):
             self.assertTrue(run(p.set_render_resolution("PPSA01341", v))["ok"], v)
             self.assertEqual(main._launch_settings("PPSA01341", "01.007.000")["rr"], v)
         self.assertEqual(main._launch_settings("PPSA01341", "01.006.000")["rr_backend"], "")
         self.put("env/PPSA01341", "KYTY_RENDER_MODE_TABLE=0\n")
         self.assertEqual(main._launch_settings("PPSA01341", "01.007.000")["rr_backend"], "")
-        # GT7 01.710.000: the same backend; scale up to 100, its own 2160.
+        # GT7 01.710.000: the same backend, its own 2160.
         s = main._launch_settings("PPSA01317", "01.710.000")
-        self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_scales"][0], s["rr_ps5"], s["rr_drs"]), ("mode", True, 100, 2160, False))
+        self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_scales"], s["rr_ps5"], s["rr_drs"]), ("mode", True, [], 2160, False))
+        # Its PSSR route renders at another size without a choice, whatever the table has.
+        sizes = lambda: (lambda s: (s["rr_ps5"], s["rr_game"], s["rr_by_game"]))(main._launch_settings("PPSA01317", "01.710.000"))
+        shutil.copy(os.path.join(REPO, "beta", "title-profiles", "PPSA01317-01.710.000.pssr.json"), os.path.join(self.root, "kyty/title-profiles"))
+        self.assertEqual(sizes(), (2160, 2160, False))
+        self.put("menu/PPSA01317", "KYTY_IMAGE_SOURCE=pssr\nKYTY_UPSCALER=fsr3\n")
+        self.assertEqual(sizes(), (2160, 1440, False))
+        self.put("menu/PPSA01317", "KYTY_IMAGE_SOURCE=pssr\n")  # (no upscaler: Kyty picks one where it may)
+        self.assertEqual(sizes(), (2160, 1440, False) if main.SWITCHES["KYTY_QSSR"] else (2160, 2160, False))
         # Saros 01.005.002: "bounds", live, upper limits; only with a Kyty that has it.
         s = main._launch_settings("PPSA07631", "01.005.002")
         self.assertEqual((s["rr_backend"], s["rr_supported"]), ("bounds", False))
@@ -785,10 +880,10 @@ class Launch(unittest.TestCase):
                 self.assertIn(mark, text)
         # Saros's Lowest row: only with a Kyty that takes ",min:" (RENDER_RES_FLOOR_MARK); the value without it in "rr".
         self.assertEqual((s["rr_floor_supported"], s["rr_floor"], s["rr_game_floor"]), (False, 0, 900))
-        self.assertEqual(s["rr_floors"], [1296, 1080, 900, 810, 720, 648, 540, 450])
+        self.assertEqual(s["rr_floors"], [1296, 1152, 1080, 936, 900, 864, 720, 648, 576, 504, 432])
         with open(emu, "ab") as f:
             f.write(b"\0render drs bounds: %s: %s, min %.3f " + main.RENDER_RES_FLOOR_MARK + b"%.0fx%.0f)\0")
-        for v, rr, fl in (("scale:50,min:450", "scale:50", 450), ("game,min:720", "game", 720), ("fixed:1440,min:1080", "fixed:1440", 1080),
+        for v, rr, fl in (("scale:50,min:450", "scale:50", 432), ("scale:50,min:576", "scale:50", 576), ("game,min:720", "game", 720), ("fixed:1440,min:1080", "fixed:1440", 1080),
                           ("scale:75", "scale:75", 0)):
             self.assertTrue(run(p.set_render_resolution("PPSA07631", v))["ok"], v)
             s = main._launch_settings("PPSA07631", "01.005.002")
@@ -885,7 +980,8 @@ class Launch(unittest.TestCase):
         everyone = main._flags("")
         gates = main._flag_titles()
         self.assertEqual(set(gates["pssr_base"]), {n.split("-")[0] for n in pssr})
-        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]), (("PPSA38500",), ("PPSA07631", "PPSA38500")))
+        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]),
+                         (("PPSA38500",), ("PPSA01317", "PPSA01341", "PPSA03671", "PPSA07631", "PPSA21564", "PPSA26344", "PPSA38500")))
         for key, titles in gates.items():
             for t in titles:
                 for tid in regions(t):
@@ -1001,13 +1097,13 @@ class Launch(unittest.TestCase):
             self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
             self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
             self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
-            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "cinematic_scale": False, "vrr_anchor": False, "vrr_tell": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False, "dmem_range_2000000000": False, "dmem_range_2000000000_one": False})  # no helper or Kyty in the test's folder
+            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "vrr_anchor": False, "vrr_tell": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "fallback_tick": False, "overlay_new": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "fg_hold": False, "fg_dynamic_real": False, "present_queue_high": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False, "dmem_range_2000000000": False, "dmem_range_2000000000_one": False})  # no helper or Kyty in the test's folder
             helper = os.path.join(self.root, "hlx-helper.so")
             with open(helper, "wb") as fh:
                 fh.write(b"\0" * 100 + main.HLX_VULKAN_MARK + b" (HelixSR)\0")
             saved_helper, main.HLX_HELPER = main.HLX_HELPER, helper
             try:
-                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "cinematic_scale": False, "vrr_anchor": False, "vrr_tell": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True, "dmem_range_2000000000": True, "dmem_range_2000000000_one": True})
+                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "vrr_anchor": False, "vrr_tell": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "fallback_tick": False, "overlay_new": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "fg_hold": False, "fg_dynamic_real": False, "present_queue_high": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True, "dmem_range_2000000000": True, "dmem_range_2000000000_one": True})
             finally:
                 main.HLX_HELPER = saved_helper
             emu = os.path.join(self.root, "kyty_emulator")
@@ -1375,9 +1471,9 @@ class RunScriptPresetTest(unittest.TestCase):
         del presets["game_lines"]
         with open(path, "w") as f:
             json.dump(prof, f)
-        self.assertEqual(told(KYTY_RENDER_RESOLUTION="game"), ["render", "the game's own size", "1440p"])
+        self.assertEqual(told(KYTY_RENDER_RESOLUTION="game"), ["render", "the game's size", "1440p"])
         self.assertEqual(told(KYTY_RENDER_RESOLUTION="scale:75"), ["render", "Scale 75 %", "1440p"])
-        self.assertEqual(told(KYTY_UPSCALE_PRESET="dynamic"), ["render", "the game's own size", "1440p"])
+        self.assertEqual(told(KYTY_UPSCALE_PRESET="dynamic"), ["render", "the game's size", "1440p"])
         self.assertEqual(told(KYTY_RENDER_RESOLUTION="fixed:1080"), [""])
         self.assertEqual(told(KYTY_RENDER_RESOLUTION="game", KYTY_UPSCALER="game"), [""])  # its own upscaler takes any size
         # Without presets the game keeps its own size, which is what was asked for.
@@ -1394,15 +1490,15 @@ class RunScriptPresetTest(unittest.TestCase):
         path = os.path.join(here, "PPSA00009-01.000.000-x.json")
         with open(path) as f:
             prof = json.load(f)
-        own, why = "the game's own size", "this version of the game renders at its own size only"
+        own, why = "the game's size", "This version of the game renders at its own size only"
         for lines in (1080, None):  # with its own height known, and not
             if lines is None:
                 del prof["runtime"]["taa"]["startup_render_presets"]["game_lines"]
                 with open(path, "w") as f:
                     json.dump(prof, f)
             for line, told in (({"KYTY_RENDER_RESOLUTION": "game"}, ""), ({"KYTY_UPSCALE_PRESET": "dynamic"}, ""),  # it runs as asked
-                               ({"KYTY_RENDER_RESOLUTION": "scale:100"}, "render|Scale 100 %|" + own + "|" + why),
-                               ({"KYTY_RENDER_RESOLUTION": "fixed:1440"}, "render|1440p|" + own + "|" + why)):
+                               ({"KYTY_RENDER_RESOLUTION": "scale:100"}, "render|%s|" % ("1080p" if lines else "Scale 100 %") + own + "|" + why + "|off|game|own_size_only"),
+                               ({"KYTY_RENDER_RESOLUTION": "fixed:1440"}, "render|1440p|" + own + "|" + why + "|off|game|own_size_only")):
                 with self.subTest(line=line, lines=lines):
                     s = self.start(**line)
                     self.assertEqual((s["KYTY_FALLBACKS"], "KYTY_RENDER_PRESET_PATCH" in s), (told, False))
@@ -1570,13 +1666,14 @@ class FlagTextTest(unittest.TestCase):
         self.assertIn("KYTY_PSSR_BASE", rows("PPSA07631"))
         self.assertIn("KYTY_PSSR_BASE_FREE", rows("PPSA07631"))
         self.assertNotIn("KYTY_PSSR_LIVE", rows("PPSA07631"))
-        self.assertNotIn("KYTY_PSSR_BASE", rows("PPSA01342"))
+        for tid in ("PPSA01341", "PPSA01342", "PPSA21564"):
+            self.assertIn("KYTY_PSSR_BASE", rows(tid))
+        for tid in ("PPSA21567", "PPSA34056"):  # (no file; the first has another executable than PPSA21564)
+            self.assertNotIn("KYTY_PSSR_BASE", rows(tid))
         self.assertIn("KYTY_RENDER_DRS_BOUNDS", rows("PPSA07631"))
         self.assertNotIn("KYTY_RENDER_DRS_BOUNDS", rows("PPSA38500"))
         self.assertIn("KYTY_RENDER_MODE_TABLE", rows("PPSA01342"))
         self.assertIn("KYTY_RENDER_MODE_TABLE", rows("PPSA01317"))
-        self.assertIn("KYTY_RENDER_SCALE_CINEMATIC", rows("PPSA01341"))
-        self.assertNotIn("KYTY_RENDER_SCALE_CINEMATIC", rows("PPSA01317"))
         self.assertIn("KYTY_RENDER_STEP_TABLE", rows("PPSA03671"))
         self.assertIn("KYTY_RENDER_FIXED_TIER", rows("PPSA21564"))
         self.assertNotIn("KYTY_RENDER_FIXED_TIER", rows("PPSA21567"))  # (01.018: no backend)
@@ -1656,10 +1753,7 @@ class RegionTest(unittest.TestCase):
         self.assertEqual(ast.literal_eval(m.group(1)), cat)
 
     # What another region's title defaults leave out of the title's, and why.
-    REGION_LACKS = {
-        "PPSA01342": {"KYTY_DEMONS_SCREAM_ASSERT_RECOVERY",  # arms for PPSA01341's ID only
-                      "KYTY_RENDER_SCALE_CINEMATIC"},  # stubs in the code of PPSA01341, never seen on this copy
-    }
+    REGION_LACKS = {}
 
     def test_defaults_agree(self):
         """A default given to a title is given to its other regions too: each has a file of its own, which is easily forgotten."""
@@ -1714,8 +1808,20 @@ class RegionTest(unittest.TestCase):
         here = os.path.dirname(os.path.abspath(__file__))
         page = open(os.path.join(here, "..", "src", "imagepipeline.tsx"), encoding="utf-8").read()
         self.assertIn("plan?.fallbacks", page)
-        self.assertIn("f.waits !== true", page)  # (what only waited is over when the game is)
+        self.assertIn("!f.waits", page)  # (what only waited is over when the game is)
         self.assertIn("info.stale", page)
+        # A pause is said while the game of the plan runs: a plan written since that Kyty began.
+        pids = []
+        for name in ("_run", "_game_pids"):
+            self.addCleanup(setattr, main, name, getattr(main, name))
+        main._run = lambda *a, **k: (0, "   60\n") if a == ("ps", "-o", "etimes=", "-p", "4242") else (1, "")
+        main._game_pids = lambda: pids
+        self.assertFalse(main._image_plan(tid)["running"])
+        pids += [4242, 5000]
+        self.assertFalse(main._image_plan(tid)["running"])  # (the plan is from 1970: another game runs)
+        os.utime(plan)
+        self.assertTrue(main._image_plan(tid)["running"])
+        self.assertIn("info.running", page)
 
     def test_upscaler_default_without_helper(self):
         """An HLX title default that Kyty's last start could not set up starts with the game's own (G47 G7)."""
@@ -1757,6 +1863,22 @@ class RegionTest(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertEqual(ast.literal_eval(m.group(1)), {o["value"]: o["label"] for o in row["options"]})
 
+    def test_fallback_reasons(self):
+        """Every reason the run script gives has its text there: a code without one would reach the player as it is."""
+        import ast
+        import re
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "..", "tools", "kytyps5-native", "kytyps5-run.sh"), encoding="utf-8") as f:
+            script = f.read()
+        texts = ast.literal_eval(re.search(r"^FALLBACK_REASONS = (\{.*?^\})", script, re.M | re.S).group(1))
+        calls = [n for n in ast.walk(ast.parse(re.search(r"^import filecmp.*?^PY$", script, re.M | re.S).group(0).removesuffix("PY")))
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "fallback"]
+        self.assertGreater(len(calls), 8)
+        given = {c.value for n in calls for a in n.args[3:4] for c in ast.walk(a) if isinstance(c, ast.Constant) and isinstance(c.value, str) and re.fullmatch("[a-z]+(_[a-z]+)+", c.value)}
+        given |= set(re.findall(r"\bHDR_FB=([a-z_]+)", script)) | set(re.findall(r"DLSS_WHY=[\"']?([a-z_]+)", script))
+        self.assertGreater(len(given), 12)
+        self.assertEqual(given - set(texts), set())
+
     def test_env_file_row_keys(self):
         """The run script's IMAGE_ROW_KEYS (KYTY_ENV_FILE_KEYS, G21) are the catalog's menu keys."""
         import ast
@@ -1780,6 +1902,23 @@ class RegionTest(unittest.TestCase):
             m = re.search(r"^PRESET_HEIGHTS = (\{[^}]*\})", f.read(), re.M)
         self.assertIsNotNone(m)
         self.assertEqual(ast.literal_eval(m.group(1)), cat)
+
+    def test_render_heights(self):
+        """One table of heights: Kyty's (loader/renderResolution.h), the run script's and this plugin's."""
+        import ast
+        import re
+        repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        with open(os.path.join(repo, "src", "loader", "renderResolution.h"), encoding="utf-8") as f:
+            header = f.read()
+        kyty = lambda name: tuple(int(n) for n in re.search(r"constexpr int %s\[\] *= \{([^}]*)\}" % name, header).group(1).split(","))
+        with open(os.path.join(repo, "tools", "kytyps5-native", "kytyps5-run.sh"), encoding="utf-8") as f:
+            script = ast.literal_eval(re.search(r"^RENDER_HEIGHTS = (\([^)]*\))", f.read(), re.M).group(1))
+        self.assertEqual((script, main.RENDER_RES_HEIGHTS), (kyty("kFixedHeights"),) * 2)
+        self.assertEqual(main.RENDER_RES_FLOOR_HEIGHTS, kyty("kFloorHeights"))
+        self.assertEqual(tuple(main.RENDER_RES_FORMER_FLOORS), kyty("kFormerFloors"))
+        self.assertEqual(main.RENDER_RES_SCALES, kyty("kScaleSteps"))
+        for h in main.RENDER_RES_HEIGHTS + main.RENDER_RES_FLOOR_HEIGHTS:
+            self.assertEqual((h % 72, h * 16 % 9), (0, 0), h)
 
     def test_profiles_list_the_regions(self):
         """A profile shipped for a title lists its regions' IDs (PPSA38500): those are in the table."""
@@ -1824,7 +1963,7 @@ class ImagePipelineTest(unittest.TestCase):
         """What the run script and the plugin know of the options is what gen_image_options.py writes from the catalog."""
         gen, said = self.generator(), io.StringIO()
         repository = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-        files = (gen.SOURCE, gen.HEADER, gen.DECKY, gen.RUN_SCRIPT, gen.PLUGIN)
+        files = (gen.SOURCE, gen.HEADER, gen.DECKY, gen.RUN_SCRIPT, gen.PLUGIN, gen.FLAGS)
         with contextlib.redirect_stdout(said):
             self.assertEqual(gen.main(["--check", repository]), 0, said.getvalue())
             root = tempfile.mkdtemp(dir=TMP)
@@ -1839,7 +1978,8 @@ class ImagePipelineTest(unittest.TestCase):
                 with open(os.path.join(root, name), "w", encoding="utf-8") as f:
                     f.write(text.replace(old, new, 1))
             # One written by hand is found, and written anew.
-            for name, old, new in ((gen.RUN_SCRIPT, "'FSR 3.1.4 (Kyty)'", "'FSR 3'"), (gen.PLUGIN, '"mako_dynamic"', '"mako_60"'), (gen.HEADER, "FSR 3.1.4 FG (2x)", "FSR")):
+            for name, old, new in ((gen.RUN_SCRIPT, "'FSR 3.1.6 (Kyty)'", "'FSR 3'"), (gen.PLUGIN, '"mako_dynamic"', '"mako_60"'), (gen.HEADER, "FSR 3.1.6 FG (2x)", "FSR"),
+                                   (gen.FLAGS, 'f("KYTY_QSSR", "QSSR"', 'f("KYTY_QSSR", "Q"')):
                 change(name, old, new)
                 self.assertEqual(gen.main(["--check", root]), 1, name)
                 self.assertEqual((gen.main([root]), gen.main(["--check", root])), (0, 0), name)
@@ -1940,6 +2080,13 @@ class ImagePipelineTest(unittest.TestCase):
             # Output 4K is a 2160 line (over a title default's output, G41); "default" removes the line
             self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALE_OUTPUT", ""))["ok"])
             self.assertEqual(main._keys_read(os.path.join(main.MENU_DIR, tid)).get("KYTY_UPSCALE_OUTPUT"), "2160")
+            # Another upscaler and back leaves the size as it was chosen, and the page has it all the while (I109)
+            self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALE_OUTPUT", "1440"))["ok"])
+            for up in ("game", "hlx_dlss_e"):
+                self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALER", up))["ok"])
+                values = run(p.get_image_plan(tid))["values"]
+                self.assertEqual((values["KYTY_UPSCALER"], values["KYTY_UPSCALE_OUTPUT"]), (up, "1440"))
+            self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALER", "default"))["ok"])
             self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALE_OUTPUT", "default"))["ok"])
             self.assertIsNone(main._keys_read(os.path.join(main.MENU_DIR, tid)).get("KYTY_UPSCALE_OUTPUT"))
         finally:
@@ -2044,7 +2191,7 @@ class ThisPc(unittest.TestCase):
         self.root = tempfile.mkdtemp(dir=TMP)
         self.saved = {k: getattr(main, k) for k in (
             "SYSFS", "PROC", "SYSCTL_CONF", "ZSWAP_CONF", "_run", "_kernel_status", "_in_group", "_helper_files",
-            "_pc_helper", "_game_running", "_read")}
+            "_pc_helper", "_game_running", "_read", "HELPER_SOCKET", "GPU_RIGHT_AT")}
         sysfs, proc = os.path.join(self.root, "sys"), os.path.join(self.root, "proc")
         def put(p, v):
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -2083,6 +2230,18 @@ class ThisPc(unittest.TestCase):
     def states(self):
         return {c["key"]: (c["state"], c["fix"]) for c in main._pc_checks()}
 
+    def test_helper_and_the_starter_that_is_installed(self):
+        said = lambda: next(c["detail"] for c in main._pc_checks() if c["key"] == "helper")
+        main.HELPER_SOCKET = os.path.join(self.root, "socket")
+        main.GPU_RIGHT_AT = (os.path.join(self.root, "a"), os.path.join(self.root, "b"))
+        self.put(os.path.join(self.root, "b", "kyty-gpu-right"), "")
+        self.assertTrue(said().startswith("Not running"))
+        self.assertNotIn("kyty-gpu-right", said())
+        self.put(main.HELPER_SOCKET, "")
+        self.assertEqual(said(), "Running. Your programs may ask for a GPU queue of high priority (kyty-gpu-right). Kyty does with KYTY_PRESENT_QUEUE_HIGH=1 only: it helps beside work that fills the whole GPU and can cost pictures otherwise")
+        os.remove(os.path.join(self.root, "b", "kyty-gpu-right"))
+        self.assertEqual(said(), "Running")
+
     def test_checks(self):
         s = self.states()
         self.assertEqual(s["gpu"], ("ok", ""))
@@ -2115,6 +2274,224 @@ class ThisPc(unittest.TestCase):
         self.member = True
         asyncio.run(main.Plugin().pc_setup())
         self.assertNotIn("zswap", self.settings()["pc_changes"])
+
+
+class GpuPriority(unittest.TestCase):
+    """KYTY_PRESENT_QUEUE_HIGH: the starter is installed when the player turns the row on, and kept in order while it is on; never otherwise."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(dir=TMP)
+        at = lambda *n: os.path.join(self.root, *n)
+        self.there, self.runs, self.refuses, self.works = at("bin", "kyty-gpu-right"), [], None, True
+
+        def run(*cmd):  # (the script, as tools/bc250-gpu-right/kyty-gpu-right.sh ends: tests/test_gpu_right.py)
+            self.assertEqual(cmd[:2], ("sh", main.GPU_RIGHT))
+            useless = 3, "kyty-gpu-right: installed as x, but a program started by it does not get the right here: Kyty runs at normal GPU priority"
+            if cmd[2] == "check":
+                return (0, "") if self.works else useless
+            self.runs.append(cmd[2:])
+            if cmd[2] == "remove":
+                os.remove(cmd[3])
+            elif self.refuses:
+                if cmd[4:]:
+                    os.remove(cmd[4])
+                return self.refuses
+            else:
+                if not os.path.exists(self.there):
+                    self.put(self.there, "")
+                return (0, "") if self.works else useless
+            return 0, ""
+        for name, value in {"ENV_DEFAULT": at("env-default"), "ENV_DIR": at("env"), "GPU_RIGHT": at("plugin.sh"), "GPU_RIGHT_AT": (at("none"), at("bin")),
+                            "_ids": lambda: (os.getuid(), os.getgid()), "_run": run, "_ps5_apu": lambda: True, "_helper_missing": lambda: False,
+                            "_title_ok": lambda tid: tid == "PPSA00001", "_gpu_right_why": ""}.items():
+            patch = unittest.mock.patch.object(main, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        settings_file(self)
+        self.put(main.GPU_RIGHT, "")
+        self.plugin = main.Plugin()
+
+    def put(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def set(self, value, tid=""):
+        return asyncio.run(self.plugin.set_flag(tid, main.GPU_PRIORITY, value))
+
+    def starts(self):
+        """The plugin's start, which knows nothing of what was said before; what it ran."""
+        self.runs.clear()
+        main._gpu_right_why = ""
+        asyncio.run(self.plugin._repair_helper())
+        return list(self.runs)
+
+    note = lambda self, tid="": main._flags(tid)["not_working"][main.GPU_PRIORITY]
+    INSTALL = ("install", str(os.getgid()))
+    ours = property(lambda self: self.INSTALL + (self.there,))  # (the script is told which one is the plugin's)
+    REMOVE = property(lambda self: ("remove", self.there))
+
+    def test_off_nothing_is_installed(self):
+        self.assertEqual(self.starts(), [])
+        self.put(os.path.join(main.ENV_DIR, "PPSA00001.bak-x"), "KYTY_PRESENT_QUEUE_HIGH=1\n")
+        for value in ("0", None):
+            self.assertEqual(self.set(value), {"ok": True})
+            self.assertEqual(self.starts(), [])
+            self.assertEqual(self.note(), "")
+
+    def test_with_the_helper_it_is_not_asked_for(self):
+        with unittest.mock.patch.object(main.subprocess, "run", return_value=unittest.mock.Mock(returncode=0, stdout="", stderr="")) as run:
+            main._install_helper()
+            main._pc_helper()
+        self.assertEqual([c.args[0][2:] for c in run.call_args_list], [[], []])
+
+    def test_somebody_elses_is_left_alone(self):
+        self.put(self.there, "by install-helper.sh --gpu-priority")
+        self.assertEqual(self.starts(), [])
+        self.set("1")
+        self.set(None)
+        self.assertEqual(self.starts(), [])
+        asyncio.run(self.plugin._uninstall())
+        self.assertTrue(os.path.exists(self.there))
+
+    def test_somebody_elses_in_the_place_of_ours(self):
+        self.set("1")
+        os.remove(self.there)
+        self.put(self.there + ".new", "by install-helper.sh --gpu-priority")
+        os.utime(self.there + ".new", ns=(1, 1))
+        os.rename(self.there + ".new", self.there)
+        self.starts()  # (left alone: it is as it should be)
+        self.set(None)
+        self.assertEqual(self.starts(), [])
+        self.assertTrue(os.path.exists(self.there))
+
+    def test_somebody_elses_in_another_place(self):
+        """One in /usr/local/bin beside the plugin's own in /var/lib/kyty-lodhw: each is known for what it is."""
+        other = os.path.join(self.root, "none", "kyty-gpu-right")  # (looked at first)
+        self.put(other, "by install-helper.sh --gpu-priority")
+        self.set("1")
+        self.assertEqual(self.runs, [self.INSTALL])
+        self.assertEqual(self.starts(), [self.ours])
+        self.runs.clear()
+        self.set(None)
+        self.assertEqual(self.runs, [self.REMOVE])
+        self.assertEqual((os.path.exists(other), os.path.exists(self.there)), (True, False))
+
+    def test_refused_later(self):
+        """One that this plugin brought goes when there may be none, and one that somebody else set up stays."""
+        self.set("1")
+        self.refuses = 3, "kyty-gpu-right: others are in the group player too: Kyty runs at normal GPU priority"
+        self.assertEqual(self.starts(), [self.ours])
+        self.assertFalse(os.path.exists(self.there))
+        self.assertIsNone(main._load().get("gpu_right"))
+        self.put(self.there, "by install-helper.sh --gpu-priority")
+        self.assertEqual(self.starts(), [self.INSTALL])
+        self.assertTrue(os.path.exists(self.there))
+        self.set(None)
+        self.assertTrue(os.path.exists(self.there))
+
+    def test_a_title_default(self):
+        """It installs nothing unasked, and keeps what the player asked for when the row goes back to the default."""
+        folder = os.path.join(self.root, "defaults")
+        self.put(os.path.join(folder, "PPSA00001.json"), json.dumps({"env": {main.GPU_PRIORITY: "1"}}))
+        with unittest.mock.patch.object(main, "_wrapper_dirs", lambda name: [folder]):
+            self.assertEqual(self.starts(), [])
+            self.assertIn("not installed", self.note("PPSA00001"))
+            self.set("1", "PPSA00001")
+            self.set(None, "PPSA00001")
+            self.assertTrue(os.path.exists(self.there))
+            self.assertEqual(self.note("PPSA00001"), "")
+        self.assertEqual(self.starts(), [self.REMOVE])
+        self.assertFalse(os.path.exists(self.there))  # (the default is gone)
+
+    def test_on_and_off(self):
+        for tid in ("", "PPSA00001"):
+            with self.subTest(tid=tid):
+                self.runs.clear()
+                self.assertEqual(self.set("1", tid), {"ok": True})
+                self.assertEqual(self.runs, [self.INSTALL])
+                self.assertEqual(self.note(tid), "")
+                self.assertEqual(self.starts(), [self.ours])  # (an update of the system or the plugin is put right)
+                self.runs.clear()
+                self.set(None, tid)
+                self.assertEqual(self.runs, [self.REMOVE])
+                self.assertEqual(self.starts(), [])
+        self.set("1")
+        self.set("1", "PPSA00001")
+        self.set(None)
+        self.assertTrue(os.path.exists(self.there))  # (one game still has it on)
+
+    def test_refused(self):
+        self.refuses = 3, "kyty-gpu-right: others are in the group player too: Kyty runs at normal GPU priority"
+        r = self.set("1")
+        self.assertEqual(r, {"ok": True, "log": "Games run at normal GPU priority: others are in the group player too"})
+        self.assertEqual(self.note(), "others are in the group player too")
+        self.assertEqual(main._keys_read(main.ENV_DEFAULT).get(main.GPU_PRIORITY), "1")
+        self.starts()
+        self.assertEqual(self.note(), "others are in the group player too")
+        self.refuses = 1, ""
+        self.assertIn("could not be installed", self.set("1")["log"])
+        self.put(self.there, "")  # (put right by another: install-helper.sh --gpu-priority)
+        self.assertEqual(self.note(), "")
+
+    def test_installed_and_useless(self):
+        self.works = False
+        for _ in range(2):
+            self.assertIn("does not get the right here", self.set("1")["log"])
+            self.assertIn("does not get the right here", self.note())
+            self.starts()
+            self.assertIn("does not get the right here", self.note())
+        self.works = True
+        self.set("1")
+        self.assertEqual(self.note(), "")
+        self.works = False  # (an update of the system took the capability)
+        self.assertIn("does not get the right here", self.note())
+
+    def test_by_hand_and_with_the_helper(self):
+        self.put(main.ENV_DEFAULT, "KYTY_PRESENT_QUEUE_HIGH=1\n")
+        self.assertIn("not installed", self.note())
+        self.assertEqual(self.starts(), [self.INSTALL])
+        self.assertEqual(self.note(), "")
+        # The player has the helper taken away, and the starter with it: it does not come back by itself.
+        with main._settings() as s:
+            s["pc_changes"] = ["helper"]
+        gone = lambda remove=False: (os.remove(self.there), (0, ""))[1]
+        with unittest.mock.patch.object(main, "_pc_helper", gone), unittest.mock.patch.object(main, "_game_running", lambda: False), \
+                unittest.mock.patch.object(main, "_kernel_status", lambda: {"ours": False}):
+            self.assertTrue(asyncio.run(self.plugin.pc_undo())["ok"])
+        self.assertEqual(self.starts(), [])
+        self.assertIn("not installed", self.note())
+        # Asked for again without the helper: it stays, also over an update of the plugin, which Decky begins with _uninstall.
+        self.assertEqual(self.set("1"), {"ok": True})
+        asyncio.run(self.plugin._uninstall())
+        self.assertFalse(os.path.exists(self.there))
+        self.assertEqual(self.starts(), [self.INSTALL])
+        self.assertEqual(self.note(), "")
+
+    def test_without_the_own_queue(self):
+        self.set("1")
+        self.put(os.path.join(main.ENV_DIR, "PPSA00001"), "KYTY_PRESENT_QUEUE=0\n")
+        self.assertIn("KYTY_PRESENT_QUEUE=0", self.note("PPSA00001"))
+        self.assertEqual(self.note(), "")
+
+    def test_a_plugin_without_it(self):
+        os.remove(main.GPU_RIGHT)
+        self.assertIn("came without", self.set("1")["log"])
+        self.assertIn("came without", self.note())
+        self.assertEqual(self.runs, [])
+
+    def test_other_switches(self):
+        self.assertEqual(asyncio.run(self.plugin.set_flag("", "KYTY_FLIP_AHEAD", "1")), {"ok": True})
+        self.assertEqual(self.runs, [])
+
+    def test_the_page_says_it(self):
+        """The row's description begins with the reason, an answer of set_flag is shown, and the reason is read again after a change."""
+        with open(os.path.join(REPO, "decky-plugin", "src", "flags.tsx"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn("const why = flags.not_working?.[flag.name];", page)
+        self.assertRegex(page, r"description=\{`[^\n]*\$\{why \? `Not working: \$\{why\}\. ` : \"\"\}")
+        self.assertIn('if (!r.ok || r.log) toast(r.log || "failed");', page)
+        self.assertIn("if (!r.ok || flags.not_working?.[key] !== undefined) load();", page)
 
 
 class Controllers(unittest.TestCase):
@@ -2196,6 +2573,52 @@ class Controllers(unittest.TestCase):
         with open(os.path.join(main.PAD_DIR, "dualsense")) as f:
             self.assertEqual(f.read(), "vibration=40\nPPSA07631.stick_dead_zone=0\n")
 
+    def test_grip_of_a_headsets_controllers(self):
+        emu = os.path.join(main.PAD_DIR, "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"old build\0" + main.PAD_GAME_STRENGTHS + b"\0stick_dead_zone\0")
+        saved = main._emulator
+        main._emulator = lambda: emu
+        self.addCleanup(setattr, main, "_emulator", saved)
+        p = main.Plugin()
+        kind = "headset-frame_controller_valve"
+        self.assertFalse(asyncio.run(p.get_controllers())["hands"])
+        self.assertFalse(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])  # old Kyty
+        with open(emu, "ab") as f:
+            f.write(b"hand_angle\0")
+        os.utime(emu, ns=(1, 2))  # another size and time: read again
+        self.assertTrue(asyncio.run(p.get_controllers())["hands"])
+        self.assertTrue(asyncio.run(p.get_game_controllers("PPSA07631"))["hands"])
+        for value in ("0", "1", "2"):
+            self.assertTrue(asyncio.run(p.set_controller(kind, "grip", value))["ok"])
+        for value in ("3", "-1", "", "firm"):
+            self.assertFalse(asyncio.run(p.set_controller(kind, "grip", value))["ok"], value)
+        for value in ("-30", "-5", "0", "7", "30"):
+            self.assertTrue(asyncio.run(p.set_controller(kind, "hand_angle", value))["ok"], value)
+        for value in ("-31", "31", "+5", "-0", "05", "", "5.5", "up"):
+            self.assertFalse(asyncio.run(p.set_controller(kind, "hand_angle", value))["ok"], value)
+        self.assertTrue(asyncio.run(p.set_controller(kind, "hand_angle", None))["ok"])
+        # What the Home menu wrote stays, and the kind is listed because its file is there.
+        with open(os.path.join(main.PAD_DIR, kind), "a") as f:
+            f.write("hand_angle=-5\n")
+        self.assertTrue(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])
+        with open(os.path.join(main.PAD_DIR, kind)) as f:
+            self.assertEqual(sorted(f.read().split()), ["grip=1", "hand_angle=-5"])
+        self.assertIn(kind, main._pad_kinds())
+        for name in ("headset-", "headset-../x", "headset-Frame"):
+            self.assertFalse(asyncio.run(p.set_controller(name, "grip", "1"))["ok"], name)
+
+    def test_the_headsets_controllers_have_kytys_names(self):
+        """kindName and padProfiles.cpp KindLabel: the same kinds, by the same words."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "..", "src", "libs", "padProfiles.cpp"), encoding="utf-8") as f:
+            kyty = re.findall(r'\{"(headset[a-z0-9_-]*)", "([^"]+)"\}', f.read())
+        with open(os.path.join(here, "..", "src", "controllers.tsx"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(kyty, re.findall(r'^ +"?(headset[a-z0-9_-]*)"?: "([^"]+)",$', text, re.M))
+        self.assertGreater(len(kyty), 1)
+        self.assertIn("VR controllers (${kind.slice(8).replace(/_/g, \" \")})", text)  # the others
+
     def test_shaping_agrees_with_kyty(self):
         """The keys and bounds here are the ones of padProfiles.cpp."""
         here = os.path.dirname(os.path.abspath(__file__))
@@ -2206,7 +2629,9 @@ class Controllers(unittest.TestCase):
             return re.search(name + r" = \{(.*?)\};", text, re.S).group(1).split(",")
         keys = [k.strip().strip('"') for k in values("kStrengthKeys")]
         bounds = zip(map(int, values("kStrengthMin")), map(int, values("kStrengthMax")))
-        self.assertEqual(dict(zip(keys, bounds)), main.PAD_PERCENT)
+        kyty = dict(zip(keys, bounds))
+        self.assertEqual(kyty.pop(main.PAD_ANGLE), (0, 60))  # (-30 to 30 in the file)
+        self.assertEqual(kyty, main.PAD_PERCENT)
 
     def test_game_mappings(self):
         path = os.path.join(main.PAD_DIR, "steam")

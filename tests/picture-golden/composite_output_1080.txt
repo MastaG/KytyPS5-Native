@@ -39,7 +39,7 @@ title PPSA38500 01.002.001
   r_reactive_mask                      at 0xe30000, 0xe1000 bytes, 1280x720, pitch 1280, format 1, 1 bytes a pixel
   r_transparency_and_composition_mask  at 0xf20000, 0xe1000 bytes, 1280x720, pitch 1280, format 1, 1 bytes a pixel
   rw_upscaled_output                   at 0x1010000, 0xfd2000 bytes, 1920x1080, pitch 1920, format 71, 8 bytes a pixel
-  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":720,"output_h":1080,"answer":"fits","need_mib":200,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.6 (Kyty)","render_h":720,"output_h":1080,"answer":"fits","need_mib":200,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
   log: {"event":"upscaler_fit","bytes":33488896,"bytes_without":33488896,"saved_mib":0.0,"color":[1280,720],"output":[1920,1080],"output_from_extent":0,"grows":0}
   log: {"event":"hlx_start_failed","why":"layout_status","errno":0,"status":1,"connect_ms":0,"layout_ms":0,"limit_ms":40000}
   log: {"event":"error","what":"hlx server","bytes":33488896}

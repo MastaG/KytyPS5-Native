@@ -1,11 +1,10 @@
-#include "graphics/presentation/vrInput.h"
-#include "libs/hapticShape.h"
 #include "libs/dualSenseHaptics.h"
 
 #include "common/logging/log.h"
 #include "common/threads.h"
 #include "libs/controller.h"
 #include "libs/dualSenseBluetooth.h"
+#include "libs/farPad.h"
 #include "libs/steamGripHaptics.h"
 
 #include <SDL3/SDL.h>
@@ -42,9 +41,8 @@ struct Stream {
 	SDL_AudioDeviceID           device     = 0;
 	uint64_t                    next_check = 0;
 	std::vector<float>          buffer;
-	// For the headset's controllers: what each side feels like (each port goes on with its own sound), and the sound with its volume.
-	Haptics::Shaper             shapers[2];
-	std::vector<float>          shaped;
+	std::vector<float>          far_piece; // for a far pad, with its volume
+	bool                        far = false; // one took the last block
 	// KYTY_DUALSENSE_BT_HAPTICS=0: the motors' last values and when they were sent (rate limit).
 	uint16_t                    motor_low  = 0;
 	uint16_t                    motor_high = 0;
@@ -698,8 +696,23 @@ void Close(Stream* stream) {
 	}
 }
 
-bool UsesBluetooth(const Stream* stream) {
-	return stream != nullptr && stream->bluetooth != nullptr;
+bool HasOwnSender(const Stream* stream) {
+	return stream != nullptr && (stream->bluetooth != nullptr || stream->far);
+}
+
+// A block for a pad that is not plugged in here, with all volumes in it.
+static bool PlayFar(Stream* stream, FarPad& pad, const void* data, uint32_t frames, uint32_t channels, bool is_float, const int* volume, float gain, const float* gains) {
+	auto& piece = stream->far_piece;
+	piece.resize(static_cast<size_t>(frames) * 2);
+	for (uint32_t frame = 0; frame < frames; frame++) {
+		for (uint32_t ch = 0; ch < 2; ch++) {
+			const auto src_ch = channels == 1 ? 0 : ch;
+			const auto index  = static_cast<size_t>(frame) * channels + src_ch;
+			piece[static_cast<size_t>(frame) * 2 + ch] = (is_float ? static_cast<const float*>(data)[index] : static_cast<const int16_t*>(data)[index] / 32768.0f) *
+			                                            (volume[src_ch] / 32768.0f) * gain * (gains != nullptr ? gains[src_ch] : 1.0f);
+		}
+	}
+	return pad.Play(stream->speaker ? FarPad::Port::Speaker : FarPad::Port::Vibration, stream, piece, stream->freq);
 }
 
 uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames, uint32_t channels,
@@ -714,31 +727,20 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 	if (frames == 0) {
 		return 0;
 	}
-	if (!stream->speaker && controller == Controller::GetActiveControllerId() && Controller::HeadsetPadsInUse()) {
-		// The headset's controllers take vibrations of a strength and a frequency, no sound: each piece of it becomes one a hand.
-		auto& piece = stream->shaped;
-		piece.resize(static_cast<size_t>(frames) * 2);
-		for (uint32_t frame = 0; frame < frames; frame++) {
-			for (uint32_t ch = 0; ch < 2; ch++) {
-				const auto src_ch = channels == 1 ? 0 : ch;
-				const auto index  = (static_cast<size_t>(first_frame) + frame) * channels + src_ch;
-				piece[static_cast<size_t>(frame) * 2 + ch] = (is_float ? static_cast<const float*>(data)[index] : static_cast<const int16_t*>(data)[index] / 32768.0f) *
-				                                            (volume[src_ch] / 32768.0f) * gain * (gains != nullptr ? gains[src_ch] : 1.0f);
-			}
+	const auto* first = static_cast<const uint8_t*>(data) + static_cast<size_t>(first_frame) * channels * (is_float ? sizeof(float) : sizeof(int16_t));
+	stream->far       = false;
+	if (const auto far = FarPads::Find(controller); far != nullptr) {
+		CloseDevice(stream);
+		stream->next_check = 0;
+		stream->far        = PlayFar(stream, *far, first, frames, channels, is_float, volume, gain, gains);
+		// (what is for a speaker that it has not got is heard with the title's sound, and what cannot be felt is not made up for)
+		return stream->far || !stream->speaker ? static_cast<uint64_t>(frames) * 1000000 / stream->freq : 0;
+	}
+	if (!stream->speaker && controller == Controller::GetActiveControllerId() && Controller::SenseInUse()) {
+		if (const auto hands = FarPads::Find(Controller::HeadsetPadId()); hands != nullptr) {
+			(void)PlayFar(stream, *hands, first, frames, channels, is_float, volume, gain, gains);
+			gain = 0.0f; // the machine's own pad lies on the table: it gets silence, and the title its usual pace
 		}
-		// KYTY_VR_HAPTICS_DUMP=<file>: the haptic sound as it came, 32 bit float stereo (test).
-		static FILE* const dump = [] {
-			const char* path = SDL_getenv("KYTY_VR_HAPTICS_DUMP");
-			return path != nullptr && path[0] != '\0' ? std::fopen(path, "wb") : nullptr;
-		}();
-		if (dump != nullptr) {
-			(void)std::fwrite(piece.data(), sizeof(float), piece.size(), dump);
-			(void)std::fflush(dump);
-		}
-		const auto left  = stream->shapers[0].Add(piece.data(), frames, 2, static_cast<float>(stream->freq));
-		const auto right = stream->shapers[1].Add(piece.data() + 1, frames, 2, static_cast<float>(stream->freq));
-		Vr::OpenXrVibrateSound({left.strength, left.hz}, {right.strength, right.hz});
-		gain = 0.0f; // the machine's own pad lies on the table: it gets silence, and the title its usual pace
 	}
 	const bool is_dualsense = IsDualSenseId(controller);
 	// The DualSense backend drives one pad, player 1's. Another player's DualSense gets no haptic audio (a vibration port
@@ -937,6 +939,9 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 }
 
 bool SetVibration(int controller, uint8_t large_motor, uint8_t small_motor, uint32_t duration_ms) {
+	if (FarPads::Find(controller) != nullptr) {
+		return false; // (it does what it is told: libs/farPad.h)
+	}
 	if (!IsDualSenseId(controller)) {
 		// The grips of a Steam Controller (2026) play the haptics: its rumble would fight them meanwhile.
 		return SteamGrip::Busy(controller);

@@ -19,13 +19,10 @@ FrameGen::Grant FrameGenPresenter::TakeGrant() {
 // The dynamic cadence has a picture for every vblank of the title's. Where the display takes fewer (gamescope's frame limit), they would wait in line, and the
 // game's frames with them: none is made, and the player reads why.
 bool FrameGenPresenter::DynamicRoom() {
-	const double shortest = m_fixed.Shortest();
-	const double was      = m_too_long;
-	// Until enough vblanks are known the running average has to do: with VRR and a frame limit they soon follow the held back pictures, and the settled one would
-	// come too late to see that there is no room.
-	const double settled = m_dynamic.SettledPeriod(), period = settled > 0 ? settled : m_dynamic.Period();
-	if (m_too_long != shortest) m_too_long = period > 0 && shortest > 1.1 * period ? shortest : 0; // (another limit: it is looked at anew)
-	if ((was != 0) != (m_too_long != 0)) m_common.host.room(m_too_long == 0);
+	const double shortest = m_fixed.Shortest(), vblank = m_common.host.vblank(); // (the title's own rate, not a measured one: a single early vblank would do)
+	const double was      = std::exchange(m_too_long, vblank > 0 && shortest > 1.1 * vblank ? shortest : 0);
+	if (was != 0 && was != m_too_long) m_common.host.room(FrameGenHost::Room::There);
+	if (m_too_long != 0 && was != m_too_long) m_common.host.room(FrameGenHost::Room::None); // (another frame limit too: the reason names it)
 	return m_too_long == 0;
 }
 
@@ -45,10 +42,11 @@ bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 	}
 	if (real == nullptr) {
 		m_fixed.GiveUp(nullptr);
+		m_fixed.NotOurs();
 		m_dynamic.Flush();
 		return false;
 	}
-	if (!grant.choice.dynamic && std::exchange(m_too_long, 0) != 0) m_common.host.room(true);
+	if (!grant.choice.dynamic && std::exchange(m_too_long, 0) != 0) m_common.host.room(FrameGenHost::Room::There);
 	if (grant.choice.dynamic) {
 		m_fixed.Rest();
 		m_fixed.GiveUp(nullptr); // (the player changed the cadence: those that still wait for a refresh are older)

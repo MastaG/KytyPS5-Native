@@ -7,6 +7,7 @@
 // s3 output height, s4 staging pitch (elements), s5 factor f; s6 TGID_X, s7 TGID_Y.
 // Table +0x60: source width - 1, mirror X. Sample the title's guides in display orientation; the host reflects the
 // X motion scale and jitter separately. The default (no mirror) keeps the FSR3 title's coordinate system.
+// Table +0x70: two floats that are added to each motion vector as the image holds it (Upscale::FrameNumbers::motion_bias; 0 as a rule).
   s_load_dwordx8 s[8:15], s[0:1], 0x0
   s_load_dwordx8 s[16:23], s[0:1], 0x20
   s_load_dwordx4 s[24:27], s[0:1], 0x40
@@ -14,6 +15,7 @@
   s_load_dword s44, s[0:1], 0x68          // inverted depth
   s_load_dword s45, s[0:1], 0x6c          // 1: the depth is linear view depth (converted as copy1_rz.s does)
   s_load_dwordx2 s[40:41], s[0:1], 0x60
+  s_load_dwordx2 s[46:47], s[0:1], 0x70
   v_and_b32 v1, 7, v0
   v_lshrrev_b32 v2, 3, v0
   v_lshl_add_u32 v1, s6, 3, v1
@@ -75,6 +77,8 @@
   s_cbranch_scc1 .Ly
   image_load v[14:15], v[9:10], s[16:23] dmask:0x3 dim:SQ_RSRC_IMG_2D unorm
   s_waitcnt vmcnt(0)
+  v_add_f32 v14, s46, v14
+  v_add_f32 v15, s47, v15
   v_cvt_pkrtz_f16_f32 v14, v14, v15
   buffer_store_dword v8, v3, s[24:27], 0 idxen
   buffer_store_dword v14, v3, s[28:31], 0 idxen

@@ -21,13 +21,15 @@ public:
 
 	// `source` (in eShaderReadOnlyOptimal, sampled) into `target` (in eColorAttachmentOptimal) over `rect`; `hdr`: the
 	// source holds PQ values. Recorded where the frame's blit would be, after the target's letterbox clear.
-	void Record(vk::CommandBuffer command, vk::ImageView source, vk::Extent2D source_extent, bool hdr, vk::ImageView target,
-	            vk::Format target_format, vk::Extent2D target_extent, const vk::Rect2D& rect);
+	// False: there is no memory for what it needs, and nothing was recorded.
+	[[nodiscard]] bool Record(vk::CommandBuffer command, vk::ImageView source, vk::Extent2D source_extent, bool hdr, vk::ImageView target,
+	                          vk::Format target_format, vk::Extent2D target_extent, const vk::Rect2D& rect);
 
 private:
-	vk::Pipeline PipelineFor(vk::Format format);
-	void         EnsureCopy(vk::Extent2D extent);
-	void         EnsureLut(vk::CommandBuffer command);
+	vk::Pipeline PipelineFor(vk::Format format); // null: no memory
+	bool         EnsureCopy(vk::Extent2D extent);
+	bool         MakeLut();
+	void         UploadLut(vk::CommandBuffer command);
 	void         ReadStats();
 	void         WaitIdle();
 
@@ -44,7 +46,8 @@ private:
 	vk::ImageView           m_lut_view       = nullptr;
 	vk::Buffer              m_staging        = nullptr;
 	vk::DeviceMemory        m_staging_memory = nullptr;
-	int                     m_lut_state      = 0; // 0 not loaded yet, 1 loaded (or the 1^3 stand-in recorded), -1 failed
+	bool                    m_right          = false; // what the constructor makes is there
+	enum class Lut { No, Made, There } m_lut_state = Lut::No; // Made: its texels are not in it yet
 	uint32_t                m_lut_n          = 1;
 	float                   m_lut_min[3] {0.0f, 0.0f, 0.0f};
 	float                   m_lut_max[3] {1.0f, 1.0f, 1.0f};

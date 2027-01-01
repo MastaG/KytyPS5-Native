@@ -26,6 +26,7 @@ using namespace Picture::FrameGen::Mako::Protocol;
 
 constexpr int kPatienceMs = 5000;
 
+Launched*         g_other = nullptr;
 Behaviour         g_behaviour;
 int               g_end_fd = -1; // an eventfd: End was called
 std::thread       g_thread;
@@ -115,7 +116,10 @@ private:
 		m_requests++;
 		CHECK(request.op == Op::Schedule);
 		if (g_behaviour.mute == Mute::Frame) return;
-		if (m_requests == g_behaviour.refuse_at) return Answer(m_context, Refusal("no frame"));
+		if (m_requests == g_behaviour.refuse_at) {
+			if (g_behaviour.before_answer) g_behaviour.before_answer(m_requests, request.count == 0);
+			return Answer(m_context, Refusal("no frame"));
+		}
 		if (m_requests == g_behaviour.end_at) {
 			Close(m_control);
 			if (!g_behaviour.then_answer) return;
@@ -138,8 +142,8 @@ private:
 	// Kyty sends no more. It may be waiting for this end, or have closed its own.
 	void CloseContext() {
 		if (g_behaviour.slow_to_close) {
-			pollfd p {m_context, 0, 0}; // (POLLHUP alone: both ways are closed)
-			m_kyty_waited = poll(&p, 1, kPatienceMs) == 0;
+			std::array<pollfd, 2> p {pollfd {m_context, 0, 0}, pollfd {g_end_fd, POLLIN, 0}}; // (POLLHUP alone: both ways are closed)
+			m_kyty_waited = poll(p.data(), p.size(), kPatienceMs) == 0;
 		}
 		Close(m_context);
 	}
@@ -159,6 +163,10 @@ void Prepare(Behaviour behaviour) {
 	if (g_end_fd < 0) g_end_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 	uint64_t old = 0;
 	(void)!read(g_end_fd, &old, sizeof(old));
+}
+
+void Next(Launched* program) {
+	g_other = program;
 }
 
 void Work() {
@@ -199,6 +207,11 @@ std::vector<std::string> Environment() {
 
 int Spawn(const Request& request, Child* child) {
 	*child                = {};
+	if (StandInProgram::g_other != nullptr) {
+		child->pid = 7;
+		StandInProgram::g_other->Spawn();
+		return 0;
+	}
 	child->pid            = StandInProgram::g_behaviour.in_front ? 1 : 0;
 	const int          fd = dup(request.fd); // (the caller closes its own)
 	std::promise<bool> ended;
@@ -209,11 +222,16 @@ int Spawn(const Request& request, Child* child) {
 
 bool Exited(Child& child, int timeout_ms, int* /*wait_status*/) {
 	CHECK(timeout_ms == 0); // nobody waits for it
+	if (StandInProgram::g_other != nullptr && child.pid != 0) {
+		if (!StandInProgram::g_other->Exited()) return false;
+		child = {};
+	}
 	return child.pid == 0;  // (the first process of the real one ends at once)
 }
 
 bool Kill(Child& child, int /*timeout_ms*/) {
-	child                    = {};
+	child = {};
+	if (StandInProgram::g_other != nullptr) return StandInProgram::g_other->Kill();
 	StandInProgram::g_killed = true;
 	return true;
 }

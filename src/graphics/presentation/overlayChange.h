@@ -20,16 +20,16 @@ struct OverlaySize {
 	bool operator==(const OverlaySize&) const = default;
 };
 
-// The overlay is laid out for the TV's frame, its texts from the frame's height. For the headset it is drawn at most
+// The overlay is laid out for the TV's frame, its texts from the frame's height. For a headset it is drawn at most
 // this wide: spread over 60 degrees of view that is 32 pixels a degree, more than today's headsets show, so a 4K layout
 // loses nothing there (its smallest texts, 40 pixels, get 20) and takes a quarter of the memory and of the comparing.
 inline constexpr uint32_t MOST_OVERLAY_WIDTH = 1920;
 
-[[nodiscard]] inline OverlaySize OverlaySizeFor(uint32_t width, uint32_t height) {
+[[nodiscard]] inline OverlaySize OverlaySizeFor(uint32_t width, uint32_t height, uint32_t most_width = MOST_OVERLAY_WIDTH) {
 	if (width == 0 || height == 0) {
 		return {};
 	}
-	const double scale = std::min({1.0, static_cast<double>(MOST_OVERLAY_WIDTH) / width, static_cast<double>(Link::MAX_OVERLAY_SIZE) / height});
+	const double scale = std::min({1.0, static_cast<double>(most_width) / width, static_cast<double>(Link::MAX_OVERLAY_SIZE) / height});
 	const auto   side  = [scale](uint32_t v) { return std::max(1u, static_cast<uint32_t>(std::lround(v * scale))); };
 	return {side(width), side(height)};
 }

@@ -2,6 +2,7 @@
 // frames; whatever takes long, the start, a context, the end, is an errand of the stage's thread, which has it until it is over.
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/lsfg/backend.h"
 #include "graphics/picture/framegen/lsfg/hudPass.h"
@@ -17,10 +18,6 @@
 #include <mutex>
 #include <string>
 #include <thread>
-
-namespace Libs::Graphics {
-class CommandScheduler;
-} // namespace Libs::Graphics
 
 namespace Picture::FrameGen::Lsfg {
 
@@ -45,9 +42,9 @@ public:
 	Mako::Timeline&            Shared() { return m_timeline; }
 	// The real frame, or its picture without HUD, into that source, and the output into a frame of the presenter's; with `hud` what that source lacks of the
 	// real frame goes on top.
-	void RecordIn(VkCommandBuffer command, VkImageView real, uint32_t source, bool linear) const { m_copy.In(command, real, m_images[source], m_extent, linear); }
+	void RecordIn(VkCommandBuffer command, VkImageView real, uint32_t source, bool linear) const { m_copy.In(command, m_scheduler.RecordingFamily(), real, m_images[source], m_extent, linear); }
 	void RecordInHudless(VkCommandBuffer command, const HudPass::Hudless& from, uint32_t source) const;
-	void RecordOut(VkCommandBuffer command, VkImageView shown, bool linear) const { m_copy.Out(command, m_images[kOutput], shown, m_extent, linear); }
+	void RecordOut(VkCommandBuffer command, VkImageView shown, bool linear) const { m_copy.Out(command, m_scheduler.RecordingFamily(), m_images[kOutput], shown, m_extent, linear); }
 	void RecordHud(VkCommandBuffer command, HudPass::Paste from, uint32_t source, VkImageView shown) const;
 
 private:
@@ -75,7 +72,7 @@ private:
 	std::atomic<bool> m_leaving {false}; // PRESENT has let go of it
 
 	Mako::VulkanFunctions            m_vk;
-	Mako::CopyPass                   m_copy {m_vk, m_device, m_graphics.queue_family};
+	Mako::CopyPass                   m_copy {m_vk, m_device};
 	HudPass                          m_hud {m_vk, m_device};
 	std::array<Mako::SharedImage, 3> m_images;
 	Mako::Timeline                   m_timeline {m_vk, m_device};

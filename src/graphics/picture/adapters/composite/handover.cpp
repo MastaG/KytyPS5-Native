@@ -28,10 +28,11 @@ Copies PossibleCopies(const CapturedFrame& s, const Planes& have, bool mask) {
 	copies.mask     = copies.guides && mask && s.res[kReactive].present && own.bytes != 0 && own.format == kR8 && s.n.render.w <= own.w && s.n.render.h <= own.h;
 	return copies;
 }
-bool ExactCopies(const CapturedFrame& s, const Planes& have) {
+bool ExactCopies(const CapturedFrame& s, const Planes& have, bool colour_in_place) {
 	if (!s.res[kDepth].present || !s.res[kMotion].present) return false;
 	for (const unsigned i: {kColor, kDepth, kMotion}) {
 		const auto& own = have[i];
+		if (i == kColor && colour_in_place) continue;
 		if (own.bytes == 0 || own.w < s.n.render.w || own.h < s.n.render.h || own.format != static_cast<uint32_t>(s.res[i].t.Format())) return false;
 	}
 	return true;

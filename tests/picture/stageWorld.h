@@ -21,6 +21,10 @@ constexpr int    kLooksASecond = 4;
 
 inline double g_now = 0;
 
+using Control::Because;
+inline std::string Off(Because why) { return "off: " + Control::WhyText({why}); } // World::told
+inline std::string Waits(Because why) { return "waits: " + Control::WhyText({why}); }
+
 // The machine round the stage: what is free, whom it asks, and the presenter with one generator.
 struct World {
 	inline static World* the = nullptr;
@@ -31,6 +35,7 @@ struct World {
 	bool         control   = true;
 	long         free      = 5000; // MiB without what the stage has taken
 	double       stall     = 0;
+	long         program   = -1; // MiB that MAKO FG's program takes; -1: what it is counted at
 	int          memory_reads = 0, notices = 0;
 	std::string  told; // the row of the menu that is not as asked
 	Choice       chosen;
@@ -71,6 +76,7 @@ struct World {
 	static constexpr long kGuides = 236; // as on the board: 235 and a bit
 
 	[[nodiscard]] long Taken() const {
+		if (made.choice == kProgram && program >= 0) return (kfd.created - kfd.freed) * kGuides + program;
 		return (kfd.created - kfd.freed) * kGuides + (made.choice.maker != Maker::None ? NeedOf(made.choice) - (made.choice != kProgram ? kGuides : 0) : 0);
 	}
 	Memory::SystemMemory Reads() {
@@ -83,8 +89,8 @@ struct World {
 		return control;
 	}
 	void Told() {
-		const auto  rows = Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble());
-		std::string now  = rows.failed ? "off: " + rows.failed->why : rows.waits ? "waits: " + rows.waits->why : "";
+		const auto  rows = Control::FrameGenShortfalls(stage.Now(), "FG", stage.Told());
+		std::string now  = rows.failed ? Off(rows.failed->why.code) : rows.waits ? Waits(rows.waits->why.code) : "";
 		if (now != told && !now.empty()) notices++; // (the store tells the player only what is new)
 		told = std::move(now);
 	}

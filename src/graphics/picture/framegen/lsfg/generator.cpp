@@ -50,6 +50,9 @@ public:
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
 	[[nodiscard]] bool OutputReadsReal() const override { return m_without_hud; }
 	void               Submitted(uint64_t tick) override;
+	void               SetHudMoves(Hud::Wish /*wish*/) override {} // (its HUD goes back where it was: hudPass.h)
+	// The model's work goes to the graphics queue in between, and the order there is what the second submission relies on.
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return true; }
 
 	// The frame halfway only: the rest is not called.
 	[[nodiscard]] bool CanDynamic() const override { return false; }
@@ -102,7 +105,7 @@ void Generator::Submitted(uint64_t tick) {
 bool Generator::Takes(const FrameRef& real) {
 	if (real.format == vk::Format::eR8G8B8A8Unorm || real.format == kTenBit) return true;
 	m_turns.Break();
-	m_unusable(kFormatNotTaken);
+	m_unusable(Unfit::Format);
 	return false;
 }
 
@@ -122,7 +125,7 @@ bool Generator::TakeHudless(vk::CommandBuffer command, const FrameRef& real) {
 	GuideFrame  f {};
 	std::string why;
 	const bool  have = m_guides.Take(real.guides, &f);
-	if (!have || !f.hudless_ok || f.hudless.width > real.extent.width || f.hudless.height > real.extent.height || !m_guides.Refresh(m_last_tick, &why)) {
+	if (!have || !f.hudless_ok || !CanBeScaledTo(f.hudless, real.extent.width, real.extent.height) || !m_guides.Refresh(m_last_tick, &why)) {
 		if (have) m_guides.Drop(f);
 		m_with_hud++;
 		return false;
@@ -170,6 +173,7 @@ bool Generator::RecordInput(vk::CommandBuffer command, const FrameRef& real, Sub
 	// (Between a frame with its HUD and one without, half of the HUD would show.)
 	if (std::exchange(m_without_hud, without_hud) != without_hud || !one) m_turns.Break();
 	submit->AddSignal(static_cast<vk::Semaphore>(m_link->Shared().Handle()), m_turns.Signal());
+	submit->signals_with_work = true; // (the model signals the next value from the graphics queue)
 	return true;
 }
 

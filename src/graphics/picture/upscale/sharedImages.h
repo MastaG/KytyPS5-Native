@@ -1,5 +1,5 @@
-// The images the upscaler and the game's GPU work share: made by the upscaler's server, mapped here for the game's rings, and freed when
-// nothing on the GPU reads them any more.
+// The images the upscaler and the game's GPU work share: made by the upscaler's server and mapped here for the game's rings, or, for an upscaler without a server,
+// Kyty's own. They are freed when nothing on the GPU reads them any more.
 #pragma once
 #include <array>
 #include <atomic>
@@ -42,7 +42,7 @@ public:
 	static constexpr uint64_t kBase = 0x640000000000ull;
 	// `prove`: a stopped server's images stay until the GPU has passed every frame that uses them. Without it Drop frees them at once, and whoever calls it
 	// has waited for as long as he thinks it takes.
-	SharedImages(const Gpu::ControlPage& page, const Ops& ops, bool prove): page_(page), ops_(ops), prove_(prove), marks_(prove) {}
+	SharedImages(const Gpu::ControlPage& page, const Ops& ops, bool prove): page_(page), ops_(ops), prove_(prove) {}
 
 	[[nodiscard]] bool ProvesUse() const { return prove_; }
 	// Too many sets have been kept: there is no further Import in this process, unless the GPU gets through one of them after all. Any thread; ask before
@@ -51,6 +51,9 @@ public:
 	// Maps them. Nothing: one was refused, and none is kept. Waits up to 2 s for a former server's images, whose memory would be there twice, and then
 	// goes to other addresses. `keep_output`: OutputFile is wanted. `marks`: Idle will be asked.
 	std::optional<Textures> Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output, bool marks = false);
+	// Images of Kyty's own in the place of Import, all of them in `memory`. False: there is no place for them, and the memory is given back. Their use
+	// is always proven, whatever `prove` says: a call into such an upscaler is over before the game's draw that reads its picture (Frames::TakeComposite).
+	bool              Adopt(Gpu::OwnedBuffer memory);
 	// The output image, to ask the kernel for the fence of the job that writes it; -1: not kept.
 	[[nodiscard]] int OutputFile() const { return output_.Get(); }
 	bool              Drop(); // of a server that stops: freed now (true), or once the GPU is done with them, also with work that nobody waits for any more
@@ -65,7 +68,7 @@ public:
 	void Note(ImageWork work, uint64_t id);
 	// That work never goes to the GPU: nobody waits for its end, nor for images that have been dropped since. Under the same lock.
 	void TakeBack(ImageWork work, uint64_t id);
-	// Where the GPU writes the id at the end of that work. 0: nothing to write.
+	// Where the GPU writes the id at the end of that work. 0: nothing to write, for nobody will ask about the images there are now.
 	[[nodiscard]] uint64_t DoneAt(ImageWork work, uint64_t id) const;
 	// Whether the GPU is through every frame noted since the last Import that was told `marks`, or was told to prove.
 	[[nodiscard]] bool     Idle() const;
@@ -85,7 +88,9 @@ private:
 	};
 	struct Set { // of images, at addresses of its own
 		State                 state = State::Free;
-		std::vector<uint64_t> handles;
+		bool                  proves = false; // Pending says when they may go
+		std::vector<uint64_t> handles; // of a server's
+		Gpu::OwnedBuffer      own;     // Kyty's
 		uint64_t              bytes = 0; // of them all
 		double                since = 0; // Left
 	};
@@ -96,6 +101,8 @@ private:
 		// One that the GPU had not passed when another came to its slot. The word is the later one's from then on and says nothing of it any more, so this set is
 		// never proven. (No more than kSlots frames are waited for: FrameWorker::Owe has given it up.)
 		Ids overtaken {};
+		// The GPU writes their ends, for somebody will ask (Import, Adopt): until the images are gone. The next ones may be a server's, which nobody asks about.
+		std::atomic<bool> marks {false};
 	};
 	static constexpr double kImportWaitSec = 2.0;
 
@@ -106,12 +113,12 @@ private:
 	[[nodiscard]] bool   Passed(size_t set, size_t work, uint64_t id) const;
 	[[nodiscard]] size_t Pending(size_t set) const; // how many of its frames the GPU has not got through
 	void                 Free(Set& set); // its state is Freeing
-	std::optional<size_t> TakePlace();
+	std::optional<size_t> TakePlace(bool marks);
+	[[nodiscard]] bool    Marks(size_t set) const { return prove_ || frames_[set].marks.load(); }
 
 	const Gpu::ControlPage& page_;
 	const Ops               ops_;
 	const bool              prove_;
-	std::atomic<bool>       marks_; // the GPU writes them: from the first Import on that wants them
 	OwnedFd                 output_;
 	std::atomic<uint32_t>   kept_ {0}; // sets of images that stay
 

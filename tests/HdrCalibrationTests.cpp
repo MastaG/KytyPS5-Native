@@ -137,6 +137,59 @@ TEST(HdrCalibrationStore, LiveValuesOnlyAfterAChange) {
 	EXPECT_NEAR(l.peak, 1200.0f, 0.01f);
 }
 
+// The screen of KytyLink's app: after what is set by hand, before all that was adjusted here, and only while it is there.
+TEST(HdrCalibrationStore, TheAppsScreenComesBeforeWhatWasAdjusted) {
+	using Hdr::Store::From;
+	Hdr::Luminance file {.peak = 1500.0f, .frame = 800.0f, .min = 0.01f, .set = true}, page {.peak = 1200.0f, .frame = 700.0f, .min = 0.02f, .set = true},
+	    app {.peak = 600.0f, .frame = 300.0f, .min = 0.05f, .set = true}, hand {.peak = 2000.0f, .frame = 900.0f, .min = 0.0f, .set = true};
+	Hdr::Store::SetApp(std::nullopt);
+	Hdr::Store::SetLive(page);
+	EXPECT_EQ(Hdr::Store::AnswerNow(file).l, page);
+	EXPECT_EQ(Hdr::Store::AnswerNow(file).from, From::Page);
+	Hdr::Store::SetApp(app);
+	EXPECT_EQ(Hdr::Store::AnswerNow(file).l, app);
+	EXPECT_EQ(Hdr::Store::AnswerNow(file).from, From::App);
+	EXPECT_EQ(Hdr::Store::Current(), app);
+	EXPECT_EQ(Hdr::Store::Adjusted(), page); // what the page itself begins with
+	EXPECT_EQ(Hdr::Store::AppForNext(), "600.0000,300.0000,0.0500");
+	::setenv("KYTY_HDR_PEAK_NITS", "2000", 1);
+	EXPECT_EQ(Hdr::Store::AnswerNow(hand).l, hand);
+	EXPECT_EQ(Hdr::Store::AnswerNow(hand).from, From::Settings);
+	EXPECT_FALSE(Hdr::Store::App().has_value());
+	EXPECT_TRUE(Hdr::Store::AppForNext().empty());
+	::unsetenv("KYTY_HDR_PEAK_NITS");
+	EXPECT_EQ(Hdr::Store::AnswerNow(file).from, From::App);
+	Hdr::Store::SetApp(std::nullopt);
+	EXPECT_EQ(Hdr::Store::AnswerNow(file).l, page);
+
+	// What the game was given: another only when it is another.
+	uint32_t count = 0;
+	EXPECT_FALSE(Hdr::Store::Given(&count).has_value());
+	EXPECT_EQ(count, 0u);
+	EXPECT_TRUE(Hdr::Store::Give(app));
+	EXPECT_FALSE(Hdr::Store::Give(app));
+	EXPECT_TRUE(Hdr::Store::Give(page));
+	EXPECT_EQ(*Hdr::Store::Given(&count), page);
+	EXPECT_EQ(count, 2u);
+}
+
+// What the program before this one has left (LoadExec), and nonsense in its place.
+TEST(HdrCalibrationStore, TheNextProgramHasTheAppsScreenFromItsFirstCall) {
+	::setenv(Hdr::Store::AppVariable, "600.0000,300.0000,0.0500", 1);
+	{
+		Hdr::Store::AppScreen next;
+		ASSERT_TRUE(next.now.has_value());
+		EXPECT_EQ(next.now->peak, 600.0f);
+		EXPECT_EQ(next.now->frame, 300.0f);
+		EXPECT_LT(next.until, Hdr::Store::AppScreen::Clock::now() + std::chrono::seconds(11));
+	}
+	for (const char* wrong: {"", "600", "600,300", "50,40,0", "600,700,0", "600,300,2", "nan,nan,nan", "a,b,c"}) {
+		::setenv(Hdr::Store::AppVariable, wrong, 1);
+		EXPECT_FALSE(Hdr::Store::AppScreen().now.has_value()) << wrong;
+	}
+	::unsetenv(Hdr::Store::AppVariable);
+}
+
 int main(int argc, char** argv) {
 	::testing::InitGoogleTest(&argc, argv);
 	return RUN_ALL_TESTS();

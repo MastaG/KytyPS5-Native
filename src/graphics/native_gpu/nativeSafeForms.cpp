@@ -55,6 +55,7 @@ constexpr uint32_t kSetCtxRegIndirect = 0x9F;
 
 constexpr uint32_t kSetBase           = 0x11;
 constexpr uint32_t kIndexBufferSize   = 0x13;
+constexpr uint32_t kSetPredication    = 0x20;
 constexpr uint32_t kCondExec          = 0x22;
 constexpr uint32_t kIndexBase         = 0x26;
 constexpr uint32_t kNumInstances      = 0x2F;
@@ -428,7 +429,9 @@ public:
 	bool GoOn() {
 		while (!m_stack.empty()) {
 			Step<kWatch>();
-			if (std::exchange(m_edge, false) && m_opt.part && PlanOpen() && !m_cond_active && PartHolds() && m_opt.part()) {
+			const bool edge = std::exchange(m_edge, false), cut = std::exchange(m_cut, false);
+			if ((edge || cut) && (m_opt.part || m_opt.turn) && PlanOpen() && !m_cond_active && (!m_gated || m_opt.turn_gated) && PartHolds() &&
+			    ((m_opt.turn && !m_predicated && m_opt.turn()) || (edge && !m_gated && m_opt.part && m_opt.part()))) {
 				PlanFinish();
 				return true;
 			}
@@ -440,6 +443,7 @@ public:
 	// The plan of the next part, what the walk knows of the buffer kept (its writes, the slot, the IBs it is in).
 	// The memory views are taken again: the title's memory may have changed under them since.
 	void NextPart() {
+		m_parted = true;
 		m_from.clear();
 		for (const Frame& f: m_stack) {
 			if (f.pos < f.w.size()) {
@@ -447,9 +451,10 @@ public:
 			}
 		}
 		m_res.Clear();
-		m_res.plan.built = true;
+		m_res.plan.built  = true;
+		m_res.behind_gate = m_gated;
 		m_nop_bodies.clear();
-		m_edge = false;
+		m_edge = m_cut = false;
 		for (Frame& f: m_stack) {
 			if (f.w.own.empty() && f.w.n != 0) {
 				if (const uint32_t* at = m_opt.view ? m_opt.view(f.va, f.w.n) : nullptr; at != nullptr) {
@@ -1201,6 +1206,11 @@ private:
 			m_res.dwords += len;
 			return;
 		}
+		if (const size_t n = ((h >> 16u) & 0x3fffu) + 1u; Op(h) == kSetPredication && n >= 2u && p + n < f.w.size()) { // as TranslateChunks reads it: PRED_OP 0 clears
+			constexpr uint32_t kFlagsMask = 0x00071100u;
+			const uint32_t     first = f.w[p + 1u], flags = n >= 3u && (first & ~kFlagsMask) == 0 && f.w[p + 3u] <= 0xffffu ? first : f.w[p + 2u] & kFlagsMask;
+			m_predicated = ((flags >> 16u) & 7u) != 0;
+		}
 		if ((h & 0x3fffff00u) == 0x3fff1000u) { // the one-dword NOP
 			PlanAsIs(va, 1);
 			f.pos++;
@@ -1494,13 +1504,38 @@ private:
 		}
 	}
 
-	// Go: an item of the plan runs something, and a buffer the walk is in has packets left. Not behind a gate: what is
-	// held on the CPU is checked again as the gate opens, with all that follows it in the buffer. (ours) A gate the GPU
-	// runs (Options::gate_runs) holds nothing.
-	bool PartHolds() const {
-		return !m_gated && std::any_of(m_stack.begin(), m_stack.end(), [](const Frame& f) { return f.pos < f.w.size(); }) &&
-		       std::any_of(m_plan->items.rbegin(), m_plan->items.rend(),
-		                   [](const PlanItem& i) { return i.kind != Item::Call && i.kind != Item::Chain; });
+	// Go: an item of the plan runs something, and a buffer the walk is in has packets left. (Behind a gate only for Options::turn_gated: what is
+	// held on the CPU is checked again as the gate opens. A gate the GPU runs, Options::gate_runs, holds nothing.)
+	bool PartHolds() {
+		const auto& items = m_plan->items;
+		if (m_opt.part_runs && !items.empty() && (items.back().kind == Item::WaitUntilSafe || InGroup(items.size() - 1, true))) {
+			return false; // the packets of a WaitUntilSafe's group are not all in the plan yet, and it goes with them
+		}
+		return std::any_of(m_stack.begin(), m_stack.end(), [](const Frame& f) { return f.pos < f.w.size(); }) &&
+		       (m_opt.part_runs && !m_parted
+		            ? HoldsSpan()
+		            : std::any_of(items.rbegin(), items.rend(), [this](const PlanItem& i) {
+			              return i.kind != Item::Call && i.kind != Item::Chain && !(m_opt.part_runs && i.kind == Item::Rewind);
+		              }));
+	}
+	// Whether segment `i` begins with the group of the WaitUntilSafe in front of it and has nothing behind it; `open`: and the group goes on behind it. (The
+	// packets come in batches, so a segment can end inside the group.)
+	[[nodiscard]] bool InGroup(size_t i, bool open) const {
+		const auto& items = m_plan->items;
+		if (i == 0 || items[i].kind != Item::Segment || items[i - 1].kind != Item::WaitUntilSafe) {
+			return false;
+		}
+		const uint64_t end = items[i].va + 4ull * items[i].dw, group = items[i - 1].va + 4ull * items[i - 1].ctx;
+		return open ? end < group : end <= group;
+	}
+	// Whether the plan of a buffer's first part has a segment that the layout makes a span of: not one that a WaitUntilSafe's group takes whole. Looks at each
+	// item once: behind an edge or a cut a segment does not grow any more.
+	bool HoldsSpan() {
+		const auto& items = m_plan->items;
+		for (; !m_span && m_looked < items.size(); m_looked++) {
+			m_span = items[m_looked].kind == Item::Segment && items[m_looked].dw != 0 && !InGroup(m_looked, false);
+		}
+		return m_span;
 	}
 
 	// ---- The plan (Options::plan) ----
@@ -1703,6 +1738,7 @@ private:
 
 	void Cut(const PlanItem& c) {
 		auto& items = m_plan->items;
+		m_cut       = c.kind != Item::Context; // (the push of a state goes with its pop)
 		m_gated     = m_gated || (c.kind == Item::GateWait && c.ctx != kGateRuns) || c.kind == Item::GateLod;
 		// CONTEXT_CONTROL and the CLEAR_STATE push or pop right after it are one cut (libSceAgc writes them as a pair).
 		if (c.kind == Item::Context && c.op == kClearState && !c.cond && !items.empty()) {
@@ -2069,19 +2105,20 @@ private:
 	}
 
 	// WaitUntilSafeForRendering (nativePm4.cpp WaitUntilSafeWait, WaitFlipPadFollows): WAIT_REG_MEM_64 == 0 in memory,
-	// then the end tag 0x342 = 0xcb000020 | index (or its stand-in) and the padding NOP (R_ZERO).
-	static bool WaitUntilSafe(const Frame& f, size_t p, uint32_t op, const uint32_t* b, uint32_t n) {
+	// then the end tag 0x342 = 0xcb000020 | index (or its stand-in) and the padding NOP (R_ZERO). The dwords of all three, or 0.
+	static uint32_t WaitUntilSafe(const Frame& f, size_t p, uint32_t op, const uint32_t* b, uint32_t n) {
 		if (op != kWaitRegMem64 || n < 8 || (b[0] & 0x17u) != 0x13u || b[3] != 0u || b[4] != 0u) {
-			return false;
+			return 0;
 		}
 		const size_t at = p + n + 1;
 		const auto&  w  = f.w;
 		if (at + 4u > w.size() || ((w[at] >> 16u) & 0x3fffu) != 1u || !Tag(w[at], w.data() + at + 1, 2) || (w[at + 2] & ~0x1fu) != 0xcb000020u) {
-			return false;
+			return 0;
 		}
 		const uint32_t nop = w[at + 3];
 		const size_t   len = (nop & 0x3fffff00u) == 0x3fff1000u ? 1u : ((nop >> 16u) & 0x3fffu) + 2u;
-		return (nop >> 30u) == 3u && Op(nop) == kNop && ((nop >> 2u) & 0x3fu) == 0u && at + 3u + len <= w.size();
+		const bool     pad = (nop >> 30u) == 3u && Op(nop) == kNop && ((nop >> 2u) & 0x3fu) == 0u && at + 3u + len <= w.size();
+		return pad ? static_cast<uint32_t>(at + 3u + len - p) : 0u;
 	}
 
 	void PlanWaitNote(uint64_t va, const uint32_t* b, bool wide, Item kind) {
@@ -2519,7 +2556,8 @@ private:
 		switch (op) {
 			case kWaitRegMem:
 			case kWaitRegMem64:
-				if (WaitUntilSafe(f, p, op, b, n)) {
+				if (const uint32_t group = WaitUntilSafe(f, p, op, b, n); group != 0) {
+					a.item.ctx = group;
 					a.act  = a.act == Act::Refuse ? Act::Refuse : Act::Cut;
 					a.kind = a.act == Act::Cut ? Item::WaitUntilSafe : a.kind;
 				} else if (m_wait_writer != kFormCount) { // NOA / BYPASS
@@ -2691,7 +2729,12 @@ private:
 	bool                         m_push_nested = false;
 	uint64_t                     m_push_va     = 0;
 	bool                         m_gated       = false; // a gate in the plan (Cut)
+	bool                         m_parted      = false; // the plan is a later part's (NextPart)
+	bool                         m_span        = false; // the first part's has a span, seen up to item m_looked (HoldsSpan)
+	size_t                       m_looked      = 0;
 	bool                         m_edge        = false; // the last step entered or left an IB or a chain (Go)
+	bool                         m_cut         = false; // ... or cut the plan
+	bool                         m_predicated  = false; // the walk is in a SET_PREDICATION's range
 	std::vector<BufferScan::Tail> m_from;               // BufferScan::From
 	uint64_t                     m_packet_va   = 0; // the packet being walked (GpuWrite::va)
 	// The plan.
@@ -3006,6 +3049,7 @@ void BufferResult::Clear() {
 	counts = {};
 	gpu_writes.clear();
 	dma_unsynced = false;
+	behind_gate  = false;
 	wd_unconfirmed = 0;
 	wd_ce          = 0;
 	dwords  = 0;

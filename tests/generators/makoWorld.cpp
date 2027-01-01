@@ -120,21 +120,23 @@ void MakoWorld::Begin(long fail_at) {
 MakoWorld::MakoWorld(Mako::RuntimeSettings settings, bool title_hudless, long fail_at): has_way(title_hudless) {
 	Begin(fail_at);
 	settings.model_dir = Folder();
-	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), m_errands, Guides(), [](const char* why) { g_world->unusable.emplace_back(why); }, std::move(settings));
+	if (settings.own_queue) FakeVulkan::HasOwnQueue(m_graphics);
+	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), m_errands, Guides(), [](Picture::FrameGen::Unfit what) { g_world->unusable.push_back(what); }, std::move(settings));
 }
 
-MakoWorld::MakoWorld(OwnProgram, long fail_at) {
+MakoWorld::MakoWorld(OwnProgram how, long fail_at) {
 	Begin(fail_at);
 	m_program = true;
 	Mako::ProgramSettings settings;
-	settings.host = "stand-in";
+	settings.host    = "stand-in";
+	settings.patient = how.patient;
 	m_generator   = Mako::MakeProgram(m_graphics, Scheduler(), m_errands, std::move(settings));
 }
 
 MakoWorld::MakoWorld(const Lsfg::Settings& settings, const Lsfg::Api* api, bool title_hudless, long fail_at): has_way(title_hudless) {
 	Begin(fail_at);
 	m_program   = true;
-	m_generator = Lsfg::Make(m_graphics, Scheduler(), m_errands, Guides(), [](const char* why) { g_world->unusable.emplace_back(why); }, settings, api);
+	m_generator = Lsfg::Make(m_graphics, Scheduler(), m_errands, Guides(), [](Picture::FrameGen::Unfit what) { g_world->unusable.push_back(what); }, settings, api);
 }
 
 MakoWorld::~MakoWorld() {
@@ -168,10 +170,10 @@ void MakoWorld::Pause() {
 	m_generator->Reset();
 }
 
-Mako::FrameRef MakoWorld::Frame() {
+Mako::FrameRef MakoWorld::Frame(bool generated) {
 	Mako::FrameRef f;
-	f.image  = FakeVulkan::PresenterImage(size, format, vk::ImageLayout::eGeneral);
-	f.view   = reinterpret_cast<VkImageView>(0x55);
+	f.image  = FakeVulkan::PresenterImage(size, format, generated ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal); // (as the presenter hands them over)
+	f.view   = FakeVulkan::PresenterView(f.image);
 	f.extent = size;
 	f.format = format;
 	f.hdr    = format == vk::Format::eA2B10G10R10UnormPack32;
@@ -201,11 +203,12 @@ bool MakoWorld::Flip() {
 	const vk::CommandBuffer    command(reinterpret_cast<VkCommandBuffer>(0x77));
 	Libs::Graphics::SubmitInfo input, output;
 	g_books.frame++;
+	m_generator->SetHudMoves(Picture::FrameGen::Hud::WishFor(hud_moves, hud_skip));
 	const bool recorded = m_generator->RecordInput(command, Frame(), &input);
 	Submit(input);
 	if (after_input) std::exchange(after_input, nullptr)();
 	if (!recorded || !m_generator->Schedule()) return false;
-	m_generator->RecordOutput(command, Frame(), &output);
+	m_generator->RecordOutput(command, Frame(true), &output);
 	Submit(output);
 	return true;
 }
@@ -216,9 +219,10 @@ bool MakoWorld::Dynamic(float phase) {
 	const vk::CommandBuffer         command(reinterpret_cast<VkCommandBuffer>(0x78));
 	Picture::FrameGen::GuideFrame f;
 	g_books.frame++;
+	m_generator->SetHudMoves(Picture::FrameGen::Hud::WishFor(hud_moves, hud_skip));
 	const bool guided = m_generator->TakeGuides(&f, g_books.frame);
 	const bool ready  = m_generator->RecordInputDynamic(command, Frame(), guided ? &f : nullptr) && m_generator->Schedule();
-	if (ready) m_generator->RecordOutputAt(command, Frame(), phase);
+	if (ready) m_generator->RecordOutputAt(command, Frame(true), phase);
 	m_generator->Submitted(++g_books.tick);
 	return ready;
 }

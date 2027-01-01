@@ -1,5 +1,5 @@
-// FSR 3 frame generation on the presenter's own queue: AMD FidelityFX frame interpolation (SDK 1.1.4, MIT; Frame Interpolation 1.1.3 and
-// Optical Flow 1.1.2, the Vulkan backend built from 3rdparty/fidelityfx, whose scatter passes Kyty pre-aggregates in LDS for the BC-250).
+// FSR 3 frame generation on the presenter's own queue: AMD FidelityFX frame interpolation 3.1.6 and its optical flow (MIT), the Vulkan backend
+// built from 3rdparty/fidelityfx (KYTY.md there), whose scatter passes Kyty pre-aggregates in LDS for the BC-250.
 //
 // The game's depth and motion vectors come from the native GPU path, copied at the game's upscaling into a buffer shared with the presenter
 // (GuideSource::take); its camera from the same call. The colour is the real frame the presenter shows. Optical flow looks at a smaller picture.
@@ -14,6 +14,7 @@
 #pragma once
 #include "graphics/picture/framegen/fsr3/front.h"
 #include "graphics/picture/framegen/fsr3/images.h"
+#include "graphics/picture/framegen/hud/rules.h"
 
 #include <cstdint>
 #include <functional>
@@ -31,6 +32,8 @@ public:
 	// The colour encoding of the frames that follow: PQ (BT.2100 HDR) or SDR. FSR reads them with that transfer function; a change makes its
 	// contexts anew (and so drops the history) at the next frame.
 	void SetHdr(bool pq);
+	// Before each real frame: whether HUD elements go with the scene in the generated ones (hud/step.h).
+	void SetHudMoves(Hud::Wish wish);
 
 	// ---- Fixed 2x
 	// Step 1, with `real` in TRANSFER_SRC_OPTIMAL: takes this flip's guides and copies what the interpolation reads. False when there is

@@ -380,6 +380,59 @@ void TestQueues() {
 	}
 }
 
+// NOT CONFIRMED on a console, which fills with a shader: the packets here are ours. What they do is played back on the CPU.
+void TestMemsetExclusive() {
+	alignas(32) std::array<uint32_t, 64> memory {};
+	const auto address = reinterpret_cast<uint64_t>(memory.data());
+	const auto lo      = static_cast<uint32_t>(address);
+	const auto hi      = static_cast<uint32_t>(address >> 32u);
+	const std::array<uint32_t, 4> zeros {}, four {1, 2, 3, 4};
+	{
+		Buffer b;
+		Check(Gen5::AgcCbMemsetExclusive(b(), memory.data(), zeros.data(), 0x107) == b.mem.data(), "the first packet is returned");
+		Words(b, {0xc0055000u, 0xc0300000u, 0u, 0u, lo, hi, 0x100u}, "zeros are one DMA_DATA of an immediate, in whole patterns");
+	}
+	{
+		Buffer     b;
+		auto*      far   = reinterpret_cast<void*>(uint64_t {0x1000000000});
+		const auto bytes = uint64_t {0x1fffe0} + 0x20;
+		Check(Gen5::AgcCbMemsetExclusive(b(), far, zeros.data(), bytes) != nullptr, "a large fill");
+		Words(b, {0xc0055000u, 0xc0300000u, 0u, 0u, 0u, 0x10u, 0x1fffe0u, 0xc0055000u, 0xc0300000u, 0u, 0u, 0x1fffe0u, 0x10u, 0x20u}, "a large fill goes on in a second packet");
+	}
+	for (const uint32_t bytes: {16u, 48u, 64u, 80u, 240u, 256u}) {
+		Buffer b;
+		memory.fill(0xeeeeeeeeu);
+		Check(Gen5::AgcCbMemsetExclusive(b(), memory.data(), four.data(), bytes) == b.mem.data(), "a pattern of four dwords");
+		bool ok = true;
+		for (uint32_t i = 0; ok && i < b.Used();) {
+			const uint32_t* p  = b.mem.data() + i;
+			const uint32_t  dw = ((p[0] >> 16u) & 0x3fffu) + 2u;
+			const uint32_t  op = (p[0] >> 8u) & 0xffu;
+			if (op == Pm4::IT_WRITE_DATA) {
+				ok = p[1] == 0x100500u && p[2] == lo && p[3] == hi;
+				std::memcpy(memory.data(), p + 4, (dw - 4u) * 4u);
+			} else {
+				const uint64_t from = p[2] | (uint64_t {p[3]} << 32u), to = p[4] | (uint64_t {p[5]} << 32u);
+				const uint32_t n = p[6] & 0x3ffffffu;
+				ok = op == Pm4::IT_DMA_DATA && p[1] == 0xe0300000u && (p[6] >> 30u) == 1u && from + n <= to && to + n <= address + bytes;
+				if (ok) {
+					std::memcpy(reinterpret_cast<void*>(to), reinterpret_cast<const void*>(from), n);
+				}
+			}
+			i += dw;
+		}
+		for (uint32_t i = 0; i < memory.size(); i++) {
+			ok = ok && memory[i] == (i < bytes / 4u ? four[i % 4u] : 0xeeeeeeeeu);
+		}
+		Check(ok, "a pattern of four dwords fills just its bytes");
+	}
+	Buffer b;
+	Check(Gen5::AgcCbMemsetExclusive(b(), memory.data(), zeros.data(), 15) == nullptr && Gen5::AgcCbMemsetExclusive(b(), nullptr, zeros.data(), 64) == nullptr &&
+	          Gen5::AgcCbMemsetExclusive(b(), memory.data(), nullptr, 64) == nullptr && Gen5::AgcCbMemsetExclusive(nullptr, memory.data(), zeros.data(), 64) == nullptr &&
+	          b.Used() == 0,
+	      "nothing to fill, or nowhere: no packet");
+}
+
 void TestOnceTable() {
 	using Table = Common::OnceTable<2>;
 	Table t;
@@ -411,6 +464,7 @@ int main() {
 	TestCondWrite();
 	TestAcbWaitOfThePro();
 	TestQueues();
+	TestMemsetExclusive();
 	TestOnceTable();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "AgcBuildersTests: %d failed\n", g_failures);

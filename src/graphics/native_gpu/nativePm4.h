@@ -736,6 +736,11 @@ struct WaitCond {
 	// its segment (TrackerPoint::Kind::Passed; -1: none), `passed` that point's number once the segment is on its ring.
 	int32_t  point    = -1;
 	uint64_t passed   = 0;
+	// Where the GPU runs it: `next_point` is the first point behind it, an index in its segment's points; `from` and `to`
+	// the numbers of the ring's points around it once the segment is on its ring (0: none). For StandsAt (ringWatch.h).
+	uint32_t next_point = 0;
+	uint64_t from       = 0;
+	uint64_t to         = 0;
 
 	[[nodiscard]] bool Met(uint64_t value) const;
 };
@@ -801,6 +806,7 @@ struct TrackerPoint {
 	uint64_t              addr     = 0;
 	uint32_t              size     = 0;
 	bool                  one_addr = false;
+	bool                  silent   = false; // nobody waits for it: its packet raises no interrupt (SetPointsBeforeWaits)
 	bool                  mirror   = false; // also stored by the GPU; publish on the CPU only if the guest has not replaced it
 	                                        // (SetTrackerWrites only)
 	std::vector<uint32_t> data;
@@ -842,7 +848,7 @@ struct Pm4Segment {
 		bool     met        = false; // memory met it when it was translated
 	};
 	std::vector<AuditWait>    audit_waits;
-	// SetDirectSpans (superkeka's passthrough): the spans this held segment calls, hashed when they were translated. The
+	// SetDirectSpans (superkeka's passthrough): the spans this held segment, or one behind its gate (SetDirectBehindGate), calls, hashed when they were translated. The
 	// CPU may write there until the gate opens: the backend hashes them again then, and a stretch that changed must not
 	// run (its calls become NOPs).
 	struct SpanCheck {
@@ -1601,6 +1607,9 @@ public:
 	// ring: the guest DISPATCH_INDIRECT is kept, and RELEASE_MEM / WAIT_REG_MEM carry the compute
 	// shader bit. Graphics-only packets are refused.
 	void SetComputeRing(bool compute_ring) { m_compute_ring = compute_ring; }
+	// On a compute ring: work in front of a wait that the GPU runs gets a tracker point of its own (TrackerPoint::silent), so
+	// that a dispatch that never ends is not taken for the wait behind it (ringWatch.h, StandsAt). One release each.
+	void SetPointsBeforeWaits(bool on) { m_points_before_waits = on; }
 	// A compute ring whose queue runs IBs from its own ring (a KFD queue): SetDirectSpans works there too, each span a
 	// guest IB stand-in (kGuestIbTag) the submitter makes an IB of the ring. For the next buffer only, as SetDirectSpans.
 	void SetRingIbSpans(bool on) { m_ring_ib_spans = on; }
@@ -1631,6 +1640,9 @@ public:
 	// segment's end after a span then waits for the copies, as the walk does for one it sees (cp_dma_idle;
 	// KYTY_NATIVE_GPU_CP_DMA_IDLE=0 leaves it out there and here). For the next buffer only.
 	void SetDirectDmaUnsynced(bool on) { m_direct_dma_unsynced = on; }
+	// (ours) The next buffer's spans are a part behind a gate of a part before it (the scan's BufferResult::behind_gate): they are hashed for the check as
+	// the gate opens (Pm4Segment::span_checks), as those of a held segment are.
+	void SetDirectBehindGate(bool on) { m_direct_behind_gate = on; }
 	void SetDirectForms(const DirectForms& forms) { m_direct_forms = forms; }
 	// superkeka's direct session, for every buffer from the first on, the ones that go whole through the translator
 	// included: UCONFIG is never shadowed (kCpShadowEnablesDirect) and comes from the copy, SET in every head; the heads
@@ -1983,6 +1995,7 @@ private:
 	uint32_t                     m_target_mask = 0xffffffffu;
 	bool                         m_compute_queue  = false;
 	bool                         m_compute_ring   = false;
+	bool                         m_points_before_waits = false; // SetPointsBeforeWaits
 	bool                         m_ring_ib_spans  = false; // SetRingIbSpans
 	bool                         m_preamble_from_start = false; // SetPreambleFromStart
 	bool                         m_no_preamble         = false; // SetNoPreamble
@@ -2002,6 +2015,8 @@ private:
 	std::vector<SourcePiece>     m_source;
 	std::vector<DirectSpan>      m_direct_spans;  // SetDirectSpans, for the next buffer
 	bool                         m_direct_dma_unsynced = false; // SetDirectDmaUnsynced
+	bool                         m_direct_behind_gate  = false; // SetDirectBehindGate
+	bool                         m_gate_drop           = false; // the last buffer or part ended behind a gate with GL2 not dropped yet: the next one begins with it
 	std::vector<DirectWrite>     m_direct_writes;
 	std::vector<DirectWait>      m_direct_waits;
 	std::vector<DirectReg>       m_direct_regs;

@@ -9,6 +9,13 @@
 #include "common/threads.h"
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/gpu_video_out_overlay_spv.h"
+#include "graphics/presentation/window/copyRoute.h"
+#include "graphics/presentation/window/detours.h"
+#include "graphics/presentation/window/markPass.h"
+#include "graphics/presentation/window/ownQueueWatch.h"
+#include "graphics/presentation/window/passTimes.h"
+#include "graphics/presentation/window/presentQueue.h"
+#include "graphics/presentation/window/presentPass.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
@@ -22,7 +29,8 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
-#include "graphics/presentation/openxrHeadset.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -38,6 +46,7 @@
 #include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/presentation/window/presentGpuTimes.h"
 #include "graphics/presentation/window/windowInternal.h"
+#include "libs/shareCapture.h"
 
 #include <algorithm>
 #include <array>
@@ -52,6 +61,7 @@
 #include <memory>
 #include <bit>
 #include <cerrno>
+#include <cinttypes>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <mutex>
@@ -59,6 +69,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <fmt/format.h>
 
 // IWYU pragma: no_include <intrin.h>
 
@@ -101,6 +113,11 @@ public:
 	[[nodiscard]] bool   RecordHeadsetOverlay(CommandBuffer& command, Vr::HeadsetOverlay& headset);
 	void     RecordPresentCommands(CommandBuffer& command, Presenter::Frame* source,
 	                               const Presenter::Layer& overlay, bool draw_system_overlay);
+	// The picture alone, by a compute pass; for the presenter's own queue. TakesPass: whether the display's images can be written so.
+	void RecordPresentPass(CommandBuffer& command, Presenter::Frame& source, const std::optional<OverlayPanel::Shown>& panel, const MarkPass* marks);
+	[[nodiscard]] SystemOverlay* Overlay() noexcept { return m_system_overlay.get(); }
+	[[nodiscard]] vk::Extent2D   Extent() const noexcept { return m_extent; }
+	[[nodiscard]] bool TakesPass() const noexcept { return m_storage; }
 	// `again`: the image already carries a submitted pass (drawn ahead, then its layers changed), which this one
 	// follows and replaces.
 	uint64_t Submit(CommandScheduler& scheduler, bool again = false);
@@ -150,6 +167,9 @@ private:
 	vk::Sampler                    m_overlay_sampler     = nullptr;
 	// Post-processing (KYTY_POSTFX_*): made at the first frame that needs it, gone with the overlay objects.
 	std::unique_ptr<PostFxPass>    m_postfx;
+	// For the presenter's own queue (KYTY_PRESENT_QUEUE).
+	std::unique_ptr<PresentPass>   m_present_pass;
+	bool                           m_storage = false; // the images can be written by it
 	uint32_t                       m_image_index         = 0;
 	uint32_t                       m_frame_index         = 0;
 	// The next acquisition's semaphore: images drawn ahead keep theirs until they are presented.
@@ -159,21 +179,37 @@ private:
 };
 
 // Frame generation makes no pictures while the display has no refresh for them (FrameGenHost::room): the player reads it.
-static void TellRoom(bool room) {
-	if (room) {
-		Picture::Control::ClearFallback("framegen_room");
+static void TellRoom(FrameGenHost::Room room) {
+	namespace PC = Picture::Control;
+	namespace Vrr          = VideoOut::Vrr;
+	const uint32_t display = Vrr::DisplayHz(), limit = Vrr::LimitShown(display, Vrr::FrameLimit(), Vrr::InUseOnDisplay(), Vrr::PictureHz());
+	const auto     report  = [&](PC::FallbackState state, PC::Because of_limit, PC::Because of_display) {
+		PC::ReportFallback("framegen_room", {.asked = NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()),
+		                                     .why   = limit != 0 ? PC::Cause {of_limit, std::to_string(limit)} : PC::Cause {of_display, std::to_string(display)},
+		                                     .state = state});
+	};
+	switch (room) {
+		case FrameGenHost::Room::There: PC::ClearFallback("framegen_room"); break;
+		case FrameGenHost::Room::None: report(PC::FallbackState::Paused, PC::Because::Limit, PC::Because::Screen); break;
+		case FrameGenHost::Room::Full: report(PC::FallbackState::NotNeeded, PC::Because::LimitReached, PC::Because::ScreenReached); break;
+	}
+}
+// 2x holds the game for its pictures (FrameGenHost::hold). VideoOut takes the title's flips by it.
+static void TellHold(double seconds) {
+	static int said = 0;
+	FrameGen::HoldGame(seconds);
+	if (++said > 100) return; // (a game that goes to and fro between its menu and the scene)
+	if (seconds > 0) {
+		std::fprintf(stderr, "[frame generation] 2x: the game is held at %.1f frames a second, half of what the display takes\n", 1 / seconds);
 	} else {
-		Picture::Control::ReportFallback("framegen_room", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "paused",
-		                                 VideoOut::Vrr::PictureHz() < VideoOut::Vrr::DisplayHz() ? "Steam's frame limit leaves no room for more pictures"
-		                                                                                         : "the game already fills this screen's refresh rate",
-		                                 true);
+		std::fprintf(stderr, "[frame generation] 2x: the game is not held\n");
 	}
 }
 
 struct Presenter::Impl {
 	explicit Impl(WindowContext& owner)
 	    : renderer(*owner.render_context), window(owner), swapchain(owner),
-	      present_scheduler(renderer, owner.graphic_ctx), frames(owner, present_scheduler),
+	      present_scheduler(renderer, owner.graphic_ctx, CommandScheduler::Work::Presents), frames(owner, present_scheduler),
 	      display(owner.graphic_ctx, renderer.GetCommandScheduler()) {
 		swapchain.Create();
 		frames.Initialize(swapchain.ImageCount(), swapchain.Format());
@@ -247,11 +283,40 @@ struct Presenter::Impl {
 	// and never a later flip's image before an earlier one's.
 	void DrawWanted();
 	// Draws the layers (`main` in place of the main one's frame) into the swapchain's current image.
-	uint64_t Draw(Frame* main, bool overlay_wanted, bool again);
+	// TitleAhead, FrameGenAhead: before its vblank.
+	enum class DrawnFor : uint8_t { Now, TitleAhead, FrameGenAhead };
+	uint64_t Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what = DrawnFor::Now);
+	// Behind Draw, and behind the call that shows its picture if that follows at once: the same picture for KytyLink's app, where that goes by the compute pass (ForApp::BehindIt).
+	void     StreamBehind(Frame* main);
+	[[nodiscard]] Link::Comes ComesAs(DrawnFor what) const;
+	// KYTY_FKAT: which picture it is, into the frame itself, when it is first drawn to be put up, for the display or KytyLink's app: they are drawn in the order in which they are shown.
+	void     PutMark(CommandBuffer& command, Frame& frame);
+	[[nodiscard]] bool DrawsMarks(vk::Format format) const;
+	mutable SeenOnce<8> marks_drawn; // formats in which they are though the pass was asked for
+	void               PutInto(CommandBuffer& command, Frame& frame, Fkat::Part part) const;
+	uint64_t marks = 0; // so many were
+	std::unique_ptr<OverlayPanel> panel; // KYTY_PRESENT_QUEUE: the performance overlay
+	// The present thread's; the line at the end of the process reads them from another.
+	std::atomic<uint64_t> pass_pictures {0}, drawn_pictures {0}, slow_pictures {0}; // pictures by the compute pass (KYTY_PRESENT_QUEUE), drawn, and passes that were slow
+	// Which way each went, with a queue of the presenter's own, and why not by it: the pictures for the display, the title's frames that come for KytyLink's app (Stream; what became of the app's
+	// pictures says Link::GetScreenWays), and the copies of the title's display buffers.
+	Detours<WhyDrawn>     picture_ways, stream_ways;
+	Detours<WhyCopyDrawn> copy_ways;
+	void                  TellWays(const char* when, const std::string& times) const;
+	// Once more when it goes or the process ends, which is by quick_exit, without a destructor.
+	void                  TellAtTheEnd() const;
+	void                  Gone() const; // the end
+	static inline std::atomic<const Impl*> to_tell {nullptr};
+	bool                  app_there  = false; // when the ways were told last: they are told when that changes too, so that the times with and without an app can be told apart
+	std::optional<Link::Comes> app_behind;    // StreamBehind has one to do
+	StreamOrder           stream_order;
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
 	WindowContext&        window;
+	PassTimes             pass_times {window.graphic_ctx}; // (goes after the scheduler)
+	// Null: KYTY_FKAT's marks are drawn, or there are none. The GPU's thread and those that present record it. (Goes after the scheduler and the frames.)
+	const std::unique_ptr<const MarkPass> mark_pass = MarkPass::Wanted() ? std::make_unique<const MarkPass>(window.graphic_ctx) : nullptr;
 	Swapchain             swapchain;
 	CommandScheduler      present_scheduler;
 	FramePool             frames;
@@ -261,7 +326,22 @@ struct Presenter::Impl {
 	std::array<Layer, 2>  layers {};
 	std::deque<Ahead>     ahead; // oldest first; every frame in it is shown before those in `wanted`
 	std::deque<Wanted>    wanted; // oldest first
+	CopyRoute             copy_route; // the renderer's mutex is held
+	OwnQueueWatch         own_queue {[] {
+		const char* v = std::getenv("KYTY_PRESENT_QUEUE_SLOW_MS"); // (for tests; 25: with 0 every pass is slow, and the own queue is left after a second)
+		return v != nullptr && v[0] >= '0' && v[0] <= '9' ? std::strtod(v, nullptr) / 1e3 : 0.025;
+	}()};
+	void                       WatchOwnQueue();
+	DetourNeeds                detour_needs {std::getenv("KYTY_PRESENT_DETOUR_NEEDS")};
+	std::optional<bool>        detours_name; // as the scheduler has it
+	void                       ChooseDetourWaits(); // before frame generation submits anything
+	[[nodiscard]] PictureNeeds NeedsOf(const Frame* main) const;
+	const char*                queue_told = nullptr; // what the player was told of it: null while pictures go to the own queue
+	bool                       display_takes_pass = true;
 	std::atomic<uint64_t> presented_overlay_revision {0};
+	std::atomic_bool      overlay_behind {false}; // the last picture had an older panel than the overlay's newest
+	std::atomic<double>   new_frame_time {0};     // Picture::MonoSec, of the last picture of the title's
+	uint64_t              new_frame_serial = 0;
 	// Direct flips completed as FLIP since the last Vulkan present.
 	std::atomic<uint32_t> direct_streak {0};
 	std::atomic_bool      hdr_ever {false};
@@ -272,7 +352,12 @@ struct Presenter::Impl {
 	                                 .present    = [this] { Present(); },
 	                                 .draw_ahead = [this](Frame& real) { DrawRealAhead(real); },
 	                                 .pace       = Picture::Control::ReadPaceSettings(),
-	                                 .room       = TellRoom}};
+	                                 .room       = TellRoom,
+	                                 .hold       = TellHold,
+	                                 .vblank     = [] { return 1.0 / VideoOut::VideoOutVblankHz(); },
+	                                 .work       = FrameGen::GameWork,
+	                                 .menu       = GameMenuOpen,
+	                                 .finished   = PerformanceOverlayRecordFinished}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };
@@ -299,11 +384,13 @@ vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 	if (m_hdr_requested && !m_hdr_active) { // (G47 E2: the status line, a notice, the plan file)
 		// The run script asks for HDR only on a screen that is in HDR: then the surface is what is missing. Without its --hdr
 		// Kyty can't tell a player's switch from an SDR screen; a reason the script gave at the start knows more and stays.
+		using Picture::Control::Because;
 		const auto start = Picture::Control::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
+		const auto sdr   = [](Because why) { Picture::Control::ReportFallback("hdr", {.asked = "HDR", .runs = {"sdr", "SDR"}, .why = {why}}); };
 		if (Config::HdrEnabled()) {
-			Picture::Control::ReportFallback("hdr", "HDR", "SDR", "Kyty could not reach Steam's HDR output");
+			sdr(Because::HdrUnreached);
 		} else if (std::none_of(start.begin(), start.end(), [](const auto& f) { return f.row == "hdr"; })) {
-			Picture::Control::ReportFallback("hdr", "HDR", "SDR", "HDR was off when the game started");
+			sdr(Because::HdrWasOff);
 		}
 	}
 	if (formats.size() == 1 && formats.front().format == vk::Format::eUndefined) {
@@ -385,6 +472,20 @@ void Swapchain::Create() {
 	create_info.imageUsage =
 	    vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferDst;
 	create_info.imageSharingMode = vk::SharingMode::eExclusive;
+	m_storage = false;
+	if (graphics.present_queue != nullptr) {
+		create_info.imageSharingMode      = vk::SharingMode::eConcurrent; // (pictures that need draws are drawn on the graphics queue)
+		create_info.queueFamilyIndexCount = static_cast<uint32_t>(graphics.both_queue_families.size());
+		create_info.pQueueFamilyIndices   = graphics.both_queue_families.data();
+		m_storage = (surface.capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eStorage) && (swapchain_features & vk::FormatFeatureFlagBits::eStorageImage) &&
+		            graphics.WritesWithoutFormat(format.format); // (the pass names no format)
+		if (m_storage) {
+			create_info.imageUsage |= vk::ImageUsageFlagBits::eStorage;
+		} else {
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: the display's images (format %d) can't be written by a compute pass: every picture is drawn, on the "
+			             "graphics queue\n", static_cast<int>(m_format));
+		}
+	}
 	create_info.preTransform     = transform;
 	create_info.compositeAlpha   = composite;
 	switch (Config::GetPresentMode()) {
@@ -401,7 +502,7 @@ void Swapchain::Create() {
 	              create_info.presentMode) == surface.present_modes.end()) {
 		LOGF("warning: requested present mode is unavailable; falling back to Fifo\n");
 		const std::string asked = create_info.presentMode == vk::PresentModeKHR::eMailbox ? "Mailbox" : "Immediate"; // (the Present mode row's names)
-		Picture::Control::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);         // (G47 E4)
+		Picture::Control::ReportFallback("present_mode", {.asked = asked, .runs = {"fifo", "FIFO"}, .why = {Picture::Control::Because::NotByScreen, asked}}); // (G47 E4)
 		create_info.presentMode = vk::PresentModeKHR::eFifo;
 	}
 	create_info.clipped = VK_TRUE;
@@ -489,6 +590,12 @@ Swapchain::~Swapchain() {
 	Destroy();
 }
 
+static void DrainPresentQueue(GraphicContext& graphics) {
+	if (graphics.present_queue == nullptr) return;
+	Common::LockGuard lock(graphics.present_queue_mutex);
+	RequireVulkanSuccess(graphics.present_queue.waitIdle(), "wait for the presenter's queue");
+}
+
 void Swapchain::Destroy() {
 	if (m_handle == nullptr && m_image_acquired.empty() && m_render_complete.empty() &&
 	    m_image_views.empty() && m_kept_image_count == 0) {
@@ -500,7 +607,9 @@ void Swapchain::Destroy() {
 		Common::LockGuard queue_lock(graphics.queue_mutex);
 		RequireVulkanSuccess(graphics.queue.waitIdle(), "wait for swapchain queue");
 	}
+	DrainPresentQueue(graphics);
 	DestroyOverlayObjects();
+	m_present_pass.reset();
 	DestroySwapchainObjects();
 	m_format           = vk::Format::eUndefined;
 	m_kept_image_count = 0;
@@ -519,6 +628,7 @@ void Swapchain::Release(CommandScheduler& scheduler) {
 		Common::LockGuard queue_lock(graphics.queue_mutex);
 		RequireVulkanSuccess(graphics.queue.waitIdle(), "wait for swapchain queue");
 	}
+	DrainPresentQueue(graphics);
 	m_kept_image_count = ImageCount();
 	DestroySwapchainObjects();
 }
@@ -764,7 +874,7 @@ void Swapchain::DrawLayer(vk::CommandBuffer command, const Presenter::Layer& lay
 	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_overlay_layout, 0, 1, &write);
 	// The main bus ignores alpha.
 	const uint32_t flags = (layer.premultiplied_alpha ? 1u : 0u) | (m_hdr_active ? 2u : 0u) |
-	                       frame.source_flags | (layer.bus == 0 ? 16u : 0u);
+	                       frame.source_flags | (layer.bus == 0 ? 16u : 0u) | HdrToSdrFlag();
 	command.pushConstants(m_overlay_layout, vk::ShaderStageFlagBits::eFragment, 0,
 	                      sizeof(flags), &flags);
 	command.bindPipeline(vk::PipelineBindPoint::eGraphics, m_overlay_pipeline);
@@ -922,8 +1032,10 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 				             source->image.extent.height, static_cast<int>(source->image.format), m_extent.width, m_extent.height,
 				             m_hdr_active ? " HDR10" : "");
 			}
-			m_postfx->Record(vk_command, source->view, {source->image.extent.width, source->image.extent.height},
-			                 (source->source_flags & 4u) != 0, m_image_views[m_image_index], m_format, m_extent, game_rect);
+			if (!m_postfx->Record(vk_command, source->view, {source->image.extent.width, source->image.extent.height},
+			                      (source->source_flags & 4u) != 0, m_image_views[m_image_index], m_format, m_extent, game_rect)) {
+				EXIT("no memory for the post-processing of %ux%u\n", source->image.extent.width, source->image.extent.height);
+			}
 			if (draw_overlay || draw_system_overlay) {
 				attachment_barrier();
 			}
@@ -943,6 +1055,10 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 		if (draw_system_overlay) {
 			m_system_overlay->Record(vk_command, m_image_views[m_image_index]);
 		}
+		if ((draw_overlay || draw_system_overlay) && source != nullptr && source->mark.Is()) { // (once more, over what was laid on the picture)
+			attachment_barrier();
+			Fkat::Draw(vk_command, m_image_views[m_image_index], game_rect, m_hdr_active ? 4u : 0u, source->mark, Fkat::Part::Blocks);
+		}
 		to_present.dstAccessMask = vk::AccessFlagBits::eMemoryRead;
 		to_present.newLayout     = vk::ImageLayout::ePresentSrcKHR;
 		vk_command.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
@@ -950,6 +1066,19 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 		                           vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr, 1,
 		                           &to_present);
 	}
+}
+
+void Swapchain::RecordPresentPass(CommandBuffer& command, Presenter::Frame& source, const std::optional<OverlayPanel::Shown>& panel, const MarkPass* marks) {
+	if (m_present_pass == nullptr) m_present_pass = std::make_unique<PresentPass>(m_window.graphic_ctx);
+	source.EnsureView(m_window.graphic_ctx);
+	source.Transit(command.Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+	const auto rect = Config::StretchEnabled() ? vk::Rect2D {{0, 0}, m_extent} : FitAspect(source.image.extent, m_extent);
+	// As RecordPresentCommands and DrawLayer have it: a picture that needs no conversion is shown as it is.
+	const uint32_t flags = VideoOutSourceNeedsDraw(source.source_flags, m_hdr_active) ? (m_hdr_active ? 2u : 0u) | source.source_flags | 16u | HdrToSdrFlag() : 16u;
+	if (!panel || !source.mark.Is()) marks = nullptr; // (they are in the picture; over what is laid on it they come once more)
+	std::optional<Fkat::Fills> fills; // (4 KB: only where there are marks)
+	if (marks != nullptr) fills = Fkat::FillsOf(rect, m_hdr_active ? 4u : 0u, source.mark, Fkat::Part::Blocks);
+	m_present_pass->Record(command.Handle(), source.view, m_images[m_image_index], m_image_views[m_image_index], m_extent, rect, flags, panel, marks, fills ? &*fills : nullptr);
 }
 
 uint64_t Swapchain::Submit(CommandScheduler& scheduler, bool again) {
@@ -979,9 +1108,12 @@ Swapchain::Status Swapchain::Present() {
 	present.waitSemaphoreCount = 1;
 
 	vk::Result result;
-	{
-		Common::LockGuard lock(m_window.graphic_ctx.queue_mutex);
-		result = m_window.graphic_ctx.queue.presentKHR(&present);
+	if (auto& graphics = m_window.graphic_ctx; graphics.present_queue != nullptr) {
+		Common::LockGuard lock(graphics.present_queue_mutex);
+		result = graphics.present_queue.presentKHR(&present);
+	} else {
+		Common::LockGuard lock(graphics.queue_mutex);
+		result = graphics.queue.presentKHR(&present);
 	}
 	switch (result) {
 		case vk::Result::eSuccess: break;
@@ -1134,6 +1266,7 @@ private:
 		ci.usage         = vk::ImageUsageFlagBits::eTransferSrc;
 		ci.sharingMode   = vk::SharingMode::eExclusive;
 		ci.initialLayout = vk::ImageLayout::eUndefined;
+		ctx.ShareWithPresentQueue(ci);
 		const auto created = device.createImage(ci);
 		if (created.result != vk::Result::eSuccess) return Fail("vkCreateImage with the modifier", static_cast<int>(created.result));
 		const vk::Image image        = created.value;
@@ -1250,12 +1383,13 @@ public:
 	}
 
 	// KYTY_PRESENT_DCC_IMPORT: the flip's buffer through its DCC import, or null (the plain copy is shown).
+	// `known`: the buffer's compression as ShadowDisplayDccOf gave it, before the queue of the copy was chosen by it; null: the flip is not taken from a plain copy.
 	vk::Image ForPresent(GraphicContext& ctx, CommandScheduler& scheduler, const ImageInfo& info, vk::Format format,
-	                     NativeGpu::NativeDisplayDcc* out) {
+	                     const NativeGpu::NativeDisplayDcc* known, NativeGpu::NativeDisplayDcc* out) {
 		std::lock_guard lock(m_mutex);
 		if (m_off) return nullptr;
-		NativeGpu::NativeDisplayDcc d;
-		if (!NativeGpu::ShadowDisplayDccOf(info.data.address, &d)) return Once(0, "the flip is not taken from a plain copy"), nullptr;
+		if (known == nullptr) return Once(0, "the flip is not taken from a plain copy"), nullptr;
+		const auto& d = *known;
 		if (d.dcc == 0) return Once(1, "the title's DCC is not learned yet"), nullptr;
 		if (d.width != info.extent.width || d.height != info.extent.height) return Once(2, "plain copy and buffer differ in size"), nullptr;
 		if (!ctx.drm_modifier_import_enabled) return Off("VK_EXT_image_drm_format_modifier not enabled", 0), nullptr;
@@ -1339,7 +1473,7 @@ public:
 		// owner each time, keeping the contents (GENERAL, never UNDEFINED).
 		barriers[0].image               = image;
 		barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
-		barriers[0].dstQueueFamilyIndex = ctx.queue_family;
+		barriers[0].dstQueueFamilyIndex = scheduler.RecordingFamily();
 		vk::DependencyInfo dependency {};
 		dependency.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
 		dependency.pImageMemoryBarriers    = barriers.data();
@@ -1610,6 +1744,8 @@ private:
 		ci.samples       = vk::SampleCountFlagBits::e1;
 		ci.tiling        = vk::ImageTiling::eDrmFormatModifierEXT;
 		ci.usage         = vk::ImageUsageFlagBits::eTransferSrc;
+		// Not shared between the queues: each copy takes it over from the title (CopyFromDcc), and of a shared image RADV does not see that it comes from outside: it would never
+		// undo a compression that the texture unit cannot read.
 		ci.sharingMode   = vk::SharingMode::eExclusive;
 		ci.initialLayout = vk::ImageLayout::eUndefined;
 		const auto created = device.createImage(ci);
@@ -1849,7 +1985,13 @@ static DccCompare& GetDccCompare() {
 	return c;
 }
 
-Presenter::Presenter(WindowContext& window): m_impl(std::make_unique<Impl>(window)) {}
+Presenter::Presenter(WindowContext& window): m_impl(std::make_unique<Impl>(window)) {
+	if (Fkat::On()) {
+		std::fprintf(stderr, "presenter: KYTY_FKAT's marks are %s\n", m_impl->mark_pass != nullptr ? "put in by a compute pass (KYTY_FKAT_PASS=1)" : "drawn (KYTY_FKAT_PASS is off)");
+	}
+	m_impl->TellAtTheEnd();
+	StartPerformanceOverlay();
+}
 
 static void FreeFrame(GraphicContext& graphics, Presenter::Frame& frame) {
 	graphics.device.destroyImageView(frame.view, nullptr);
@@ -1858,6 +2000,7 @@ static void FreeFrame(GraphicContext& graphics, Presenter::Frame& frame) {
 }
 
 Presenter::~Presenter() {
+	m_impl->Gone();
 	if (m_impl->display_convert != nullptr) {
 		m_impl->renderer.GetCommandScheduler().Finish();
 		FreeFrame(m_impl->window.graphic_ctx, *m_impl->display_convert);
@@ -1889,19 +2032,36 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	// (the sRGB views map to UNORM of the same layout; the frame generation's A2R10G10B10 swap needs the blit).
 	const bool same_bits = frame_format == info.pixel_format || info.pixel_format == vk::Format::eR8G8B8A8Srgb ||
 	                       info.pixel_format == vk::Format::eB8G8R8A8Srgb;
+	auto& maker = m_impl->renderer.GetCommandScheduler();
+	const bool with_draws = m_impl->copy_route.OnGraphics(m_impl->present_scheduler.Detours());
+	// The title's compression, asked once: the queue of the copy and the import below go by the same answer.
+	const bool by_import = !headset && same_bits && PresentDccImport() != 0 && NativeGpu::ShadowShowsNativeFrames();
+	NativeGpu::NativeDisplayDcc title_dcc;
+	const bool has_dcc = (by_import || PresentDccCompareEvery() != 0) && NativeGpu::ShadowDisplayDccOf(info.data.address, &title_dcc);
+	if (auto why = CopyNeedsGraphics({.headset = headset, .other_bits = !same_bits, .marks = m_impl->DrawsMarks(frame_format), .marks_format = m_impl->mark_pass != nullptr, .follows = with_draws}, has_dcc ? &title_dcc : nullptr);
+	    maker.OwnQueue()) {
+		if (why != WhyCopyDrawn::Not) maker.NeedGraphics();
+		else if (maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family) why = WhyCopyDrawn::Shares;
+		if (m_impl->copy_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a copy of the game's display buffer goes over the graphics queue: %s\n", Name(why));
+	}
+	frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
+	// Then no picture waits for the title's frame, and it need not be cut. Not measured: a copy that is itself on the graphics queue, for a buffer of another format (10 bits
+	// with frame generation) or one that has to be decompressed. With frame generation it is queued at the flip's interrupt, and the title's next frame may be there before it.
+	NativeGpu::ShadowPresentsApart(m_impl->present_scheduler.OwnQueue() && !with_draws);
+	const Frame::Filling filling {*frame, maker};
 	if (same_bits && m_impl->display_convert != nullptr) { // frame generation is off again
 		m_impl->renderer.GetCommandScheduler().DeferOperation(
 		    [&graphics = m_impl->window.graphic_ctx, old = std::move(m_impl->display_convert)]() mutable { FreeFrame(graphics, *old); });
 	}
 	// KYTY_PRESENT_DCC_IMPORT: the title's DCC display buffer through RADV's DCC import, one copy into the frame (=1);
 	// =2 imports only (control).
-	if (!headset && same_bits && PresentDccImport() != 0 && NativeGpu::ShadowShowsNativeFrames()) {
+	if (by_import) {
 		const auto copy_format = info.pixel_format == vk::Format::eR8G8B8A8Srgb   ? vk::Format::eR8G8B8A8Unorm
 		                         : info.pixel_format == vk::Format::eB8G8R8A8Srgb ? vk::Format::eB8G8R8A8Unorm
 		                                                                           : info.pixel_format;
 		NativeGpu::NativeDisplayDcc d;
 		const auto source = GetDccCompare().ForPresent(m_impl->window.graphic_ctx, m_impl->renderer.GetCommandScheduler(), info,
-		                                               copy_format, &d);
+		                                               copy_format, has_dcc ? &title_dcc : nullptr, &d);
 		if (source && PresentDccImport() == 1) {
 			uint32_t ts = PresentGpuTimes::kNone;
 			if (PresentGpuTimes::On()) {
@@ -1909,7 +2069,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 			}
 			frame->Configure(m_impl->window.graphic_ctx, {info.extent.width, info.extent.height}, frame_format);
 			m_impl->display.Idle();
-			frame->CopyFromDcc(buffer, source, {info.extent.width, info.extent.height}, m_impl->window.graphic_ctx.queue_family);
+			frame->CopyFromDcc(buffer, source, {info.extent.width, info.extent.height}, m_impl->renderer.GetCommandScheduler().RecordingFamily());
 			PresentGpuTimes::Get().Mark(buffer.Handle(), ts, 1); // the one copy is reported as the "detile" part
 			PresentGpuTimes::Get().Mark(buffer.Handle(), ts, 2);
 			if (NativeGpu::ShadowDisplayImported(info.data.address, d.dcc, true)) {
@@ -2004,7 +2164,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 			if (headset) {
 				// The frame holds the raw display-encoded pixels the headset needs.
 				frame->Transit(buffer.Handle(), vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
-				Vr::OpenXrQueueEyeSource(buffer, frame->image, picture == HeadsetPicture::Flat);
+				Vr::ShowInHeadset(buffer, frame, picture == HeadsetPicture::Flat);
 			}
 			return *frame;
 		}
@@ -2020,7 +2180,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	black.float32[3] = 1.0f;
 	frame->Clear(buffer, black);
 	if (headset) {
-		Vr::OpenXrQueueBlack(buffer);
+		Vr::ShowInHeadset(buffer, nullptr, false);
 	}
 	return *frame;
 }
@@ -2033,6 +2193,11 @@ Presenter::Frame& Presenter::PrepareBlankFrame(uint32_t width, uint32_t height, 
 	frame->source_flags = 0;
 	frame->blank        = true;
 	frame->fg_boundary  = 0;
+	if (producer != nullptr) {
+		auto& maker             = m_impl->renderer.GetCommandScheduler();
+		frame->made_tick        = maker.CurrentTick();
+		frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
+	}
 	frame->Configure(m_impl->window.graphic_ctx, {width, height}, format);
 	vk::ClearColorValue clear {};
 	clear.float32[3] = opaque ? 1.0f : 0.0f;
@@ -2042,6 +2207,7 @@ Presenter::Frame& Presenter::PrepareBlankFrame(uint32_t width, uint32_t height, 
 	} else {
 		Common::LockGuard lock(m_impl->present_mutex);
 		auto& command = m_impl->present_scheduler.BeginCommand();
+		frame->WhenMade(m_impl->present_scheduler); // (thrown away unshown, its last copy can still be under way)
 		frame->Clear(command, clear);
 		frame->present_tick = m_impl->present_scheduler.Submit();
 	}
@@ -2069,7 +2235,9 @@ bool Presenter::IsHdrSupported() const noexcept {
 
 bool Presenter::NeedsSystemOverlayRefresh() const noexcept {
 	const auto visual = GetSystemOverlayVisualState();
-	return visual.active ||
+	// (a title that shows pictures brings the newest panel with the next one; one that loads does not)
+	const bool behind = m_impl->overlay_behind.load(std::memory_order_acquire) && Picture::MonoSec() - m_impl->new_frame_time.load(std::memory_order_acquire) > 0.1;
+	return visual.active || behind ||
 	       visual.revision != m_impl->presented_overlay_revision.load(std::memory_order_acquire);
 }
 
@@ -2084,6 +2252,7 @@ void Presenter::Present(Frame& frame) {
 
 void Presenter::Present(std::span<const Layer> layers) {
 	Common::LockGuard lock(m_impl->present_mutex);
+	m_impl->ChooseDetourWaits();
 	if (m_impl->framegen.Flip(layers)) {
 		return;
 	}
@@ -2219,11 +2388,25 @@ void Presenter::Impl::Present() {
 			RecoverSwapchain(status);
 			continue;
 		}
+		const double handed_at = Picture::MonoSec();
 		NotePresented(layers[0].frame);
+		if (layers[0].frame != nullptr) {
+			if (layers[0].frame->mark.Is()) Picture::Control::ThePaceLog().Words('V', "%" PRIu64, layers[0].frame->serial);
+			if (!drawn) StreamBehind(layers[0].frame);
+			Link::Shown(layers[0].frame->serial, handed_at);
+		}
 
+		const double presented_at = Picture::MonoSec();
+		const bool   is_new       = layers[0].frame != nullptr && std::exchange(new_frame_serial, layers[0].frame->serial) != layers[0].frame->serial;
+		if (is_new) {
+			new_frame_time.store(presented_at, std::memory_order_release);
+		}
 		presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
 		window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
-		PerformanceOverlayRecordPresent();
+		// (a blank frame stands for a display that the title has given nothing yet)
+		using OverlayRules::PictureKind;
+		PerformanceOverlayRecordPresent(presented_at, is_new && !layers[0].frame->blank ? std::optional(layers[0].frame->generated ? PictureKind::Generated : PictureKind::Real) : std::nullopt,
+		                                layers[0].frame != nullptr && layers[0].frame->IsHdr());
 		DrawWanted();
 		return;
 	}
@@ -2231,7 +2414,7 @@ void Presenter::Impl::Present() {
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::DroppedPresents);
 }
 
-// A buffer the GPU copies into and the CPU reads (diagnostics). coherent: no invalidation before a read.
+// A buffer the GPU copies into and the CPU reads (diagnostics, a title's screenshot). coherent: no invalidation before a read.
 struct HostBuffer {
 	vk::Buffer       buffer   = nullptr;
 	vk::DeviceMemory memory   = nullptr;
@@ -2419,24 +2602,176 @@ void Presenter::Impl::NotePresented(const Frame* main) {
 	PresentSig::Get().Handed(window.graphic_ctx, present_scheduler, main);
 }
 
-uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
+void Presenter::Impl::WatchOwnQueue() {
+	if (!present_scheduler.OwnQueue()) return;
+	switch (own_queue.Look(Picture::MonoSec(), [&](uint64_t number) { return pass_times.Of(number); })) {
+		case OwnQueueWatch::Change::None: break;
+		case OwnQueueWatch::Change::Leaves:
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures take too long on the own queue (the GPU is full): they go over the graphics "
+			                     "queue %s\n", own_queue.ForGood() ? "from now on" : "for a while");
+			break;
+		case OwnQueueWatch::Change::Returns:
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures go to the own queue again\n");
+			break;
+	}
+	// (That the display or the driver cannot do it is in the log alone: the picture is the same, and nobody chose this queue.)
+	const char* const told = !own_queue.Away() ? nullptr : own_queue.ForGood() ? Picture::Control::kQueueSharedForGood : Picture::Control::kQueueShared;
+	if (std::exchange(queue_told, told) != told) {
+		if (told != nullptr) {
+			Picture::Control::ReportFallback("present_queue", {.runs = {.name = told}});
+		} else {
+			Picture::Control::ClearFallback("present_queue");
+		}
+	}
+	if (const bool takes = swapchain.TakesPass(); std::exchange(display_takes_pass, takes) != takes) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", takes ? "the display's images take the compute pass again"
+		                                                               : "the display's images cannot be written by a compute pass: pictures are drawn on the graphics queue");
+	}
+}
+
+void Presenter::Impl::ChooseDetourWaits() {
+	const bool on = detour_needs.At(Picture::MonoSec());
+	if (detours_name == on || !present_scheduler.OwnQueue()) return;
+	if (!detours_name) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_DETOUR_NEEDS: frame generation on the graphics queue waits for %s\n",
+		             detour_needs.Alternates() ? "the pictures it touches alone, and for all before it, 5 s each in turn (a test)"
+		             : on                      ? "the pictures it touches alone"
+		                                       : "all that the presenter's own queue was given before it (=0)");
+	}
+	detours_name = on;
+	if (detour_needs.Alternates()) std::fprintf(stderr, "presenter: KYTY_PRESENT_DETOUR_NEEDS: %d from now on\n", on ? 1 : 0);
+	present_scheduler.DetoursWaitForNamed(on);
+	Picture::Control::ThePaceLog().Words('A', "%d", on ? 1 : 0);
+}
+
+PictureNeeds Presenter::Impl::NeedsOf(const Frame* main) const {
+	return {.own_queue    = present_scheduler.OwnQueue() && !own_queue.Away(),
+	        .storage      = swapchain.TakesPass(),
+	        .picture      = main != nullptr,
+	        .second_bus   = layers[1].frame != nullptr,
+	        .post_effects = PostFx::Active(),
+	        .marks        = Fkat::On() && (main == nullptr || DrawsMarks(main->image.format)),
+	        .marks_format = mark_pass != nullptr,
+	        .taken        = Link::TakesScreen() && !Link::TakesByPass()};
+}
+
+bool Presenter::Impl::DrawsMarks(vk::Format format) const {
+	if (!Fkat::On()) return false;
+	if (mark_pass == nullptr) return true;
+	if (MarkPass::Takes(window.graphic_ctx, format)) return false;
+	if (marks_drawn.First(static_cast<uint32_t>(format))) {
+		std::fprintf(stderr, "presenter: KYTY_FKAT_PASS=1, but the marks are drawn in pictures of format %d: a compute shader cannot write it with this driver\n", static_cast<int>(format));
+	}
+	return true;
+}
+
+void Presenter::Impl::TellAtTheEnd() const {
+	if (!present_scheduler.OwnQueue()) return;
+	to_tell.store(this, std::memory_order_release);
+	[[maybe_unused]] static const int once = std::at_quick_exit([] {
+		if (const auto* one = to_tell.exchange(nullptr, std::memory_order_acquire); one != nullptr) one->TellWays("at the end, ", {});
+	});
+}
+
+void Presenter::Impl::Gone() const {
+	if (const Impl* me = this; to_tell.compare_exchange_strong(me, nullptr, std::memory_order_acq_rel)) TellWays("at the end, ", {});
+}
+
+void Presenter::Impl::TellWays(const char* when, const std::string& times) const {
+	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s%" PRIu64 " pictures by the compute pass (%" PRIu64 " slow%s), %" PRIu64 " drawn on the graphics queue%s\n", when, pass_pictures.load(),
+	             slow_pictures.load(), times.c_str(), drawn_pictures.load(), picture_ways.Text().c_str());
+	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: copies of the game's display buffers: %" PRIu64 " on a compute queue, %" PRIu64 " on the graphics queue%s\n", copy_ways.None(),
+	             copy_ways.All(), copy_ways.Text().c_str());
+	std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: submissions on the graphics queue: %" PRIu64 ", %" PRIu64 " of them behind something of the own queue\n", present_scheduler.Detours(),
+	             present_scheduler.DetoursThatWaited());
+	if (const auto app = Link::GetScreenWays(); app.by_pass + app.drawn + app.refused != 0) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures for KytyLink's app: %" PRIu64 " by the compute pass, %" PRIu64 " drawn, %" PRIu64 " refused\n", app.by_pass, app.drawn, app.refused);
+	}
+}
+
+Link::Comes Presenter::Impl::ComesAs(DrawnFor what) const {
+	// (what the title's GPU work made has come by Stream; ahead of its time it would be out of order)
+	return what == DrawnFor::FrameGenAhead ? Link::Comes::Later : FrameGen::Enabled() || framegen.HoldsReal() ? Link::Comes::Next : Link::Comes::Once;
+}
+
+void Presenter::Impl::StreamBehind(Frame* main) {
+	const auto comes = std::exchange(app_behind, std::nullopt);
+	if (!comes || main == nullptr) return;
+	auto& command = present_scheduler.BeginCommand();
+	Link::Screen(command, present_scheduler, *main, layers[1], *comes);
+	if (present_scheduler.DropUnused()) return; // (the app has it already, or does not want it)
+	main->WhenMade(present_scheduler);
+	main->present_tick = present_scheduler.Submit();
+}
+
+uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what) {
+	WatchOwnQueue();
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
 	// is shared with rendering, and it has its own queue_mutex.
-	auto&      command             = present_scheduler.BeginCommand();
-	const uint32_t ts = PresentGpuTimes::On() ? PresentGpuTimes::Get().Begin(window.graphic_ctx, command.Handle(), 1)
-	                                          : PresentGpuTimes::kNone;
 	const bool draw_system_overlay = [&] {
 		Common::DebugCounters::ScopedTimer overlay_time(Common::DebugCounters::Counter::OverlayNs);
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
+	// On the presenter's own queue a picture alone is a compute pass. What is drawn over it or from it takes the way over the graphics queue.
+	WhyDrawn why  = NeedsDraws(NeedsOf(main));
+	bool     pass = why == WhyDrawn::Not;
+	std::optional<OverlayPanel::Shown> shown;
+	if (!draw_system_overlay && panel != nullptr) panel->Forget();
+	if (pass && draw_system_overlay) { // (the performance overlay alone; a menu, a notice or a headset's overlay is drawn)
+		why  = GetSystemOverlayVisualState().active ? WhyDrawn::Menu : Vr::OverlayElsewhere() != nullptr ? WhyDrawn::Headset : WhyDrawn::Not;
+		pass = why == WhyDrawn::Not;
+		if (pass) {
+			if (panel == nullptr) panel = std::make_unique<OverlayPanel>(renderer, window.graphic_ctx);
+			pass = panel->Draw(*swapchain.Overlay(), present_scheduler, swapchain.Extent(), swapchain.HdrActive());
+		}
+		if (pass) shown = panel->Newest(swapchain.Extent(), swapchain.HdrActive());
+		if (!shown && panel != nullptr) { // (after a menu, and in the first moment: drawn with the picture until there is a panel, so that it neither goes nor shows what was)
+			if (!pass) panel->Forget();
+			pass = false;
+		}
+		if (!pass && why == WhyDrawn::Not) why = WhyDrawn::Panel;
+	}
+	overlay_behind.store(pass && draw_system_overlay && panel->Behind(), std::memory_order_release);
+	// While pictures are drawn a generator works on the graphics queue too: what is drawn waits for it, and nobody would notice if it starved on the own one.
+	present_scheduler.AllOverGraphics(!pass);
+	auto&      command = present_scheduler.BeginCommand(!pass);
+	(pass ? pass_pictures : drawn_pictures).fetch_add(1, std::memory_order_relaxed);
+	slow_pictures.store(own_queue.Slow(), std::memory_order_relaxed);
+	if (present_scheduler.OwnQueue() && picture_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a picture is drawn, on the graphics queue: %s\n", Name(why));
+	const bool app = Link::TakesScreen(), app_changes = std::exchange(app_there, app) != app;
+	if (present_scheduler.OwnQueue() && (app_changes || (pass_pictures + drawn_pictures) % 3600 == 0)) {
+		const auto took  = own_queue.TakeTimes();
+		const auto times = took.passes == 0 ? std::string() : fmt::format("; the last {} took {:.2f} ms of the GPU in the middle, {:.2f} at most", took.passes, took.middle * 1e3, took.longest * 1e3);
+		TellWays(!app_changes ? "" : app ? "as an app comes, " : "as the app goes, ", times);
+	}
+	const uint32_t ts = PresentGpuTimes::On() ? PresentGpuTimes::Get().Begin(window.graphic_ctx, command.Handle(), 1)
+	                                          : PresentGpuTimes::kNone;
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
 	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
-	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
-	const auto headset     = draw_system_overlay ? Vr::OpenXrOverlay() : nullptr;
+	if (main != nullptr) PutMark(command, *main);
+	app_behind.reset();
+	switch (WhereForApp(pass, main != nullptr, what == DrawnFor::TitleAhead, app && Link::TakesByPass())) { // (with an app that comes just now the next picture is the first)
+		case ForApp::Not: break;
+		case ForApp::WithIt: Link::Screen(command, present_scheduler, *main, layers[1], ComesAs(what)); break;
+		case ForApp::BehindIt: app_behind = ComesAs(what); break;
+	}
+	if (pass) {
+		pass_times.Begin(command.Handle(), pass_pictures, main->mark.Is());
+		swapchain.RecordPresentPass(command, *main, shown, mark_pass.get());
+		pass_times.End(command.Handle(), pass_pictures);
+	} else {
+		swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
+	}
+	const auto headset     = draw_system_overlay && !pass ? Vr::OverlayElsewhere() : nullptr;
 	const bool for_headset = headset != nullptr && swapchain.RecordHeadsetOverlay(command, *headset);
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 2);
 	NativeGpu::ShadowYieldGfxRing();
+	for (const auto* frame: {main, layers[1].frame}) {
+		if (frame != nullptr) frame->WhenMade(present_scheduler);
+	}
 	const uint64_t tick = swapchain.Submit(present_scheduler, again);
+	if (shown) panel->Used(*shown, tick);
+	if (pass) own_queue.Sent(pass_pictures, Picture::MonoSec());
 	if (for_headset) {
 		headset->Submitted(present_scheduler.GetMasterSemaphore(), tick);
 	}
@@ -2452,7 +2787,8 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 	// way through Present: which frame a vblank shows (a generated one, the real one a vblank later, Dynamic's ticks)
 	// is decided there, and images held ahead next to the ones frame generation acquires could exhaust the swapchain.
 	// The copy ahead (FlipQueue::PrepareAhead) still serves frame generation: it is the real frame it works from.
-	if (FrameGen::Enabled() || framegen.HoldsReal()) {
+	// (Nor a picture that goes by the compute pass: nothing of the title's is in its way at the vblank. One that is drawn has to stand right behind its copy, as ever.)
+	if (FrameGen::Enabled() || framegen.HoldsReal() || (ByComputePass(NeedsOf(&frame)) && !GetSystemOverlayVisualState().active)) {
 		return;
 	}
 	wanted.push_back({&frame, frame.serial});
@@ -2496,7 +2832,7 @@ void Presenter::Impl::DrawWanted() {
 			}
 		}
 		const bool overlay_wanted = PerformanceOverlayEnabled();
-		const auto tick           = Draw(&frame, overlay_wanted, again);
+		const auto tick           = Draw(&frame, overlay_wanted, again, DrawnFor::TitleAhead);
 		frame.present_tick        = tick;
 		if (layers[1].frame != nullptr) {
 			layers[1].frame->present_tick = tick;
@@ -2505,6 +2841,36 @@ void Presenter::Impl::DrawWanted() {
 		                 layers[1].frame != nullptr ? layers[1].frame->serial : 0, overlay_wanted, visual.revision});
 		wanted.pop_front();
 	}
+}
+
+void Presenter::Stream(Frame& frame, bool ahead) {
+	if (FrameGen::Enabled()) return; // (then the app gets what the display gets: Draw)
+	Common::LockGuard lock(m_impl->present_mutex);
+	if (m_impl->framegen.HoldsReal() || frame.streamed == frame.serial) return;
+	WhyDrawn why = WhyDrawn::Not;
+	if (m_impl->present_scheduler.OwnQueue()) {
+		auto needs    = m_impl->NeedsOf(&frame);
+		needs.storage = true; // (the display's images are not in it)
+		why           = NeedsDraws(needs);
+		if (why == WhyDrawn::Not && m_impl->present_scheduler.AllGoesOverGraphics()) why = WhyDrawn::Follows; // (behind the display's last one: no wait from one queue to the other and back)
+		// The own queue takes its work in turn: what waits there for the title's GPU work holds up every picture for the display behind it. On the graphics queue it stands behind that work anyway.
+		if (ahead && (why == WhyDrawn::Not || !m_impl->stream_order.MayGoAhead())) {
+			m_impl->stream_order.Waits(frame.serial);
+			return;
+		}
+		m_impl->stream_order.Went(frame.serial);
+		if (m_impl->stream_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a frame of the title's for KytyLink's app goes over the graphics queue: %s\n", Name(why));
+	}
+	frame.streamed = frame.serial;
+	auto& command = m_impl->present_scheduler.BeginCommand(why != WhyDrawn::Not);
+	m_impl->PutMark(command, frame);
+	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);
+	NativeGpu::ShadowYieldGfxRing();
+	frame.WhenMade(m_impl->present_scheduler);
+	auto* const over = m_impl->layers[1].frame;
+	if (over != nullptr) over->WhenMade(m_impl->present_scheduler);
+	frame.present_tick = m_impl->present_scheduler.Submit();
+	if (over != nullptr) over->present_tick = std::max(over->present_tick, frame.present_tick);
 }
 
 void Presenter::RenderAhead(Frame& frame) {
@@ -2599,6 +2965,93 @@ void Presenter::ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request
 	Picture::StampCopied(request, StampCopy::Recorded);
 }
 
+void Presenter::Impl::PutInto(CommandBuffer& command, Frame& frame, Fkat::Part part) const {
+	frame.EnsureView(window.graphic_ctx);
+	if (!DrawsMarks(frame.image.format)) {
+		frame.Transit(command.Handle(), vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
+		mark_pass->Record(command.Handle(), frame.view, Fkat::FillsOf({{0, 0}, {frame.image.extent.width, frame.image.extent.height}}, frame.source_flags, frame.mark, part));
+		return;
+	}
+	frame.Transit(command.Handle(), vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+	Fkat::Draw(command.Handle(), frame.view, {{0, 0}, {frame.image.extent.width, frame.image.extent.height}}, frame.source_flags, frame.mark, part);
+}
+
+void Presenter::Capture(CommandBuffer& command, Frame& frame) {
+	const auto capture = Share::TakeAsked();
+	if (capture == nullptr) return;
+	Share::Picture picture {.width = frame.image.extent.width, .height = frame.image.extent.height, .hdr = frame.IsHdr(), .linear = frame.IsLinear()};
+	switch (frame.image.format) {
+		case vk::Format::eR8G8B8A8Unorm: picture.form = Share::TexelForm::Rgba8; break;
+		case vk::Format::eB8G8R8A8Unorm: picture.form = Share::TexelForm::Bgra8; break;
+		case vk::Format::eA2B10G10R10UnormPack32: picture.form = Share::TexelForm::Rgb10; break;
+		case vk::Format::eA2R10G10B10UnormPack32: picture.form = Share::TexelForm::Bgr10; break;
+		case vk::Format::eR16G16B16A16Sfloat: picture.form = Share::TexelForm::Half; break;
+		default:
+			std::fprintf(stderr, "presenter: a screenshot of format %d cannot be read\n", static_cast<int>(frame.image.format));
+			return capture->Give(std::nullopt);
+	}
+	auto&          graphics = m_impl->window.graphic_ctx;
+	const uint64_t bytes    = static_cast<uint64_t>(picture.width) * picture.height * Share::TexelBytes(picture.form);
+	HostBuffer     host;
+	const auto     free_host = [device = graphics.device](const HostBuffer& h) {
+		if (h.buffer) device.destroyBuffer(h.buffer);
+		if (h.memory) device.freeMemory(h.memory);
+	};
+	if (!MakeHostBuffer(graphics, bytes, host)) {
+		free_host(host);
+		return capture->Give(std::nullopt);
+	}
+	auto cmd = command.Handle();
+	frame.Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+	vk::BufferImageCopy region {};
+	region.imageSubresource = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+	region.imageExtent      = vk::Extent3D {picture.width, picture.height, 1};
+	cmd.copyImageToBuffer(frame.image.image, vk::ImageLayout::eTransferSrcOptimal, host.buffer, 1, &region);
+	vk::MemoryBarrier2 to_cpu {};
+	to_cpu.srcStageMask  = vk::PipelineStageFlagBits2::eTransfer;
+	to_cpu.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+	to_cpu.dstStageMask  = vk::PipelineStageFlagBits2::eHost;
+	to_cpu.dstAccessMask = vk::AccessFlagBits2::eHostRead;
+	vk::DependencyInfo dependency {};
+	dependency.memoryBarrierCount = 1;
+	dependency.pMemoryBarriers    = &to_cpu;
+	cmd.pipelineBarrier2(dependency);
+	m_impl->renderer.GetCommandScheduler().DeferOperation([device = graphics.device, host, bytes, capture, free_host, picture = std::move(picture)]() mutable {
+		const auto mapped = device.mapMemory(host.memory, 0, VK_WHOLE_SIZE);
+		if (mapped.result == vk::Result::eSuccess) {
+			if (!host.coherent) {
+				vk::MappedMemoryRange range {};
+				range.memory = host.memory;
+				range.size   = VK_WHOLE_SIZE;
+				(void)device.invalidateMappedMemoryRanges(1, &range);
+			}
+			const auto* texels = static_cast<const uint8_t*>(mapped.value);
+			picture.texels.assign(texels, texels + bytes);
+			device.unmapMemory(host.memory);
+			capture->Give(std::move(picture));
+		} else {
+			capture->Give(std::nullopt);
+		}
+		free_host(host);
+	});
+}
+
+void Presenter::Mark(CommandBuffer& command, Frame& frame) {
+	if (!Fkat::On() || frame.blank) return;
+	frame.mark = Fkat::OfTitle({frame.image.extent.width, frame.image.extent.height});
+	m_impl->PutInto(command, frame, Fkat::Part::Ground);
+}
+
+void Presenter::Impl::PutMark(CommandBuffer& command, Frame& frame) {
+	auto& mark = frame.mark;
+	if (!mark.Is() || mark.shown != 0) return;
+	mark.shown = ++marks;
+	if (mark.IsGenerated()) mark.at_us = static_cast<uint64_t>(Picture::MonoSec() * 1e6);
+	PutInto(command, frame, Fkat::Part::Blocks);
+	Picture::Control::ThePaceLog().Words('N', "%" PRIu64 " %s %u %u %.4f %" PRIu64 " %.6f", frame.serial, mark.IsGenerated() ? "made" : "real", mark.frame, mark.before,
+	                                     static_cast<double>(mark.phase), mark.shown, static_cast<double>(mark.at_us) * 1e-6);
+}
+
 void Presenter::Discard(Frame& frame) {
 	m_impl->frames.Release(&frame);
 }
@@ -2620,6 +3073,7 @@ double Presenter::PendingSlotIn() {
 
 bool Presenter::FrameGenTick() {
 	Common::LockGuard lock(m_impl->present_mutex);
+	m_impl->ChooseDetourWaits();
 	return m_impl->framegen.Vblank();
 }
 
@@ -2645,11 +3099,12 @@ void Presenter::Impl::DrawRealAhead(Frame& real) {
 		}
 		if (ok) {
 			const bool overlay_wanted = PerformanceOverlayEnabled();
-			const auto tick           = Draw(&real, overlay_wanted, again);
+			const auto tick           = Draw(&real, overlay_wanted, again, DrawnFor::FrameGenAhead);
 			real.present_tick         = tick;
 			if (layers[1].frame != nullptr) {
 				layers[1].frame->present_tick = tick;
 			}
+			StreamBehind(&real);
 			ahead.push_back({swapchain.Current(), &real, real.serial, layers[1],
 			                 layers[1].frame != nullptr ? layers[1].frame->serial : 0, overlay_wanted, visual.revision});
 		}

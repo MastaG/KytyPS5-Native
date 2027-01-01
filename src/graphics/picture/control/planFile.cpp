@@ -55,7 +55,7 @@ std::string MemoryJson(const Plan& p) {
 	       ", \"source_mib\": " + std::to_string(p.source_mib) + ", \"partial\": " + Json(p.mib_partial) + ", \"budget_mib\": " + MiB(p.budget_mib) + "}";
 }
 std::string OptionJson(const char* value, const OptionState& o) {
-	return "{\"value\": " + Json(value) + ", \"ok\": " + Json(o.ok) + ", \"reason\": " + Json(o.reason) +
+	return "{\"value\": " + Json(value) + ", \"ok\": " + Json(o.ok) + (o.hidden ? ", \"hidden\": true" : "") + ", \"reason\": " + Json(o.reason) +
 	       ", \"hint\": " + Json(o.ok ? "" : ReasonText(o.reason)) + ", \"note\": " + Json(o.note) +
 	       ", \"note_text\": " + Json(o.note.empty() ? "" : ReasonText(o.note)) + ", \"mib\": " + MiB(o.mib) + ", \"when\": " + Json(WhenKey(o.when)) + "}";
 }
@@ -70,14 +70,15 @@ std::string RowJson(RowKey k, const RowPlan& r) {
 }
 std::string FallbackJson(const Fallback& f) {
 	return "{\"row\": " + Json(f.row) + ", \"asked\": " + Json(f.asked) + ", \"running\": " + Json(f.running) +
-	       ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"waits\": " + Json(f.waits) + ", \"text\": " + Json(FallbackText(f)) + "}";
+	       ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"state\": " + Json(StateKey(f.state)) + ", \"value\": " + Json(f.value) +
+	       ", \"code\": " + Json(Catalog::kFallbackReasons[static_cast<size_t>(f.code)].code) + ", \"waits\": " + Json(!FallbackLasting(f)) + ", \"text\": " + Json(FallbackText(f)) + "}";
 }
 } // namespace
 
 std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written,
                      const std::string* status) {
 	return "{\"schema\": \"kyty-image-plan\", \"version\": 1, \"title\": " + Json(caps.title_id) + ", \"written\": " + std::to_string(written) +
-	       ", \"hdr\": " + Json(disp.hdr) + ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " +
+	       ", \"hdr\": " + Json(disp.hdr) + ", \"keeps_speed\": " + Json(disp.keeps_speed) + ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " +
 	       Json(status != nullptr ? *status : StatusLine(plan, caps, s, disp)) + ", \"memory\": " + MemoryJson(plan) + ", \"rows\": " +
 	       List(plan.rows.size(), [&](size_t i) { return RowJson(static_cast<RowKey>(i), plan.rows[i]); }) + ", \"fallbacks\": " +
 	       List(std::min(plan.fallbacks.size(), kMaxFallbacks), [&](size_t i) { return FallbackJson(plan.fallbacks[i]); }) + "}\n";

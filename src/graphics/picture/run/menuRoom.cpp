@@ -22,14 +22,18 @@ Control::MemBudget MenuRoom::Now(const Control::ImageSettings* staged) {
 	auto with  = choices_.Now(); // one of Kyty's, whichever: the sizes are the same for all of them
 	if (with.upscaler == Control::UpscalerKind::Game) with.upscaler = Control::UpscalerKind::Fsr3;
 	Control::MemBudget m {.now = choices_.SizesWith(with), .render_counts = choices_.RowSizesUpscaler(), .fit = upscaler_.Fits()};
+	int between = 0; // the lines staged, which can lie between two levels
 	if (staged != nullptr && m.render_counts) { // (a Scale of a table waits for the mode's best size: until then all stays)
 		if (title_.Profile().render_sizes) {
 			if (staged->render.kind != Kind::Scale) with.level = Control::WithRow(with, staged->render, choices_.Facts()).level;
 		} else if (staged->render_h > 0) {
-			with.level = RenderResolution::LevelForHeight(staged->render_h);
+			with.level = RenderResolution::LevelForHeight(staged->render_h); // (the next step below it: the output comes to the same)
+			between    = staged->render_h;
 		}
 	}
 	m.staged = choices_.SizesWith(with);
+	if (between > 0) m.staged.render_h = between;
+	if (title_.PssrSession() && m.staged.output_h > with.output_h) m.kept_output = with.output_h; // (0: 4K is chosen)
 	if (!title_.Switches().helper.room_guard) return m; // (no start is refused for memory then)
 	if (const double read = read_.load(); read != 0 && MonoSec() - read < pace_.old) {
 		m.budget_mib = static_cast<int>(budget_.load());

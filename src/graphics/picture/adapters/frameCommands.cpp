@@ -185,6 +185,14 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 	Gpu::RunIf(out, at.page.TableVa(at.Own(SetId::Flags)), work, at.compute_ring);
 }
 
+void EmitTimesExposure(Gpu::Words& out, const FrameTables& at, const Gpu::Texture& output, const Gpu::Texture& exposure, Size size) {
+	Gpu::WaitForWrites(out, at.compute_ring);
+	const TableRef own = at.Own(SetId::PssrTm); // (as OutputWay::Expand writes it, which can be in the same frame; the first image is not read here)
+	auto*          to  = at.page.Table(own);
+	Gpu::WriteImages(to + 8, {&output, &exposure});
+	Run(out, at, ProgramId::TimesExposure, own, 0, size);
+}
+
 void EmitLastPassStandIn(Gpu::Words& out, FrameTables& at, const CapturedFrame& s) {
 	Gpu::Words work;
 	EmitPlainScale(work, at, at.Take(2), s.res[kColor].t, s.n, s.res[kOutput].t, Extent(s, kOutput)); // (tables that EmitOutput takes on the other ways)

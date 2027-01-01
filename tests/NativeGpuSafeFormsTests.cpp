@@ -1,6 +1,8 @@
 // The safe-forms scan (graphics/native_gpu/nativeSafeForms.h) on synthetic PM4: one or more packets per form of rule
 // 7.2, both rings, and the walk through IBs, chains and REWIND. CPU only.
 
+#include "graphics/native_gpu/gpuTurns.h"
+#include "graphics/native_gpu/nativePassthrough.h"
 #include "graphics/native_gpu/nativePm4.h"
 #include "graphics/native_gpu/nativeSafeForms.h"
 
@@ -1330,7 +1332,7 @@ void TestPlanParts() {
 		seed = seed * 1664525u + 1013904223u;
 		return (seed >> 8u) % n;
 	};
-	uint32_t parts = 0, behind = 0;
+	uint32_t parts = 0, jobs = 0, under = 0, behind = 0, run = 0;
 	for (int round = 0; round < 600; round++) {
 		const bool gates = round >= 300; // Options::gate_runs: the GPU runs every such wait but the ones on kLabel + 12
 		PlanScan   whole;
@@ -1338,7 +1340,8 @@ void TestPlanParts() {
 			std::vector<uint32_t> w;
 			for (uint32_t i = 0; i < count; i++) {
 				std::vector<uint32_t> p;
-				switch (rnd(calls ? 12 : 8)) {
+				switch (rnd(calls ? 14 : 10)) {
+					case 9: p = {Pkt3(0x59, 1), 0x80000000u}; break; // a valid REWIND
 					case 0: p = {Pkt3(0x76, 2), 0x216, rnd(9)}; break;
 					case 1: p = WriteData(kLabel + 4ull * rnd(4), 1); break;
 					case 2: p = Wait(kLabel + 4ull * rnd(4), 3, 1); break;
@@ -1347,6 +1350,18 @@ void TestPlanParts() {
 					case 5: p = {Pkt3(0x79, 2), 0x242, rnd(9)}; break;
 					case 6: p = {Pkt3(0x22, 4), Lo(kLabel), Hi(kLabel), 0, 3, Pkt3(0x76, 2), 0x216, 5}; break;
 					case 7: p = {Pkt3(0x2D, 2), 3, 2}; break;
+					case 8: { // draws under a predicate, with a cut in between
+						p              = {Pkt3(0x20, 3), (1u + rnd(2)) << 16u, 0, 16, Pkt3(0x2D, 2), 3, 2};
+						const auto cut = WriteData(kLabel + 4ull * rnd(4), 1), wait = Wait(kLabel + 4ull * rnd(4), 3, 1);
+						p.insert(p.end(), cut.begin(), cut.end());
+						p.insert(p.end(), wait.begin(), wait.end());
+						if (calls) { // the CP enters and leaves an IB there: a job could end
+							const uint64_t ib = kIb + 0x10000ull * rnd(8);
+							for (const uint32_t w2: {Pkt3(0x3F, 3), Lo(ib), Hi(ib), static_cast<uint32_t>(whole.mem.blocks[ib].size()) | (1u << 23u)}) p.push_back(w2);
+						}
+						for (const uint32_t w2: {Pkt3(0x2D, 2), 3u, 2u, Pkt3(0x20, 3), 0u, 0u, 0u}) p.push_back(w2);
+						break;
+					}
 					default: {
 						const uint64_t ib = kIb + 0x10000ull * rnd(8);
 						p = {Pkt3(0x3F, 3), Lo(ib), Hi(ib), static_cast<uint32_t>(whole.mem.blocks[ib].size()) | (1u << 23u)};
@@ -1368,10 +1383,28 @@ void TestPlanParts() {
 		const SF::Plan& want = whole.P();
 
 		SF::Options opt = whole.opt;
+		bool turned     = false;
 		opt.part        = [&] { return rnd(3) == 0; };
 		if (gates) {
 			opt.gate_runs = [](uint32_t control, uint64_t addr, bool wide) { return (control & 0x17u) == 0x13u && !wide && addr != kLabel + 12u; };
 		}
+		if (round % 2 != 0) opt.turn = [&] { return turned = rnd(3) == 0; }; // (a job ends there)
+		opt.turn_gated = round % 4 == 1; // (also behind a gate)
+		opt.part_runs  = round % 3 != 0;
+		bool       first      = true;
+		bool       gate       = false; // one lies in a part before
+		bool       predicated = false; // whether the packets so far leave a predicate set
+		const auto follow     = [&](const SF::Plan& p) {
+			for (const SF::PlanItem& i: p.items) {
+				for (uint64_t va = i.va; i.kind == K::Segment && va < i.va + 4ull * i.dw;) {
+					const bool      here = va >= kTop && va < kTop + 4ull * top.size();
+					const uint32_t* w    = here ? top.data() + (va - kTop) / 4 : whole.mem.View(va, 1);
+					if (w == nullptr) break;
+					if (((w[0] >> 8u) & 0xffu) == 0x20u) predicated = w[1] != 0;
+					va += 4ull * (((w[0] >> 16u) & 0x3fffu) + 2u);
+				}
+			}
+		};
 		SF::BufferScan scan;
 		std::vector<std::pair<uint64_t, uint32_t>> got_items, want_items; // a segment by its dwords, a cut whole
 		std::vector<std::array<uint32_t, 3>>       got_regs, want_regs;
@@ -1402,24 +1435,146 @@ void TestPlanParts() {
 		for (;;) {
 			Check(scan.Result().plan.refuse == want.refuse, "parts: refused as the whole is");
 			add(scan.Result().plan, scan.Result(), &got_items, &got_regs, &got_waits, &got_forms);
+			Check(scan.Result().behind_gate == gate, "parts: one behind a gate says so");
+			behind += gate ? 1u : 0u;
 			for (const SF::PlanItem& i: scan.Result().plan.items) {
 				const bool runs = gates && i.kind == K::GateWait && i.ctx == SF::kGateRuns;
-				Check(!more || runs || (i.kind != K::GateWait && i.kind != K::GateLod), "parts: nothing taken behind a gate");
 				Check(!runs || i.addr != kLabel + 12u, "parts: a gate the GPU does not run is none it runs");
-				behind += more && runs ? 1u : 0u;
+				run += more && runs ? 1u : 0u;
+				gate = gate || (i.kind == K::GateWait && !runs) || i.kind == K::GateLod;
 			}
+			Check(!more || !gate || (opt.turn_gated && turned), "parts: none ends behind a gate but a job, where that is allowed");
+			Check(!more || !opt.part_runs || !std::exchange(first, false) ||
+			          std::any_of(scan.Result().plan.items.begin(), scan.Result().plan.items.end(), [](const SF::PlanItem& i) { return i.kind == K::Segment && i.dw != 0; }),
+			      "parts: the first has a segment");
 			if (!more) {
 				break;
 			}
 			parts++;
+			follow(scan.Result().plan);
+			if (std::exchange(turned, false)) {
+				jobs++;
+				under += predicated ? 1u : 0u;
+			}
 			more = scan.Next();
 		}
 		Check(got_items == want_items && got_regs == want_regs && got_waits == want_waits && got_forms == want_forms &&
 		          scan.Result().plan.slot_pushed == want.slot_pushed,
 		      "parts: what they plan is what the whole does");
 	}
-	Check(parts > 300, "parts: buffers were taken in parts");
-	Check(behind > 30, "parts: buffers went on in parts behind a gate the GPU runs");
+	Check(parts > 300 && jobs > 100 && behind > 50, "parts: buffers were taken in parts, behind gates too");
+	Check(under == 0, "parts: no job ends under a predicate");
+	Check(run > 30, "parts: buffers went on in parts behind a gate the GPU runs");
+}
+
+// Options::part_runs: no part without something that runs, a buffer's first not without a span, whatever it begins with and wherever it could be cut.
+void TestPartRuns() {
+	namespace NG                             = Libs::Graphics::NativeGpu;
+	const std::vector<uint32_t> rewind       = {Pkt3(0x59, 1), 0x80000000u};
+	constexpr uint64_t          kNext        = kIb + 0x10000u;
+	const auto                  call         = [](uint64_t to, size_t dw) { return std::vector<uint32_t> {Pkt3(0x3F, 3), Lo(to), Hi(to), static_cast<uint32_t>(dw) | (1u << 23u)}; };
+	const auto                  runs         = [](const SF::Plan& p) {
+		return std::any_of(p.items.begin(), p.items.end(), [](const SF::PlanItem& i) {
+			return i.kind != K::Call && i.kind != K::Chain && i.kind != K::Rewind && i.kind != K::AfterWait;
+		});
+	};
+	// The buffer in parts, cut wherever `ask` says so: the spans of its first part and of all of them, by the layout itself.
+	struct Taken {
+		size_t first = 0, all = 0;
+		int    parts = 0;
+		bool   empty = false; // a later part has nothing that runs
+	};
+	bool       batched = false; // the packets walked in batches, as in the emulator, or one by one
+	const auto take    = [&](PlanScan& s, const std::vector<uint32_t>& top, bool on, bool turn, std::function<bool()> ask) {
+		s.mem.blocks[kTop] = top;
+		SF::Options opt    = s.opt;
+		opt.view           = [&s](uint64_t va, uint64_t dwords) { return s.mem.View(va, dwords); };
+		opt.part_runs      = on;
+		opt.one_by_one     = !batched;
+		opt.keep_ctx       = &NG::PassthroughKeepContext();
+		opt.keep_sh        = &NG::PassthroughKeepSh();
+		(turn ? opt.turn : opt.part) = std::move(ask);
+		NG::PassthroughLayout::Guest guest;
+		guest.read       = [&s](uint64_t va, void* dst, size_t bytes) { return s.mem.Read(va, dst, bytes); };
+		guest.gpu_mapped = [](uint64_t) { return true; };
+		NG::PassthroughLayout lay;
+		std::vector<uint32_t> stream;
+		SF::BufferScan        scan;
+		Taken                 t;
+		for (bool more = scan.Begin(kTop, static_cast<uint32_t>(top.size()), opt);; more = scan.Next()) {
+			const char* why = lay.Lay(scan.Result().plan, 0, guest, &stream);
+			Check(why == nullptr || !on, "part_runs: laid out");
+			if (why != nullptr) { // (the translator takes the buffer)
+				return Taken {0, 0, 1};
+			}
+			t.first = t.parts++ == 0 ? lay.spans.size() : t.first;
+			t.all += lay.spans.size();
+			t.empty = t.empty || (more && !runs(scan.Result().plan));
+			if (!more || (t.parts == 1 && lay.spans.empty())) { // (PassthroughTake: no spans, the translator takes all of it)
+				return t;
+			}
+		}
+	};
+	const auto always = [] { return true; }; // a CP that has run dry, or a frame that seems small
+	const std::vector<uint32_t> safe = {Pkt3(0x93, 8), 0x06000113u, Lo(kLabel), Hi(kLabel), 0, 0, 0xffffffffu, 0xffffffffu, 0x19};
+	const std::vector<uint32_t> pad  = {Pkt3(0x79, 2) | 4u, 0x342, 0xcb000021u, Pkt3(0x10, 3), NG::kWaitFlipPadMagic, 0, 0};
+	Check(NG::WaitFlipGroupDw(Cat({safe, pad}), 0) == 16, "part_runs: the wait's group");
+	PlanScan s;
+	s.mem.blocks[kNext] = Draw();
+	s.mem.blocks[kIb]   = Cat({rewind, Draw(), call(kNext, Draw().size()), rewind, call(kNext, Draw().size()), Draw()});
+	const auto chunk    = call(kIb, s.mem.blocks[kIb].size());
+	s.mem.blocks[kNext + 0x10000u] = Cat({safe, pad});
+	const auto group               = call(kNext + 0x10000u, safe.size() + pad.size());
+	for (const auto& begin: {rewind, ReleaseMem(kLabel, 0, 0, 4), group, Cat({rewind, safe, pad})}) { // what a buffer can begin with that is no span
+		const auto top = Cat({begin, chunk, rewind, chunk, Draw()});
+		for (const bool turn: {false, true}) {
+			batched         = !batched;
+			const Taken off = take(s, top, false, turn, always), on = take(s, top, true, turn, always);
+			Check(off.first == 0 && off.parts == 1, "part_runs: off, the first part has no span and the translator takes the buffer");
+			Check(on.first != 0 && on.parts > 3 && on.all >= 9 && !on.empty, "part_runs: on, it goes in parts, each with something that runs");
+		}
+	}
+	// A wait and its group at every place of a batch, in the first part and in a later one: no part ends inside the group.
+	batched         = true;
+	uint32_t cuts   = 0;
+	for (int before = 0; before < 70; before++) {
+		for (const bool later: {false, true}) {
+			std::vector<uint32_t> w;
+			if (later) w = Cat({Draw(), ReleaseMem(kLabel, 0, 0, 4)});
+			for (int k = 0; k < before; k++) w.insert(w.end(), {Pkt3(0x10, 1), 0u});
+			const Taken t = take(s, Cat({w, safe, pad, Draw(), chunk, Draw()}), true, true, always);
+			Check(t.first != 0, "part_runs: a wait's group in one part, wherever it lies");
+			cuts += static_cast<uint32_t>(t.parts) - 1u;
+		}
+	}
+	Check(cuts > 140, "part_runs: ... and the buffers were cut");
+	batched            = false;
+	const auto release = ReleaseMem(kLabel, 0, 0, 4);
+	// What follows the group in its segment counts.
+	Check(take(s, Cat({rewind, safe, pad, Draw(), chunk, Draw()}), true, false, always).first == 1, "part_runs: a segment that goes on behind the group");
+	Check(take(s, Cat({Draw(), safe, pad, Draw(), release, Draw()}), true, true, always).parts == 2, "part_runs: no cut between a WaitUntilSafe and its group");
+	Check(take(s, Cat({Draw(), release, release, Draw()}), true, true, always).parts == 3, "part_runs: a later part needs no segment, a release is enough");
+	s.mem.blocks[kNext] = rewind;
+	Check(take(s, Cat({rewind, call(kNext, 2), rewind}), true, false, always).parts == 1, "part_runs: nothing that runs, no part");
+	// GpuTurns learns a frame's size from the edges it is asked at. A buffer that the translator takes whole has hardly any: the frame seemed small, every edge
+	// was a cut, the first part empty, and so on for good. It begins with frames that are small (a loading screen), and with part_runs it does not stay.
+	s.mem.blocks[kNext] = Draw();
+	std::vector<uint32_t> large = rewind;
+	for (int k = 0; k < 40; k++) large = Cat({large, Draw(), call(kNext, Draw().size())});
+	s.mem.blocks[kIb] = large;
+	const auto top    = Cat({rewind, call(kIb, large.size()), Draw()});
+	for (const bool on: {false, true}) {
+		NG::GpuTurns turns;
+		int          whole = 0, parts = 0;
+		for (uint32_t frame = 0; frame < 60; frame++) {
+			for (int b = 0; b < (frame < 20 ? 1 : 8); b++) {
+				const Taken t = take(s, frame < 20 ? Cat({Draw(), call(kNext, Draw().size()), Draw()}) : top, on, true, [&] { return turns.Edge(16, frame); });
+				whole += frame >= 40 && t.first == 0 ? 1 : 0;
+				parts += frame >= 40 ? t.parts - 1 : 0;
+			}
+		}
+		Check(on ? whole == 0 && parts >= 20 * 14 && parts <= 20 * 18 : whole == 20 * 8, "part_runs: a frame goes in about 16 parts again, and stayed with the translator");
+	}
 }
 
 // The rest of a buffer (BufferScan::From, FlattenTails, AdvanceTails): from any packet on, and from where a part begins,
@@ -2286,6 +2441,7 @@ int main() {
 	TestPlanTableTracked();
 	TestPlanBatches();
 	TestPlanParts();
+	TestPartRuns();
 	TestBufferRest();
 	TestPlanLimits();
 	TestGpuWrittenBytes();

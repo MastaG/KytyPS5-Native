@@ -18,6 +18,7 @@
 #include "graphics/picture/run/notices.h"
 #include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
+#include "graphics/picture/run/toneRoute.h"
 #include "graphics/picture/run/upscaler.h"
 
 namespace Picture::Run {
@@ -29,6 +30,7 @@ struct GameRun {
 	Title       title;
 	Choices     choices;
 	OwnPage     page;
+	ToneRoute   tone;
 	Guides      guides;
 	HudPicture  hud;
 	Upscaler    upscaler;

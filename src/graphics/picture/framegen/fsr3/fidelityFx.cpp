@@ -11,6 +11,8 @@
 		}                                                                                                                               \
 	} while (false)
 
+FfxErrorCode GetDeviceCapabilitiesVK(FfxInterface* backendInterface, FfxDeviceCapabilities* deviceCapabilities); // the Vulkan backend's (ffx_vk.cpp), in no header
+
 namespace Picture::FrameGen::Fsr3 {
 namespace {
 
@@ -23,16 +25,23 @@ FfxBackbufferTransferFunction TransferFunction(Encoding e) {
 	return e.linear ? FFX_BACKBUFFER_TRANSFER_FUNCTION_SCRGB : FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
 }
 
-float MaxLuminance(Encoding e) {
-	if (e.pq) return kHdrPeakNits;
-	return e.linear ? 80.0f : 1.0f; // FidelityFX divides scRGB by (max - min) / 80: a range of 0 to 80 leaves linear SDR as it is
-}
-
 FfxResource Resource(vk::Image image, const VkImageCreateInfo& info, const wchar_t* name, FfxResourceUsage usage, FfxResourceStates state) {
 	return ffxGetResourceVK(static_cast<VkImage>(image), ffxGetImageResourceDescriptionVK(static_cast<VkImage>(image), info, usage), name, state);
 }
 
+// FidelityFX takes 16-bit shaders where the device could have them; whether it is to use them is for Settings::half_precision to say.
+FfxErrorCode CapabilitiesWithoutHalf(FfxInterface* backend, FfxDeviceCapabilities* out) {
+	const FfxErrorCode error = GetDeviceCapabilitiesVK(backend, out);
+	out->fp16Supported       = false;
+	return error;
+}
+
 } // namespace
+
+float MaxLuminance(Encoding e) {
+	if (e.pq) return kHdrPeakNits;
+	return e.linear ? 80.0f : 1.0f; // FidelityFX divides scRGB by (max - min) / 80: a range of 0 to 80 leaves linear SDR as it is
+}
 
 FfxResource ReadResource(const OwnedImage& image, const wchar_t* name, bool lasting) {
 	auto r = Resource(image.Get(), image.info, name, FFX_RESOURCE_USAGE_READ_ONLY, FFX_RESOURCE_STATE_COMPUTE_READ);
@@ -50,6 +59,10 @@ bool FidelityFx::MakeBackend() {
 	device_context.vkDevice         = static_cast<VkDevice>(g.device);
 	device_context.vkPhysicalDevice = static_cast<VkPhysicalDevice>(g.physical_device);
 	device_context.vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+	if (queues == Queues::Any && g.present_queue != nullptr) {
+		device_context.kytySharedFamilies    = g.both_queue_families.data();
+		device_context.kytySharedFamilyCount = static_cast<uint32_t>(g.both_queue_families.size());
+	}
 	const size_t size               = (ffxGetScratchMemorySizeVK(device_context.vkPhysicalDevice, 3) + 63u) & ~size_t {63};
 	scratch.reset(static_cast<uint8_t*>(std::aligned_alloc(64, size)));
 	if (!scratch) {
@@ -58,6 +71,7 @@ bool FidelityFx::MakeBackend() {
 	}
 	std::memset(scratch.get(), 0, size);
 	KYTY_FFX(ffxGetInterfaceVK(&backend, ffxGetDeviceVK(&device_context), scratch.get(), size, 3)); // (3 contexts: flow, interpolation, shared)
+	if (!half) backend.fpGetDeviceCapabilities = CapabilitiesWithoutHalf;
 	return true;
 }
 
@@ -91,10 +105,14 @@ bool FidelityFx::MakeContexts(const Sizes& sizes) {
 	KYTY_FFX(ffxOpticalflowContextCreate(&optical_flow, &flow));
 	has_flow = true;
 
+	const bool fill_weights_apart = fill_image == Settings::FillImage::Always ||
+	                                (fill_image == Settings::FillImage::TenBit && sizes.format == vk::Format::eA2B10G10R10UnormPack32);
 	FfxFrameInterpolationContextDescription description {};
 	description.flags = ((sizes.depth & 1u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED : 0u) |
 	                    ((sizes.depth & 2u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE : 0u) |
-	                    (sizes.pq ? FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT : 0u);
+	                    (sizes.pq ? FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT : 0u) |
+	                    (filtered_reads ? KYTY_FFX_FRAMEINTERPOLATION_FILTERED_READS : 0u) | // (Interpolate always asks for the whole picture)
+	                    (fill_weights_apart ? KYTY_FFX_FRAMEINTERPOLATION_FILL_IMAGE : 0u);
 	description.maxRenderSize                     = {sizes.guides.width, sizes.guides.height};
 	description.displaySize                       = {sizes.frame.width, sizes.frame.height};
 	description.backBufferFormat                  = ffxGetSurfaceFormatVK(static_cast<VkFormat>(sizes.format));

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -60,6 +61,20 @@ struct WatchConfig {
 	double  gfx_ms    = 600.0;  // T1: no gfx progress for this long
 	double  stream_ms = 3000.0; // T1s: the CP parked on a streamed DCB's next chunk for this long
 	double  margin_ms = 1000.0; // the stop must be done this long before amdgpu's timer fires
+	double  poll_ms   = 20.0;   // from one look to the next
+	// The CP parked that long, or its job this old while it is parked (0: no such limit): the watchdog ends the chain and the
+	// title goes on. false (KYTY_NATIVE_GPU_WATCH_STREAM_END=0): T1s ends the title.
+	bool   stream_end = false;
+	double chain_ms   = 0.0;
+	double grace_ms   = 250.0; // for the CP to leave a chain just ended
+	// Time in which the watchdog itself did not run is not counted as a stall (it is with KYTY_NATIVE_GPU_WATCH_STANDSTILL=0): the title,
+	// whose threads may owe the GPU what it waits for, did not run then either. Only that is asked, not the kernel's count of
+	// waiting for memory: a GPU that hangs stops most of the title's threads, and then one that swaps is enough to raise it.
+	bool   standstill = false;
+	// What is not counted must not take a hang past amdgpu's timer where that resets the GPU (amdgpu.gpu_recovery other than 0, or
+	// not known): the BC-250 does not come back from it. So from the last moment at which a stop still has its time, all of the
+	// stall counts (LatestMs), as without the switch. With 0 the timer resets nothing, and what comes late is only late.
+	bool   recovery = true;
 
 	// T1's default: 30% of amdgpu's timeout, between 0.5 and 1.5 s. The audit (PR-9) saw gfx waits up to 54 ms and
 	// jobs up to 69 ms, so 1.5 s is a 20x margin; 1.5 s also leaves the stop 2.5 s of a 5 s timeout.
@@ -79,10 +94,12 @@ struct WatchConfig {
 // One poll of the watchdog. Times in ms on one clock.
 struct WatchSample {
 	double                  now_ms        = 0.0;
+	double                  planned_ms    = 0.0;   // when this poll was to be (0: not known, then none is late)
 	bool                    gfx_pending   = false; // a gfx job of ours has not signalled
 	double                  gfx_start_ms  = 0.0;   // the oldest one's start estimate (submit, or the one before it signalling)
 	std::array<uint32_t, 3> progress {};           // the gfx rings' tracker words and the stream's chunk counter
-	bool                    stream_parked = false; // the CP has entered the last published chunk of an open stream
+	bool                    stream_parked = false; // the CP waits for a chunk of an open stream that is not published yet
+	bool                    stream_last   = false; // it is in the last chunk published, or not told apart from that: it may hang there, or wait for the CPU
 	bool                    fault_valid   = false; // AMDGPU_INFO_GPUVM_FAULT answered
 	GpuvmFault              fault;
 	bool                    reset = false; // our fence came back with an error, or the context is guilty / lost VRAM
@@ -90,7 +107,9 @@ struct WatchSample {
 
 enum class WatchTrigger {
 	None,
-	StreamParkLog, // the CP waits for a chunk the worker owes: logged once, a CPU-side stall
+	StreamParkLog, // the CP waits for a chunk the worker owes, or stands in the last one, for T1: logged once
+	StandstillLog, // the limit is over by the clock, and not without the time in which nobody watched, which is more than one look's: logged once
+	StreamEnd,     // ... for too long: the chain is to be ended, the worker starts a new one
 	GfxStall,      // T1
 	StreamStall,   // T1s
 	VmFault,       // T2
@@ -100,6 +119,8 @@ enum class WatchTrigger {
 inline const char* WatchTriggerName(WatchTrigger t) {
 	switch (t) {
 		case WatchTrigger::StreamParkLog: return "stream park";
+		case WatchTrigger::StandstillLog: return "standstill";
+		case WatchTrigger::StreamEnd: return "stream end";
 		case WatchTrigger::GfxStall: return "gfx stall";
 		case WatchTrigger::StreamStall: return "stream stall";
 		case WatchTrigger::VmFault: return "GPU page fault";
@@ -108,16 +129,26 @@ inline const char* WatchTriggerName(WatchTrigger t) {
 	}
 }
 
+// StandstillLog's line. It is neither the find of a hang nor a word on how the title fares: the GPU may hang all the same, and what
+// tells how a run ended (tools/, run-ending) looks for the name of that trigger.
+inline std::string StandstillLine(double missed_ms, uint64_t so_far, const char* detail) {
+	char line[640];
+	std::snprintf(line, sizeof(line), "native watch: Kyty itself did not run for %.0f ms while the GPU was waited for; they are not counted (%llu so far; %s)\n", missed_ms,
+	              static_cast<unsigned long long>(so_far), detail);
+	return line;
+}
+
 class WatchDecider {
 public:
 	explicit WatchDecider(const WatchConfig& c): m_c(c) {}
 
 	WatchTrigger Feed(const WatchSample& s) {
-		if (!m_have_progress || s.progress != m_progress) {
+		const bool moved = !m_have_progress || s.progress != m_progress;
+		if (moved) {
 			m_progress      = s.progress;
 			m_t_progress    = s.now_ms;
 			m_have_progress = true;
-			m_park_logged   = false;
+			m_logged        = false;
 		}
 		if (s.reset) {
 			return WatchTrigger::Reset;
@@ -132,23 +163,58 @@ public:
 			}
 		}
 		if (!s.gfx_pending) {
-			m_park_logged = false;
+			m_logged   = false;
+			m_counting = false;
 			return WatchTrigger::None;
 		}
-		m_start = s.gfx_start_ms;
-		// Stuck: the oldest job has been the oldest that long, and no progress word moved that long.
-		const double stalled = s.now_ms - std::max(m_t_progress, s.gfx_start_ms);
+		if (moved || !m_counting || s.gfx_start_ms != m_start) {
+			m_start    = s.gfx_start_ms;
+			m_counting = true;
+			m_ended    = false;
+			m_told     = false;
+			m_missed   = 0.0;
+			m_from     = std::max(m_t_progress, s.gfx_start_ms);
+		}
+		// Stuck: the oldest job has been the oldest that long, and no progress word moved that long, while this thread watched.
+		const double whole = std::max(0.0, s.now_ms - m_from);
+		if (m_c.standstill && s.planned_ms > 0.0) {
+			m_missed = std::min(whole, m_missed + std::max(0.0, s.now_ms - s.planned_ms));
+		}
+		const double watched = whole - m_missed;
+		const double stalled = m_c.recovery && s.now_ms >= LatestMs() ? whole : watched;
+		if (s.stream_parked && m_c.stream_end) {
+			// The worker is late, not the GPU. The chain ends before amdgpu's timer for its job does, whatever held the worker
+			// up; asked again if the chain is still there.
+			const bool due = stalled >= m_c.stream_ms || (m_c.chain_ms > 0.0 && s.now_ms - s.gfx_start_ms >= m_c.chain_ms);
+			if (due && (!m_ended || watched - m_ended_at >= m_c.grace_ms)) {
+				m_ended    = true;
+				m_ended_at = watched;
+				return WatchTrigger::StreamEnd;
+			}
+		}
 		if (s.stream_parked) {
-			if (stalled >= m_c.stream_ms) {
+			if (stalled >= m_c.stream_ms && !m_c.stream_end) {
 				return WatchTrigger::StreamStall;
 			}
-			if (stalled >= m_c.gfx_ms && !m_park_logged) {
-				m_park_logged = true;
-				return WatchTrigger::StreamParkLog;
+			if (TellStandstill(whole, m_c.stream_ms)) {
+				return WatchTrigger::StandstillLog;
 			}
-			return WatchTrigger::None;
+			return LogOnce(stalled);
 		}
-		return stalled >= m_c.gfx_ms ? WatchTrigger::GfxStall : WatchTrigger::None;
+		if (m_ended) {
+			// The CP was given the end of its chain and takes it at once, unless it hangs in what lies before.
+			return stalled >= m_c.gfx_ms && watched - m_ended_at >= m_c.grace_ms ? WatchTrigger::StreamStall : WatchTrigger::None;
+		}
+		// In the last chunk it may hang, or stand at a wait of the title's for what the CPU gives it. Which of the two is not
+		// known, so it has as long as a parked one.
+		const double limit = s.stream_last ? std::max(m_c.gfx_ms, m_c.stream_ms) : m_c.gfx_ms;
+		if (stalled >= limit) {
+			return WatchTrigger::GfxStall;
+		}
+		if (TellStandstill(whole, limit)) {
+			return WatchTrigger::StandstillLog;
+		}
+		return s.stream_last ? LogOnce(stalled) : WatchTrigger::None;
 	}
 
 	// When amdgpu's timer fires for the oldest job at the latest, less the margin: it may run from the job's start
@@ -159,18 +225,56 @@ public:
 		}
 		return m_start + static_cast<double>(m_c.t_gfx_ms) - m_c.margin_ms;
 	}
+	// When a stop that begins now has to be done: by then, or, where that leaves no time for the wave kill (what was found so
+	// late: a chain or a standstill near the timer's end), 2 s from now, as after a reset. With amdgpu.gpu_recovery=0 the
+	// timer resets nothing (amdgpu_job_timedout, Linux 7.3.9: no soft recovery, no reset of the ring or the block): it notes the
+	// GPU's state, sets an error on the job's fence without signalling it, and stops the ring's timer. So waves that nobody kills
+	// keep the ring for good, and no later job there is timed. A timeout of 4 s or less never had the time: there only a stop
+	// that begins too late gets it.
+	[[nodiscard]] double StopByMs(double now) const {
+		const double by = DeadlineMs();
+		return m_c.t_gfx_ms < 0 || by - now <= LeastMs() ? now + 2000.0 : by;
+	}
+	// The last moment at which a stop that begins is done by DeadlineMs. Infinite without a timeout.
+	[[nodiscard]] double LatestMs() const { return DeadlineMs() - LeastMs(); }
 	[[nodiscard]] double LastProgressMs() const { return m_t_progress; }
 	[[nodiscard]] double StartMs() const { return m_start; }
+	[[nodiscard]] double MissedMs() const { return m_counting ? m_missed : 0.0; } // of the present stall, not watched and not counted
 	[[nodiscard]] const GpuvmFault& Fault() const { return m_fault; }
 	[[nodiscard]] const WatchConfig& Config() const { return m_c; }
 
 private:
+	static constexpr double kKillMs = 1000.0; // L1's time (KYTY_NATIVE_GPU_WATCH_L1_MS), and what Shadow::StopAndExit wants left for L2
+
+	[[nodiscard]] double LeastMs() const { return m_c.t_gfx_ms > 4000 ? kKillMs : 0.0; }
+	// (Every look is a little late. That alone, summed up, is no standstill.)
+	bool TellStandstill(double whole, double limit) {
+		if (whole < limit || m_missed <= m_c.poll_ms || m_told) {
+			return false;
+		}
+		m_told = true;
+		return true;
+	}
+	WatchTrigger LogOnce(double stalled) {
+		if (stalled < m_c.gfx_ms || m_logged) {
+			return WatchTrigger::None;
+		}
+		m_logged = true;
+		return WatchTrigger::StreamParkLog;
+	}
+
 	WatchConfig             m_c;
-	double                  m_start         = 0.0;
+	double                  m_from     = 0.0;   // the stall began here
+	double                  m_missed   = 0.0;   // of it, not watched
+	bool                    m_counting = false;
+	bool                    m_told     = false; // StandstillLog was given for this stall
+	bool                    m_ended    = false; // StreamEnd was
+	double                  m_ended_at = 0.0;   // so far into it, watched
+	double                  m_start    = 0.0;
 	std::array<uint32_t, 3> m_progress {};
 	double                  m_t_progress    = 0.0;
 	bool                    m_have_progress = false;
-	bool                    m_park_logged   = false;
+	bool                    m_logged        = false;
 	GpuvmFault              m_fault;
 	bool                    m_have_fault = false;
 };

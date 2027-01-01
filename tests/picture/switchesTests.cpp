@@ -41,6 +41,7 @@ const Switch kSwitches[] = {
     {"KYTY_HLX_RT", "1", "0", [](const Switches& s) { return s.helper.realtime; }, false},
     {"KYTY_HLX_BACKEND", "vulkan", "d3d12", [](const Switches& s) { return s.helper.vulkan; }, false},
     {"KYTY_UPSCALER_FIT", "0", "1", [](const Switches& s) { return s.helper.fit_images; }, true},
+    {"KYTY_HLX_PATIENCE", "0", "1", [](const Switches& s) { return s.helper.patient; }, true},
     {"KYTY_HLX_MEMORY_GUARD", "0", "1", [](const Switches& s) { return s.helper.room_guard; }, true},
     {"KYTY_NATIVE_UPSCALER_RECLAIM", "0", "1", [](const Switches& s) { return s.game_fsr3.lend_memory; }, true},
     {"KYTY_NATIVE_UPSCALER_SKIP_FSR3", "0", "1", [](const Switches& s) { return s.game_fsr3.skip; }, true},
@@ -49,6 +50,10 @@ const Switch kSwitches[] = {
     {"KYTY_UPSCALER_KEEP_TAA_HASHES", "1", "0", [](const Switches& s) { return s.taa.keep_by_pass; }, false},
     {"KYTY_UPSCALER_LIVE_FOLLOW", "0", "1", [](const Switches& s) { return s.taa.follow_size; }, true},
     {"KYTY_UPSCALER_EFFECTS_FROM_TAA", "0", "1", [](const Switches& s) { return s.taa.steady_effects; }, true},
+    {"KYTY_TAA_JITTER_ORDER", "0", "1", [](const Switches& s) { return s.taa.jitter_order; }, true},
+    {"KYTY_NOISE_ORDER", "0", "1", [](const Switches& s) { return s.taa.noise_order; }, true},
+    {"KYTY_TONE_CURVE", "vanilla_plus", "game", [](const Switches& s) { return s.tone_curve == ToneCurve::VanillaPlus; }, false},
+    {"KYTY_FADE_PATTERN_ORDER", "0", "1", [](const Switches& s) { return s.taa.fade_pattern; }, true},
     {"KYTY_UPSCALER_EXACT_INPUTS", "0", "1", [](const Switches& s) { return s.taa.exact_inputs; }, true},
     {"KYTY_PSSR_CB_SIL", "1", "0", [](const Switches& s) { return s.pssr.repair_shadows; }, false},
     {"KYTY_PSSR_TONEMAP_BRIDGE", "1", "0", [](const Switches& s) { return s.pssr.tonemap; }, false},
@@ -58,6 +63,13 @@ const Switch kSwitches[] = {
     {"KYTY_FRAMEGEN_TRIM_CAL_PLANES", "1", "0", [](const Switches& s) { return s.framegen.trim_planes; }, false},
     {"KYTY_NATIVE_UPSCALER_STALL", "1", "0", [](const Switches& s) { return s.diagnostics.stall; }, false},
     {"KYTY_UPSCALER_KEEP_TAA_LOG", "1", "0", [](const Switches& s) { return s.diagnostics.log_keep_taa; }, false},
+    {"KYTY_QSSR", Catalog::kQssrOn ? "0" : "1", Catalog::kQssrOn ? "1" : "0", [](const Switches& s) { return s.qssr.on; }, Catalog::kQssrOn},
+    {"KYTY_QSSR_STORE", "0", "1", [](const Switches& s) { return s.qssr.store; }, true},
+    {"KYTY_QSSR_UNTESTED", "0", "1", [](const Switches& s) { return s.qssr.untested; }, true},
+    {"KYTY_QSSR_PSSR", "0", "1", [](const Switches& s) { return s.qssr.pssr; }, true},
+    {"KYTY_QSSR_PICK", "0", "1", [](const Switches& s) { return s.qssr.pick; }, true},
+    {"KYTY_QSSR_TAA", "0", "1", [](const Switches& s) { return s.qssr.taa; }, true},
+    {"KYTY_QSSR_AUTO_EXPOSURE", "1", "0", [](const Switches& s) { return s.qssr.meters; }, false},
     // Any value is on.
     {"KYTY_UPSCALER_PROCMEM", "0", nullptr, [](const Switches& s) { return s.title.slow_reads; }, false},
     {"KYTY_NATIVE_UPSCALER_STAGING_FILL", "0", nullptr, [](const Switches& s) { return s.diagnostics.fill_staging; }, false},
@@ -144,12 +156,43 @@ PICTURE_TEST(SwitchesOfTheTitleAndHelper) {
 	CHECK(asked && !HlxVulkanAsked());
 }
 
+// What the loader asks before the game's code runs.
+PICTURE_TEST(SwitchesOfThisProcess) {
+	const auto with = [](const char* name, const char* value, const auto& ask) {
+		::setenv(name, value, 1);
+		const auto answer = ask();
+		::unsetenv(name);
+		return answer;
+	};
+	for (const char* name: {"KYTY_TAA_JITTER_ORDER", "KYTY_UPSCALER_PROFILE", "KYTY_UPSCALER"}) ::unsetenv(name);
+	const auto order = [] { return TaaOfThisProcess().jitter_order; };
+	CHECK(order() && !with("KYTY_TAA_JITTER_ORDER", "0", order) && with("KYTY_TAA_JITTER_ORDER", "1", order) && with("KYTY_TAA_JITTER_ORDER", "", order));
+	CHECK(ProfileOfThisProcess().empty() && with("KYTY_UPSCALER_PROFILE", "/p.json", ProfileOfThisProcess) == "/p.json");
+	CHECK(StartUpscalerOfThisProcess() == UpscalerKind::Game && with("KYTY_UPSCALER", "hlx_fsr4", StartUpscalerOfThisProcess) == UpscalerKind::Hlx);
+	CHECK(with("KYTY_UPSCALER", "auto", StartUpscalerOfThisProcess) == UpscalerKind::Game && with("KYTY_UPSCALER", "game", StartUpscalerOfThisProcess) == UpscalerKind::Game);
+}
+
+PICTURE_TEST(SwitchOfTheJitterRound) {
+	const auto round = [](const char* text) { return Read({{"KYTY_TAA_JITTER_ROUND", text}}).taa.jitter_round; };
+	CHECK(Read({}).taa.jitter_round == 0 && round("19") == 19 && round("33") == 33 && round("1000") == 72 && round("") == 0 && round("0") == 0 && round("many") == 0);
+}
+
 // A former name counts where the present one is not set, whoever starts Kyty: without the run script, or by one from before.
 PICTURE_TEST(SwitchesByAFormerName) {
 	const auto exact = [](const std::map<std::string, std::string>& environment) { return Read(environment).taa.exact_inputs; };
 	CHECK(!exact({{"KYTY_PPSA38500_TEMPORAL", "0"}}) && exact({{"KYTY_PPSA38500_TEMPORAL", "1"}}));
 	CHECK(exact({{"KYTY_PPSA38500_TEMPORAL", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", "1"}}) && !exact({{"KYTY_PPSA38500_TEMPORAL", "1"}, {"KYTY_UPSCALER_EXACT_INPUTS", "0"}}));
 	CHECK(!exact({{"KYTY_PPSA38500_TEMPORAL", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", ""}}));
+}
+
+PICTURE_TEST(SwitchesOfQssr) {
+	const auto folder = [](const std::map<std::string, std::string>& environment) { return Read(environment).qssr.folder; };
+	CHECK(folder({{"XDG_DATA_HOME", "/d"}, {"HOME", "/h"}}) == "/d/KytyPS5-Native/qssr");
+	CHECK(folder({{"XDG_DATA_HOME", "d"}, {"HOME", "/h"}}) == "/h/.local/share/KytyPS5-Native/qssr" && folder({{"HOME", "/h"}}) == folder({{"XDG_DATA_HOME", ""}, {"HOME", "/h"}}));
+	CHECK(folder({}).empty() && folder({{"HOME", ""}}).empty());
+	const auto resize = [](const char* text) { return Read({{"KYTY_QSSR_RESIZE", text}}).qssr.resize; };
+	CHECK(Read({}).qssr.resize == QssrResize::Own && resize("kyty") == QssrResize::Kyty);
+	for (const char* its_own: {"own", "", "0", "Kyty"}) CHECK(resize(its_own) == QssrResize::Own);
 }
 
 PICTURE_TEST(SwitchesWithNumbers) {

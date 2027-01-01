@@ -69,6 +69,9 @@ PICTURE_TEST(ResolutionTableHoldsTheLevel) {
 	p.wanted = kNoLevel; // the game's own table again
 	p.Frames(1);
 	CHECK(p.game.held == -1 && p.game.sizes[31] == 1080);
+	p.wanted = kLevelLowest + 1; // a size between the steps (LevelToSet): this game has none, so it is as if nothing was asked for
+	p.Frames(50);
+	CHECK(p.game.held == -1 && p.game.sizes[31] == 1080 && p.found.empty());
 }
 
 PICTURE_TEST(ResolutionTableOnlyAt4K) {

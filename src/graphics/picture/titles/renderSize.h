@@ -2,6 +2,9 @@
 //
 // The sizes are levels, steps of 128x72 down from 3840x2160. A game whose resolution controller is mapped has a table of the first 16
 // (resolutionTable.h), and Kyty goes on below it in the same steps. Lines: a height; its width is always 16:9.
+//
+// A size that Kyty sets elsewhere can lie between those steps (67 % of 1440 lines, a title's own mode table). It gets a number behind the levels when it is set
+// (LevelToSet), and is a level like the others from then on, but for its order: whoever wants to know which is larger asks for the size.
 #pragma once
 #include "graphics/picture/base/base.h"
 #include "loader/renderResolution.h"
@@ -19,13 +22,21 @@ constexpr int kFullLines   = 2160; // level 0, and the output of a console at 4K
 constexpr int kLevelLowest = RenderResolution::kLevelLowest;
 constexpr int kNoLevel     = -1; // the game chooses
 
+Size           SizeBetween(int level); // of a number behind kLevelLowest; {0, 0}: nobody has it
 constexpr Size LevelSize(int level) { // outside the levels: {0, 0}
-	if (level < 0 || level > kLevelLowest) return {};
+	if (level < 0) return {};
+	if (level > kLevelLowest) return SizeBetween(level);
 	return {3840u - 128u * static_cast<uint32_t>(level), 2160u - 72u * static_cast<uint32_t>(level)};
 }
 constexpr Size kFullOutput = LevelSize(0); // the only output the levels and presets are known for
 // The level below 4K with exactly this size, else kNoLevel.
 int LevelOfSize(Size size);
+// The same for a size that is set, and never for one that is only seen: one between the steps gets its number. kNoLevel: nothing, 4K or more, or no number is left
+// (kSizesBetween of them, for as long as the game runs). Any thread, no lock.
+constexpr int kSizesBetween = 64;
+int           LevelToSet(Size size);
+bool          CanBeSet(Size size);          // whether LevelToSet finds one, without giving it a number
+void          NumberSizesBetween(bool on); // off: only the steps are levels (KYTY_UPSCALER_ANY_SIZE)
 // The level of an output of this height: the top one an upscaler with that output takes.
 constexpr int LevelOfOutput(int lines) { return (kFullLines - lines) / 72; }
 

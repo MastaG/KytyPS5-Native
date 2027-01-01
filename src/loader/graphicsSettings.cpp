@@ -1355,7 +1355,7 @@ bool StageStep(const std::string& id, int delta) {
 	if (st->original_known && ValuesEqual(d, st->staged, st->original)) {
 		st->staged_has = false;
 	}
-	s.last_action = std::string(d.label) + ": " + (st->staged_has ? Format(d, st->staged) : "game's own") + ". Not applied yet.";
+	s.last_action = std::string(d.label) + ": " + (st->staged_has ? Format(d, st->staged) : "Game") + ". Not applied yet.";
 	Bump();
 	return true;
 }
@@ -1450,7 +1450,7 @@ bool RestoreGameValues(std::string* message) {
 	}
 	(void)CommitStagedLocked(s);
 	const bool restart = std::any_of(s.settings.begin(), s.settings.end(), [](const Setting& st) { return PendingRestart(st); });
-	s.last_action      = std::string("Back to the game's own values.") + (restart ? " Save, then restart the game for the rest." : " Save to keep this.");
+	s.last_action      = std::string("Back to the game's values.") + (restart ? " Save, then restart the game for the rest." : " Save to keep this.");
 	if (message != nullptr) {
 		*message = s.last_action;
 	}

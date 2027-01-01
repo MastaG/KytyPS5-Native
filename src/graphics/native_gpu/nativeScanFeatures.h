@@ -20,7 +20,8 @@ enum ScanFeature : uint32_t {
 	kScanFeatFgHudless = 1u << 4u, // frame generation's HUD-less draw, replay or display copy
 	kScanFeatFgHdr     = 1u << 5u, // frame generation's HDR UI snapshot, blend replay or HDR replay
 	kScanFeatFgDisplay = 1u << 6u, // frame generation: a draw into a display buffer (FgNoteDisplayWrite)
-	kScanFeatCount     = 7u,
+	kScanFeatTone      = 1u << 7u, // the pass with the tone table, given another curve (TakeToneTable)
+	kScanFeatCount     = 8u,
 };
 
 inline thread_local uint32_t t_scan_feature_hits = 0;

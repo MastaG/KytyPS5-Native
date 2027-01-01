@@ -2,7 +2,10 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+#include "graphics/picture/gpu/call.h"
 
 namespace Picture::Run {
 
@@ -11,6 +14,12 @@ struct EffectsDraw {
 	uint32_t user_data = 0; // the pair of user data registers from this one on
 	uint64_t table     = 0; // must point here
 	uint64_t images_of = 0; // the draw reads one of the upscaler's images, of this TAA run: its id goes to EffectsDrawDoneAddr behind the draw. 0: none
+};
+
+// What the pass that makes the game's tone table gets (ToneRoute::Take).
+struct ToneDispatch {
+	uint32_t user_data = 0; // the pair of user data registers from this one on
+	uint64_t table     = 0; // must point here; 0: it stays as it is
 };
 
 // The work that is put into the game's commands at one of its passes: `before`, a gate, `after`.
@@ -25,6 +34,7 @@ struct Boundary {
 	uint64_t              retire_id     = 0;     // not 0: OutputComplete(retire_id) is wanted once the GPU has passed `after`
 	bool                  reads_images  = false; // without a gate, but `before` reads the upscaler's images
 	uint64_t              early_copies  = 0;     // without a gate, but `before` writes them: the frame (EarlyCopiesDoneAddr)
+	std::shared_ptr<Gpu::Call> call;             // without a gate: commands of Kyty's own that run here, between `before` and `after`; null: none
 };
 
 // Which dispatches are the first packets of an upscale call that the title data names (UpscaleCallsBy).

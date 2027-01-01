@@ -4,8 +4,14 @@
 #include "common/emulatorConfig.h"
 #include "common/hostStats.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/presentation/frameRate.h"
 #include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/linkFigures.h"
+#include "graphics/presentation/linkStatus.h"
+#include "graphics/presentation/menuEveryGame.h"
+#include "graphics/presentation/overlayLive.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "imgui.h"
@@ -25,7 +31,9 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 #include <cstdlib>
 #include <cstring>
 
@@ -132,6 +140,7 @@ struct Snapshot {
 	double                              max_frame_ms = 0.0;
 	double                              low_fps      = 0.0; // From the 99th percentile.
 	double                              stalled_s    = 0.0;
+	std::string                         picture; // "1440p → HLX FSR 4.1.2 Lite → 2160p"; empty: not known
 	uint32_t                            guest_width  = 0;
 	uint32_t                            guest_height = 0;
 	std::array<double, COUNTER_COUNT>   rates {};
@@ -150,6 +159,9 @@ struct Snapshot {
 	size_t                                                     history_count = 0;
 	Clock::time_point                                          sample_time {};
 	LibKernel::Memory::DebugStats                              guest_memory;
+	std::optional<Link::Figures>                               link; // KytyLink's app; none: nobody is connected
+	Link::Limit                                                limit = Link::Limit::None;
+	uint64_t                                                   link_revision = 0;
 };
 
 std::mutex            g_frame_mutex;
@@ -168,6 +180,12 @@ uint64_t                    g_host_generation = 0;
 std::condition_variable_any g_sampler_wait;
 std::jthread                g_sampler;
 
+// The same for the new overlay (overlayLive.h): its OverlayRules::Level, never Off. Without a choice the panel, as `g_view` has it.
+std::atomic<int> g_level {static_cast<int>(OverlayRules::Level::Panel)};
+std::atomic<int> g_scale {100};
+std::atomic<OverlayRules::Position> g_position {OverlayRules::Position::TopLeft};
+constexpr int    FULL = static_cast<int>(OverlayRules::Level::Full);
+
 // The sampler reads the GPU's busy counters (the GRBM status register) only while a view that shows them is up.
 bool GpuLoadWanted() {
 	return g_view.load(std::memory_order_acquire) >= 1 || g_details.load(std::memory_order_acquire);
@@ -183,6 +201,15 @@ void SetView(int view) {
 }
 
 void SetOverlayEnabled(bool enabled) {
+	if (OverlayLive::Chosen()) {
+		if (enabled) {
+			Common::DebugCounters::SetEnabled(true); // (before Begin: what it starts goes on for as long as this is set)
+			OverlayLive::Begin();
+		} else {
+			Common::DebugCounters::SetEnabled(false);
+		}
+		return;
+	}
 	{
 		std::scoped_lock lock(g_host_mutex);
 		if (enabled) {
@@ -446,6 +473,18 @@ std::string HitchActivity(const Hitch& hitch) {
 	return text.empty() ? "no clear activity" : text;
 }
 
+// Once a second, and only while a view that shows them is up.
+void RefreshLink(Snapshot& shown) {
+	static Link::LimitRule rule;
+	const bool             had = shown.link.has_value();
+	shown.link_revision        = Vr::g_link_revision.load(std::memory_order_acquire);
+	shown.link                 = GpuLoadWanted() ? Link::GetFigures() : std::nullopt;
+	if (!had) {
+		rule = {};
+	}
+	shown.limit = shown.link ? rule.Step(*shown.link, shown.fps, Config::GetVblankFrequency()) : Link::Limit::None;
+}
+
 void Refresh(Snapshot& shown, const GraphicContext& graphics, Clock::time_point now,
              uint64_t generation) {
 	const double seconds = shown.sample_time == Clock::time_point {}
@@ -484,6 +523,7 @@ void Refresh(Snapshot& shown, const GraphicContext& graphics, Clock::time_point 
 	if (g_details.load(std::memory_order_acquire)) {
 		shown.guest_memory = LibKernel::Memory::GetDebugStats();
 	}
+	RefreshLink(shown);
 }
 
 void DrawFramesAndCpu(const Snapshot& shown, vk::Extent2D extent) {
@@ -714,21 +754,178 @@ std::string GiB(uint64_t bytes) {
 	return Fmt("%.1f", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
 }
 
-// "39.8 FPS  25.1 ms" (and what reaches the display with frame generation), or why there is none.
+// What does not run as the player chose it, now. (Read by the thread that draws alone.)
+const std::vector<Picture::Control::OverlayMark>& Marks() {
+	namespace PC = Picture::Control;
+	static std::vector<PC::OverlayMark> marks;
+	static unsigned                     seen = 0; // (nothing was reported yet)
+	if (const unsigned revision = PC::RunningFallbacks().Revision(); revision != seen) {
+		seen  = revision;
+		marks = PC::OverlayMarks(PC::RunningFallbacks().All());
+	}
+	return marks;
+}
+
+// "39.8 FPS  25.1 ms" (and what reaches the display with frame generation), or why there is none. Behind it what does not run as chosen, in
+// amber unless it is no trouble; then nothing is said of generated frames, which there are none of.
 void FpsText(const Snapshot& shown) {
 	if (shown.fps > 0.0) {
 		ImGui::TextColored(Color(FrameTimeColor(shown.frame_ms)), "%.1f FPS", shown.fps);
 		ImGui::SameLine();
 		ImGui::TextColored(Color(NEUTRAL), "%.1f ms", shown.frame_ms);
-		if (FrameGen::Runs() && shown.output_fps > 0.0) {
+		const auto& marks = Marks();
+		if (FrameGen::Runs() && shown.output_fps > 0.0 && std::ranges::none_of(marks, [](const auto& m) { return m.no_added; })) {
 			ImGui::SameLine();
 			ImGui::TextColored(Color(NEUTRAL), " %.1f shown (FG)", shown.output_fps);
+		}
+		for (const auto& mark: marks) {
+			ImGui::SameLine();
+			ImGui::TextColored(Color(mark.trouble ? MEDIUM : NEUTRAL), " %s", mark.text.c_str());
 		}
 	} else if (shown.stalled_s >= 1.0) {
 		ImGui::TextColored(Color(BAD), "No frames for %.0f s", shown.stalled_s);
 	} else {
 		ImGui::TextDisabled("Waiting for frames");
 	}
+}
+
+// ---- KytyLink's app: how the title is seen there (linkFigures.h has what each of them is). Only what is a fault has a colour.
+
+std::string Ms(const std::optional<Link::Times>& t) {
+	return t ? Fmt("%.0f ms", t->middle_us / 1000.0) : std::string("-");
+}
+
+// The parts of a picture's way are short: with a tenth.
+std::string MsWithTenth(const std::optional<Link::Times>& t, bool worst = false) {
+	return !t ? std::string("-") : worst ? Fmt("%.1f ms   worst %.1f", t->middle_us / 1000.0, t->worst_us / 1000.0) : Fmt("%.1f ms", t->middle_us / 1000.0);
+}
+
+std::string Mbit(const Link::Figures& f) {
+	return Fmt("%.0f Mbit/s", f.kbit / 1000.0);
+}
+
+unsigned long long Count(uint64_t n) {
+	return static_cast<unsigned long long>(n);
+}
+
+using Fault = std::optional<ImU32>;
+
+// Presses and pictures that take longer than this are felt by most.
+Fault DelayFault(const std::optional<Link::Times>& t) {
+	return !t || t->middle_us < 50000 ? Fault {} : Fault {t->middle_us < 100000 ? MEDIUM : BAD};
+}
+
+Fault CountFault(uint64_t count) { // in one second
+	return count == 0 ? Fault {} : Fault {count < 5 ? MEDIUM : BAD};
+}
+
+Fault QualityFault(const Link::Figures& f) {
+	return f.quality == 0 || f.quality >= Link::LimitRule::FULL ? Fault {} : Fault {f.quality >= 50 ? MEDIUM : BAD};
+}
+
+// One that the title did not make itself: longer than two of its frames, and than its longest one.
+Fault GapFault(const Snapshot& shown) {
+	const double ms = shown.link->longest_gap_us / 1000.0;
+	return shown.fps <= 0.0 || ms < shown.frame_ms * 1.8 || ms < shown.max_frame_ms * 1.3 ? Fault {} : Fault {ms < 50.0 ? MEDIUM : BAD};
+}
+
+Fault LimitFault(Link::Limit limit) {
+	return limit == Link::Limit::None ? Fault {} : Fault {MEDIUM};
+}
+
+std::string LimitText(Link::Limit limit) {
+	return limit == Link::Limit::None ? "-" : Link::LimitName(limit);
+}
+
+// More of a row's value, with a colour of its own.
+void RowMore(const std::string& value, Fault fault) {
+	ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.8f);
+	if (fault) {
+		ImGui::TextColored(Color(*fault), "%s", value.c_str());
+	} else {
+		ImGui::TextUnformatted(value.c_str());
+	}
+}
+
+void LinkCompactRow(const Snapshot& shown) {
+	const auto& f = *shown.link;
+	Row("Link", Ms(f.total), DelayFault(f.total));
+	RowMore(Mbit(f), {});
+	if (const auto dropped = f.dropped.All(); dropped != 0) {
+		RowMore(Fmt("%llu dropped", Count(dropped)), CountFault(dropped));
+	}
+	if (shown.limit != Link::Limit::None) {
+		RowMore(Link::LimitName(shown.limit), LimitFault(shown.limit));
+	}
+}
+
+void DrawLinkFull(const Snapshot& shown) {
+	const auto& f = *shown.link;
+	if (!BeginSection("KytyLink")) {
+		return;
+	}
+	Row("Input", MsWithTenth(f.input), DelayFault(f.input));
+	Row("Encode", MsWithTenth(f.encode));
+	Row("Network", MsWithTenth(f.network));
+	Row("Display", MsWithTenth(f.display));
+	Row("Total", MsWithTenth(f.total), DelayFault(f.total));
+	Row("Bitrate", Mbit(f));
+	Row("Quality", f.quality != 0 ? Fmt("%u%%", f.quality) : std::string("-"), QualityFault(f));
+	Row("Dropped", Fmt("%llu", Count(f.dropped.All())), CountFault(f.dropped.All()));
+	Row("Longest gap", f.longest_gap_us != 0 ? Fmt("%.0f ms", f.longest_gap_us / 1000.0) : std::string("-"), GapFault(shown));
+	if (f.sound_gaps != 0) {
+		Row("Sound gaps", Fmt("%u", f.sound_gaps), BAD);
+	}
+	if (f.headset) {
+		Row("Head pose", MsWithTenth(f.headset->pose));
+		Row("Headset", Fmt("%u FPS, game %.0f", f.headset->per_second, shown.fps));
+	}
+	Row("Limit", LimitText(shown.limit), LimitFault(shown.limit));
+	ImGui::EndTable();
+}
+
+void DrawLinkDetails(const Snapshot& shown) {
+	const auto& f = *shown.link;
+	const auto& d = f.dropped;
+	const auto& a = f.dropped_in_all;
+	if (!BeginSection("KytyLink")) {
+		return;
+	}
+	Row("Input", MsWithTenth(f.input, true), DelayFault(f.input));
+	Row("Encode", MsWithTenth(f.encode, true));
+	Row("Network", MsWithTenth(f.network, true));
+	Row("Display", MsWithTenth(f.display, true));
+	Row("Total", MsWithTenth(f.total, true), DelayFault(f.total));
+	Row("Picture", Fmt("%ux%u  %u/s shown", f.width, f.height, f.shown));
+	Row("Bitrate", Mbit(f));
+	if (f.quality != 0) {
+		RowMore(Fmt("quality %u%%", f.quality), QualityFault(f));
+	}
+	// (in lines that are no wider than the rows around it)
+	for (std::string_view rest = f.reason.data(); !rest.empty();) {
+		constexpr size_t WIDTH = 40;
+		const size_t     blank = rest.size() > WIDTH ? rest.rfind(' ', WIDTH) : std::string_view::npos;
+		const size_t     size  = rest.size() <= WIDTH ? rest.size() : blank == std::string_view::npos || blank == 0 ? WIDTH : blank;
+		ImGui::TextDisabled("  %.*s", static_cast<int>(size), rest.data());
+		rest.remove_prefix(std::min(size + (rest.size() > size && rest[size] == ' ' ? 1 : 0), rest.size()));
+	}
+	const auto drop = [](const char* label, uint64_t now, uint64_t in_all) { Row(label, Fmt("%llu/s  (%llu total)", Count(now), Count(in_all)), CountFault(now)); };
+	drop("Dropped", d.All(), a.All());
+	drop("  not coded", d.uncoded, a.uncoded);
+	drop("  left out", d.left_out, a.left_out);
+	drop("  uneven", d.crowded, a.crowded);
+	drop("  lost", d.lost, a.lost);
+	drop("  late", d.late, a.late);
+	Row("Above its rate", Fmt("%u/s  (%llu total)", f.spare, Count(f.spare_in_all)));
+	Row("Damaged", Fmt("%u/s", f.damaged), CountFault(f.damaged));
+	Row("Longest gap", f.longest_gap_us != 0 ? Fmt("%.1f ms", f.longest_gap_us / 1000.0) : std::string("-"), GapFault(shown));
+	Row("Sound gaps", Fmt("%u/s", f.sound_gaps), f.sound_gaps != 0 ? Fault {BAD} : Fault {});
+	if (f.headset) {
+		Row("Head pose", MsWithTenth(f.headset->pose, true));
+		Row("Headset", Fmt("%u FPS, game %.0f", f.headset->per_second, shown.fps));
+	}
+	Row("Limit", LimitText(shown.limit), LimitFault(shown.limit));
+	ImGui::EndTable();
 }
 
 // A label in grey and its value, on the line so far.
@@ -747,6 +944,7 @@ void BarItem(const char* label, const std::string& value, std::optional<ImU32> c
 void DrawBar(const Snapshot& shown) {
 	const auto& host = shown.host;
 	FpsText(shown);
+	if (!shown.picture.empty()) BarItem("", shown.picture);
 	BarItem("CPU", Percent(host.system_cpu_percent) + (host.cpu_temp_c ? Fmt("  %.0f C", *host.cpu_temp_c) : std::string()),
 	        host.system_cpu_percent ? std::optional(LevelColor(*host.system_cpu_percent, 70, 90)) : std::nullopt);
 	BarItem("GPU", Percent(host.gpu_percent) + (host.gpu_clock_mhz ? Fmt("  %.0f MHz", *host.gpu_clock_mhz) : std::string()) +
@@ -754,6 +952,12 @@ void DrawBar(const Snapshot& shown) {
 	        host.gpu_percent ? std::optional(LevelColor(*host.gpu_percent, 80, 95)) : std::nullopt);
 	if (host.system_memory_used && host.system_memory_total) {
 		BarItem("RAM", GiB(*host.system_memory_used) + " / " + GiB(*host.system_memory_total) + " GB");
+	}
+	if (shown.link) {
+		BarItem("Link", Ms(shown.link->total), DelayFault(shown.link->total));
+		if (shown.limit != Link::Limit::None) {
+			RowMore(Link::LimitName(shown.limit), LimitFault(shown.limit));
+		}
 	}
 	BarItem("", ClockText());
 }
@@ -776,6 +980,7 @@ void DrawCompact(const Snapshot& shown, float scale) {
 	const auto& host = shown.host;
 	DrawTitle();
 	FpsText(shown);
+	if (!shown.picture.empty()) ImGui::TextUnformatted(shown.picture.c_str());
 	DrawFrameGraph(shown.history, shown.history_count, 300.0f * scale, 46.0f * scale);
 	if (!ImGui::BeginTable("##compact", 2, TABLE_FLAGS)) {
 		return;
@@ -796,6 +1001,9 @@ void DrawCompact(const Snapshot& shown, float scale) {
 		               (host.swap_used && *host.swap_used > 0 ? "   swap " + GiB(*host.swap_used) + " GB" : std::string()));
 	}
 	Row("Emulator", Bytes(host.process_memory));
+	if (shown.link) {
+		LinkCompactRow(shown);
+	}
 	ImGui::EndTable();
 }
 
@@ -803,6 +1011,7 @@ void DrawCompact(const Snapshot& shown, float scale) {
 void DrawFull(const Snapshot& shown, float scale) {
 	DrawTitle();
 	FpsText(shown);
+	if (!shown.picture.empty()) ImGui::TextUnformatted(shown.picture.c_str());
 	DrawFrameGraph(shown.history, shown.history_count, 340.0f * scale, 52.0f * scale);
 	if (BeginSection("Frames")) {
 		if (shown.low_fps > 0.0) {
@@ -822,6 +1031,9 @@ void DrawFull(const Snapshot& shown, float scale) {
 		               : std::string("n/a"));
 		Row("Memory", Bytes(shown.host.process_memory));
 		ImGui::EndTable();
+	}
+	if (shown.link) {
+		DrawLinkFull(shown);
 	}
 }
 
@@ -916,17 +1128,33 @@ void StatusShmFlip() {
 
 } // namespace
 
-void PerformanceOverlayRecordPresent() noexcept {
+void PerformanceOverlayRecordPresent(double at, std::optional<OverlayRules::PictureKind> picture, bool hdr) noexcept {
 	if (!Common::DebugCounters::Enabled()) {
+		return;
+	}
+	if (OverlayLive::Chosen()) {
+		if (picture) {
+			OverlayLive::Presented(at, *picture, hdr);
+		}
 		return;
 	}
 	std::scoped_lock lock(g_frame_mutex);
 	g_frames.present_rate.Count(Clock::now());
 }
 
+void PerformanceOverlayRecordFinished(double at) noexcept {
+	if (Common::DebugCounters::Enabled() && OverlayLive::Chosen()) {
+		OverlayLive::Finished(at);
+	}
+}
+
 void PerformanceOverlayRecordFlip(uint32_t guest_width, uint32_t guest_height) noexcept {
 	StatusShmFlip();
 	if (!Common::DebugCounters::Enabled()) {
+		return;
+	}
+	if (OverlayLive::Chosen()) {
+		OverlayLive::Flipped(Picture::MonoSec());
 		return;
 	}
 	std::scoped_lock lock(g_frame_mutex);
@@ -939,12 +1167,47 @@ bool PerformanceOverlayEnabled() noexcept {
 	return Common::DebugCounters::Enabled();
 }
 
+void KeepPerformanceOverlay() {
+	if (!OverlayLive::Chosen() || MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), "KYTY_OVERLAY_LEVEL")) {
+		return;
+	}
+	// While it is off, a second line has the level that F2 brings back: none for the panel, which it is without one.
+	const auto file  = MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS"));
+	const int  level = g_level.load(std::memory_order_acquire);
+	const bool shown = PerformanceOverlayMode() > 0;
+	const auto key   = OverlayRules::LevelKey(static_cast<OverlayRules::Level>(level));
+	if (!MenuEveryGame::SetValue(file, "KYTY_OVERLAY_LEVEL", shown ? key : "") ||
+	    !MenuEveryGame::SetValue(file, "KYTY_OVERLAY_F2", shown || level == static_cast<int>(OverlayRules::Level::Panel) ? "" : key)) {
+		static std::atomic<bool> told {false};
+		if (!told.exchange(true)) {
+			std::fprintf(stderr, "performance overlay: its level is not kept: no file for every game\n");
+		}
+	}
+}
+
 void TogglePerformanceOverlay() noexcept {
 	SetOverlayEnabled(!Common::DebugCounters::Enabled());
+	KeepPerformanceOverlay();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void TogglePerformanceOverlayDetails() noexcept {
+	if (OverlayLive::Chosen()) { // the full panel, and back to the level of before
+		static std::atomic<int>  before {static_cast<int>(OverlayRules::Level::Panel)};
+		static std::atomic<bool> hidden {false};
+		if (const int now = PerformanceOverlayMode(); now != FULL) {
+			before.store(g_level.load(std::memory_order_acquire));
+			hidden.store(now == 0);
+			SetPerformanceOverlayMode(FULL);
+		} else {
+			SetPerformanceOverlayMode(before.load());
+			if (hidden.exchange(false)) { // (F2 then shows that level)
+				SetPerformanceOverlayMode(0);
+			}
+		}
+		KeepPerformanceOverlay();
+		return;
+	}
 	if (Common::DebugCounters::Enabled()) {
 		{
 			std::scoped_lock lock(g_host_mutex);
@@ -963,11 +1226,34 @@ int PerformanceOverlayMode() noexcept {
 	if (!Common::DebugCounters::Enabled()) {
 		return 0;
 	}
-	return g_view.load(std::memory_order_acquire) + 1;
+	return OverlayLive::Chosen() ? g_level.load(std::memory_order_acquire) : g_view.load(std::memory_order_acquire) + 1;
+}
+
+int PerformanceOverlayModes() noexcept {
+	return OverlayLive::Chosen() ? FULL + 1 : 5;
+}
+
+void StartPerformanceOverlay() noexcept {
+	if (!OverlayLive::Chosen()) {
+		return;
+	}
+	g_scale.store(OverlayRules::ScaleOfKey(std::getenv("KYTY_OVERLAY_SCALE")), std::memory_order_release);
+	g_position.store(OverlayRules::PositionOfKey(std::getenv("KYTY_OVERLAY_POSITION")), std::memory_order_release);
+	const int level = OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_LEVEL"));
+	if (const int shown = level > 0 ? level : OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_F2")); shown > 0) {
+		g_level.store(shown, std::memory_order_release);
+	}
+	if (level > 0 || Common::DebugCounters::Enabled()) { // (--perf-overlay)
+		SetOverlayEnabled(true);
+	}
 }
 
 void SetPerformanceOverlayMode(int mode) noexcept {
-	if (mode > 0) {
+	if (OverlayLive::Chosen()) {
+		if (mode > 0) {
+			g_level.store(std::min(mode, FULL), std::memory_order_release);
+		}
+	} else if (mode > 0) {
 		SetView(std::clamp(mode - 1, 0, 3));
 	}
 	if ((mode != 0) != Common::DebugCounters::Enabled()) {
@@ -976,13 +1262,39 @@ void SetPerformanceOverlayMode(int mode) noexcept {
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
+int PerformanceOverlayScale() noexcept {
+	return g_scale.load(std::memory_order_acquire);
+}
+
+void SetPerformanceOverlayScale(int percent) noexcept {
+	g_scale.store(percent, std::memory_order_release);
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+OverlayRules::Position PerformanceOverlayPosition() noexcept {
+	return g_position.load(std::memory_order_acquire);
+}
+
+void SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept {
+	g_position.store(position, std::memory_order_release);
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
 uint64_t PerformanceOverlayRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire);
 }
 
-float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent) {
+void PerformanceOverlayRepaint() noexcept {
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+PerformanceOverlayEdges DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent) {
 	if (!PerformanceOverlayEnabled()) {
-		return 0.0f;
+		return {};
+	}
+	if (OverlayLive::Chosen()) {
+		const auto corner = OverlayLive::Draw(extent, static_cast<OverlayRules::Level>(g_level.load(std::memory_order_acquire)), PerformanceOverlayScale(), PerformanceOverlayPosition());
+		return {corner.right, corner.bottom};
 	}
 	EnsureSampler();
 
@@ -1008,6 +1320,7 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 				    frames.intervals_ms[(frames.next + FRAME_HISTORY - frames.count + i) %
 				                        FRAME_HISTORY];
 			}
+			shown.picture        = GamePictureLine();
 			shown.fps            = frames.flip_rate.Take(now);
 			shown.output_fps     = frames.present_rate.Take(now);
 			shown.frame_ms       = shown.fps > 0.0 ? 1000.0 / shown.fps : 0.0;
@@ -1035,9 +1348,15 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 		Refresh(shown, graphics, now, generation);
 	}
 
+	if (shown.link && shown.link_revision != Vr::g_link_revision.load(std::memory_order_acquire)) { // an app came or went, or a device was paired
+		shown.link_revision = Vr::g_link_revision.load(std::memory_order_acquire);
+		shown.link          = Link::GetFigures();
+	}
+
 	// Sizes for 1080p, scaled with the output height (up to 2x at 4K); the developer panel, three columns wide, stays
 	// within 1.5x.
-	const float scale = std::clamp(static_cast<float>(extent.height) / 1080.0f, 0.75f, details ? 1.5f : 2.0f);
+	// (Full is the tallest: with all of KytyLink's rows it fits 720 lines only a little smaller than the others)
+	const float scale = std::clamp(static_cast<float>(extent.height) / 1080.0f, view >= 3 && !details ? 0.70f : 0.75f, details ? 1.5f : 2.0f);
 	const float font  = (details ? 13.0f : view <= 1 ? 17.0f : 15.0f) * scale;
 	ImGui::SetNextWindowPos({static_cast<float>(extent.width) - 16.0f * scale, 16.0f * scale}, ImGuiCond_Always, {1.0f, 0.0f});
 	ImGui::SetNextWindowBgAlpha(details ? 0.82f : 0.70f);
@@ -1064,6 +1383,9 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 				DrawFramesAndCpu(shown, extent);
 				ImGui::TableNextColumn();
 				DrawGpu(shown, graphics);
+				if (shown.link) {
+					DrawLinkDetails(shown);
+				}
 				ImGui::TableNextColumn();
 				DrawMemoryAndIo(shown);
 				ImGui::EndTable();
@@ -1079,11 +1401,11 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 			DrawFull(shown, scale);
 		}
 	}
-	const float bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
+	const PerformanceOverlayEdges edges {static_cast<float>(extent.width), ImGui::GetWindowPos().y + ImGui::GetWindowSize().y}; // (at the right edge: above all that is there)
 	ImGui::End();
 	ImGui::PopStyleVar(5);
 	ImGui::PopFont();
-	return bottom;
+	return edges;
 }
 
 } // namespace Libs::Graphics

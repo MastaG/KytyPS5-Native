@@ -5,6 +5,7 @@
 #include "common/common.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
+#include "loader/codeRoom.h"
 #include "loader/linkTables.h"
 #include "loader/symbolDatabase.h"
 
@@ -140,6 +141,8 @@ struct Program {
 	bool                            dbg_print_reloc             = false;
 	std::vector<uint8_t>            rela_bits;
 	uint64_t                        proc_param_vaddr            = 0;
+	CodeRoom                        code_room; // who has the bytes behind its code
+	std::vector<BytePatch>          code_changes; // Kyty's own in its code (bytePatch.h Write)
 	// Loaded only to call its exports from the emulator (a reference implementation to compare an
 	// HLE library with): it resolves its own exports to itself, never satisfies another program's
 	// imports, and its imports of the HLE graphics libraries go to stubs.
@@ -187,7 +190,7 @@ public:
 	void RelocateAll();
 	void RelocateProgram(Program* program);
 
-	void  Execute(const std::filesystem::path& game_patch = {});
+	void  Execute(const std::vector<std::filesystem::path>& game_patches = {});
 	int   StartModule(Program* program, size_t args, const void* argp, module_func_t func);
 	int   StopModule(Program* program, size_t args, const void* argp, module_func_t func);
 	void  StopAllModules();

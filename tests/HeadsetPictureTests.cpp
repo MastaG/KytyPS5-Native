@@ -6,7 +6,6 @@
 #include "libs/headsetPad.h"
 #include "graphics/presentation/headsetLayout.h"
 #include "graphics/presentation/headsetLenses.h"
-#include "graphics/presentation/headsetMenuPad.h"
 #include "graphics/presentation/headsetPresses.h"
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/headsetShake.h"
@@ -14,6 +13,7 @@
 #include "graphics/presentation/vrInput.h"
 #include "libs/hmd2Picture.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -163,54 +163,24 @@ void Heads() {
 		heads.Keep(i, at(0.0f, static_cast<uint64_t>(i)));
 	}
 	// The order of PPSA01317: the reading for the next picture comes before the flip of this one.
+	// A second look for a time that has passed is not what the picture was drawn for; but one with an argument used again gets its own.
+	HeadReadings again;
+	again.Keep(3, at(1.0f, 1), 5000000, true);
+	again.Keep(3, at(2.0f, 2), 5008000, false);
+	CHECK(again.Find(3)->state == 1);
+	again.Keep(3, at(3.0f, 3), 5130000, false); // this title never asks for a time to come
+	CHECK(again.Find(3)->state == 3);
+	again.Keep(3, at(4.0f, 4), 5131000, true);
+	CHECK(again.Find(3)->state == 4);
+	again.Keep(4, at(5.0f, 5), 5131000, false);
+	CHECK(again.Find(4)->state == 5);
+
 	HeadReadings title;
 	title.Keep(PictureOfReading(0, 6524), at(1.0f, 25541));
 	title.Keep(PictureOfReading(0, 6525), at(2.0f, 25543));
 	CHECK(title.Find(6524)->state == 25541 && title.Find(6525)->state == 25543);
 	CHECK(PictureOfReading(9, 6525) == 9);
 	CHECK(!heads.Find(7) && heads.Find(100)->state == 100 && heads.Find(131)->state == 131);
-}
-
-// The headset's controllers as an ordinary pad, beside player 1's own.
-void HeadsetAsAPad() {
-	using namespace Libs::Controller;
-	namespace Vr = Libs::Vr;
-	Vr::VrControllerInput left, right;
-	CHECK(!HeadsetAsPad(left, right).connected);
-	left.connected = right.connected = true;
-	left.buttons    = Vr::VR_BUTTON_UP | Vr::VR_BUTTON_BUMPER | Vr::VR_BUTTON_VIEW;
-	right.buttons   = Vr::VR_BUTTON_A | Vr::VR_BUTTON_MENU;
-	right.trigger   = 1.0f;
-	left.trigger    = 0.05f; // a finger resting on it
-	left.stick_x    = -1.0f;
-	left.stick_y    = 1.0f;
-	const auto pad  = HeadsetAsPad(left, right);
-	CHECK(pad.buttons == (PAD_BUTTON_UP | PAD_BUTTON_L1 | PAD_BUTTON_TOUCH_PAD | PAD_BUTTON_CROSS | PAD_BUTTON_OPTIONS | PAD_BUTTON_R2));
-	CHECK(pad.r2 == 255 && pad.l2 == 13 && pad.left_x == 0 && pad.left_y == 0 && pad.right_x == 128 && pad.right_y == 128);
-	PadData data {}; // no pad of its own
-	AddHeadsetPad(data, pad);
-	CHECK(data.connected && data.connected_count == 1 && data.buttons == pad.buttons && data.right_stick_x == 128 && data.analog_buttons_r2 == 255);
-	PadData own {};
-	own.connected       = true;
-	own.connected_count = 3;
-	own.buttons         = PAD_BUTTON_CIRCLE;
-	own.left_stick_x    = 200;
-	own.left_stick_y    = 128;
-	own.right_stick_x   = 10;
-	own.right_stick_y   = 128;
-	AddHeadsetPad(own, pad);
-	CHECK(own.buttons == (pad.buttons | PAD_BUTTON_CIRCLE) && own.left_stick_x == 0 && own.right_stick_x == 10 && own.connected_count == 3);
-	PadData untouched {};
-	AddHeadsetPad(untouched, {});
-	CHECK(!untouched.connected && untouched.left_stick_x == 0);
-	// The touch pad's button comes with a finger, and the time is that of the reading when the machine's own pad has none.
-	Libs::Controller::PadData    touched {};
-	Libs::Controller::HeadsetPad view;
-	view.connected = true;
-	view.buttons   = Libs::Controller::PAD_BUTTON_TOUCH_PAD;
-	view.time      = 5000;
-	Libs::Controller::AddHeadsetPad(touched, view);
-	CHECK(touched.touch_data.touch_num == 1 && touched.touch_data.touch[0].x < 960 && touched.timestamp == 5000);
 }
 
 void Optics() {
@@ -324,6 +294,76 @@ void Spread() {
 		exact = exact && std::abs(same[i] - columns[i]) < 1e-5f;
 	}
 	CHECK(exact);
+}
+
+// Both foveated eyes side by side in one registered texture, as PPSA01556 registers them.
+void SpreadSideBySide() {
+	const auto registered = Registered();
+	SceHmd2ReprojectionSourceVr3d layer {};
+	std::memcpy(&layer, &registered, offsetof(SceHmd2ReprojectionSourceVr3d, foveated));
+	std::memcpy(layer.textures[1], layer.textures[0], sizeof(layer.textures[0]));
+	const auto source = [&] {
+		auto s = registered;
+		std::memcpy(static_cast<void*>(&s), &layer, sizeof(layer));
+		return s;
+	};
+	const char* why = nullptr;
+	CHECK(!FindSpreadTables(source(), &why) && why == nullptr); // not foveated
+	layer.foveated = 1;
+	CHECK(!FindSpreadTables(source(), &why) && why != nullptr); // tables without an address
+	alignas(256) static float memory[4][64];
+	for (int eye = 0; eye < 2; eye++) {
+		for (int way = 0; way < 2; way++) {
+			auto&          w  = layer.spread[eye].textures[way];
+			const uint64_t at = reinterpret_cast<uint64_t>(memory[2 * eye + way]);
+			w[0]              = static_cast<uint32_t>(at >> 8u);
+			w[1]              = static_cast<uint32_t>((at >> 40u) & 0xffu) | (0x016u << 20u) | (3u << 30u);
+			w[2]              = 63u >> 2u;
+			w[3]              = 0x80000004u;
+			for (int i = 0; i < 64; i++) {
+				memory[2 * eye + way][i] = static_cast<float>(i) / 63.0f;
+			}
+		}
+	}
+	why              = nullptr;
+	const auto found = FindSpreadTables(source(), &why);
+	CHECK(found && why == nullptr && found->at[1][1].data() == memory[3]);
+	if (!found) {
+		return;
+	}
+	ReprojectionPicture p;
+	const auto          s = source();
+	CHECK(ReadReprojectionPicture(s.layerType, s.data, p, &why) && p.count == 1 && p.stereo && p.width == 2400);
+	// The columns are counted over the eye's half.
+	const auto near = [](float a, float b) { return std::abs(a - b) < 1e-5f; };
+	p.spread        = ReadSpreadTables(*found, &why);
+	CHECK(p.spread != nullptr && why == nullptr);
+	if (p.spread == nullptr) {
+		return;
+	}
+	CHECK(near(p.spread->columns[0][63], 1.0f) && near(p.spread->columns[1][0], 0.0f) && near(p.spread->columns[1][21], 21.0f / 63.0f) && near(p.spread->rows[1][63], 1.0f));
+	const auto two = SeparateEyes(p);
+	CHECK(two.count == 2 && two.width == 1200 && two.height == p.height && two.textures[1] == two.textures[0] && two.stereo);
+	CHECK(near(two.spread->columns[0][0], 0.0f) && near(two.spread->columns[0][63], 0.5f) && near(two.spread->columns[1][0], 0.5f) && near(two.spread->columns[1][63], 1.0f));
+	CHECK(two.spread->rows[0] == p.spread->rows[0] && p.count == 1 && near(p.spread->columns[0][63], 1.0f)); // (the picture itself is as it was)
+	for (int i = 0; i < 64; i++) {
+		memory[0][i] *= 0.5f;
+	}
+	CHECK(ReadSpreadTables(*found, &why) == nullptr && why != nullptr); // half of the eye is no table
+	// Nothing to take apart.
+	p.spread = nullptr;
+	CHECK(SeparateEyes(p).count == 1 && SeparateEyes(p).width == 2400);
+	const auto each = Registered();
+	CHECK(ReadReprojectionPicture(each.layerType, each.data, p, &why) && SeparateEyes(p).count == 2 && SeparateEyes(p).width == 2400);
+	// The field of view of a layer without textures lies elsewhere.
+	SceHmd2ReprojectionParamVr3d said {};
+	said.layerType        = 0x10;
+	const float fov[2][4] = {{1.4f, 0.9f, 1.2f, 1.1f}, {0.9f, 1.4f, 1.2f, 1.1f}};
+	std::memcpy(said.fov, fov, sizeof(fov));
+	const auto drawn = DrawnFieldOfView<SceHmd2ReprojectionParamVr3d>(&said);
+	CHECK(drawn && drawn->out == 1.4f && drawn->in == 0.9f && drawn->top == 1.2f && drawn->bottom == 1.1f);
+	said.layerType = 0x12;
+	CHECK(!DrawnFieldOfView<SceHmd2ReprojectionParamVr3d>(&said));
 }
 
 // Haptic sound as strength and frequency: tones keep theirs, a knock is felt at once and ends, silence is silence.
@@ -447,19 +487,19 @@ void HandDrives() {
 // How the headset's controllers shake (headsetShake.h).
 void Shakes() {
 	Libs::Vr::HeadsetShake shake;
-	const auto             still = [](const Libs::Vr::Link::Vibrate& v) { return v.left == 0.0f && v.right == 0.0f; };
-	CHECK(still(shake.Now(true, 1.0f, 1000)));
+	const auto             still = [](const Libs::Vr::HeadsetShake::Hands& v) { return v.left == 0.0f && v.right == 0.0f; };
+	CHECK(still(shake.Now(true, 1000)));
 	shake.Motor(0, 1.0f, 1000);
 	shake.Motor(1, 0.5f, 1000);
-	const auto v = shake.Now(true, 0.5f, 60000); // held, at the player's half strength
-	CHECK(v.left == 0.5f && v.right == 0.25f && v.left_hz == 64.0f && v.right_hz == 180.0f);
-	CHECK(still(shake.Now(false, 1.0f, 2000)));   // taken off, or the player holds the machine's pad
-	CHECK(!still(shake.Now(true, 1.0f, 2100)));
-	CHECK(still(shake.Now(true, 1.0f, 66500)));   // a title that never ends it
+	const auto v = shake.Now(true, 60000); // held
+	CHECK(v.left == 1.0f && v.right == 0.5f && v.left_hz == 64.0f && v.right_hz == 180.0f);
+	CHECK(still(shake.Now(false, 2000)));   // taken off
+	CHECK(!still(shake.Now(true, 2100)));
+	CHECK(still(shake.Now(true, 66500)));   // a title that never ends it
 	shake.Sound({0.75f, 120.0f}, {}, 70000);
-	const auto sound = shake.Now(true, 0.5f, 70059); // (the player's strength is in it already)
+	const auto sound = shake.Now(true, 70059);
 	CHECK(sound.left == 0.75f && sound.left_hz == 120.0f && sound.right == 0.0f);
-	CHECK(still(shake.Now(true, 1.0f, 70060)));
+	CHECK(still(shake.Now(true, 70060)));
 }
 
 // The last headset's lenses, for a title that asks before one is there.
@@ -533,6 +573,130 @@ void DrawnFieldOfView() {
 	CHECK(!DrawnFieldOfView(&film));
 }
 
+// The layers of a picture of PPSA01556 as it registers them and as it gives them for a flip (trace of 2026-12-28).
+SceHmd2ReprojectionSource RegisteredPanel() {
+	SceHmd2ReprojectionSource s {};
+	s.layerType             = 0x11;
+	const uint32_t words[8] = {0x00200000, (56u << 20u) | (3u << 30u), (1919u >> 2u) | (1079u << 14u), 0x91b00fac, 0, 0x00700000, 0, 0};
+	std::memcpy(s.data, words, sizeof(words));
+	return s;
+}
+SceHmd2ReprojectionParamVr3d EyesParam(uint32_t source) {
+	SceHmd2ReprojectionParamVr3d p {};
+	p.layerType           = 0x10;
+	p.source              = source;
+	const float    fov[2][4]  = {{1.376f, 0.839f, 1.0f, 1.0f}, {0.839f, 1.376f, 1.0f, 1.0f}};
+	const uint32_t part[2][4] = {{2000, 2040, 0, 0}, {2000, 2040, 2000, 0}};
+	std::memcpy(p.fov, fov, sizeof(fov));
+	std::memcpy(p.part, part, sizeof(part));
+	p.position[1]    = -0.09f;
+	p.orientation[1] = 0.1003f;
+	p.orientation[3] = 0.99496f;
+	p.blend          = source == 0 ? 100 : 1;
+	return p;
+}
+SceHmd2ReprojectionParamPanel PanelParam(uint32_t source) {
+	SceHmd2ReprojectionParamPanel p {};
+	p.layerType           = 0x11;
+	p.source              = source;
+	const uint32_t part[4] = {1920, 1080, 0, 0};
+	std::memcpy(p.part, part, sizeof(part));
+	p.blend          = 2;
+	p.metres[0]      = 3.2f;
+	p.metres[1]      = 1.8f;
+	p.position[2]    = -2.0f;
+	p.orientation[3] = 1.0f;
+	return p;
+}
+
+void Layers() {
+	const char*       why = nullptr;
+	ReprojectionLayer layer;
+	// As registered.
+	CHECK(ReadRegisteredLayer(RegisteredPanel(), 2, layer, &why) && why == nullptr);
+	CHECK(layer.type == 0x11 && layer.source == 2 && layer.width == 1920 && layer.height == 1080 && layer.textures[0] == layer.textures[1] && layer.textures[0][0] == 0x00200000 && !layer.spread_from);
+	auto eyes = Registered();
+	CHECK(ReadRegisteredLayer(eyes, 4, layer, &why) && layer.type == 0x10 && layer.textures[1][4] == 0x00010001);
+	const auto refused = [&](auto source, auto&& change) {
+		change(source);
+		ReprojectionLayer out;
+		why           = nullptr;
+		const bool no = !ReadRegisteredLayer(source, 1, out, &why);
+		return no && why != nullptr && out.type == 0;
+	};
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.layerType = 0x13; }) && refused(RegisteredPanel(), [](auto& s) { s.layerType = 0x12; }));
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.data[0] = 0; }));                                         // no address
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.data[1] = (s.data[1] & ~(0x1ffu << 20u)) | 71u << 20u; })); // half floats
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.data[3] = 0x81b00facu; }) && refused(RegisteredPanel(), [](auto& s) { s.data[3] = 0x90000facu; })); // 1D, linear
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.data[2] |= 0xfffu; }));                                   // 16384 wide
+	CHECK(refused(Registered(), [](auto& s) { s.data[10] += 1; }));                                             // eyes of two sizes
+
+	// As given for a flip.
+	const auto first = EyesParam(0);
+	const auto panel = PanelParam(1);
+	why              = nullptr;
+	CHECK(ReadLayerParam(&panel, first, layer, &why) && why == nullptr && layer.source == 1 && layer.blend == 2 && layer.metres[0] == 3.2f && layer.pose.position[2] == -2.0f && layer.pose.orientation[3] == 1.0f);
+	CHECK(layer.part[0] == (std::array<uint32_t, 4> {0, 0, 1920, 1080}) && layer.part[1] == layer.part[0]);
+	const auto second = EyesParam(4);
+	CHECK(ReadLayerParam(&second, first, layer, &why) && layer.type == 0x10 && layer.blend == 1 && layer.part[1] == (std::array<uint32_t, 4> {2000, 0, 2000, 2040}));
+	const auto wrong = [&](auto param, auto&& change, const SceHmd2ReprojectionParamVr3d* under = nullptr) {
+		change(param);
+		ReprojectionLayer out;
+		why           = nullptr;
+		const bool no = !ReadLayerParam(&param, under != nullptr ? *under : first, out, &why);
+		return no && why != nullptr && out.type == 0;
+	};
+	constexpr float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+	for (const float bad: {nan, inf, -inf, 1e9f, -1e9f}) {
+		CHECK(wrong(panel, [&](auto& p) { p.metres[1] = bad; }) && wrong(panel, [&](auto& p) { p.position[0] = bad; }) && wrong(panel, [&](auto& p) { p.orientation[2] = bad; }));
+	}
+	CHECK(wrong(panel, [](auto& p) { p.metres[0] = 0.0f; }) && wrong(panel, [](auto& p) { p.metres[0] = -1.0f; }) && wrong(panel, [](auto& p) { p.orientation[3] = 0.0f; }));
+	CHECK(wrong(panel, [](auto& p) { p.blend = 3; }) && wrong(second, [](auto& p) { p.blend = 100; }) && wrong(panel, [](auto& p) { p.layerType = 0x13; }) && wrong(panel, [](auto& p) { p.layerType = 0x12; }));
+	CHECK(wrong(second, [](auto& p) { p.orientation[1] = 0.2f; }) && wrong(second, [](auto& p) { p.fov[0][0] = 1.2f; }));
+	auto flat      = first;
+	flat.layerType = 0x12;
+	CHECK(wrong(panel, [](auto&) {}, &flat));
+
+	// Both together: what is named is shown, in the order it is named.
+	ReprojectionPicture registered, given, out;
+	for (uint32_t i = 1; i <= 4; i++) {
+		CHECK(ReadRegisteredLayer(i == 4 ? Registered() : RegisteredPanel(), i, registered.layers[registered.layer_count++], &why));
+		registered.layers[i - 1].bytes = 1000 + i;
+	}
+	const auto give = [&](const auto& param) { CHECK(ReadLayerParam(&param, first, given.layers[given.layer_count++], &why)); };
+	const auto join = [&] {
+		out = {};
+		why = nullptr;
+		JoinLayers(given, registered, out, &why);
+	};
+	join();
+	CHECK(out.layer_count == 0 && why == nullptr);
+	give(PanelParam(3));
+	give(PanelParam(1));
+	auto small       = EyesParam(4);
+	small.part[0][0] = small.part[1][0] = 1200;
+	small.part[1][2]                    = 1200;
+	give(small);
+	join();
+	CHECK(why == nullptr && out.layer_count == 3 && out.layers[0].source == 3 && out.layers[1].source == 1 && out.layers[2].source == 4);
+	CHECK(out.layers[0].bytes == 1003 && out.layers[0].width == 1920 && out.layers[0].metres[0] == 3.2f && out.layers[0].blend == 2 && out.layers[2].part[1][0] == 1200 && out.layers[2].textures[1][4] == 0x00010001);
+	const auto left_out = [&](auto&& change, uint32_t of = 0) {
+		const auto was = given;
+		const auto had = registered;
+		change(given.layers[of], registered);
+		join();
+		given      = was;
+		registered = had;
+		return out.layer_count == 2 && why != nullptr;
+	};
+	CHECK(left_out([](auto& l, auto&) { l.source = 0; }) && left_out([](auto& l, auto&) { l.source = 9; }) && left_out([](auto& l, auto&) { l.source = 4; })); // not there, or of another type
+	CHECK(left_out([](auto& l, auto&) { l.part[1][2] = 1921; }) && left_out([](auto& l, auto&) { l.part[0][3] = 0; }) && left_out([](auto& l, auto&) { l.part[0] = {0xffffffffu, 0, 2, 2}; }));
+	CHECK(left_out([](auto&, auto& r) { r.spread_from.emplace(); }, 2)); // the first 3D layer is foveated, the second is not
+	given.layer_count = 1000; // (never more than there is room for)
+	join();
+	CHECK(out.layer_count == 3);
+}
+
 // The sound for the headset: the output's streams in turn, period after period.
 void Mix() {
 	Libs::Audio::StreamMixer        mixer;
@@ -580,6 +744,177 @@ void Mix() {
 	mixer.Add(&b, mono.data(), 1, 1, 48000, at, done);
 	mixer.Add(&a, loud.data(), 1, 2, 48000, at, done);
 	CHECK(out.size() == 3 && out[2].size() == 2 && near(out[2][0], 1.0f) && near(out[2][1], 1.0f)); // held at full scale
+}
+
+// An output as SDL has one: it asks its streams in rounds, one that was opened later first. Each stream says which round it is, in a digit of its own.
+struct Output {
+	static constexpr uint64_t PERIOD = 10000; // us
+	static constexpr int      BASE   = 32;
+	Libs::Audio::StreamMixer  mixer;
+	static constexpr float    WHOLE  = 1048576; // BASE to the power of four: a float has them all
+	const float               streams[4] = {};
+	std::vector<int>          order; // the streams, by their number
+	uint64_t                  at = 1000000;
+	int                       round = 0;
+	std::vector<std::array<int, 4>> out; // the round of each stream in each period that came, -1: it is not in it
+
+	void Say(int which) {
+		const std::vector<float> in(480, static_cast<float>((round % (BASE - 1) + 1) * std::pow(BASE, which) / WHOLE));
+		mixer.Add(&streams[which], in.data(), 480, 1, 48000, at, [this](std::span<const float> s, int) {
+			int all = static_cast<int>(std::lround(s[0] * WHOLE));
+			auto& one = out.emplace_back();
+			for (int& digit: one) {
+				digit = all % BASE - 1;
+				all /= BASE;
+			}
+		});
+	}
+	// `held`: the thread stops for so long before the stream at that place of the order; `waits`: until the next round.
+	void Round(size_t place = 0, uint64_t held = 0, uint64_t waits = PERIOD) {
+		for (size_t n = 0; n < order.size(); n++) {
+			at += (n == place ? held : 0) + 20;
+			Say(order[n]);
+		}
+		round++;
+		at += waits;
+	}
+	// From the period `from` on each is one round of all the streams that there are, and none is left out.
+	[[nodiscard]] bool Whole(size_t from = 0) const {
+		for (size_t n = from; n < out.size(); n++) {
+			for (const int which: order) {
+				if (out[n][static_cast<size_t>(which)] != out[n][static_cast<size_t>(order[0])] || (n > from && out[n][static_cast<size_t>(which)] != (out[n - 1][static_cast<size_t>(which)] + 1) % (BASE - 1))) {
+					return false;
+				}
+			}
+		}
+		return out.size() > from;
+	}
+};
+
+// The output's thread is held up now and then, and it says nothing about which streams belong together (G619).
+void MixHeldUp() {
+	for (const size_t place: {1u, 2u}) {
+		for (const uint64_t held: {4000u, 6000u, 14000u, 40000u, 550000u}) {
+			for (const uint64_t waits: {Output::PERIOD, uint64_t {100}}) { // afterwards the output waits as ever, or is behind and asks again at once
+				Output o;
+				o.order = {2, 1, 0};
+				for (int n = 0; n < 20; n++) {
+					n % 5 == 3 ? o.Round(place, held, waits) : o.Round();
+				}
+				const bool whole = o.Whole() && o.out.size() == 19;
+				if (!whole) {
+					std::printf("held up for %d us before stream %zu, then %d us to the next round: %zu periods of 19\n", static_cast<int>(held), place, static_cast<int>(waits), o.out.size());
+				}
+				CHECK(whole);
+			}
+		}
+	}
+	uint32_t   seed = 1;
+	const auto next = [&seed](uint32_t below) { return (seed = seed * 1664525u + 1013904223u) / 65536u % below; };
+	Output     any; // held up at any place, for any time, and behind now and then
+	any.order = {2, 1, 0};
+	any.Round();
+	any.Round();
+	for (int n = 0; n < 20000; n++) {
+		any.Round(next(3), next(4) == 0 ? next(60000) : 0, next(4) == 0 ? 0 : Output::PERIOD);
+	}
+	CHECK(any.Whole() && any.out.size() == 20001);
+}
+
+// The streams change, or it is not known yet which one is asked first.
+void MixOrder() {
+	Output o;
+	o.order = {0};
+	o.Round();
+	o.Round();
+	o.order = {1, 0};
+	o.Round();
+	o.order = {2, 1, 0};
+	o.Round();
+	o.Round();
+	CHECK(o.out.size() == 4 && o.out[1] == (std::array {1, -1, -1, -1}) && o.out[2] == (std::array {2, 2, -1, -1}) && o.out[3] == (std::array {3, 3, 3, -1})); // each is there from its first round on
+	// Several are opened between two rounds, while the output waits or while it is behind; and the thread is held up before one of them.
+	const auto at_once = [](const std::vector<int>& all, uint64_t waits, size_t place, uint64_t held) {
+		Output p;
+		p.order = {0};
+		p.Round();
+		p.Round();
+		p.Round(0, 0, waits);
+		p.order = all;
+		p.Round(place, held);
+		for (int n = 0; n < 7; n++) {
+			p.Round();
+		}
+		return p;
+	};
+	for (const auto& all: {std::vector {1, 0}, std::vector {2, 1, 0}, std::vector {3, 2, 1, 0}}) {
+		for (const uint64_t waits: {Output::PERIOD, uint64_t {100}}) {
+			const auto p = at_once(all, waits, 0, 0);
+			CHECK(p.Whole(3) && p.out.size() == 10 && p.out[2] == (std::array {2, -1, -1, -1}));
+		}
+		for (size_t place = 1; place < all.size(); place++) { // (an extra period may come, but then it is right)
+			CHECK(at_once(all, Output::PERIOD, place, 14000).Whole(6));
+		}
+	}
+	const auto closes = [](std::vector<int> left, int gone, int again) { // one goes; and another one may get its address so many rounds later
+		Output p;
+		p.order = {2, 1, 0};
+		for (int n = 0; n < 4; n++) {
+			p.Round();
+		}
+		p.order = left;
+		for (int n = 0; n < 6; n++) {
+			if (n == again) {
+				p.mixer.Forget(&p.streams[gone]);
+				p.order.insert(p.order.begin(), gone);
+			}
+			p.Round();
+		}
+		p.order = left;
+		return p.Whole() && p.out.size() == 9 && (again < 0 || p.out.back()[static_cast<size_t>(gone)] == p.out.back()[static_cast<size_t>(left[0])]);
+	};
+	for (const int again: {-1, 0, 1, 3}) {
+		CHECK(closes({1, 0}, 2, again) && closes({2, 0}, 1, again) && closes({2, 1}, 0, again));
+	}
+
+	Output late; // it begins to listen in the middle of a round
+	late.order = {2, 1, 0};
+	late.Say(1);
+	late.Say(0);
+	late.round++;
+	late.at += Output::PERIOD;
+	for (int n = 0; n < 5; n++) {
+		late.Round();
+	}
+	CHECK(late.Whole(1) && late.out.size() == 5);
+	Output held; // and is held up at once: an extra period may come, but then it is right
+	held.order = {2, 1, 0};
+	held.Round(1, 14000);
+	for (int n = 0; n < 8; n++) {
+		held.Round();
+	}
+	CHECK(held.Whole(3));
+	Output two; // two are opened at once, and the one that is asked second begins to play later
+	two.order = {0};
+	two.Round();
+	two.Round();
+	two.order = {2, 0};
+	two.Round();
+	two.order = {2, 1, 0};
+	for (int n = 0; n < 8; n++) {
+		two.Round();
+	}
+	CHECK(two.Whole(5));
+	Output turned; // the output becomes another one, and SDL turns the order round
+	turned.order = {2, 1, 0};
+	for (int n = 0; n < 5; n++) {
+		turned.Round();
+	}
+	turned.order = {0, 1, 2};
+	for (int n = 0; n < 20; n++) {
+		turned.Round();
+	}
+	CHECK(turned.Whole(14));
 }
 
 // Kyty's overlay for a headset app (overlayChange.h): its size, what changed, the messages and when they go.
@@ -697,93 +1032,7 @@ void OverlayTurns() {
 	CHECK(!pace.Due(243000) && pace.Due(244000));
 }
 
-// The headset's controllers in Kyty's menu: single presses, in the order they are given.
-void MenuPad() {
-	using namespace Libs::Vr;
-	HeadsetMenuPad    pad;
-	VrControllerInput left, right;
-	left.connected = right.connected = true;
-	std::string log;
-	const auto  step = [&](bool held) {
-        log.clear();
-        pad.Step(left, right, held, [&](HeadsetMenuPad::Button b, bool down) { log += (down ? "+" : "-") + std::to_string(b) + " "; },
-		         [&](float x, float y) { log += "stick " + std::to_string(static_cast<int>(x * 16.0f)) + "," + std::to_string(static_cast<int>(y * 16.0f)) + " "; });
-        return log;
-	};
-	CHECK(step(false).empty());
-	// In the title: only what opens the menu is told.
-	right.buttons = VR_BUTTON_A | VR_BUTTON_BUMPER;
-	left.stick_y = 1.0f;
-	right.stick_y = -1.0f;
-	CHECK(step(false).empty());
-	left.buttons  = VR_BUTTON_VIEW;
-	CHECK(step(false) == "+4 ");
-	right.buttons |= VR_BUTTON_MENU;
-	CHECK(step(false) == "+5 ");
-	// The menu is open: what was held before it does nothing in it, the opening buttons are let go.
-	right.stick_y = 0.0f;
-	CHECK(step(true).empty());
-	left.buttons = right.buttons = 0;
-	left.stick_y = 0.0f;
-	CHECK(step(true) == "-4 -5 ");
-	// Every button by its meaning.
-	const std::pair<uint32_t, const char*> buttons[] = {{VR_BUTTON_A, "+0 "}, {VR_BUTTON_B, "+1 "}, {VR_BUTTON_X, "+2 "}, {VR_BUTTON_Y, "+3 "}, {VR_BUTTON_UP, "+8 "},
-	                                                    {VR_BUTTON_DOWN, "+9 "}, {VR_BUTTON_LEFT, "+10 "}, {VR_BUTTON_RIGHT, "+11 "}, {VR_BUTTON_BUMPER, "+7 "}};
-	for (const auto& [button, text]: buttons) {
-		right.buttons = button;
-		CHECK(step(true) == text);
-		CHECK(step(true).empty()); // once
-		right.buttons = 0;
-		CHECK(step(true) == "-" + std::string(text + 1));
-	}
-	left.buttons = VR_BUTTON_BUMPER;
-	CHECK(step(true) == "+6 ");
-	left.buttons = 0;
-	step(true);
-	// The left stick steps like the arrows and does not flutter; from one way to the other the first is let go before.
-	left.stick_x = 0.5f;
-	CHECK(step(true).empty());
-	left.stick_x = 0.7f;
-	CHECK(step(true) == "+11 ");
-	left.stick_x = 0.5f;
-	CHECK(step(true).empty());
-	left.stick_x = -0.9f;
-	CHECK(step(true) == "-11 +10 ");
-	left.stick_x = 0.0f;
-	left.stick_y = 0.8f;
-	CHECK(step(true) == "-10 +8 ");
-	left.stick_y = 0.1f;
-	CHECK(step(true) == "-8 ");
-	// The right one scrolls, in steps, and stops when the menu is left.
-	right.stick_y = 0.5f;
-	CHECK(step(true) == "stick 0,8 ");
-	right.stick_y = 0.51f;
-	CHECK(step(true).empty());
-	CHECK(step(false) == "stick 0,0 ");
-	right.stick_y = 0.0f;
-	// Controllers with View: the left stick pressed with Menu is only that (a player who runs and wants Options).
-	left.has         = VR_BUTTON_VIEW | VR_BUTTON_STICK;
-	right.has        = VR_BUTTON_MENU | VR_BUTTON_STICK;
-	left.stick_click = true;
-	right.buttons    = VR_BUTTON_MENU;
-	CHECK(step(false) == "+5 ");
-	right.buttons = 0;
-	CHECK(step(false) == "-5 ");
-	// Without View it stands for it.
-	left.has = VR_BUTTON_MENU | VR_BUTTON_STICK;
-	CHECK(step(false).empty());
-	left.buttons = VR_BUTTON_MENU;
-	CHECK(step(false) == "+4 +5 ");
-	// The app goes: nothing stays pressed.
-	left = right = {};
-	CHECK(step(true) == "-4 -5 ");
-	// One controller alone: its stick steps.
-	right.connected = true;
-	right.stick_y   = -1.0f;
-	CHECK(step(true).starts_with("+9 "));
-}
-
-// What was pressed while the app was away counts once it was let go, for the title and for the menu.
+// What was pressed while the app was away counts once it was let go.
 void ComeBack() {
 	using namespace Libs::Vr;
 	HandsComeBack     come_back;
@@ -829,20 +1078,28 @@ void ComeBack() {
 	state(false, 0, 0, 0.0f, true, false);
 	state(false, VR_BUTTON_X, VR_BUTTON_A, 0.0f);
 	CHECK(hands[0].buttons == VR_BUTTON_X && hands[0].primary && hands[1].buttons == 0 && !hands[1].primary);
-	// The menu gets the same hands: nothing in them, nothing pressed there.
-	HeadsetMenuPad menu;
-	int            presses = 0;
-	const auto     look    = [&] { menu.Step(hands[0], hands[1], true, [&](HeadsetMenuPad::Button, bool down) { presses += down ? 1 : 0; }, [](float, float) {}); };
-	hands[0] = hands[1] = {};
-	look();
-	state(true, 0, VR_BUTTON_A, 0.0f);
-	look();
-	CHECK(presses == 0);
-	state(false, 0, 0, 0.0f);
-	look();
-	state(false, 0, VR_BUTTON_A, 0.0f);
-	look();
-	CHECK(presses == 1);
+}
+
+// The grip that a hand rests on is not held until it is pressed, and the cross of the left hand has both of its buttons twice.
+void RestingAndCross() {
+	using namespace Libs::Vr;
+	VrControllerInput in;
+	in.squeeze = 0.35f;
+	in.felt    = VR_PART_GRIP | VR_PART_TRIGGER | VR_PART_A;
+	CHECK(HandPressed(in) == 0); // (nor is a finger that rests somewhere a press)
+	in.second = 1.0f;
+	CHECK(HandPressed(in) == HAND_SQUEEZE);
+	HandWithout(in, HAND_SQUEEZE);
+	CHECK(in.second == 0.0f && in.squeeze == 0.0f && in.felt != 0);
+	in.squeeze = 0.45f;
+	CHECK(HandPressed(in) == HAND_SQUEEZE);
+	for (const auto& [button, lower]: {std::pair {VR_BUTTON_LEFT, true}, std::pair {VR_BUTTON_DOWN, true}, std::pair {VR_BUTTON_X, true}, std::pair {VR_BUTTON_UP, false},
+	                                   std::pair {VR_BUTTON_RIGHT, false}, std::pair {VR_BUTTON_Y, false}}) {
+		VrControllerInput hands[2];
+		hands[button == VR_BUTTON_X || button == VR_BUTTON_Y ? 1 : 0].buttons = button;
+		SenseButtons(hands);
+		CHECK(hands[0].primary == lower && hands[0].secondary == !lower && !hands[1].primary && !hands[1].secondary);
+	}
 }
 
 // Menu and View: together they are Kyty's, alone the title's, a little later.
@@ -957,8 +1214,6 @@ void HandShape() {
 	hand.trigger = 0.85f;
 	h            = shaped(30, 10, 80);
 	CHECK(h.stick_x == -1.0f && h.stick_y == 0.0f && h.trigger == 1.0f); // the rim and a full pull
-	const auto pad = Libs::Controller::HeadsetAsPad(h, {});
-	CHECK(pad.left_x == 0 && pad.l2 == 255);
 }
 
 void LinkWords() {
@@ -982,6 +1237,7 @@ void LinkWords() {
 
 int main() {
 	ComeBack();
+	RestingAndCross();
 	MenuAndView();
 	HandShape();
 	LinkWords();
@@ -989,11 +1245,14 @@ int main() {
 	Flips();
 	FlatRect();
 	Heads();
-	HeadsetAsAPad();
 	Optics();
 	Spread();
+	SpreadSideBySide();
 	Mix();
+	MixHeldUp();
+	MixOrder();
 	DrawnFieldOfView();
+	Layers();
 	HapticShape();
 	HandDrives();
 	Shakes();
@@ -1002,7 +1261,6 @@ int main() {
 	OverlayChanges();
 	OverlayMessages();
 	OverlayTurns();
-	MenuPad();
 	std::printf(g_failed == 0 ? "headset picture tests passed\n" : "headset picture tests: %d failed\n", g_failed);
 	return g_failed == 0 ? 0 : 1;
 }

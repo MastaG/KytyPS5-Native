@@ -41,15 +41,15 @@ fi
 # The program: what the emulator's own install rules put out, minus what runs as root or updates itself.
 mkdir -p "$app/program" "$app/helper"
 cp -a "$install_dir/." "$app/program/"
-rm -f "$app/program/kyty-lodhw" "$app/program/install-helper.sh" "$app/program/kyty-lodhw.service" \
+rm -f "$app/program/kyty-lodhw" "$app/program/kyty-gpu-right" "$app/program/kyty-gpu-right.sh" "$app/program/install-helper.sh" "$app/program/kyty-lodhw.service" \
 	"$app/program/kyty_updater"
 for f in kyty_launcher kyty_emulator kytyps5-run.sh kyl4conv; do
 	test -x "$app/program/$f" || { echo "missing $f in $install_dir" >&2; exit 1; }
 done
 [ -e "$app/program/libpyrowave-shared.so.1" ] || echo "without KytyLink: no libpyrowave-shared.so.1 in $install_dir"
 # kytyps5-run.sh looks for these next to itself: per-game defaults and tested upscaler profiles. The emulator reads
-# the controller defaults in title-defaults next to itself (libs/padProfiles.h).
-cp -r "$src/beta/title-defaults" "$src/beta/title-profiles" "$src/beta/astro-templates" "$app/program/"
+# the controller defaults in title-defaults next to itself (libs/padProfiles.h), and in qssr which builds of the QSSR library it knows.
+cp -r "$src/beta/title-defaults" "$src/beta/title-profiles" "$src/beta/astro-templates" "$src/beta/qssr" "$app/program/"
 # The upscaler scanner (also the ZArchive reader the syncer reads a .zar's name and pictures with).
 mkdir -p "$app/program/tools"
 cp -r "$src/tools/upscaler-scan" "$app/program/tools/"
@@ -75,8 +75,14 @@ fi
 
 # The GPU helper: installed out of the AppImage as a system service (--install-helper).
 install -m755 "$install_dir/kyty-lodhw" "$app/helper/kyty-lodhw"
+# (The one the plugin brings, where it is in here: of two built ones that differ each installer would replace the other's.)
+right=$install_dir/kyty-gpu-right
+[ -z "${DECKY_BUNDLE:-}" ] || right=$DECKY_BUNDLE/KytyPS5-Native/kyty-gpu-right
+install -m755 "$right" "$app/helper/kyty-gpu-right"
+install -m755 "$src/tools/bc250-gpu-right/kyty-gpu-right.sh" "$app/helper/kyty-gpu-right.sh"
 install -m755 "$here/install-helper.sh" "$app/helper/install-helper.sh"
 install -m644 "$here/kyty-lodhw.service" "$app/helper/kyty-lodhw.service"
+install -m755 "$src/tools/kytyps5-native/kytylink-firewall.sh" "$app/helper/kytylink-firewall.sh"
 
 install -m755 "$here/AppRun" "$app/AppRun"
 install -m755 "$here/doctor.sh" "$app/doctor.sh"
@@ -85,7 +91,7 @@ install -m644 "$src/docs/logo.svg" "$app/kytyps5-native.svg"
 ln -s kytyps5-native.svg "$app/.DirIcon"
 printf '%s\n' "$version" > "$app/VERSION"
 
-sh -n "$app/AppRun" "$app/doctor.sh" "$app/helper/install-helper.sh"
+sh -n "$app/AppRun" "$app/doctor.sh" "$app/helper/install-helper.sh" "$app/helper/kytylink-firewall.sh"
 args=(--no-appstream --runtime-file "$runtime")
 [ -n "${UPDATE_INFO:-}" ] && args+=(--updateinformation "$UPDATE_INFO")
 # appimagetool is itself an AppImage: no FUSE needed this way (CI containers have none). It writes the .zsync

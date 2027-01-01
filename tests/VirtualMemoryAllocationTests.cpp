@@ -5388,6 +5388,29 @@ void TestMemoryPoolCommitDecommitQueryFlags() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
+// The GPU must not have a module's memory before the loader has filled it (the first write to a page that it has waits for all of its work).
+uint64_t g_bound_at    = 0;
+int      g_bound_times = 0;
+void ObserveGpuBind(uint64_t addr, size_t /*size*/) {
+	g_bound_at = addr;
+	g_bound_times++;
+}
+void TestProgramMemoryIsBoundOnceFilled() {
+	namespace Memory = Libs::LibKernel::Memory;
+	const char* test = "ProgramMemoryIsBoundOnceFilled";
+	g_bound_times    = 0;
+	Memory::TestSetGpuBindCallback(ObserveGpuBind);
+	const auto module = Memory::AllocateProgramMemory(0x900000000, SceKernelPageSize * 2, Common::VirtualMemory::Mode::ReadWrite, "bound_test");
+	const int  after_module = g_bound_times;
+	const auto data = Memory::AllocateRuntimeMemory(0, SceKernelPageSize, Common::VirtualMemory::Mode::ReadWrite, "bound_test");
+	Memory::TestSetGpuBindCallback(nullptr);
+	Check(test, module != 0 && data != 0, "allocation failed");
+	Check(test, after_module == 0, "an empty module was bound to the GPU");
+	Check(test, g_bound_times == 1 && g_bound_at == data, "runtime memory was not bound at once");
+	Check(test, Memory::FreeGuestMemory(module, SceKernelPageSize * 2) && Memory::FreeGuestMemory(data, SceKernelPageSize), "release failed");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
 void TestProgramMemoryAllocationAndProtection() {
 	const char* test = "ProgramMemoryAllocationAndProtection";
 	const auto  size = SceKernelPageSize * 3;
@@ -7240,6 +7263,7 @@ int main(int argc, char** argv) {
 		RunTest(TestFixedReserveReplacesPartialDirectMapping);
 		RunTest(TestMemoryPoolMultiRangeDecommit);
 		RunTest(TestProgramMemoryAllocationAndProtection);
+		RunTest(TestProgramMemoryIsBoundOnceFilled);
 		return g_failed_tests == 0 ? 0 : 1;
 	}
 	if (argc == 2 && std::strcmp(argv[1], "--backing-transfers-only") == 0) {
@@ -7398,6 +7422,7 @@ int main(int argc, char** argv) {
 	RunTest(TestFragmentedPoolDecommitOnSmallStack);
 	RunTest(TestMemoryPoolCommitDecommitQueryFlags);
 	RunTest(TestProgramMemoryAllocationAndProtection);
+	RunTest(TestProgramMemoryIsBoundOnceFilled);
 	RunTest(TestModuleRelocationUsesWritableHostMapping);
 	RunTest(TestModuleSegmentsUseFlexibleMemory);
 #if defined(__linux__) || KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS

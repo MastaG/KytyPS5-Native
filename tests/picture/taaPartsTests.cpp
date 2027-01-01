@@ -2,6 +2,7 @@
 // a draw, the passes that keep the game's TAA, and the classes of shaders.
 #include "graphics/picture/adapters/taa/depthDonor.h"
 #include "graphics/picture/adapters/taa/jitter.h"
+#include "graphics/picture/adapters/taa/jitterRound.h"
 #include "graphics/picture/adapters/taa/keepTaa.h"
 #include "graphics/picture/adapters/taa/outputPick.h"
 #include "graphics/picture/adapters/taa/rasterTaa.h"
@@ -36,13 +37,13 @@ bool Same(const std::optional<Jitter>& a, Jitter b) {
 
 // ---- The jitter ----
 PICTURE_TEST(TaaJitterOfARepeatingSequence) {
-	for (const uint64_t period: {2, 8, 16, 32}) {
+	for (const uint64_t period: {2, 8, 16, 19, 32}) {
 		JitterSequence s;
 		const uint64_t first = 100;
 		for (uint64_t c = first; c < first + 2 * period - 1; c++) s.Add(c, Round(c, period));
 		CHECK(!s.Predict(first + 2 * period - 1)); // two rounds are not complete
 	}
-	for (const uint64_t period: {2, 8, 16, 32}) {
+	for (const uint64_t period: {2, 8, 16, 19, 32}) {
 		JitterSequence s;
 		const uint64_t gap = 100 + 2 * period;
 		for (uint64_t c = 100; c < gap; c++) s.Add(c, Round(c, period));
@@ -50,8 +51,8 @@ PICTURE_TEST(TaaJitterOfARepeatingSequence) {
 		CHECK(Same(s.Predict(gap + 1), Round(gap + 1, period))); // the predicted one counts as seen
 	}
 	JitterSequence longer;
-	for (uint64_t c = 0; c < 128; c++) longer.Add(c, Round(c, 33));
-	CHECK(!longer.Predict(128));
+	for (uint64_t c = 0; c < 200; c++) longer.Add(c, Round(c, JitterRound::kLongest + 1));
+	CHECK(!longer.Predict(200));
 }
 
 PICTURE_TEST(TaaJitterAfterAGap) {
@@ -64,6 +65,163 @@ PICTURE_TEST(TaaJitterAfterAGap) {
 	CHECK(Same(s.Predict(47), Round(47, 8)));
 	s.Add(48, {0.5f, 0.5f}); // the sequence changes
 	CHECK(!s.Predict(49) && !JitterSequence().Predict(3));
+}
+
+// ---- The jitters that Kyty has set ----
+namespace {
+using Facts::JitterSteps;
+constexpr JitterSteps Kytys(uint32_t frames) { return {.frames = frames, .spread = true}; }
+float Halton(uint32_t i, uint32_t base) {
+	double part = 1, sum = 0;
+	for (; i != 0; i /= base) part /= base, sum += part * (i % base);
+	return static_cast<float>(sum);
+}
+Jitter HaltonOf(uint64_t frame, JitterSteps steps, Jitter sign) { return {sign.x * (Halton(steps.Of(frame) + 1, 2) - 0.5f), sign.y * (Halton(steps.Of(frame) + 1, 3) - 0.5f)}; }
+Jitter R2Of(uint64_t frame, JitterSteps steps) {
+	const auto part = [i = static_cast<float>(steps.Of(frame))](float step) { return i * step + 0.5f - std::floor(i * step + 0.5f) - 0.5f; };
+	return {part(0.754878f), part(0.56984f)};
+}
+bool Close(const std::optional<Jitter>& a, Jitter b) { return a && std::fabs(a->x - b.x) < 1e-5f && std::fabs(a->y - b.y) < 1e-5f; }
+} // namespace
+
+// Ten frames behind a change every one is known that cannot be read, and as long as one round of the longest from then on, whichever way the title counts.
+PICTURE_TEST(TaaJitterIsCalculated) {
+	for (const uint32_t frames: {8u, 9u, 18u, 19u, 32u, 72u}) {
+		for (const Jitter sign: {Jitter {1, 1}, Jitter {1, -1}, Jitter {-1, 1}, Jitter {-1, -1}}) {
+			for (uint64_t start = 1000; start < 1000 + frames; start++) {
+				const auto       place = [&](uint64_t call) { return HaltonOf(call, Kytys(frames), sign); };
+				const auto       read  = [&](uint64_t call) { const Jitter p = place(call); return Jitter {p.x + 1e-4f, p.y - 1e-4f}; }; // (as far off as the logged ones)
+				CalculatedJitter c;
+				c.Begins(Kytys(frames), 1);
+				uint64_t call = start;
+				for (; call < start + 11; call++) c.Add(call, read(call));
+				for (uint64_t n = 0; n < 72; n++) CHECK(Close(c.At(call + n), place(call + n)));
+				CHECK(!c.At(call + 72));
+				// The title has left out frames that were not counted: the first one that is read says where it is.
+				const auto later = [&](uint64_t n) { return n + 5; };
+				call += 40;
+				c.Add(call, read(later(call)));
+				CHECK(Close(c.At(call + 1), place(later(call + 1))) && Close(c.At(call + 9), place(later(call + 9))));
+			}
+		}
+	}
+}
+
+// Of what is on its way from the former steps nothing is believed, and nothing is said of a title that has a sequence of its own.
+PICTURE_TEST(TaaJitterIsCalculatedForKytysAlone) {
+	for (const auto& [from, to]: {std::pair {32u, 18u}, {18u, 17u}, {18u, 72u}, {8u, 9u}}) {
+		for (uint64_t change = 500; change < 500 + from; change++) {
+			for (const uint64_t later: {0, 1, 3, 7}) {
+				for (uint64_t missing = change; missing < change + 40; missing++) {
+					const auto       place = [&](uint64_t call) { return HaltonOf(call, Kytys(call < change + later ? from : to), {1, -1}); };
+					CalculatedJitter c;
+					c.Begins(Kytys(from), 1);
+					for (uint64_t call = change - 20; call < change; call++) c.Add(call, place(call));
+					CHECK(Close(c.At(change), HaltonOf(change, Kytys(from), {1, -1})));
+					c.Begins(Kytys(to), 1);
+					for (uint64_t call = change; call < missing; call++) c.Add(call, place(call));
+					const auto known = c.At(missing);
+					CHECK(known.has_value() == (missing > change + 8) && (!known || Close(known, place(missing))));
+				}
+			}
+		}
+	}
+	CalculatedJitter own, none;
+	own.Begins(Kytys(32), 1); // the title has another sequence
+	none.Begins(std::nullopt, 0);
+	for (uint64_t call = 1; call < 200; call++) {
+		CHECK(!own.At(call) && !none.At(call));
+		own.Add(call, R2Of(call, {.frames = 8}));
+		none.Add(call, HaltonOf(call, Kytys(32), {1, 1}));
+	}
+	for (uint64_t call = 200; call < 220; call++) own.Add(call, HaltonOf(call, Kytys(32), {1, 1})); // and has Halton's again
+	CHECK(Close(own.At(220), HaltonOf(220, Kytys(32), {1, 1})));
+	own.Add(220, R2Of(220, {.frames = 8})), own.Add(221, R2Of(221, {.frames = 8}));
+	CHECK(!own.At(222));
+}
+
+// ---- The length of the round ----
+namespace {
+constexpr Size  k4K {3840, 2160};
+constexpr auto  Lines = [](uint32_t h) { return Size {h * 16 / 9, h}; };
+struct Rounds { // of a game whose own is 8, as the loader is told
+	uint32_t length = 8;
+	bool     spread  = false;
+	int      changes = 0;
+	bool     Take(const std::optional<JitterRound::Steps>& to) {
+		if (to) CHECK(to->frames != length || to->spread != spread), length = to->frames, spread = to->spread, changes++;
+		return to.has_value();
+	}
+	uint32_t Upscaling(Size render, Size output = k4K, uint32_t run = 1, uint32_t forced = 0) {
+		Take(round.Upscaling({render, output, run}, 8, forced));
+		return length;
+	}
+	JitterRound round;
+};
+} // namespace
+
+// 8 x (output / render)^2, cut: never fewer than the game's own, and no longer than what three times the size asks for. NVIDIA's guide for DLSS has the same numbers.
+PICTURE_TEST(TaaJitterRoundOfTheSizes) {
+	for (const auto& [render, output, round]: {std::tuple {k4K, k4K, 8u}, {Size {3072, 1728}, k4K, 12u}, {Size {2880, 1620}, k4K, 14u}, {Size {2560, 1440}, k4K, 18u},
+	                                           {Size {2304, 1296}, k4K, 22u}, {Size {2227, 1253}, k4K, 23u}, {Size {2176, 1224}, k4K, 24u}, {Size {2112, 1188}, k4K, 26u},
+	                                           {Size {1920, 1080}, k4K, 32u}, {Size {1536, 864}, k4K, 50u}, {Size {1280, 720}, k4K, 72u}, {Size {1920, 1080}, Size {2560, 1440}, 14u},
+	                                           {Size {1408, 792}, Size {2560, 1440}, 26u}, {Size {768, 432}, k4K, 72u}, {k4K, Size {1920, 1080}, 8u}}) {
+		CHECK(JitterRound::For(render, output, 8) == round);
+	}
+	CHECK(JitterRound::For({1920, 1080}, k4K, 40) == 40 && JitterRound::For({}, k4K, 8) == 8 && JitterRound::For({1, 1}, {65535, 65535}, 8) == JitterRound::kLongest);
+	for (uint32_t h = 300; h <= 2160; h++) {
+		for (const uint32_t to: {1080u, 1440u, 2160u}) {
+			const uint32_t round = JitterRound::For(Lines(h), Lines(to), 8);
+			CHECK(round >= 8 && round <= JitterRound::kLongest && round <= JitterRound::For(Lines(h - 1), Lines(to), 8));
+		}
+	}
+}
+
+// Both sizes change in play, and who makes the picture: the steps of the moment, at once with another output or another run of the upscaler, and the game's own with its
+// own TAA. An upscaler that asks for as many as the game's still has them in Kyty's order.
+PICTURE_TEST(TaaJitterRoundInPlay) {
+	Rounds r;
+	CHECK(!r.round.Upscaling({}, 8, 0)); // (no frame yet: the game's own stay)
+	CHECK(r.Upscaling({1920, 1080}) == 32 && r.spread && r.Upscaling({1920, 1080}, {2560, 1440}) == 14 && r.Upscaling({1920, 1080}) == 32);
+	CHECK(!r.round.Upscaling({}, 8, 0)); // (between two runs: they stay)
+	CHECK(r.Upscaling({2560, 1440}, k4K, 2) == 18 && r.Upscaling({1280, 720}, k4K, 2) == 72);
+	CHECK(r.Take(r.round.GamesOwn(8)) && r.length == 8 && !r.spread && !r.round.GamesOwn(8));
+	CHECK(r.Upscaling({2560, 1440}, k4K, 2) == 18 && r.changes == 7);
+	CHECK(r.Upscaling({1920, 1080}, k4K, 2, 19) == 19 && r.Upscaling({1280, 720}, k4K, 3, 33) == 33); // (a trial's)
+	CHECK(!Rounds().round.GamesOwn(8));
+	Rounds same;
+	CHECK(same.Upscaling(k4K) == 8 && same.spread && same.changes == 1 && same.Upscaling(k4K) == 8 && same.changes == 1);
+	CHECK(same.Take(same.round.GamesOwn(8)) && !same.spread);
+}
+
+// A render size that moves all the time: small steps change nothing, a much smaller picture has its round at once and keeps it, and a size that stays has the rule's.
+PICTURE_TEST(TaaJitterRoundOfAMovingSize) {
+	Rounds r;
+	CHECK(r.Upscaling(Lines(1188)) == 26);
+	for (int i = 0; i < 200; i++) CHECK(r.Upscaling(Lines(i % 2 == 0 ? 1152 : 1224)) == 26); // 28 and 24
+	CHECK(r.changes == 1);
+	for (int i = 0; i < 200; i++) (void)r.Upscaling(Lines(i % 3 == 0 ? 1080 : 1440)); // 32 and 18
+	CHECK(r.length == 26 && r.changes == 1); // (32 is not a quarter more)
+	for (int i = 0; i < 200; i++) (void)r.Upscaling(Lines(i % 7 == 0 ? 864 : 1440)); // 50 and 18
+	CHECK(r.length == 50 && r.changes == 2);
+	for (unsigned i = 1; i < JitterRound::kLooks; i++) (void)r.Upscaling(Lines(1440));
+	CHECK(r.Upscaling(Lines(1440)) == 18 && r.changes == 3);
+	for (unsigned i = 1; i < JitterRound::kLooks; i++) CHECK(r.Upscaling(Lines(1368)) == 18); // 19
+	CHECK(r.Upscaling(Lines(1368)) == 19 && r.changes == 4);
+	for (unsigned i = 1; i < JitterRound::kLooks; i++) CHECK(r.Upscaling(Lines(1296)) == 19);
+	CHECK(r.Upscaling(Lines(1296)) == 22 && r.changes == 5);
+
+	// Whatever the sizes do, it gets shorter after getting longer only when kLooks have passed.
+	Rounds   any;
+	uint32_t before = any.length, state = 1;
+	int      longer_at = -100;
+	for (int i = 0; i < 20000; i++) {
+		state = state * 1103515245u + 12345u;
+		const uint32_t now = any.Upscaling(Lines(720 + (state >> 16u) % 21 * 72));
+		if (now > before) longer_at = i;
+		if (now < before) CHECK(i - longer_at >= static_cast<int>(JitterRound::kLooks));
+		before = now;
+	}
 }
 
 PICTURE_TEST(TaaJitterGuard) {

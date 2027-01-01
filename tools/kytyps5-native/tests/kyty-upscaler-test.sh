@@ -1,5 +1,5 @@
 #!/bin/bash
-# kytyps5-run.sh: FSR 3.1.4 (Kyty) gets what HLX gets at the profile's composite (kyty_upscaler: HLX or fsr3): title-defaults'
+# kytyps5-run.sh: FSR 3.1.6 (Kyty) gets what HLX gets at the profile's composite (kyty_upscaler: HLX or fsr3): title-defaults'
 # render preset and output, the shipped render preset patch, the HLX output sizes for the menu, and the HDR check (a
 # profile without an HDR composite keeps the game's own TAA). Runs the real script with a fake kyty_emulator that keeps
 # the environment it was started with, a test title (TEST00001), its title-defaults and a profile with a render preset
@@ -9,6 +9,7 @@
 # PPSA26344 (its profile maps the game's table of render sizes): the menu's default preset is the one this start runs with
 # (gaps.md G14).
 # PPSA38500's test copy with FSR 3.1: the Render resolution line picks the startup preset (gaps.md G39).
+# A choice of the menu file that another one is in the way of (I109): the start is the one without it.
 # Usage: bash tools/kytyps5-native/tests/kyty-upscaler-test.sh [kytyps5-run.sh]   (default: the one beside tests/)
 # Needs bash, python3, flock. Works in a temp dir; systemctl, systemd-run and xprop are stubs. Exit status 0 when every
 # check passed.
@@ -74,9 +75,9 @@ setup hlx_fsr4 0
 run
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
 check "no preset, no output, no patch" '[ -z "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)$(envv KYTY_RENDER_PRESET_PATCH)" ]'
-check "fallback reported (G47)" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|its files are missing on this PC" ]'
-check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*HLX FSR 4.1.2 Lite isn.t running. Using Game.s own instead: its files are missing on this PC\.$" "$T/emu-env"'
-check "fallback logged, with the cause" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running Game.s own: its files are missing on this PC (no HLX helper (hlx/hlx_server.exe.so))" "$T/out" "$T/share" 2> /dev/null'
+check "fallback reported (G47)" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game|Its files are missing on this PC|off|game|files_missing" ]'
+check "fallback notice" 'grep -q "^KYTY_NOTICE_TITLE=.*Upscaler: Game$" "$T/emu-env" && grep -q "^KYTY_NOTICE_TEXT=.*Not HLX FSR 4.1.2 Lite: files missing$" "$T/emu-env"'
+check "fallback logged, with the cause" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running Game: Its files are missing on this PC (no HLX helper (hlx/hlx_server.exe.so))" "$T/out" "$T/share" 2> /dev/null'
 check "the menu greys HLX: KYTY_HLX_MISSING" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
 rm -rf "$T"
 
@@ -84,7 +85,7 @@ echo "== a profile and no title-defaults file: the HLX set-up runs all the same 
 setup hlx_fsr4 0 KYTY_UPSCALER=hlx_fsr4
 rm -f "$T/bin/title-defaults/$ID.json"
 run
-check "set-up tried, its failure said" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game'"'"'s own|its files are missing on this PC" ]'
+check "set-up tried, its failure said" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game|Its files are missing on this PC|off|game|files_missing" ]'
 rm -rf "$T"
 echo "== a PSSR route, no profile and no title-defaults file: set up too"
 ID=PPSA07631
@@ -115,7 +116,7 @@ setup hlx_fsr4 0 KYTY_UPSCALER=hlx_fsr4
 mkdir -p "$T/hlx/helper"; : > "$T/hlx/helper/hlx_server.exe.so"; printf 'KYTY_HLX_HOME=%s\n' "$T/hlx" >> "$C/env/$ID"
 run
 check "the menu greys HLX: no Proton" '[ "$(envv KYTY_HLX_MISSING)" = missing:proton ] && [ "$(envv KYTY_UPSCALER)" = game ]'
-check "said what to do" 'envv KYTY_FALLBACKS | grep -q "|Proton 11.0 is not installed. Install it from Steam$"'
+check "said what to do" 'envv KYTY_FALLBACKS | grep -q "|Proton 11.0 is missing. Install it from Steam|off|game|no_proton$"'
 rm -rf "$T"
 echo "== neither a profile nor a title-defaults file: nothing set up, nothing said"
 setup game 0
@@ -135,10 +136,10 @@ setup fsr3 0 KYTY_IMAGE_SOURCE=pssr KYTY_UPSCALE_OUTPUT=1080
 sed -i 's/"upscale_composite": {[^}]*}/"none": {}/' "$T/bin/title-profiles/$ID-01.000.000.json"
 run
 check "two fallbacks" '[ "$(envv KYTY_FALLBACKS | tr ";" "\n" | cut -d"|" -f1 | tr "\n" " ")" = "source output " ]'
-check "PSSR to Standard" 'envv KYTY_FALLBACKS | grep -q "source|PSSR (as on PS5 Pro)|Standard|it isn.t available for this version of the game;"'
+check "PS5 Pro to PS5" 'envv KYTY_FALLBACKS | grep -q "source|PS5 Pro|PS5|It isn.t available for this version of the game|off|standard|other_version;"'
 check "the title and version in the log" 'grep -q "for this version of the game (no PSSR route for $ID 01.000.000)" "$T/share/KytyPS5-Native/logs/$ID.log"'
-check "1080 to 4K" 'envv KYTY_FALLBACKS | grep -q "output|1080p|4K|it is not available for this game$" && [ -z "$(envv KYTY_UPSCALE_OUTPUT)" ]'
-check "notices named as the rows" 'grep -q "Image source changed$" "$T/emu-env" && grep -q "^Upscale to changed$" "$T/emu-env"'
+check "1080 to 4K" 'envv KYTY_FALLBACKS | grep -q "output|1080p|4K|It is not available for this game|off|2160|not_this_game$" && [ -z "$(envv KYTY_UPSCALE_OUTPUT)" ]'
+check "notices named as the rows" 'grep -q "Upscaling mode: PS5$" "$T/emu-env" && grep -q "^Upscale to: 4K$" "$T/emu-env"'
 rm -rf "$T"
 
 echo "== output 1080 on a game that takes it: with FSR 3.1, and kept beside the game's own upscaler"
@@ -155,8 +156,8 @@ setup fsr3 0 KYTY_UPSCALE_PRESET=dynamic
 run
 check "quality patch" 'patch_is quality'
 check "no height for the menu: the profile has none" '[ -z "$(envv KYTY_MENU_GAME_LINES)" ]'
-check "said" 'envv KYTY_FALLBACKS | grep -q "^render|the game.s own size|1440p|FSR 3.1.4 (Kyty) needs one fixed size$"'
-check "notice, in words for a size" 'grep -q "1440p is used instead of the game.s own size: FSR 3.1.4 (Kyty) needs one fixed size\.$" "$T/emu-env"'
+check "said" 'envv KYTY_FALLBACKS | grep -q "^render|the game.s size|1440p|FSR 3.1.6 (Kyty) needs one fixed size|off|fixed:1440|needs_fixed$"'
+check "notice, in words for a size" 'grep -q "Render resolution: 1440p$" "$T/emu-env" && grep -q "Not the game.s size: needs Fixed$" "$T/emu-env"'
 rm -rf "$T"
 
 echo "== title-defaults game (unchanged)"
@@ -201,7 +202,7 @@ setup fsr3 1
 run
 check "HDR run" 'grep -q -- "--hdr" "$T/emu-env" 2> /dev/null || grep -q "no HDR composite" "$T/share/KytyPS5-Native/logs/$ID.log" 2> /dev/null'
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
-check "said" 'envv KYTY_FALLBACKS | grep -q "^upscaler|FSR 3.1.4 (Kyty)|Game.s own|Kyty.s upscalers work only without HDR in this game$"'
+check "said" 'envv KYTY_FALLBACKS | grep -q "^upscaler|FSR 3.1.6 (Kyty)|Game|It works only without HDR in this game. HDR: Decky, Settings|off|game|only_sdr$"'
 check "the cause in the log" 'grep -q "no HDR composite" "$T/share/KytyPS5-Native/logs/$ID.log"'
 rm -rf "$T"
 
@@ -209,7 +210,7 @@ echo "== HDR on for this game and the screen not in HDR: said what to do"
 setup game 0
 mkdir -p "$C/hdr"; echo on > "$C/hdr/$ID"
 run
-check "said" '[ "$(envv KYTY_FALLBACKS)" = "hdr|HDR|SDR|the screen is not in HDR. Turn HDR on in Steam, Settings, Display" ]'
+check "said" '[ "$(envv KYTY_FALLBACKS)" = "hdr|HDR|SDR|The screen is not in HDR. Turn HDR on in Steam, Settings, Display|off|sdr|screen_not_hdr" ]'
 rm -rf "$T"
 
 echo "== HDR, the env file's fsr3 (the player's): kept"
@@ -251,7 +252,7 @@ check "menu default balanced" '[ "$(envv KYTY_MENU_RENDER_DEFAULT)" = balanced ]
 rm -rf "$T"
 
 echo "== PPSA26344, its profile named by the env file: the table is known all the same"
-setup_table game "KYTY_UPSCALER_PROFILE=$(ls "$REPO/beta/title-profiles/"PPSA26344-*.json)" KYTY_UPSCALE_PRESET=balanced
+setup_table game "KYTY_UPSCALER_PROFILE=$(ls "$REPO/beta/title-profiles/"PPSA26344-*-*.json)" KYTY_UPSCALE_PRESET=balanced
 rm -f "$T/bin/title-profiles/"*.json
 run
 check "HLX output sizes offered" '[ "$(envv KYTY_MENU_OUTPUT_HLX)" = 1800,1440,1080 ]'
@@ -276,7 +277,7 @@ rm -rf "$T"
 
 echo "== the calibration beside it: another shipped one arrives, Kyty's own measurement stays"
 setup_table game
-cal_ship() { printf '{"schema": "kyty-taa-calibration", "of": "%s"}\n' "$1" > "$(ls "$T/bin/title-profiles/"PPSA26344-*.json | grep -v calibration | sed 's/json$/calibration.json/')"; }
+cal_ship() { printf '{"schema": "kyty-taa-calibration", "of": "%s"}\n' "$1" > "$(ls "$T/bin/title-profiles/"PPSA26344-*-*.json | grep -v calibration | sed 's/json$/calibration.json/')"; }
 cal_is() { grep -q "\"$1\"" "$CAL${2:-}" 2> /dev/null; } # <who wrote it> [.old]
 cal_ship first
 run
@@ -409,8 +410,8 @@ if [ -f "$REPO/beta/title-defaults/PPSA21567.json" ]; then
 	check "marked untested" '[ "$(envv KYTY_MENU_PROFILE_UNTESTED)" = 1 ]'
 	check "title-defaults preset" '[ "$(envv KYTY_UPSCALE_PRESET)" = performance ]'
 	check "patch left out: its original bytes are not in this executable" '[ -z "$(envv KYTY_RENDER_PRESET_PATCH)" ]'
-	check "said" 'envv KYTY_FALLBACKS | grep -q "render|1080p|the game.s own size|this version of the game renders at its own size only"'
-	check "notice starts as a sentence" 'grep -q "The game.s own size is used instead of 1080p: this version of the game renders at its own size only\.$" "$T/emu-env"'
+	check "said" 'envv KYTY_FALLBACKS | grep -q "render|1080p|the game.s size|This version of the game renders at its own size only|off|game|own_size_only"'
+	check "notice, what runs in words" 'grep -q "Render resolution: The game.s size$" "$T/emu-env" && grep -q "Not 1080p: only its own size$" "$T/emu-env"'
 	check "the patch in the log" 'grep -q "its own size only (.*\.json does not match this executable)" "$T/share/KytyPS5-Native/logs/$ID.log"'
 	check "every preset offered" '[ "$(envv KYTY_MENU_RENDER_PRESETS)" = dlaa,ultra_quality,quality,balanced,performance,ultra_performance ]'
 	rm -rf "$T"
@@ -484,11 +485,164 @@ if ls "$REPO/beta/title-profiles/"PPSA10112-*.json > /dev/null 2>&1; then
 	for sw in KYTY_RENDER_DRS_UPSAMPLING KYTY_RENDER_DRS_BOUNDS; do
 		setup_eng "$sw=0"
 		check "$sw=0: not offered" '[ -z "$(envv KYTY_MENU_OUTPUT_HLX)" ]'
-		check "$sw=0: 4K, and said so" '[ -z "$(envv KYTY_UPSCALE_OUTPUT)" ] && [[ "$(envv KYTY_FALLBACKS)" = "output|1440p|4K|a flag switches it off (Decky, Flags)" ]]'
+		check "$sw=0: 4K, and said so" '[ -z "$(envv KYTY_UPSCALE_OUTPUT)" ] && [[ "$(envv KYTY_FALLBACKS)" = "output|1440p|4K|A flag switches it off: Decky, Flags|off|2160|flag_off" ]]'
 		rm -rf "$T"
 	done
 	ID=TEST00001
 fi
+
+echo "== a choice that another one is in the way of: kept in the menu file, and the start is as without it (I109)"
+kept_case() { # <name> <title id> <version> <menu file without it> <lines that are kept> <name whose value may differ>...
+	local name=$1 lines=$4 kept=$5 differ
+	ID=$2
+	setup game 0
+	rm -f "$T/bin/title-profiles/"*.json "$T/bin/title-defaults/$ID.json"
+	cp "$REPO/beta/title-profiles/$ID-"* "$T/bin/title-profiles/" 2> /dev/null
+	cp "$REPO/beta/title-defaults/$ID.json" "$T/bin/title-defaults/" 2> /dev/null
+	printf '{"titleId": "%s", "contentVersion": "%s"}\n' "$ID" "$3" > "$T/game/sce_sys/param.json"
+	differ=$(printf '%s|' "${@:6}")
+	printf '%b' "$lines" > "$C/menu/$ID"
+	run
+	grep -vE "^(${differ}_)=" "$T/emu-env" | sort > "$T/without"
+	printf '%b' "$lines$kept" > "$C/menu/$ID"
+	run
+	grep -vE "^(${differ}_)=" "$T/emu-env" | sort > "$T/with"
+	check "$name: the same start" 'grep -q "^KYTY_FALLBACKS=" "$T/with" && ! grep -qE "^KYTY_FALLBACKS=.*(upscaler|output|source|framegen)[|]" "$T/with" && diff "$T/without" "$T/with"'
+	check "$name: the file is as it was" '[ "$(cat "$C/menu/$ID")" = "$(printf "%b" "'"$lines$kept"'")" ]'
+}
+if ls "$REPO/beta/title-profiles/"*.pssr.json > /dev/null 2>&1; then
+	for t in "PPSA26344 02.002.000" "PPSA01341 01.007.000" "PPSA01317 01.710.000" "PPSA38500 01.002.001" "PPSA10112 01.000.001" "PPSA07631 01.005.002"; do
+		kept_case "${t% *} 1440p, the game's own upscaler" $t 'KYTY_UPSCALER=game\n' 'KYTY_UPSCALE_OUTPUT=1440\n' KYTY_UPSCALE_OUTPUT
+		check "${t% *}: passed on for the menu, no other screen, no plan" \
+			'[ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ] && [ -z "$(envv KYTY_VIDEO_OUT_RESOLUTION)$(envv KYTY_RENDER_PRESET_PATCH)$(envv KYTY_UPSCALE_PRESET)" ]'
+		rm -rf "$T"
+	done
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002" "PPSA01341 01.007.000" "PPSA21564 01.019.000" "PPSA03671 01.001.005" "PPSA26344 02.002.000" "PPSA01317 01.710.000"; do
+		kept_case "${t% *} PSSR, the game's own upscaler" $t 'KYTY_UPSCALER=game\n' 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_IMAGE_SOURCE
+		check "${t% *}: the route is not asked for" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
+		printf 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+		run
+		check "${t% *}: with one of Kyty's it is" '[ "$(envv KYTY_PSSR_BASE)" = 1 ]'
+		rm -rf "$T"
+	done
+	P=KYTY_MAKO_FG_VARIANT=program
+	kept_case "the program, the dynamic cadence" PPSA38500 01.002.001 'KYTY_UPSCALER=fsr3\nKYTY_FRAMEGEN=mako_dynamic\n' "$P"'\n' KYTY_MAKO_FG_VARIANT
+	check "Kyty's runtime" '[ "$(envv KYTY_MAKO_FG_VARIANT)" = flow ]'
+	rm -rf "$T"
+	kept_case "the program, PSSR" PPSA38500 01.002.001 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\nKYTY_FRAMEGEN=mako\n' "$P"'\n' KYTY_MAKO_FG_VARIANT
+	check "PSSR, and Kyty's runtime" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_MAKO_FG_VARIANT)" = flow ]'
+	printf 'KYTY_UPSCALER=game\nKYTY_IMAGE_SOURCE=pssr\nKYTY_FRAMEGEN=mako\n%s\n' "$P" > "$C/menu/$ID"
+	run
+	check "with the game's own upscaler the program is back" '[ -z "$(envv KYTY_PSSR_BASE)" ] && [ "$(envv KYTY_MAKO_FG_VARIANT)" = program ]'
+	rm -rf "$T"
+	kept_case "no profile: the program, one of Kyty's upscalers" PPSA07631 01.005.002 "KYTY_UPSCALER=fsr3\nKYTY_FRAMEGEN=off\n$P\n" 'KYTY_FRAMEGEN=mako\n'
+	check "no frame generation" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_FRAMEGEN)" = off ]'
+	rm -rf "$T"
+	echo "== the PSSR route picks an upscaler where the player has chosen none, or one that cannot run (KYTY_QSSR)"
+	route() { # <title id> <version> <menu file> [env lines...]
+		ID=$1
+		setup game 0 "${@:4}"
+		rm -f "$T/bin/title-profiles/"*.json "$T/bin/title-defaults/$ID.json"
+		cp "$REPO/beta/title-profiles/$ID-"* "$T/bin/title-profiles/" 2> /dev/null
+		cp "$REPO/beta/title-defaults/$ID.json" "$T/bin/title-defaults/" 2> /dev/null
+		printf '{"titleId": "%s", "contentVersion": "%s"}\n' "$ID" "$2" > "$T/game/sce_sys/param.json"
+		printf '%b' "$3" > "$C/menu/$ID"
+		run
+	}
+	quiet() { ! envv KYTY_FALLBACKS | grep -qE "(^|;)(upscaler|source)[|]"; }
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002" "PPSA01341 01.007.000" "PPSA21564 01.019.000" "PPSA03671 01.001.005" "PPSA26344 02.002.000" "PPSA01317 01.710.000"; do
+		route $t 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
+		check "${t% *}: none chosen: the route is open, and nobody has written one" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ -z "$(envv KYTY_UPSCALER)" ] && quiet'
+		check "${t% *}: nor in the menu file" '[ "$(cat "$C/menu/$ID")" = KYTY_IMAGE_SOURCE=pssr ]'
+		printf 'KYTY_QSSR_PICK=0\n' >> "$C/env/$ID"
+		run
+		check "${t% *}: switched off by itself: as before" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
+		rm -rf "$T"
+		route $t 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=0
+		check "${t% *}: without QSSR: as before" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
+		printf 'KYTY_QSSR=1 # for every game\n' > "$C/env-default"
+		: > "$C/env/$ID"
+		run
+		check "${t% *}: switched on for every game" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_QSSR)" = 1 ]'
+		for v in 10:1 1x:1 0x: 00:; do # (as Kyty reads it: the first character, of the first line that has one)
+			printf 'KYTY_QSSR=\nKYTY_QSSR=%s\nKYTY_QSSR=0\n' "${v%:*}" > "$C/env-default"
+			run
+			check "${t% *}: KYTY_QSSR=${v%:*}" '[ "$(envv KYTY_PSSR_BASE)" = "${v#*:}" ] && [ "$(envv KYTY_QSSR)" = "${v%:*}" ]'
+		done
+		rm -rf "$T"
+		route $t 'KYTY_UPSCALER=game\nKYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
+		check "${t% *}: \"Game\" in the file is a choice: closed" '[ -z "$(envv KYTY_PSSR_BASE)" ] && [ "$(envv KYTY_UPSCALER)" = game ]'
+		printf 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+		run
+		check "${t% *}: his own choice" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_UPSCALER)" = fsr3 ]'
+		printf 'KYTY_UPSCALER=hlx_fsr4\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+		run
+		check "${t% *}: HLX is not set up: Kyty is told of the choice, and why" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_UPSCALER)" = hlx_fsr4 ] && [ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ] && quiet'
+		printf 'KYTY_IMAGE_SOURCE=standard\n' > "$C/menu/$ID"
+		run
+		check "${t% *}: without PS5 Pro nothing is picked" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
+		rm -rf "$T"
+	done
+	route PPSA01341 01.007.000 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n'
+	check "PPSA01341: its PSSR makes 4K, and so does the route" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = 2160 ]'
+	printf 'KYTY_UPSCALER=fsr3\n' > "$C/menu/$ID"
+	run
+	check "PPSA01341: at its TAA the output is as before" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ] && [ -z "$(envv KYTY_PSSR_BASE)" ]'
+	rm -rf "$T"
+	echo "== the settings of tests/upscaler-start.txt: what is handed over (what Kyty makes of it: picture_run_tests, UpscalerAtTheStart)"
+	lines() { [ "$1" = - ] || printf '%s\n' "${1//,/$'\n'}"; }
+	while read -r title env menu _ base upscaler sized _; do
+		case $title in \#* | '') continue ;; esac
+		version=01.002.001
+		[ "$title" = PPSA07631 ] && version=01.005.002
+		menu_text=$(lines "$menu")
+		route "$title" "$version" "${menu_text//$'\n'/\\n}\n" "$(lines "$env")" < /dev/null
+		[ "$sized" = '?' ] || { [ -n "$(envv KYTY_UPSCALE_PRESET)" ] && sized_now=yes || sized_now=no; [ "$sized" = "$sized_now" ] || sized="$sized, and it is $sized_now"; }
+		given=$(envv KYTY_PSSR_BASE) chosen=$(envv KYTY_UPSCALER)
+		check "$title $env $menu: ${given:--} ${chosen:--} $sized" '[ "${given:--} ${chosen:--}" = "$base $upscaler" ] && [ "${sized#*,}" = "$sized" ]'
+		rm -rf "$T"
+	done < "$REPO/tests/upscaler-start.txt"
+	# QSSR is chosen and a switch holds it back: a start for the game's own upscaler, which is what Kyty runs then; the choice is passed on, for Kyty says why.
+	for t in "PPSA38500 01.002.001" "PPSA07631 01.005.002"; do
+		for off in KYTY_QSSR=0 KYTY_QSSR_STORE=0 "KYTY_QSSR_PSSR=0 KYTY_QSSR_TAA=0"; do
+			for source in '' 'KYTY_IMAGE_SOURCE=pssr\n'; do
+				[[ $t$source = PPSA38500* ]] || [ -n "$source" ] || continue # (without PS5 Pro nothing of Kyty's runs there)
+				route $t "KYTY_UPSCALER=qssr\n$source" KYTY_QSSR=1 KYTY_QSSR_PICK=0 $off
+				check "${t% *}: $off, ${source:+PS5 Pro, }a start for the game's own" '[ -z "$(envv KYTY_PSSR_BASE)$(envv KYTY_RENDER_PRESET_PATCH)$(envv KYTY_UPSCALE_PRESET)" ] && [ "$(envv KYTY_UPSCALER)" = qssr ] && quiet'
+				rm -rf "$T"
+			done
+		done
+	done
+	route PPSA38500 01.002.001 'KYTY_UPSCALER=qssr\n' KYTY_QSSR=1 KYTY_QSSR_TAA=0
+	check "KYTY_QSSR_TAA=0 beside the game's TAA: the same" '[ -z "$(envv KYTY_RENDER_PRESET_PATCH)" ] && [ "$(envv KYTY_UPSCALER)" = qssr ]'
+	printf 'KYTY_UPSCALER=qssr\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+	printf 'KYTY_QSSR=1\nKYTY_QSSR_STORE=0\n' > "$C/env/$ID"
+	run
+	check "where Kyty picks another for it: a start for that one" '[ "$(envv KYTY_PSSR_BASE)" = 1 ] && [ "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)" = performance1440 ] && [ "$(envv KYTY_UPSCALER)" = qssr ]'
+	rm -rf "$T"
+	route PPSA38500 01.002.001 'KYTY_IMAGE_SOURCE=pssr\n' KYTY_QSSR=1
+	sizes() { envv KYTY_UPSCALE_PRESET; envv KYTY_UPSCALE_OUTPUT; envv KYTY_RENDER_PRESET_PATCH; }
+	none=$(sizes)
+	printf 'KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n' > "$C/menu/$ID"
+	run
+	check "the title's preset and output, as with a chosen one" '[ "$none" = "$(sizes)" ] && [ "$(envv KYTY_UPSCALE_OUTPUT)" = 1440 ]'
+	printf 'KYTY_IMAGE_SOURCE=pssr\nKYTY_QSSR_AGAIN=2026-01-02T03:04:05Z\n' > "$C/menu/$ID"
+	run
+	check "the plugin's Try again gets to Kyty" '[ "$(envv KYTY_QSSR_AGAIN)" = 2026-01-02T03:04:05Z ]'
+	rm -rf "$T"
+	ID=TEST00001
+fi
+echo "== 1080p that only the game's own upscaler makes, with one of Kyty's: the menu's line without a word, the env file's as before"
+setup fsr3 0
+sed -i 's/"upscale_composite": {[^}]*}/"none": {}/' "$T/bin/title-profiles/$ID-01.000.000.json"
+printf '{"upscaler": "fsr3", "resolution": {"output_game": [2160, 1080]}}\n' > "$T/bin/title-defaults/$ID.json"
+printf 'KYTY_UPSCALE_OUTPUT=1080\n' > "$C/menu/$ID"
+run
+check "kept, 4K" '[ -z "$(envv KYTY_UPSCALE_OUTPUT)$(envv KYTY_VIDEO_OUT_RESOLUTION)$(envv KYTY_FALLBACKS)" ]'
+mv "$C/menu/$ID" "$C/env/$ID"
+run
+check "the env file's: said" 'envv KYTY_FALLBACKS | grep -q "^output|1080p|4K|It works only with Upscaler: Game|off|2160|needs_game$"'
+rm -rf "$T"
 
 echo "fails: $FAILS"
 [ "$FAILS" = 0 ]

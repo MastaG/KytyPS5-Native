@@ -77,8 +77,8 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
 - `KYTY_UPSCALER=auto`: game FSR3 until verified, then HLX FSR 4 (`KYTY_UPSCALER_AUTO=hlx_dlss_e` for DLSS).
   `KYTY_FRAMEGEN=auto`: FSR 3 2× only if the title stays under 50 real FPS with its upscaler running (2× paces the
   title at half the refresh rate). Menu choices cancel the automatic ones.
-- Frame generation's HUD-less frame without HLX's composite route (a title at its own dynamic resolution, still in
-  `taa.hudless` "rgba8_composite"): `FgHudlessDisplayCopy` copies the title's own composite target — the 8_8_8_8
+- Frame generation's HUD-less frame of a title in `taa.hudless` "rgba8_composite", with HLX's composite route (since
+  2026-12-29; before that the upscaler's picture was copied, without the composite's own scaling) and without it: `FgHudlessDisplayCopy` copies the title's own composite target — the 8_8_8_8
   video-out buffer, after the composite and before the UI it blends on — into this frame's HUD-less slot. The
   descriptor comes from the CB registers (`picture/adapters/hud/displayTarget.h`), so the copy is exact (the texture unit undoes
   the tiling, the shader only repacks 8_8_8_8). FSR then interpolates the scene and takes the UI from the real frame,
@@ -127,11 +127,8 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
 
 ## Installing (after a live run)
 
-1. Launcher: `cd /home/david/sharpemu-upscaling-20261108 && git apply /home/david/kyty-auto-upscaler-20261109/integration/kytyps5-launcher-auto-upscaler.patch`,
-   then `dotnet publish src/KytyPS5.Launcher/KytyPS5.Launcher.csproj -c Release --self-contained false -o artifacts/kytyps5`
-   and `./run-kytyps5.sh --verify`. (Checked to apply cleanly to the tree as of 14:40; Codex was editing other launcher files.)
-2. Profiles then appear in `~/.config/KytyPS5-Native/upscaler-profiles/` as the library loads.
-3. Rollback: `git apply -R` the same patch; the old selector rule and validated build are untouched.
+The desktop launcher this was written for is no longer in this tree (dmorazasanchez keeps it at
+https://github.com/dmorazasanchez/KytyPS5-Native-beta). Profiles appear in `~/.config/KytyPS5-Native/upscaler-profiles/` as the library loads.
 
 ## Limits
 

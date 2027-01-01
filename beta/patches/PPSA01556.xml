@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Patch>
+  <TitleID>
+    <ID>PPSA01556</ID>
+  </TitleID>
+  <Metadata Title="PPSA01556" Name="VR start fix" Note="Meant to keep the game from crashing when VR starts: VR waits until the picture in progress is done." Author="erewego" PatchVer="1.0" AppVer="01.210.000" AppElf="eboot.bin" Switch="KYTY_VR_START_FIX">
+    <PatchList>
+      <!-- One function turns VR on and off. "Off" first takes the semaphore that the render thread holds while it draws, "on" does not: it says that VR is on
+           before the buffers and tables of VR are made, and a picture in progress then uses them. With this "on" takes it, too.
+           Not mended: a job that fills a render context beside the picture looks at the flag without the semaphore (7348560h of the program). -->
+      <!-- Where the flag is stored (mov [rdi+af8h], sil): to the piece below. -->
+      <Line Type="bytes" Address="0x7752a1a" Expect="4088b7f80a0000" Value="e9018e7f026690" />
+      <!-- The end of "on" (jmp to the function's end): to the end of "off", which gives the semaphore back and goes there. -->
+      <Line Type="bytes" Address="0x7753bf8" Expect="e96d0c0000" Value="e9290c0000" />
+      <!-- The unused rest of the code's last page: "off" goes on as it was; "on" waits for the semaphore (the call of "off", no timeout). An error (the semaphore
+           was deleted, the title ends): to the function's end, VR stays off. Another thread turned VR on meanwhile: gives it back. Else stores the flag and
+           goes back. -->
+      <Line Type="bytes" Address="0x9f4b820"
+        Expect="000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        Value="4084f67431498bbd400b0000be0100000031d2e808dbffff85c00f852a9080fd4180bdf80a0000000f85d88f80fd4c89efbe010000004088b7f80a0000e9bf7180fd" />
+    </PatchList>
+  </Metadata>
+</Patch>

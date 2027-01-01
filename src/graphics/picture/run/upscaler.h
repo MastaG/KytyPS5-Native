@@ -32,6 +32,7 @@
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/guides.h"
+#include "graphics/picture/run/late.h"
 #include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/upscale/frame.h"
@@ -39,6 +40,7 @@
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/inFrame.h"
 #include "graphics/picture/upscale/networkSize.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
@@ -70,7 +72,7 @@ public:
 	// ---- What it was made for ----
 	struct Layout { // by role; kExposure unused. Written while the session starts and stops, by the thread that does it
 		Adapters::Planes                                 region {};
-		std::array<Gpu::Texture, Adapters::kResCount> image {}; // the server's, shared
+		std::array<Gpu::Texture, Adapters::kResCount> image {}; // the server's, shared; or Kyty's, for one that works in the game's frame
 		bool                                             output_as_target = false; // Upscale::ImageLayout's
 	};
 	// Nothing but while it runs or drains: the session's phase says when they are there (Upscale::Session::ImagesThere). RECORD holds the frames' lock while it
@@ -79,7 +81,8 @@ public:
 	[[nodiscard]] Adapters::UpscalerImages  ImagesForCommands() const { return {Images().region, Images().image}; }
 	[[nodiscard]] uint32_t                  Flags() const { return flags_.load(std::memory_order_acquire); } // the network's creation flags; 0: none ran yet
 	[[nodiscard]] Adapters::Composite::LastPass LastPass() const { return last_pass_.load(); } // the colours are this one's; None: none ran yet
-	// The output of the game's PSSR context. Its own output image is smaller with an "Upscale to" below 4K, so packets are compared with this.
+	// The output of the packets it was set up for (Pssr::WrittenBy). Its own output image is smaller with an "Upscale to" below 4K, so packets are compared with this. At the game's last
+	// pass: of the picture made there by one that works in the game's frame.
 	[[nodiscard]] Size                      PacketOutput() const { return {packet_output_w_.load(), packet_output_h_.load()}; }
 	// The numbers a server gets for this frame, whose extents are set (Adapters::SetExtents): in the sizes that are in the images.
 	[[nodiscard]] Upscale::FrameNumbers NumbersOf(const Adapters::CapturedFrame& s) const;
@@ -89,8 +92,28 @@ public:
 	void                   TakeUseBack(Upscale::ImageWork work, uint64_t frame) { images_.TakeBack(work, frame); } // these commands were thrown away
 	[[nodiscard]] uint64_t ImagesDoneAt(Upscale::ImageWork work, uint64_t frame) const { return images_.DoneAt(work, frame); }
 
+	// ---- One that works in the game's own frame (upscale/inFrame.h) ----
+	[[nodiscard]] Upscale::InFrame* InFrame() const { // null: none has been started
+		auto* const* there = in_frame_.There();
+		return there != nullptr ? *there : nullptr;
+	}
+	[[nodiscard]] bool ReadsSceneInPlace() const { return Upscale::Of(session_.Now().kind).server == Upscale::Server::InFrame; } // it has no colour image of Kyty's
+	bool               MadeInFrame(const Adapters::CapturedFrame& s); // RECORD, of a packet. False: it has to start again for this one
+	// RECORD, of each packet: whether the game has rendered no larger than "Upscale to" for long enough after it was larger. True: what runs has been told to stop, and
+	// the next start makes that size.
+	bool               OutputFreed(const Adapters::CapturedFrame& s);
+	// The one that runs takes pictures of any render size up to what it makes: on the packets' route its context is for the output alone, for a game may change its
+	// render size from one picture to the next. At the last pass it has images of Kyty's, which are for one size. Where the render size has kept it from "Upscale to"
+	// (KeepsOutput), another may allow that.
+	[[nodiscard]] bool TakesAnyRenderSize() const { return ReadsSceneInPlace() && title_.PssrSession() && !output_kept_.load(); }
+	void               CalledInFrame(Size picture) { made_lines_ = static_cast<int>(picture.h); } // one that it made is in the game's commands
+	void               GameWillEnd(); // run/start.h, as the next three
+	void               GameEnds();
+	void               EndsWithTheGpuIdle();
+	void               GameEndedWithTheGpuIdle();
+
 	// The shared images, and with them every server's context, take the job's size; with KYTY_UPSCALER_FIT=0 the largest a title of its kind
-	// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.4 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
+	// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.6 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
 	[[nodiscard]] bool Fits() const { return fit_.On(); }
 	void               Fitted() { fit_.Fitted(); }
 	void               TooSmallFor(const Adapters::FrameFit::TooSmall& frame); // for a frame; it may start again with larger images
@@ -98,11 +121,13 @@ public:
 	// ---- Memory ----
 	// What an upscaler takes at these heights: by image-options.json, "memory", or by what it took when it last ran here. -1: not known.
 	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
+	[[nodiscard]] int  TableMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const; // the former alone
 	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back) const;
 	[[nodiscard]] long         HoldsMiB() const { return Upscale::IsUp(session_.Now()) ? holds_mib_.load() : 0; } // the one that runs, as its start asked for it
 	[[nodiscard]] Memory::Took LastTook(Control::UpscalerKind upscaler) const { return took_[static_cast<size_t>(upscaler)].load(); }
-	// Whether `run`, the session's now, waits for memory and starts by itself. Never without the guard: nobody looks for room then (LookForItsReturn).
+	// Whether `run`, the session's now, waits and starts by itself: for memory (Machine::no_room; never without the guard), or, where it was late, for a while
+	// (LookForItsReturn).
 	[[nodiscard]] static bool WaitsForRoom(const Upscale::Machine& run) { return run.phase == Upscale::Phase::Waiting; }
 	// Whether it waits so and may start again within seconds (memory/order.h).
 	[[nodiscard]] bool ComesSoon(const Upscale::Machine& run) const {
@@ -138,6 +163,7 @@ private:
 	};
 	[[nodiscard]] Lines                LinesFor(const Adapters::CapturedFrame& s) const;
 	bool                               MakeRoom(const Adapters::CapturedFrame& s);
+	void                               TakeAsked(const Adapters::CapturedFrame& s, uint64_t bytes);
 	void                               WatchFrom(const Adapters::CapturedFrame& s);
 	void                               Watch();
 	bool                               Look();
@@ -146,6 +172,12 @@ private:
 	void                               BroughtBack(long mib, bool short_of_memory);
 	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
+	bool                               SetUpInFrame(const Adapters::CapturedFrame& s);
+	[[nodiscard]] bool                 KeepsOutput(const Adapters::CapturedFrame& s, Size makes) const;
+	bool                               SetUpAtLastPass(const Adapters::CapturedFrame& s);
+	[[nodiscard]] uint64_t             LastPassBytes() const;
+	bool                               MakeLastPassImages();
+	void                               TakeLayout(const Upscale::ImageLayout& layout);
 	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s) const;
 	bool                               SetUpStaging(uint64_t bytes);
 
@@ -163,6 +195,19 @@ private:
 	std::atomic<Adapters::Composite::LastPass> last_pass_ {Adapters::Composite::LastPass::None};
 	std::atomic<uint32_t>                      packet_output_w_ {0}, packet_output_h_ {0};
 	std::atomic<uint32_t>                      flags_ {0};
+	std::atomic<uint32_t>                      color_space_ {0}; // of the context of one that works in the game's frame
+	// Of the same one: the size below the output that it was started for ("Upscale to"; all 0: the output itself), and whether the render size has kept it from that.
+	std::atomic<Size>                          in_frame_makes_ {};
+	std::atomic<bool>                          output_kept_ {false};
+	double                                     small_since_ = 0; // RECORD's (OutputFreed); 0: the last picture was larger, or nothing keeps the output
+	struct InFrameAsked { // what it has asked for at its last start, and for which picture. All 0: it has not said yet
+		uint16_t render, output;
+		int32_t  mib;
+	};
+	std::atomic<InFrameAsked>                  in_frame_asked_ {};
+	std::atomic<bool>                          game_ends_ {false};
+	std::atomic<double>                        asked_to_end_ {0}; // when GameWillEnd was called first
+	Late<Upscale::InFrame* const>              in_frame_;
 	Gpu::OwnedBuffer                           staging_;
 	Layout                                     layout_;
 	static const Layout                        kNoLayout;
@@ -189,6 +234,7 @@ private:
 		Upscale::Kind           kind = Upscale::Kind::Game;
 		Memory::SecondPressure  pressure;                               // of this run
 		Memory::ReturnRule      back {Memory::ReturnRule::kUpscaler}; // of all runs of this upscaler
+		Memory::ReturnRule      late {Memory::ReturnRule::kUpscaler}; // the same for those that ended because they were late: time alone
 		bool                    lost = false;                           // the rule knows that this run is
 		double                  told = 0;                               // the last log line of its wait
 	};

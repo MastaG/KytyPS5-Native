@@ -14,7 +14,7 @@ class RenderContext;
 class CommandScheduler;
 
 struct SubmitInfo {
-	static constexpr uint32_t MaxSemaphores = 3;
+	static constexpr uint32_t MaxSemaphores = 4;
 
 	std::array<vk::Semaphore, MaxSemaphores>          wait_semaphores {};
 	std::array<uint64_t, MaxSemaphores>               wait_ticks {};
@@ -23,6 +23,9 @@ struct SubmitInfo {
 	std::array<uint64_t, MaxSemaphores>               signal_ticks {};
 	uint32_t                                          num_wait_semaphores   = 0;
 	uint32_t                                          num_signal_semaphores = 0;
+	// On a detour (CommandScheduler) the signals come from the graphics queue, with the work, not from the scheduler's own queue behind it: for whoever submits to the graphics queue
+	// itself and signals the same time line there next (LSFG's model), which must not go back.
+	bool                                              signals_with_work     = false;
 
 	void AddWait(vk::Semaphore semaphore, uint64_t tick = 1,
 	             vk::PipelineStageFlags stage = vk::PipelineStageFlagBits::eAllCommands) {

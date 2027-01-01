@@ -183,6 +183,69 @@ Facts::CalibrationInputs ReadCalibration(Fields& taa) {
 	return c;
 }
 
+// All of it or nothing: half an order is none.
+std::optional<Facts::JitterOrder> ReadJitterOrder(Fields& taa) {
+	Fields f = taa.In("jitter_order");
+	if (!f.Present()) return std::nullopt;
+	constexpr size_t   kJump = 5; // bytes that a jump takes
+	constexpr uint8_t  kRcx = 1, kRdx = 2; // the numbers of these registers
+	Facts::JitterOrder o;
+	auto&              code  = o.code;
+	const bool         at    = f.Number("at", 0, kOffset, &code.rva);
+	const bool         steps = f.Number("game", 1, o.kLongest, &o.own);
+	code.len                 = Loader::PatchBytes(f.Text("from"), code.from);
+	if (at && steps && code.len >= kJump && std::equal(std::begin(o.kDivision), std::end(o.kDivision), code.from + code.len - sizeof(o.kDivision))) {
+		Fields p = f.In("places");
+		if (!p.Present()) return o;
+		auto&      places = o.places.emplace();
+		const bool found  = p.Number("at", 0, kOffset, &places.code.rva);
+		const bool kinds  = p.Number("own", 0, 127, &places.own) && p.Number("halton", 0, 127, &places.halton) && p.Number("first", 0, 1, &places.first) && places.own != places.halton;
+		const bool object = p.Number("object", 0, 15, &places.object) && places.object != kRdx && p.Number("kind_at", 0, kOffset, &places.kind_at);
+		places.code.len   = Loader::PatchBytes(p.Text("from"), places.code.from);
+		// mov ecx, [...], and not by the place of the instruction: Kyty runs these bytes at another one.
+		const bool reads = places.code.len >= kJump && places.code.from[0] == 0x8b && (places.code.from[1] >> 3 & 7) == kRcx && (places.code.from[1] & 0xc7) != 0x05;
+		if (found && kinds && object && reads) return o;
+	}
+	taa.Note("jitter_order");
+	return std::nullopt;
+}
+
+// All of it or nothing, too.
+std::optional<Facts::FadePattern> ReadFadePattern(Fields& taa) {
+	constexpr size_t kJump = 5; // bytes that a jump takes
+	Fields           f     = taa.In("fade_pattern");
+	if (!f.Present()) return std::nullopt;
+	Facts::FadePattern p;
+	const auto         two = [&f](const char* key, uint32_t (&to)[2]) {
+		const auto both = f.Numbers<uint32_t>(key, 0, kOffset);
+		if (both.size() == 2) std::copy(both.begin(), both.end(), to);
+		return both.size() == 2;
+	};
+	const bool table = f.Number("table", 0, kOffset, &p.table) && f.Hash("table_hash", &p.table_hash);
+	p.reads          = f.Numbers<uint32_t>("reads", 0, kOffset);
+	p.after_read.len = Loader::PatchBytes(f.Text("after_read"), p.after_read.from);
+	p.frame.len      = Loader::PatchBytes(f.Text("frame_code"), p.frame.from);
+	const bool frame = f.Number("frame_at", 0, kOffset, &p.frame.rva) && two("records", p.records) && two("indexes", p.indexes);
+	int64_t    flags = 0;
+	const bool thread = f.Offset("thread_flags", &flags) && f.Number("thread_mask", 1, 0xff, &p.thread_mask) && flags == static_cast<int32_t>(flags);
+	p.thread_flags    = static_cast<int32_t>(flags);
+	if (table && frame && thread && !p.reads.empty() && p.reads.size() <= p.kMostReads && p.after_read.len != 0 && p.frame.len >= kJump) return p;
+	taa.Note("fade_pattern");
+	return std::nullopt;
+}
+
+std::optional<Facts::NoiseStep> ReadNoiseStep(Fields& taa) {
+	constexpr size_t kJump = 5; // bytes that a jump takes
+	Fields           f     = taa.In("noise_step");
+	if (!f.Present()) return std::nullopt;
+	Facts::NoiseStep n;
+	const bool       at = f.Number("at", 0, kOffset, &n.at.rva);
+	n.at.len            = Loader::PatchBytes(f.Text("from"), n.at.from);
+	if (at && n.at.len >= kJump) return n;
+	taa.Note("noise_step");
+	return std::nullopt;
+}
+
 void ReadCamera(Fields& taa, TitleProfile* p) {
 	constexpr float kNearOfViewDepth = 0.1f; // the near plane that copy1_rz.s and fg_guides.s convert a distance with
 	Fields          f = taa.In("camera");
@@ -280,6 +343,18 @@ Facts::PssrFacts ReadPssr(Fields& runtime) {
 	return p;
 }
 
+std::optional<Facts::ToneTable> ReadToneTable(Fields& runtime) {
+	Fields f = runtime.In("tone_table");
+	if (!f.Present()) return std::nullopt;
+	Facts::ToneTable t;
+	const bool       read = f.Word("kind", {"aces_settings_v1"}) == 0 && f.Hash("shader_hash", &t.shader) && f.Number("table_ud", 0, 14, &t.user_data) &&
+	                  f.Number("table_bytes", kDescriptorBytes, t.kMostTable, &t.bytes, 4) &&
+	                  f.Number("settings_offset", 0, t.kMostTable - 16, &t.settings, 4) && f.Number("constants_pointer", 0, t.kMostTable - kPointerBytes, &t.constants, 8) &&
+	                  f.Number("constants_bytes", 4, t.kMostConstants, &t.constants_bytes, 4);
+	const bool inside = t.settings + 16 <= t.bytes && t.constants + kPointerBytes <= t.bytes && (t.constants >= t.settings + 16 || t.constants + kPointerBytes <= t.settings);
+	return read && inside ? std::optional(t) : std::nullopt;
+}
+
 std::optional<Facts::DepthConvention> ReadDepthConvention(Fields& runtime) {
 	Fields f = runtime.In("framegen_depth");
 	if (!f.Present()) return std::nullopt;
@@ -347,6 +422,9 @@ bool ReadTaa(Fields& runtime, bool found_only, TitleProfile* p) {
 	t.exact = ReadExactInputs(taa, t.images.formats);
 	taa.Path("keep_taa_flag", &t.keep_flag);
 	taa.Number("hlx_flags", 0, kAny32, &t.creation_flags);
+	t.jitter_order = ReadJitterOrder(taa);
+	t.fade_pattern = ReadFadePattern(taa);
+	t.noise_step   = ReadNoiseStep(taa);
 	ReadCamera(taa, p);
 	if (found_only) p->calibration = ReadCalibration(taa);
 	p->last_pass = ReadLastPass(taa);
@@ -406,6 +484,7 @@ TitleProfile ParseProfile(const std::string& text, std::vector<std::string>* wit
 		return Unusable(p, "profile adapter " + adapter + " is not implemented in this build");
 	}
 	p.pssr           = ReadPssr(runtime);
+	p.tone           = ReadToneTable(runtime);
 	p.framegen.depth = ReadDepthConvention(runtime);
 	uint64_t version = 0;
 	p.outdated       = !Facts::JU64(Facts::JGet(&file, "schema_version"), &version) || version < kProfileVersion;

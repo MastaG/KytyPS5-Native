@@ -52,7 +52,9 @@ Written In(const fs::path& dir) {
 Written Case(const char* name, const char* every, const std::function<void(const fs::path& dir)>& child, const std::function<void(pid_t)>& parent = {},
              const std::function<void(const fs::path& file)>& look = {}) {
 	std::fflush(stdout);
-	const fs::path dir = fs::temp_directory_path() / ("kyty-counts-" + std::to_string(getpid()) + "-" + name);
+	// (In memory where there is such a folder: on a disk nearly all the time of a write is the wait for it, with the file whole, and a kill hardly ever cuts one.)
+	const bool     memory = std::string(name) == "cut" && access("/dev/shm", W_OK) == 0;
+	const fs::path dir    = (memory ? fs::path("/dev/shm") : fs::temp_directory_path()) / ("kyty-counts-" + std::to_string(getpid()) + "-" + name);
 	fs::create_directory(dir);
 	const pid_t pid = fork();
 	if (pid == 0) {
@@ -134,18 +136,28 @@ int main() {
 	});
 	Check(killed.names.size() == 1 && killed.whole, "killed: the last regular one is there");
 
-	size_t whole = 0, cut = 0;
-	for (int i = 0; i < 60; i++) { // at any moment of a write
-		const auto w = Case("cut", "0", [](const fs::path&) {
+	size_t whole = 0, cut = 0, later = 0;
+	for (int i = 0; i < 60; i++) { // at any moment of a write: of the first one, and in every other round of one that comes after a whole one
+		const bool after_one = i % 2 != 0;
+		int        ready[2] {-1, -1};
+		if (pipe(ready) != 0) std::abort();
+		const auto w = Case("cut", "0", [&](const fs::path&) {
 			ProfileCounts::Start("X");
+			if (after_one) ProfileCounts::Write();
+			(void)!write(ready[1], "1", 1);
 			for (;;) ProfileCounts::Write();
-		}, [i](pid_t pid) {
-			std::this_thread::sleep_for(std::chrono::microseconds(2000 + 137 * i));
+		}, [&](pid_t pid) {
+			close(ready[1]);
+			char one = 0;
+			(void)!read(ready[0], &one, 1); // (however long a busy machine takes to start it)
+			close(ready[0]);
+			std::this_thread::sleep_for(std::chrono::microseconds(after_one ? 137 * i : 20 * i));
 			kill(pid, SIGKILL);
 		});
 		if (!w.names.empty()) (w.whole ? whole : cut)++;
+		later += after_one && w.whole ? 1 : 0;
 	}
-	Check(cut == 0 && whole > 0, "killed while writing: " + std::to_string(whole) + " whole files, " + std::to_string(cut) + " cut ones");
+	Check(cut == 0 && later == 30, "killed while writing: " + std::to_string(whole) + " whole files, " + std::to_string(cut) + " cut ones");
 
 	const auto nowhere = Case("nowhere", "1", [](const fs::path& dir) {
 		setenv("KYTY_PGO_DIR", (dir / "missing").c_str(), 1);

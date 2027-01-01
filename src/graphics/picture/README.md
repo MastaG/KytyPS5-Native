@@ -18,6 +18,12 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, as Kyty's own FSR 3.1 is under `upscale/` (`fsr31`), and
 `picture_tests` builds only those of its files that need neither. `picture_generator_tests` runs the frame generators whole, with the real SDK
 over a made-up Vulkan device and a stand-in for MAKO FG's program (`tests/generators/`).
+`upscale/qssr` is Sony's upscaler QSSR as a game of the player's brings it: Kyty's copy of the library (`library`), the library as code in this process (`module`,
+`importTable`), what it takes for one picture (`inputs`; a PSSR packet becomes one in `adapters/pssr/qssrInputs.h`), the object that has its context and its command
+buffers while a game runs (`host`: its states, and why nothing there takes a lock) and the check without a game (`check`, `dispatchLook`; `run/qssr` calls it with
+the switches). The library itself is in no file here, no test and no log. It is the first upscaler of another kind, `upscale/inFrame.h`: one that has no server and
+writes its commands into the game's own frame. For a PSSR packet it reads and writes the game's images; at a game's last pass it reads the scene there, and depth, motion and
+its picture are images of Kyty's (`Upscaler::SetUpAtLastPass`), for the game has used the memory of the first two again by then.
 What an upscaler or a generator is, is said once: `upscale/upscalers.h`, `framegen/generators.h` (below: how to add one).
 Frame generation is one object, `framegen/stage`: it owns what it is doing (the table in `stageState.h`, from which the menu's rows, the overlay
 and whether frames are copied for it follow), asks for all its memory before any of it is taken, and gives all of it back when it pauses.
@@ -25,7 +31,7 @@ When a picture is shown is decided in two places. `shownCounts` and `paceLog` co
 generators.)
 
 - `framegen/` has the rules that need only times and counts: which picture a vblank shows (`dynamicCadence`, `pairs`), when the real frame follows at 2x
-  (`realFramePace` with VRR, `slotPace` at a fixed refresh rate, `doubleCadence`), and which frame is late (`lateFrame`).
+  (`realFramePace` with VRR, `slotPace` at a fixed refresh rate, `doubleCadence`), how long the game is held for it (`gameHold`), and which frame is late (`lateFrame`).
 - `presentation/window/` shows the pictures and has the rules about those that wait. `frameGenPresenter`: which cadence takes the flip. `frameGenDriver`: either
   generator behind one interface. `frameGenSlots`: how many wait at a fixed refresh rate, and which goes when there are too many. `frameGenDynamic`: how long
   the pictures are held back for the GPU, and which is left out. `frameGenFixed`: whether a flip too close to the last gets a generated picture at all. The
@@ -37,11 +43,20 @@ the title's* at a fixed refresh rate (16.7 ms at 60 vblanks a second, also on 12
 frames up to one vblank from their place, and with a limit of one refresh the pictures would go out as uneven as they came. Both are longer by what the GPU
 needs for a generated picture that would miss its refresh.
 
+At 2x the game is held at half of what the display takes (`gameHold`; `presentation/vrr.h`, `FlipDue`, and `presentation/heldFlips.h` at a fixed rate), so there is a
+place for both pictures: with a limit of 60 a game that could do 40 has 30, and 60 are shown. Real frames go first: a game that reaches the limit by itself keeps
+them all, and none are generated ("idle"). How fast a held game could be is guessed from how long its frames take, and seen by letting it go for a moment. It is not held while no pictures are made (a menu, a film, a pause for memory), nor where that would leave it less than 20 a second: 2x pauses then.
+A HelixSR program that is too slow beside the game as it runs is tried with the game held (`heldTry`). That it is too slow then counts only once the GPU has time left: a held game
+fills it until its finished frames wait in line for their flips.
+
 Where the display's rate is no multiple of the title's vblanks (60 on 90 or 144 Hz) the flips still come at those, but `slotPace` counts the display's own refreshes, if
-Kyty can read when they are (`presentation/displayVblank.h`); if not, there is a picture for each of the title's vblanks at most. Steam's frame limit counts as the
+Kyty can read when they are (`presentation/displayVblank.h`); if not, there is a picture for each of the title's vblanks at most. gamescope's frame limit counts as the
 display's rate wherever pictures are paced (`presentation/vrr.h`, `PictureHz`). `KYTY_DISPLAY_PACE=0` turns both off (there, `ByDisplay`).
 
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
+
+`framegen/hud` serves both generators: HUD elements that are tied to a place in the scene go with it in generated pictures (`step.h` there). Its shaders are run on made-up
+pictures by `hud_moves_tests`, on the software Vulkan driver of the build image or on the board.
 
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
 of functions that `run/` or `native_gpu/nativeUpscaler.cpp` fills before the first packet.
@@ -54,10 +69,19 @@ the player is told) and `MenuRoom` (what memory there is for the menu's options,
 `native_gpu/nativeUpscaler.cpp` fills the one and answers the others with the one `GameRun` there is; `nativeUpscalerOff.cpp` answers in a build without the
 upscaler. `native_gpu/nativeUpscaler.h` is all five under their former name.
 
+Late is not failed (`KYTY_HLX_PATIENCE`). A server that lives and gives no answer in time catches up, or is given up and comes back by itself after a while, and the
+player's choice stays. What waits for one asks what the machine did meanwhile (`common/standstill.h`): where it stood still, for lack of memory or because Kyty itself did
+not run, the server is not to blame. Saved as a failure is only what says that it cannot work here: files that are missing, a wrong answer, a program that ends.
+
 Memory refuses the player nothing. An upscaler, a frame generation mode or a size for which there is too little can be chosen; the row says before that it will wait, and,
 where that is known, at which size on offer it would fit (`control/optionRoom`, a hint and no rule). What waits begins by itself. An upscaler that ran before is
 stopped for the one chosen, and does not come back for it. Frame generation that runs gives way to an upscaler's start only where that makes the room it needs
 (`memory/order.h`). `control/stagedRows` applies what is staged together, the render size first.
+
+On a title's PSSR path the game has no upscaler of its own to go back to, so Kyty picks one there (`control/upscalerPick`): the player's choice, else QSSR, else FSR 3.1.6.
+One that failed is passed over until its reason is gone; for one without room only those that need less stand in. `Choices::Chosen()` is what the player chose (`Game`: nothing),
+`Choices::Now().upscaler` what runs. Only the first is saved. `Changes::Settle` picks again at each tick of the notices, and the row tells of a pick where the player
+asked for something else, or QSSR failed.
 
 ## The way of one frame
 
@@ -90,6 +114,10 @@ with `native_gpu/`, `guest_gpu/` or `presentation/`.
    can have added a copy of the picture without HUD (`run/hudPicture.cpp`).
 9. The flip. RECORD has noted which frame drew each display buffer, MARK which frame came before the flip. `run/flipPairing.cpp` says from both whose picture the
    flip shows; with KYTY_FRAME_LEDGER=2 `ledger/flipLedger` does (`native_gpu/frameLedgerHooks.cpp`).
+   An upscaler that works in the game's own frame (`upscale/inFrame.h`; so far for PSSR packets alone) goes another way from step 4 to here. There are no copies and
+   no gate. RECORD lets the frames' lock go and asks it for its commands (`run/callsInFrame.h`); the translator looks at every word of them and puts them where the
+   packet stood, with the game's registers back behind them (`native_gpu/libraryCall.h`), or, if it refuses one, the plain scaling that came along. The end mark
+   behind them (step 6) frees them.
 10. Kyty's own GPU thread, `guest_gpu/graphicsRun.cpp`, asks that in `presentation/videoOut.cpp`. It copies the display buffer into a frame of the presenter's
     and writes the frame's number on it.
 11. PRESENT, `presentation/videoOut.cpp`. At a vblank it takes the flip. `presentation/window/frameGenPresenter.cpp` asks the stage (`run/present.h`,
@@ -151,6 +179,13 @@ One that runs in the Wine helper has to bring:
 One that runs in this process is a folder under `upscale/` with a server for `wire.h`'s messages, as `fsr31/`. There is one, and that part is made for one: another needs its
 host in `run/upscaler` and a choice between the two in `Session::Parts`.
 
+One that works in the game's own frame (`Server::InFrame`) is an `InFrame` that `run/emulator.h` makes: it answers for its memory, for each picture with commands, and for
+its end. Which packets, registers and memory its commands may use, `native_gpu/libraryCall.h` says, and what it takes of a packet its adapter (`adapters/pssr/qssrInputs.h`,
+asked in `Frames::AskInFrame`); of a frame at the last pass, `adapters/composite/inFramePicture.h`. A second one needs a choice there and in `Upscaler`'s constructor.
+
+`without_row` is for one that the player cannot choose yet: `KYTY_UPSCALER` alone does, and step 2 above waits. A catalog's option with a `switch` is in the row only
+while that switch is on.
+
 **A frame generator**: a folder and a driver of its own, and six files that are there; ten with settings and files of its own.
 
 1. A folder under `framegen/`: the generator, its `settings.h`, and `memoryNeed` with what it will allocate (held against what it does allocate by
@@ -183,7 +218,7 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
 A start of the upscaler has another, on which its server also builds its network, for a trial frame, and so has a network that is built again because it is for one
-size (`upscale/networkSize.h`): no frame of the game's is let in meanwhile, so none stands at its gate for it. A third, the watch (`run/upscaler`), looks every 250 ms while
+size (`upscale/networkSize.h`), and one that was late with a frame (`Session::FrameFailed`): no frame of the game's is let in meanwhile, so none stands at its gate for it. A third, the watch (`run/upscaler`), looks every 250 ms while
 an upscaler starts, runs, or waits for memory, and sleeps at any other time: whether the system has too little memory left for it, whether there is room again for one that
 was lost or refused for that (`memory/returnRule.h`; a frame then starts it as it does the first one), and which shader set HLX FSR 4 has taken.
 What RECORD asks at every pass (`run/record.h`) takes no lock and reads nothing of the game's for a pass that nobody wants, and nearly all of a frame's
@@ -197,7 +232,8 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
   submission (FSR 3: for its whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
   FidelityFX's contexts, whose making compiles all their shaders, and what goes with them are an errand (`framegen/madeAside.h`).
 - The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
-  more (`mako/program.cpp`), nor when the waits, less one refresh of 60 Hz each, came to more than 0.4 s of the last ten (`mako/answerWaits.h`). A frame that the program has promised and never makes holds
+  more (`mako/program.cpp`; without `KYTY_MAKO_FG_PATIENCE=0` another one is started after a while, `framegen/stage.cpp`, as is HelixSR's without `KYTY_HLX_FG_PATIENCE=0`, and PRESENT reads
+  `/proc/pressure/memory` before a question, 12 us, and after a late answer), nor when the waits, less one refresh of 60 Hz each, came to more than 0.4 s of the last ten (`mako/answerWaits.h`). A frame that the program has promised and never makes holds
   PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.
 - LSFG's last frame: 50 ms at most, on a GPU that is that far behind. Then the game's frame is shown alone (`lsfg/generator.cpp`).
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
@@ -210,12 +246,16 @@ The locks, in the order in which they are taken. Whoever holds one takes only lo
 
 | | Lock | Taken by | What it covers, and how long |
 |---|---|---|---|
-| 1 | `Changes::mutex_` (`run/changes.h`) | the menu, the automatic start's thread | a whole change of the player's choices; it can take the time of reading `/proc`. RECORD, MARK and PRESENT never want it |
-| 2 | `Frames::mutex_` (`run/frames.h`) | RECORD at each boundary, the game's threads at its FSR 3's jobs, MARK at a packet's end, the frame worker once a turn | the frames that wait, their numbers, and the adapters without a lock; from the question whether the upscaler takes a frame until it is owed. No file, no wait, no line of the log |
+| 1 | `Changes::mutex_` (`run/changes.h`) | the menu, the automatic start's thread, the notices' tick where Kyty picks (`Changes::Settle`, on the menu's thread) | a whole change of the player's choices; it can take the time of reading `/proc`. RECORD, MARK and PRESENT never want it |
+| 2 | `Frames::mutex_` (`run/frames.h`) | RECORD at each boundary, the game's threads at its FSR 3's jobs, MARK at a packet's end, the frame worker once a turn | the frames that wait, their numbers, and the adapters without a lock; from the question whether the upscaler takes a frame until it is owed. No file, no wait, no line of the log, and no upscaler that writes its commands (`Frames::CallInFrame`) |
 | 3 | `Late::mutex_` (`run/late.h`) | whoever asks first | while the value is made, once in a run; from then on nobody takes it |
 | 4 | the leaves: `Session`, `FrameWorker` (what is owed; its work), `SharedImages`, `TierNote`, `Upscaler` (the watch's), `Stage` (its state; its waking), `Errands`, `RoleImages` (sets; pictures), `LentMemory`, `ControlPage` (its opening), `FlipPairing`, `PacketRoute`, the TAA's and the last pass's readers, the calibrator, the stores of `control/`, the log | any thread | a few words each; under one nobody calls out of its module, or takes another |
 
-Three stand outside of that order. `Notices::ticks_` is only ever tried, by whoever draws the menu's line: who does not get it leaves. `Fsr31::Host::mutex_` is held
+Before all of these comes one that is not of this folder: `Shadow::m_mutex` (`native_gpu/nativeShadow.cpp`), under which a command buffer is translated and submitted.
+RECORD has it at every boundary, and so also while an upscaler of the game's own frame writes its commands (`InFrame::Record`; 0.03 to 0.05 ms in QSSR's own
+title). What runs there stays well under a millisecond and waits for nothing; one that takes longer has to be asked ahead, on another thread.
+
+Three stand outside of that order. `Notices::ticks_` is only ever tried, by whoever draws the menu's line, and before all others: who does not get it leaves. `Fsr31::Host::mutex_` is held
 while a server's end is waited for, by the frame worker or a start's thread, neither with a lock then. And the ledger has an order of its own: `FlipLedger`, then
 `FrameLedger`; `WriterSearch` is held while it asks what is outside of it, which waits for nothing.
 

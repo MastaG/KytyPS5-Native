@@ -50,9 +50,17 @@ public:
 	bool                             ReadWritten(); // others were written in play. False: they are none of this title's upscaler
 	[[nodiscard]] bool               WritesInPlay() const { return SizesKnown() && writes_in_play_.load(std::memory_order_relaxed); }
 	[[nodiscard]] bool               SizesKnown() const { return &Written() != &no_size_yet_; }
-	[[nodiscard]] bool               FollowsSize() const { return Switches().taa.follow_size && Plan().applied; } // the upscaler starts again at the size the game goes to
+	// The loader sets it while the game runs, and no plan has fixed it for this start (one that was started with the game's own upscaler): the level it is now,
+	// kNoLevel where the size is none; whether it is known. KYTY_UPSCALER_LIVE_FOLLOW=0: neither.
+	[[nodiscard]] Size               SizeAsked() const { return emulator_.live_render_size != nullptr ? emulator_.live_render_size() : Size {}; } // what the loader sets in play, after any start; {0, 0}: nothing
+	[[nodiscard]] Size               LiveSize() const; // {0, 0}: nobody sets it in play, or not for an upscaler
+	[[nodiscard]] int                LiveLevel() const { return Titles::LevelToSet(LiveSize()); }
+	[[nodiscard]] bool               SizedLive() const { return LiveSize() != Size {}; }
+	[[nodiscard]] bool               FollowsSize() const { return Switches().taa.follow_size && (Plan().applied || SizedLive()); } // the upscaler starts again at the size the game goes to
 	[[nodiscard]] bool               SizedAtStart() const { return Plan().applied || Written().Now() > 0; } // it is fixed for this start
-	[[nodiscard]] Titles::Sizing     Sizing() const;
+	[[nodiscard]] bool               SizeIsSet() const { return SizedAtStart() || SizedLive(); } // by Kyty, either way
+	[[nodiscard]] Titles::Sizing     Sizing() const;    // of the start
+	[[nodiscard]] Titles::Sizing     SizingNow() const; // and with what is set in play
 	Titles::ResolutionTable&         Table() { return table_; } // its own resolution controller, where the profile maps it
 	const Titles::ResolutionTable&   Table() const { return table_; }
 
@@ -64,7 +72,9 @@ public:
 	// ---- PSSR ----
 	[[nodiscard]] Adapters::Pssr::Mode PssrMode() const { return switches_.pssr.mode; }
 	[[nodiscard]] bool                 PssrSession() const; // the game's packets are its way to the upscaler
-	[[nodiscard]] bool                 PssrRoute() const { return emulator_.pssr_session().on || PssrSession(); }
+	// On the PSSR route of a game that has the mirroring of its picture as a setting: what that is now. None: the profile says it (framegen.mirrored).
+	[[nodiscard]] std::optional<bool>  DisplayMirrored() const { return emulator_.display_mirrored != nullptr ? emulator_.display_mirrored() : std::nullopt; }
+	[[nodiscard]] bool                 PssrRoute() const { return emulator_.pssr_open() || PssrSession(); }
 
 	// ---- HDR and the last pass ----
 	void               ToldHdr(bool hdr) { told_hdr_.store(hdr, std::memory_order_relaxed); } // that its display is HDR, or not
