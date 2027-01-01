@@ -242,6 +242,13 @@ How it gets there: the app tells its part (Display, Total, Dropped, the gaps and
 a Kyty that does not know of either skips it: then these rows have "-", and Dropped has only what is known here. What it costs without the overlay: 8 bytes in each controller's datagram, and
 some numbers counted for each picture. How the game reads its controllers is looked at only while the overlay is on.
 
+**Its position in a headset.** While the app in a headset is connected, the row "Performance overlay position" on the menu's first page is the headset's: it is remembered apart from the TV's
+(`KYTY_OVERLAY_POSITION_VR`, for every game), and until it is changed there it follows the TV's. Beside the six corners and edges it has Left hand and Right hand, below that controller, and Left sleeve and
+Right sleeve, on that forearm, where it is seen only while you look at it, as with a watch. Hold the arm across your body to read it. While that controller is off it is in front of the game.
+At a hand or a sleeve it is a panel in two columns, whatever is chosen as its style, as long as it is on. It comes in the same picture as the menu, below it, so that one is 1920x1560 and not
+1920x1080 then (4 MB more in Kyty's image and as much in its copy). With the same position as on the TV nothing more is drawn or kept. A KytyLink that is older than this has the corners and edges only: the
+row says so, and a hand or a sleeve that was chosen before is where the TV has it until the app is updated. The former overlay (`KYTY_OVERLAY_NEW=0`) has one position.
+
 `performance_overlay_link_tests <folder>` writes pictures of all views there, without a GPU.
 
 ## Pairing

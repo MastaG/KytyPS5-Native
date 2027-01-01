@@ -43,6 +43,9 @@ struct LinkStatus {
 [[nodiscard]] LinkStatus GetLinkStatus();
 // Goes up when the status changes, for the menu.
 inline std::atomic<uint64_t> g_link_revision {0};
+// KytyLink's app in a headset, while one is connected: the performance overlay has a position of its own there. ForArm: it can hang it at a hand or a sleeve, which an older one cannot.
+enum class HeadsetApp : uint8_t { None, InView, ForArm };
+inline std::atomic<HeadsetApp> g_headset_app {HeadsetApp::None};
 // Whether the device of KytyLink's app may end the title in Kyty's menu, and see the code of a new one (link/host.cpp). Asked when a button is pressed there, and for each picture with a code.
 inline std::atomic<bool (*)()> g_app_may_leave {nullptr};
 // The title has shown its first picture (videoOut.cpp), and when that was. A title's next program begins anew.

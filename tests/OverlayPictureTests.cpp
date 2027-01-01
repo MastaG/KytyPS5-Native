@@ -222,6 +222,58 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	}
 }
 
+// For an app that hangs it at a hand or a sleeve: low, in two columns, and nothing of one runs into the other.
+void DrawDocked(const Case& c, int width, int height, const std::string& folder) {
+	const std::string of      = c.name + " docked " + std::to_string(height);
+	const float       whole   = std::min(static_cast<float>(width) / 1920, static_cast<float>(height) / 1080);
+	const Place       place   = DockedPlace();
+	const float       scale   = whole * place.size;
+	const auto        measure = [scale](std::string_view text, float size) { return TextWidth(g_font, text, size * scale) / scale; };
+	const auto        judge   = Replay(c.series, c.series.frames.empty() ? 1000 : Length(c.series));
+	const auto        picture = Compose(judge, c.figures, Level::Panel, measure, place);
+	const auto&       a       = picture.arranged;
+	const float       room    = DOCK_HEIGHT * whole;
+
+	ImGui::GetIO().DisplaySize = {static_cast<float>(width), room};
+	ImGui::NewFrame();
+	auto*        list   = ImGui::GetBackgroundDrawList();
+	const ImVec2 corner = Paint(list, picture, g_font, scale);
+	ImVec2       low {1e9f, 1e9f}, high {0, 0};
+	for (const auto& v: list->VtxBuffer) {
+		low  = {std::min(low.x, v.pos.x), std::min(low.y, v.pos.y)};
+		high = {std::max(high.x, v.pos.x), std::max(high.y, v.pos.y)};
+	}
+	ImGui::Render();
+	CHECK(low.x >= 0 && low.y >= 0 && high.y <= room && high.x <= static_cast<float>(width) && high.x <= corner.x + Arranged::DOCKED_AT * scale, of);
+	CHECK(a.x == Arranged::DOCKED_AT && a.y == Arranged::DOCKED_AT && !a.left && !a.top && !a.right && !a.bottom && a.round == 7, of);
+	CHECK(a.width > a.height * 1.5f, of);
+	// The graph and the machine on the left, all else on the right; no gap at an end of a column.
+	bool right = false;
+	for (size_t i = 0; i < a.rows.size(); i++) {
+		const auto& row = a.rows[i];
+		CHECK(!right || row.second, of);
+		right = row.second;
+		CHECK(row.kind != Row::Kind::Gap || (i > 0 && i + 1 < a.rows.size() && a.rows[i - 1].second == row.second && a.rows[i + 1].second == row.second && a.rows[i - 1].kind != Row::Kind::Gap), of);
+		if (row.kind != Row::Kind::Fact) continue;
+		CHECK(row.label.empty() || row.label == "Picture" || row.label == "Link" || row.second == !(row.label.starts_with("GPU") || row.label == "CPU" || row.label == "Free" || row.label == "Storage" || row.label == "Stall"), of + " " + row.label);
+		float end = row.second ? a.second + a.second_values : a.values;
+		for (const auto& v: row.values) {
+			end += std::max(measure(v.text, Arranged::ROW_SIZE), measure(v.place, Arranged::ROW_SIZE)) + Arranged::VALUE_GAP;
+		}
+		CHECK(end - Arranged::VALUE_GAP <= (row.second ? a.TextRight() - a.TextLeft() : a.second - Arranged::BETWEEN) + 0.5f, of + " " + row.label);
+	}
+	for (const char* label: {"GPU busy", "GPU", "CPU", "Free", "Picture", "FG"}) { // what it is looked at for
+		CHECK(c.name == "nothing_known" || c.name == "no_picture" || std::ranges::any_of(a.rows, [&](const Row& row) { return row.label == label; }), of + " " + label);
+	}
+	const MenuPicture drawn(width, static_cast<int>(room), GROUND);
+	g_pictures++;
+	if (height == 1080) std::printf("  %-14s %-8s %4.0f x %3.0f\n", c.name.c_str(), "docked", a.width, a.height);
+	if (!folder.empty()) {
+		MenuPicture save = drawn;
+		CHECK(save.Save(folder + "/" + c.name + "-docked-" + std::to_string(height) + ".bmp"), of);
+	}
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -249,6 +301,7 @@ int main(int argc, char** argv) {
 		g_font = font;
 		g_wide = font != narrow;
 		for (const auto& c: cases) {
+			for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 800}}) DrawDocked(c, width, height, font == narrow && height == 1080 ? folder : "");
 			for (const auto& [level, mode]: LEVELS) {
 				for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 720}}) {
 					if (height == 1080 || (!g_wide && (c.name == "fg_uneven" || c.name == "headset_weak"))) Draw(c, level, mode, width, height, font == narrow ? folder : "");

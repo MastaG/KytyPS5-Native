@@ -145,7 +145,6 @@ void PaintGraph(const Painter& p, const Painting& painting, const Row& row, floa
 }
 
 void PaintRow(const Painter& p, const Painting& painting, const Row& row, float left, float right, float y) {
-	const auto& a    = painting.arranged;
 	const float base = y + BASELINE_ROW;
 	if (row.kind == Row::Kind::Graph) {
 		PaintGraph(p, painting, row, left, right, y);
@@ -164,7 +163,7 @@ void PaintRow(const Painter& p, const Painting& painting, const Row& row, float 
 			x += 18;
 		}
 		p.Text(row.label, x, base, Arranged::ROW_SIZE, ColorOf(row.hue));
-		x = left + a.values;
+		x = left + (row.second ? painting.arranged.second_values : painting.arranged.values);
 		for (const auto& value: row.values) {
 			p.Text(value.text, x, base, Arranged::ROW_SIZE, ColorOf(value.tint));
 			x += std::max(p.Width(value.text, Arranged::ROW_SIZE), p.Width(value.place, Arranged::ROW_SIZE)) + Arranged::VALUE_GAP;
@@ -212,7 +211,7 @@ bool MoveGraph(Painting& painting, const Judge& judge, const Measure& measure) {
 		if (lines.empty()) {
 			lines = MakeGraph(judge, 0, GRAPH_HEIGHT, row.apart).lines_ms;
 		}
-		painting.in_rows = MakeGraph(judge, a.TextRight() - a.TextLeft() - Axis(lines, measure), GRAPH_HEIGHT, row.apart);
+		painting.in_rows = MakeGraph(judge, a.RowsRight() - a.TextLeft() - Axis(lines, measure), GRAPH_HEIGHT, row.apart);
 		if (lines.size() == painting.in_rows.lines_ms.size()) { // (their figures change with the others, not with each step)
 			painting.in_rows.lines_ms = std::move(lines);
 		}
@@ -230,9 +229,11 @@ ImVec2 Paint(ImDrawList* draw, const Painting& painting, ImFont* font, float sca
 	if (!a.rows.empty() && !a.corner.empty()) {
 		p.TextTo(a.corner, a.TextRight(), a.TextTop() + 25, Arranged::ROW_SIZE, ColorOf(Tint::Dim));
 	}
-	float y = a.TextTop() + Arranged::HEAD_HEIGHT + 2 + painting.off.y;
+	float ys[2];
+	ys[0] = ys[1] = a.TextTop() + Arranged::HEAD_HEIGHT + 2 + painting.off.y;
 	for (const auto& row: a.rows) {
-		PaintRow(p, painting, row, left, right, y);
+		float& y = ys[row.second ? 1 : 0];
+		PaintRow(p, painting, row, row.second ? left + a.second : left, row.second ? right : a.RowsRight() + painting.off.x, y);
 		y += a.HeightOf(row);
 	}
 	return {p.Px(a.x + a.width), p.Px(a.y + a.height)};

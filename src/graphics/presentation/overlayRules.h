@@ -29,14 +29,16 @@ enum class Level : uint8_t { Off, Fps, Line, Bar, Panel, Full };
 inline constexpr std::array SCALES {75, 100, 125, 150, 175, 200};
 [[nodiscard]] constexpr float SizeOf(int percent, bool headset) { return static_cast<float>(percent) / 100 * (headset ? 1.0f : 0.75f); }
 [[nodiscard]] int ScaleOfKey(const char* key); // "125"; null, or none of them: 100
-// Where on the display it is: Steam's six, in its order.
-enum class Position : uint8_t { TopLeft, TopCenter, TopRight, BottomRight, BottomCenter, BottomLeft };
-inline constexpr int           POSITIONS = 6;
-[[nodiscard]] constexpr bool   AtBottom(Position p) { return p >= Position::BottomRight; }
+// Where on the display it is: Steam's six, in its order. Then those that only a headset has: below a controller, and on a forearm, where it is seen while the player looks there.
+enum class Position : uint8_t { TopLeft, TopCenter, TopRight, BottomRight, BottomCenter, BottomLeft, LeftHand, RightHand, LeftSleeve, RightSleeve };
+inline constexpr int           POSITIONS = 6, VR_POSITIONS = 10;
+[[nodiscard]] constexpr bool   OnArm(Position p) { return p >= Position::LeftHand; }
+[[nodiscard]] constexpr bool   AtBottom(Position p) { return p >= Position::BottomRight && !OnArm(p); }
 [[nodiscard]] constexpr bool   AtRight(Position p) { return p == Position::TopRight || p == Position::BottomRight; }
 [[nodiscard]] constexpr bool   AtCenter(Position p) { return p == Position::TopCenter || p == Position::BottomCenter; }
 [[nodiscard]] const char* PositionKey(Position position); // "top_left", ...
-[[nodiscard]] Position    PositionOfKey(const char* key); // null, or none of them: TopLeft
+[[nodiscard]] Position    PositionOfKey(const char* key); // null, or none of the display's: TopLeft
+[[nodiscard]] std::optional<Position> VrPositionOfKey(const char* key); // null, or none of them: nothing
 
 // Of the machine and of what runs on it, once a second or so.
 struct Machine {

@@ -27,12 +27,17 @@ class Host;
 class OverlayEnd {
 public:
 	virtual ~OverlayEnd() = default;
-	// The picture, without gaps between the rows. `bytes`: about so many went out. False: the connection is gone.
-	virtual bool Show(const uint8_t* pixels, OverlaySize size, bool wants_input, size_t& bytes) = 0;
+	// The picture, without gaps between the rows. `bytes`: about so many went out. False: the connection is gone. `figures`: where in it the performance overlay stands that an
+	// app hangs somewhere else; without a width: nowhere.
+	virtual bool Show(const uint8_t* pixels, OverlaySize size, bool wants_input, const OverlayFigures& figures, size_t& bytes) = 0;
 	virtual void Gone()   = 0; // there is nothing to show
 	virtual void Forget() = 0; // frees what it keeps; the next picture is the whole
 	// The app has a headset, where the overlay hangs in front of the title's picture.
 	[[nodiscard]] virtual bool     InRoom() const { return true; }
+	// The performance overlay has a position of its own there (PerformanceOverlayVrPosition).
+	[[nodiscard]] virtual bool     PlacesFigures() const { return false; }
+	// It can hang the performance overlay at a hand or a sleeve, and gets it below the rest then. The present thread.
+	[[nodiscard]] virtual bool     Apart() const { return false; }
 	[[nodiscard]] virtual uint32_t MostWidth() const { return MOST_OVERLAY_WIDTH; }
 	// Whether it gets the code by which a new device is paired. Asked while there is one, by the present thread.
 	[[nodiscard]] virtual bool     SeesCodes() const { return true; }
@@ -62,7 +67,7 @@ public:
 	// Present thread. Begin: the target, when a picture may be drawn now. Then Fresh: whether what is to be drawn (`key`)
 	// differs from what was drawn last; when not, that was all. Else Submitted, with the tick of the commands.
 	[[nodiscard]] std::optional<Target> Begin(OverlaySize size);
-	[[nodiscard]] bool                  Fresh(uint64_t key, bool wants_input);
+	[[nodiscard]] bool                  Fresh(uint64_t key, bool wants_input, const OverlayFigures& figures = {});
 	void                                Submitted(Graphics::MasterSemaphore& semaphore, uint64_t tick);
 	// The overlay's frame has nothing in it.
 	void Nothing();
@@ -75,7 +80,7 @@ private:
 	bool Make(OverlaySize size);
 	void Free();
 	bool WaitForGpu(Graphics::MasterSemaphore& semaphore, uint64_t tick, int64_t ms) const; // false: not within that time
-	bool Send(bool wants_input);
+	bool Send(bool wants_input, const OverlayFigures& figures);
 	[[nodiscard]] bool Showing() const;
 
 	Graphics::GraphicContext& m_graphics;
@@ -91,6 +96,7 @@ private:
 	int64_t                    m_retry = 0;  // us; no memory: not before
 	std::optional<uint64_t>    m_key;
 	bool                       m_wants_input = false;
+	OverlayFigures             m_figures;
 	Graphics::MasterSemaphore* m_semaphore   = nullptr;
 	uint64_t                   m_tick        = 0;
 	OverlayPace                m_pace;

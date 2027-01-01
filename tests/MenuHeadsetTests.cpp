@@ -1150,8 +1150,12 @@ static void ForTheTvOnly() {
 		const auto edge  = [&seen](const ImDrawVert& v) { return seen(v) && (v.pos.x == 0.0f || v.pos.x == 1920.0f) && (v.pos.y == 0.0f || v.pos.y == 1080.0f); };
 		const auto code  = [&seen](const ImDrawVert& v) { return seen(v) && v.uv.x > 2.0f; };
 		std::array<long, 6> n {count(seen), count(edge), count(code)};
-		TvOnly::TakeOut(*list);
-		n[3] = count(seen), n[4] = count(edge), n[5] = count(code);
+		{
+			TvOnly::Out out;
+			out.Take(*list);
+			n[3] = count(seen), n[4] = count(edge), n[5] = count(code);
+		}
+		CHECK(count(seen) == n[0]); // (the next app gets it)
 		ImGui::EndFrame();
 		return n;
 	};
@@ -1175,8 +1179,26 @@ static void ForTheTvOnly() {
 	const auto before = seen(front), behind = seen(back);
 	DrawCodeCard("123456", "Phone", PerformanceOverlayEdges {}, {1920, 1080});
 	CHECK(before > 0 && seen(front) > before + 100);
-	TvOnly::TakeOut(*front);
-	CHECK(seen(front) == before && seen(back) == behind && behind > 0);
+	{
+		TvOnly::Out out;
+		out.Take(*front);
+		CHECK(seen(front) == before && seen(back) == behind && behind > 0);
+	}
+	CHECK(seen(front) > before + 100);
+	// The performance overlay is for every app but the one that has it apart.
+	const auto plain = seen(back);
+	{
+		const TvOnly mark(back, TvOnly::What::Figures);
+		back->AddRectFilled({5.0f, 5.0f}, {9.0f, 9.0f}, IM_COL32_WHITE);
+	}
+	{
+		TvOnly::Out out;
+		out.Take(*back);
+		CHECK(seen(back) == plain - behind + 4);
+		out.Take(*back, TvOnly::What::Figures);
+		CHECK(seen(back) == plain - behind);
+	}
+	CHECK(seen(back) == plain + 4);
 	ImGui::EndFrame();
 }
 

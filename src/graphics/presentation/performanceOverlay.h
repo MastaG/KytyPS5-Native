@@ -38,7 +38,10 @@ void              SetPerformanceOverlayScale(int percent) noexcept;
 void                                 KeepPerformanceOverlay();
 [[nodiscard]] OverlayRules::Position PerformanceOverlayPosition() noexcept; // ... and where
 void                                 SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept;
-// Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE, KYTY_OVERLAY_POSITION), for the new overlay.
+// The same in a headset, which has a position of its own. Nothing: the player has chosen none, and it is where the TV has it.
+[[nodiscard]] std::optional<OverlayRules::Position> PerformanceOverlayVrPosition() noexcept;
+void                                 SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position) noexcept;
+// Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE, KYTY_OVERLAY_POSITION, KYTY_OVERLAY_POSITION_VR), for the new overlay.
 void StartPerformanceOverlay() noexcept;
 
 // Changes when the panel needs a repaint without a guest flip (toggled, or the guest stalled).

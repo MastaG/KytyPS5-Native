@@ -155,6 +155,28 @@ int main() {
 	CHECK(Has("FSR 4 \xc2\xb7 FG 2x") && Has("GPU 80 %") && Has("78 \xc2\xb0""C") && Has("CPU 58 %") && Has("Free 2.0 GB") && Has("21:14") && !Has("Link"));
 	const auto corner = draw();
 	CHECK(corner.right > 500 && corner.right < 1700 && corner.bottom > 20 && corner.bottom < 50 && corner.Above(1800) == 0 && corner.Above(100) == corner.bottom);
+	// The one for an app that hangs it at a hand: a panel below all else, whatever the level, into the list that it is given, and the display keeps its own.
+	{
+		ImGui::NewFrame();
+		ImDrawList list(ImGui::GetDrawListSharedData());
+		const int  others = ImGui::GetBackgroundDrawList()->VtxBuffer.Size;
+		const auto at     = OverlayLive::DrawDocked(list, {1920, 1080}, 1080);
+		CHECK(at.x == 0 && at.y == 1080 && at.width > 600 && at.width < 1500 && at.height > 250 && at.height <= OverlayRules::DOCK_HEIGHT);
+		CHECK(ImGui::GetBackgroundDrawList()->VtxBuffer.Size == others);
+		CHECK(std::ranges::all_of(list.VtxBuffer, [&](const ImDrawVert& v) { return v.pos.y >= at.y && v.pos.y <= at.y + at.height && v.pos.x >= at.x && v.pos.x <= at.x + at.width; }));
+		CHECK(!list.CmdBuffer.empty() && std::ranges::all_of(list.CmdBuffer, [&](const ImDrawCmd& c) { return c.ClipRect.y == at.y && c.ClipRect.w == at.y + at.height; }));
+		// Its letters too: each is a piece of the font's picture, four points, and all else is one white point of it or a line's.
+		const auto blank = ImGui::GetIO().Fonts->TexUvWhitePixel;
+		int        letters = 0;
+		for (int i = 0; i + 3 < list.VtxBuffer.Size; i++) {
+			const ImDrawVert *v = list.VtxBuffer.Data + i;
+			letters += v[0].uv.x != blank.x && v[0].uv.x < v[1].uv.x && v[1].uv.y < v[2].uv.y && v[0].pos.y == v[1].pos.y && v[2].pos.y - v[0].pos.y > 4 && v[0].pos.x == v[3].pos.x;
+		}
+		CHECK(letters > 60);
+		ImGui::Render();
+		const auto after = draw();
+		CHECK(after.right == corner.right && after.bottom == corner.bottom && PerformanceOverlayMode() == static_cast<int>(OverlayRules::Level::Bar));
+	}
 	// The graph moves 15 times a second. In between nothing does: the display's own image of the overlay is not drawn anew.
 	const auto painted = [&draw] {
 		(void)draw();
@@ -200,6 +222,18 @@ int main() {
 		const auto position = static_cast<OverlayRules::Position>(i);
 		CHECK(OverlayRules::PositionOfKey(OverlayRules::PositionKey(position)) == position);
 	}
+	// In a headset: the same, and the hands and sleeves, which the display does not have.
+	for (int i = 0; i < OverlayRules::VR_POSITIONS; i++) {
+		const auto position = static_cast<OverlayRules::Position>(i);
+		CHECK(OverlayRules::VrPositionOfKey(OverlayRules::PositionKey(position)) == position && OverlayRules::OnArm(position) == (i >= OverlayRules::POSITIONS));
+		CHECK(i < OverlayRules::POSITIONS || (OverlayRules::PositionOfKey(OverlayRules::PositionKey(position)) == OverlayRules::Position::TopLeft && !OverlayRules::AtBottom(position)));
+	}
+	CHECK(!OverlayRules::VrPositionOfKey(nullptr) && !OverlayRules::VrPositionOfKey("") && !OverlayRules::VrPositionOfKey("middle"));
+	const auto changed = PerformanceOverlayRevision();
+	CHECK(!PerformanceOverlayVrPosition());
+	SetPerformanceOverlayVrPosition(OverlayRules::Position::LeftSleeve);
+	CHECK(PerformanceOverlayVrPosition() == OverlayRules::Position::LeftSleeve && PerformanceOverlayPosition() == OverlayRules::Position::TopLeft && PerformanceOverlayRevision() > changed);
+	SetPerformanceOverlayVrPosition(std::nullopt);
 	CHECK(OverlayRules::ScaleOfKey(nullptr) == 100 && OverlayRules::ScaleOfKey("200") == 200 && OverlayRules::ScaleOfKey("60") == 100 && OverlayRules::ScaleOfKey("") == 100);
 
 	{

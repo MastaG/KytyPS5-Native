@@ -8,6 +8,10 @@
 namespace Libs::Link {
 
 using KytyLink::OverlayTaken;
+using Hangs = Vr::OverlayFigures::Hangs;
+
+static_assert(static_cast<int>(Hangs::LeftHand) == static_cast<int>(KytyLink::OverlayAt::LeftHand) && static_cast<int>(Hangs::RightHand) == static_cast<int>(KytyLink::OverlayAt::RightHand) &&
+              static_cast<int>(Hangs::LeftSleeve) == static_cast<int>(KytyLink::OverlayAt::LeftSleeve) && static_cast<int>(Hangs::RightSleeve) == static_cast<int>(KytyLink::OverlayAt::RightSleeve));
 
 // The session codes one part while this one waits: a few milliseconds, unless the network stands still.
 OverlayTaken OverlayEnd::Set(const KytyLink::OverlayPicture& picture) {
@@ -19,7 +23,7 @@ OverlayTaken OverlayEnd::Set(const KytyLink::OverlayPicture& picture) {
 	return taken;
 }
 
-bool OverlayEnd::Show(const uint8_t* pixels, Vr::OverlaySize size, bool wants_input, size_t& bytes) {
+bool OverlayEnd::Show(const uint8_t* pixels, Vr::OverlaySize size, bool wants_input, const Vr::OverlayFigures& figures, size_t& bytes) {
 	const size_t                   row = size_t {size.width} * 4;
 	std::optional<Vr::OverlayPart> part;
 	if (m_size != size || m_sent.size() != row * size.height) {
@@ -30,10 +34,11 @@ bool OverlayEnd::Show(const uint8_t* pixels, Vr::OverlaySize size, bool wants_in
 			const size_t at = row * y + size_t {part->x} * 4;
 			std::memcpy(m_sent.data() + at, pixels + at, size_t {part->width} * 4);
 		}
-	} else if (wants_input == m_wants_input) {
+	} else if (wants_input == m_wants_input && figures == m_figures) {
 		return true;
 	}
-	KytyLink::OverlayPicture picture {.rgba = m_sent.data(), .stride = row, .width = size.width, .height = size.height, .wants_input = wants_input};
+	const auto&              f = figures.part;
+	KytyLink::OverlayPicture picture {.rgba = m_sent.data(), .stride = row, .width = size.width, .height = size.height, .wants_input = wants_input, .apart = {f.x, f.y, f.width, f.height, static_cast<KytyLink::OverlayAt>(figures.at)}};
 	if (part) {
 		picture.x           = part->x;
 		picture.y           = part->y;
@@ -50,6 +55,7 @@ bool OverlayEnd::Show(const uint8_t* pixels, Vr::OverlaySize size, bool wants_in
 	const bool shown = taken == OverlayTaken::Yes;
 	m_size           = shown ? size : Vr::OverlaySize {}; // (else all of it with the next one)
 	m_wants_input    = wants_input;
+	m_figures        = figures;
 	bytes            = shown ? size_t {picture.part_width} * picture.part_height / 4 : 0; // (coded; what a menu comes to, roughly)
 	return taken != OverlayTaken::Nobody;
 }

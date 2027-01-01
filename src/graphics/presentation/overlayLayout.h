@@ -112,6 +112,7 @@ struct Row {
 	bool                     fresh = false; // Trouble: it counts for the word
 	bool                     legend = false, apart = false; // Graph; apart: a line each for real and generated pictures
 	float                    goes = 0;      // the largest goes first when it gets too large; 0: stays
+	bool                     second = false; // in the second column (Place::docked)
 };
 
 // The width of a text in a size (its em).
@@ -123,14 +124,23 @@ struct Place {
 	Position at   = Position::TopLeft;
 	float    width = 1920, height = 1080;
 	bool     marks = false; // FKAT's are on the picture (fkat.h)
+	bool     docked = false; // not on the display: a headset's app hangs it at a hand or a sleeve. Low and in two columns, in the upper left corner of `width` and `height`
 };
+
+// For Place::docked: 1.25 of the design's size, for it is read from an arm's length, and no more than 480 of a display's 1080 lines.
+inline constexpr float      DOCK_HEIGHT = 480;
+[[nodiscard]] inline Place DockedPlace() {
+	return {.size = 1.25f, .height = DOCK_HEIGHT, .docked = true};
+}
 
 struct Arranged {
 	static constexpr float HEAD_SIZE = 26, ROW_SIZE = 20, HEAD_HEIGHT = 34, PAD = 14, GROUP_GAP = 20;
 	static constexpr float SIGN = HEAD_SIZE * 0.7f, RULE = 14, GRAPH_WIDTH = 150, GRAPH_HEIGHT = 23; // in the head
 	static constexpr float SHADOW = 6, SHADOW_DOWN = 2; // around it, and so much further down
+	static constexpr float DOCKED_AT = SHADOW + 2; // from the corner of its place: a smoothed edge reaches a little farther
 	static constexpr float COLUMN = 12, COLUMN_GAP = 3, COLUMN_HEIGHT = 18; // one of a row's columns, the gap to the next within it
 	static constexpr float VALUE_GAP = 13; // between two values of a row
+	static constexpr float BETWEEN = 30; // the two columns
 	static constexpr float EDGE = 3; // more above or below the text where that is the display's edge: right at the bezel it is hard to read (at the sides PAD is enough). The block itself stays at the edge
 
 	std::vector<Group> head;
@@ -142,10 +152,12 @@ struct Arranged {
 	float              round  = 6;  // of the corners that touch no edge
 	float              pitch  = 33; // from one row to the next
 	float              values = 0;  // from the left of the text to the rows' values
+	float              second = 0, second_values = 0; // the same to the second column, and from there to its values; 0: there is none
 
 	// Where the text begins and ends, and what is above the first line.
 	[[nodiscard]] float TextLeft() const { return x + PAD; }
 	[[nodiscard]] float TextRight() const { return x + width - PAD; }
+	[[nodiscard]] float RowsRight() const { return second > 0 ? TextLeft() + second - BETWEEN : TextRight(); } // of the first column
 	[[nodiscard]] float TextTop() const { return y + (top ? EDGE : 0); }
 	[[nodiscard]] float HeightOf(const Row& row) const;
 	[[nodiscard]] float Area() const; // with its shadow, as far as that is on the display

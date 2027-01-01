@@ -735,32 +735,44 @@ void Menu() {
         return seen == menu;
 	};
 	size_t bytes = 0;
-	CHECK(end.Show(menu.data(), SIZE, true, bytes) && bytes != 0 && Within(2000, look) && last.wants_input);
+	CHECK(end.Show(menu.data(), SIZE, true, {}, bytes) && bytes != 0 && Within(2000, look) && last.wants_input);
 	bytes = 0;
-	CHECK(end.Show(menu.data(), SIZE, true, bytes) && bytes == 0); // as it was
+	CHECK(end.Show(menu.data(), SIZE, true, {}, bytes) && bytes == 0); // as it was
 	menu[(100 * 320 + 50) * 4] = 200;
 	menu[(110 * 320 + 60) * 4] = 100;
-	CHECK(end.Show(menu.data(), SIZE, true, bytes) && Within(2000, look) && last.x == 50 && last.y == 100 && last.part_width == 11 && last.part_height == 11);
-	CHECK(end.Show(menu.data(), SIZE, false, bytes) && Within(2000, [&] { return look() && !last.wants_input; }) && last.part_width == 0);
+	CHECK(end.Show(menu.data(), SIZE, true, {}, bytes) && Within(2000, look) && last.x == 50 && last.y == 100 && last.part_width == 11 && last.part_height == 11);
+	CHECK(end.Show(menu.data(), SIZE, false, {}, bytes) && Within(2000, [&] { return look() && !last.wants_input; }) && last.part_width == 0);
+	// The performance overlay apart: what the app is told of it changes with the picture, and alone.
+	using Hangs = Libs::Vr::OverlayFigures::Hangs;
+	Libs::Vr::OverlayFigures at {{.x = 0, .y = 120, .width = 200, .height = 60}, Hangs::LeftHand};
+	CHECK(end.Show(menu.data(), SIZE, false, at, bytes) && Within(2000, [&] { return look() && last.apart == KytyLink::OverlayArea {0, 120, 200, 60, KytyLink::OverlayAt::LeftHand}; }) && last.part_width == 0);
+	at.at = Hangs::RightSleeve;
+	CHECK(end.Show(menu.data(), SIZE, false, at, bytes) && Within(2000, [&] { return look() && last.apart.at == KytyLink::OverlayAt::RightSleeve; }) && last.part_width == 0);
+	bytes = 0;
+	CHECK(end.Show(menu.data(), SIZE, false, at, bytes) && bytes == 0);
+	CHECK(end.Show(menu.data(), SIZE, false, {}, bytes) && Within(2000, [&] { return look() && last.apart == KytyLink::OverlayArea {}; }));
+	// Only an app with a headset can have it so, and no older one.
+	CHECK(OverlayEnd(p.host, true, true).Apart() && !OverlayEnd(p.host, true).Apart() && !OverlayEnd(p.host, false, true).Apart());
+	CHECK(OverlayEnd(p.host, true).PlacesFigures() && !OverlayEnd(p.host, false).PlacesFigures());
 	for (int i = 0; i < 50; i++) { // faster than they can be coded: the last one counts
 		std::fill(menu.begin() + i * 4000, menu.begin() + i * 4000 + 3000, static_cast<uint8_t>(i));
-		CHECK(end.Show(menu.data(), SIZE, true, bytes));
+		CHECK(end.Show(menu.data(), SIZE, true, {}, bytes));
 	}
 	CHECK(Within(2000, look));
 	end.Gone();
 	end.Forget();
 	CHECK(Within(2000, [&] { return !look() && last.width == 0; }));
-	CHECK(end.Show(menu.data(), SIZE, true, bytes) && Within(2000, look)); // all of it again
+	CHECK(end.Show(menu.data(), SIZE, true, {}, bytes) && Within(2000, look)); // all of it again
 	// Another app has nothing of it.
 	p.app.Disconnect();
 	CHECK(Within(5000, [&] { // the menu's way ends a moment after the status says that nobody is there; what was handed over in between must not count as shown
 		end.Forget();
-		return p.host.Status().connection == 0 && !end.Show(menu.data(), {160, 90}, true, bytes);
+		return p.host.Status().connection == 0 && !end.Show(menu.data(), {160, 90}, true, {}, bytes);
 	}));
 	p.app.Connect(p.host.Door(0), p.secret, {});
 	CHECK(p.Connected());
 	seen.clear();
-	CHECK(end.Show(menu.data(), SIZE, true, bytes) && Within(2000, look));
+	CHECK(end.Show(menu.data(), SIZE, true, {}, bytes) && Within(2000, look));
 }
 
 // What a pad says of itself is what SDL, and so Kyty, sees.

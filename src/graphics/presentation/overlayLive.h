@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <string>
 
+struct ImDrawList;
 struct ImFont;
 
 // The performance overlay by overlayRules.h, overlayLayout.h and overlayPaint.h, fed while a title runs. It stands in the place of the former one in
@@ -37,6 +38,16 @@ struct Corner {
 };
 // Between ImGui::NewFrame() and Render(), on the present thread. The lower right corner of what is drawn at the top of the display; at the bottom: 0.
 Corner Draw(vk::Extent2D extent, OverlayRules::Level level, int percent, OverlayRules::Position position); // `percent`: one of OverlayRules::SCALES
+
+// The same for an app in a headset where it has another position in front of the title than on the display. Into `list`, which has nothing else.
+Corner DrawForHeadset(ImDrawList& list, vk::Extent2D extent, OverlayRules::Level level, int percent, OverlayRules::Position position);
+
+// The same for an app that hangs it at a hand or a sleeve (OverlayRules::Place::docked): always a panel, whatever the level, as long as the overlay is on. Into `list`, which has
+// nothing else, from `top` pixels down, and no lower than OverlayRules::DOCK_HEIGHT for a display of 1080 lines. What it covers, with its shadow; without a width: nothing.
+struct Docked {
+	float x = 0, y = 0, width = 0, height = 0;
+};
+Docked DrawDocked(ImDrawList& list, vk::Extent2D extent, float top);
 
 // What gameMenu.cpp knows of the picture.
 struct PictureNow {

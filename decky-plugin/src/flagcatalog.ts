@@ -299,6 +299,22 @@ export const FLAG_TABS: FlagTab[] = [
             with: "KYTY_OVERLAY_NEW",
           },
           {
+            ...f("KYTY_OVERLAY_POSITION_VR", "Performance overlay position in a headset", "As on the TV", "For the new performance overlay in a headset with KytyLink: where it is there. The Home menu has the same choice while the headset is connected and the overlay is shown. Hands and sleeves need a KytyLink that knows them; with an older one it is where the TV has it", [
+              ["top_left", "Top-left"],
+              ["top_center", "Top-center"],
+              ["top_right", "Top-right"],
+              ["bottom_right", "Bottom-right"],
+              ["bottom_center", "Bottom-center"],
+              ["bottom_left", "Bottom-left"],
+              ["left_hand", "Left hand"],
+              ["right_hand", "Right hand"],
+              ["left_sleeve", "Left sleeve"],
+              ["right_sleeve", "Right sleeve"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
             ...f("KYTY_OVERLAY_SCALE", "Performance overlay scale", "100 %", "For the new performance overlay: its size. When large, it leaves out what has no room. The Home menu has the same choice while the overlay is shown", [
               ["75", "75 %"],
               ["125", "125 %"],

@@ -134,6 +134,9 @@ void                          KeepPerformanceOverlay() {}
 void                          SetPerformanceOverlayScale(int percent) noexcept { g_overlay_percent = percent; }
 OverlayRules::Position        PerformanceOverlayPosition() noexcept { return g_overlay_at; }
 void                          SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept { g_overlay_at = position; }
+static std::optional<OverlayRules::Position> g_overlay_vr_at;
+std::optional<OverlayRules::Position> PerformanceOverlayVrPosition() noexcept { return g_overlay_vr_at; }
+void                          SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position) noexcept { g_overlay_vr_at = position; }
 namespace MakoModel {
 bool        Available() { return false; }
 bool        Installed() { return true; }
@@ -168,7 +171,8 @@ bool HeadsetPadsUsedLast() { return false; }
 } // namespace Libs::Controller
 namespace Libs::Vr {
 bool HeadsetMayCome() { return false; }
-bool HeadsetSwitchedOn() { return false; }
+static bool g_headset_on = false;
+bool        HeadsetSwitchedOn() { return g_headset_on; }
 } // namespace Libs::Vr
 namespace Loader {
 bool SystemContentParamSfoGetString(const char* name, std::string* value) {
@@ -377,6 +381,35 @@ static void OverlayForEveryGame() {
 	position.reset();
 	scale.reset();
 	CHECK(row(V2OverlayPositionRow).value == "Top-left" && row(V2OverlayScaleRow).value == "100 %" && text() == "KYTY_MENU_PAUSE=0\n");
+	// In a headset the same row is another value: it starts where the TV has it, and has the hands and the sleeves. Each of the two stays as it is while the other is chosen.
+	const auto at = [&] { return row(V2OverlayPositionRow); };
+	at().step(1); // (the TV: top-center)
+	Vr::g_headset_app = Vr::HeadsetApp::ForArm;
+	CHECK(at().desc == "Where on the screen the overlay is."); // (the headset is switched off in Kyty)
+	Vr::g_headset_on = true;
+	CHECK(at().value == "Top-center" && at().desc.find("where the TV has it") != std::string::npos);
+	for (int i = 0; i < 20; i++) at().step(1);
+	position = at();
+	CHECK(position.value == "Right sleeve" && !position.can_right && position.desc.find("forearm") != std::string::npos && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_POSITION_VR=right_sleeve\n");
+	CHECK(row(V2OverlayScaleRow).desc.starts_with("The size on the TV."));
+	Vr::g_headset_app = Vr::HeadsetApp::None;
+	CHECK(row(V2OverlayScaleRow).desc.starts_with("The overlay's size."));
+	CHECK(at().value == "Top-center" && at().desc == "Where on the screen the overlay is.");
+	at().step(1);
+	CHECK(at().value == "Top-right" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION_VR=right_sleeve\nKYTY_OVERLAY_POSITION=top_right\n");
+	// An app that is too old for an arm: the row says so, and a step leads to what it has.
+	Vr::g_headset_app = Vr::HeadsetApp::InView;
+	CHECK(at().value == "Right sleeve" && at().greyed && !at().can_right && at().desc.find("too old") != std::string::npos);
+	at().step(-1);
+	CHECK(at().value == "Bottom-left" && !at().greyed && !at().can_right && at().desc.find("newer KytyLink") != std::string::npos);
+	for (int i = 0; i < 9; i++) at().step(-1);
+	CHECK(at().value == "Top-left" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_right\nKYTY_OVERLAY_POSITION_VR=top_left\n"); // (the headset's own, and not none)
+	at().reset();
+	CHECK(at().value == "Top-right" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_right\n");
+	Vr::g_headset_app = Vr::HeadsetApp::None;
+	Vr::g_headset_on  = false;
+	at().reset();
+	CHECK(text() == "KYTY_MENU_PAUSE=0\n");
 	// The game's own settings file has one: the other games keep theirs.
 	setenv("KYTY_EVERY_GAME_OVERRIDDEN", "KYTY_OVERLAY_SCALE", 1);
 	row(V2OverlayScaleRow).step(-1);

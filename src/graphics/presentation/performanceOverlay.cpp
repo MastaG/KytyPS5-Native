@@ -184,6 +184,7 @@ std::jthread                g_sampler;
 std::atomic<int> g_level {static_cast<int>(OverlayRules::Level::Panel)};
 std::atomic<int> g_scale {100};
 std::atomic<OverlayRules::Position> g_position {OverlayRules::Position::TopLeft};
+std::atomic<std::optional<OverlayRules::Position>> g_vr_position {std::nullopt};
 constexpr int    FULL = static_cast<int>(OverlayRules::Level::Full);
 
 // The sampler reads the GPU's busy counters (the GRBM status register) only while a view that shows them is up.
@@ -1239,6 +1240,7 @@ void StartPerformanceOverlay() noexcept {
 	}
 	g_scale.store(OverlayRules::ScaleOfKey(std::getenv("KYTY_OVERLAY_SCALE")), std::memory_order_release);
 	g_position.store(OverlayRules::PositionOfKey(std::getenv("KYTY_OVERLAY_POSITION")), std::memory_order_release);
+	g_vr_position.store(OverlayRules::VrPositionOfKey(std::getenv("KYTY_OVERLAY_POSITION_VR")), std::memory_order_release);
 	const int level = OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_LEVEL"));
 	if (const int shown = level > 0 ? level : OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_F2")); shown > 0) {
 		g_level.store(shown, std::memory_order_release);
@@ -1277,6 +1279,15 @@ OverlayRules::Position PerformanceOverlayPosition() noexcept {
 
 void SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept {
 	g_position.store(position, std::memory_order_release);
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+std::optional<OverlayRules::Position> PerformanceOverlayVrPosition() noexcept {
+	return g_vr_position.load(std::memory_order_acquire);
+}
+
+void SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position) noexcept {
+	g_vr_position.store(position, std::memory_order_release);
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 

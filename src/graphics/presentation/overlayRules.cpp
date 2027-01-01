@@ -609,17 +609,23 @@ const char* LevelKey(Level level) {
 }
 
 const char* PositionKey(Position position) {
-	constexpr const char* KEYS[] = {"top_left", "top_center", "top_right", "bottom_right", "bottom_center", "bottom_left"};
+	constexpr const char* KEYS[] = {"top_left", "top_center", "top_right", "bottom_right", "bottom_center", "bottom_left", "left_hand", "right_hand", "left_sleeve", "right_sleeve"};
+	static_assert(std::size(KEYS) == VR_POSITIONS);
 	return KEYS[static_cast<size_t>(position)];
 }
 
-Position PositionOfKey(const char* key) {
-	for (int i = 0; key != nullptr && i < POSITIONS; i++) {
+std::optional<Position> VrPositionOfKey(const char* key) {
+	for (int i = 0; key != nullptr && i < VR_POSITIONS; i++) {
 		if (std::string_view(key) == PositionKey(static_cast<Position>(i))) {
 			return static_cast<Position>(i);
 		}
 	}
-	return Position::TopLeft;
+	return std::nullopt;
+}
+
+Position PositionOfKey(const char* key) {
+	const auto position = VrPositionOfKey(key);
+	return position && !OnArm(*position) ? *position : Position::TopLeft;
 }
 
 int ScaleOfKey(const char* key) {

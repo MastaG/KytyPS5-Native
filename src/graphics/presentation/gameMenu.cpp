@@ -1549,6 +1549,12 @@ void SetOverlayPosition(OverlayRules::Position position) {
 	KeepOverlay("KYTY_OVERLAY_POSITION", position == OverlayRules::Position::TopLeft ? "" : OverlayRules::PositionKey(position));
 }
 
+// In a headset, which has one of its own. Nothing: where the TV has it.
+void SetOverlayVrPosition(std::optional<OverlayRules::Position> position) {
+	SetPerformanceOverlayVrPosition(position);
+	KeepOverlay("KYTY_OVERLAY_POSITION_VR", position ? OverlayRules::PositionKey(*position) : "");
+}
+
 // "The game's own" flip rate chosen in the menu (or KYTY_FLIP_RATE=title at start, which is how the menu file keeps
 // that choice): saved as KYTY_FLIP_RATE=title, so that a title default (the open-world title's is 1) does not come
 // back at the next start. Without it a rate the menu never touched is not written, as before.
@@ -3758,6 +3764,17 @@ void V2PatchRows(V2Page& p) {
 	}
 }
 
+// The headset whose position of the overlay is chosen here now: one that is connected and not switched off. None: the TV's is.
+Vr::HeadsetApp OverlayHeadset() {
+	return Vr::HeadsetSwitchedOn() ? Vr::g_headset_app.load() : Vr::HeadsetApp::None;
+}
+
+// It is at a hand or a sleeve there: always the panel, in a size of its own.
+bool OverlayOnArm() {
+	const auto at = PerformanceOverlayVrPosition();
+	return OverlayHeadset() == Vr::HeadsetApp::ForArm && OverlayLive::Chosen() && at && OverlayRules::OnArm(*at);
+}
+
 void V2OverlayRows(V2Page& p) {
 	const int mode = PerformanceOverlayMode();
 	V2Row     r;
@@ -3766,6 +3783,7 @@ void V2OverlayRows(V2Page& p) {
 	r.can_left  = mode > 0;
 	r.can_right = mode < PerformanceOverlayModes() - 1;
 	r.desc      = OwnMonitoring() ? "This game starts with its own level (Decky, Flags). A change here lasts until it is closed."
+	              : OverlayOnArm() && mode > 0 ? "On the TV. In the headset, at a hand or a sleeve, it is always the panel."
 	              : OverlayLive::Chosen() ? "Line: what runs. Bar: the machine too. Panel: with a graph. Full: everything."
 	                                    : "Bar: one line with CPU, GPU, memory and the time. Compact: also a frame-time graph. Full: everything.";
 	r.step      = [](int d) { StepMonitoring(d); };
@@ -3773,17 +3791,35 @@ void V2OverlayRows(V2Page& p) {
 	p.rows.push_back(std::move(r));
 }
 
+// One list. While a headset is connected the row is the headset's position, with four more, and the TV keeps its own.
 void V2OverlayPositionRow(V2Page& p) {
-	constexpr const char* NAMES[] = {"Top-left", "Top-center", "Top-right", "Bottom-right", "Bottom-center", "Bottom-left"};
-	const int             at      = static_cast<int>(PerformanceOverlayPosition());
-	V2Row                 r;
+	using OverlayRules::Position;
+	constexpr const char* NAMES[] = {"Top-left", "Top-center", "Top-right", "Bottom-right", "Bottom-center", "Bottom-left", "Left hand", "Right hand", "Left sleeve", "Right sleeve"};
+	static_assert(std::size(NAMES) == OverlayRules::VR_POSITIONS);
+	const auto  app  = OverlayHeadset();
+	const bool  vr   = app != Vr::HeadsetApp::None;
+	const auto  now  = vr ? PerformanceOverlayVrPosition().value_or(PerformanceOverlayPosition()) : PerformanceOverlayPosition();
+	const int   at   = static_cast<int>(now), last = (app == Vr::HeadsetApp::ForArm ? OverlayRules::VR_POSITIONS : OverlayRules::POSITIONS) - 1;
+	const auto* key  = vr ? "KYTY_OVERLAY_POSITION_VR" : "KYTY_OVERLAY_POSITION";
+	V2Row       r;
 	r.label     = "Performance overlay position";
 	r.value     = NAMES[at];
 	r.can_left  = at > 0;
-	r.can_right = at < OverlayRules::POSITIONS - 1;
-	r.desc      = OwnMonitoring("KYTY_OVERLAY_POSITION") ? "This game starts with its own position (Decky, Flags). A change here lasts until it is closed." : "Where on the screen the overlay is.";
-	r.step      = [at](int d) { SetOverlayPosition(static_cast<OverlayRules::Position>(std::clamp(at + (d < 0 ? -1 : 1), 0, OverlayRules::POSITIONS - 1))); };
-	r.reset     = [] { SetOverlayPosition(OverlayRules::Position::TopLeft); };
+	r.can_right = at < last;
+	r.greyed    = at > last;
+	r.desc      = at > last                 ? "This KytyLink is too old for it: the overlay is where the TV has it. Update KytyLink."
+	              : OwnMonitoring(key)      ? "This game starts with its own position (Decky, Flags). A change here lasts until it is closed."
+	              : !vr                     ? "Where on the screen the overlay is."
+	              : now >= Position::LeftSleeve ? "In the headset: on the forearm, while you look at it. The TV keeps its own position."
+	              : OverlayRules::OnArm(now) ? "In the headset: below the controller. The TV keeps its own position."
+	              : app == Vr::HeadsetApp::InView   ? "In the headset. The TV keeps its own position. Hands and sleeves need a newer KytyLink."
+	              : !PerformanceOverlayVrPosition() ? "In the headset: where the TV has it, until you choose another here. The TV keeps its own position."
+	                                        : "In the headset. The TV keeps its own position.";
+	r.step      = [at, last, vr](int d) {
+		const auto to = static_cast<Position>(std::clamp(at + (d < 0 ? -1 : 1), 0, last));
+		vr ? SetOverlayVrPosition(to) : SetOverlayPosition(to);
+	};
+	r.reset     = [vr] { vr ? SetOverlayVrPosition(std::nullopt) : SetOverlayPosition(Position::TopLeft); };
 	p.rows.push_back(std::move(r));
 }
 
@@ -3796,6 +3832,7 @@ void V2OverlayScaleRow(V2Page& p) {
 	r.can_left  = at > 0;
 	r.can_right = at < last;
 	r.desc      = OwnMonitoring("KYTY_OVERLAY_SCALE") ? "This game starts with its own scale (Decky, Flags). A change here lasts until it is closed."
+	              : OverlayOnArm()                    ? "The size on the TV. In the headset, at a hand or a sleeve, it has one size."
 	                                                  : "The overlay's size. When large, it leaves out what has no room.";
 	r.step      = [at, last](int d) { SetOverlayScale(OverlayRules::SCALES[static_cast<size_t>(std::clamp(at + (d < 0 ? -1 : 1), 0, last))]); };
 	r.reset     = [] { SetOverlayScale(100); };

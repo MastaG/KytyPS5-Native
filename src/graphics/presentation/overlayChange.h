@@ -40,6 +40,14 @@ struct OverlayPart {
 	bool operator==(const OverlayPart&) const = default;
 };
 
+// The performance overlay alone, for an app that hangs it at a hand or a sleeve. Without a width: it is among the rest, or not shown.
+struct OverlayFigures {
+	OverlayPart part;
+	enum class Hangs : uint8_t { InView, LeftHand, RightHand, LeftSleeve, RightSleeve } at = Hangs::InView; // KytyLink::OverlayAt
+
+	bool operator==(const OverlayFigures&) const = default;
+};
+
 // The smallest rectangle around everything that differs between two pictures without gaps between the rows.
 [[nodiscard]] inline std::optional<OverlayPart> ChangedPart(const uint8_t* before, const uint8_t* now, OverlaySize size) {
 	const size_t row  = size_t {size.width} * 4;
