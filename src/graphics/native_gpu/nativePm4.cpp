@@ -3579,15 +3579,15 @@ void Pm4Translator::ResetShadow() {
 }
 
 namespace {
-// KYTY_NATIVE_GPU_PACK_RESTORE=1: a preamble's register restore writes each run of adjacent registers of one packet
+// KYTY_NATIVE_GPU_PACK_RESTORE (on; 0: one SET per register): a preamble's register restore writes each run of adjacent registers of one packet
 // type (and shader type) with one SET packet instead of one SET per register; order, holes, values and the per-register
 // patching (PatchContext, PatchSh) are unchanged, so the CP writes the same registers in the same order. A run stops
 // at a hole, at a packet or shader type change, at the overflow registers (>= RegFile::kDense) and at 0x3ffe registers.
-// Saves two dwords (the header and the offset) per register that joins a run. Default off. (David, beta 08b86013e.)
+// Saves two dwords (the header and the offset) per register that joins a run. (David, beta 08b86013e.)
 bool PackRestoreRuns() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_NATIVE_GPU_PACK_RESTORE");
-		return v != nullptr && std::strcmp(v, "1") == 0;
+		return v == nullptr || v[0] != '0';
 	}();
 	return on;
 }
@@ -4406,7 +4406,7 @@ void Pm4Translator::OverrideTranslateSplitDefault(int on) {
 bool Pm4Translator::RegisterOnceDefault() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_NATIVE_GPU_REGISTER_ONCE");
-		return v != nullptr && v[0] == '1';
+		return v == nullptr || v[0] != '0';
 	}();
 	const int forced = g_register_once_override.load(std::memory_order_relaxed);
 	return forced >= 0 ? forced != 0 : on;

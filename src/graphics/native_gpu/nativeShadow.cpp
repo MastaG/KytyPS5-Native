@@ -343,6 +343,11 @@ bool EnvOn(const char* name) {
 	const char* v = std::getenv(name);
 	return v != nullptr && v[0] != '\0' && v[0] != '0';
 }
+// For a switch that is on: false for a value that begins with 0, as the other ones are read.
+bool EnvNotOff(const char* name) {
+	const char* v = std::getenv(name);
+	return v == nullptr || v[0] != '0';
+}
 
 // Diagnostic. KYTY_NATIVE_GPU_SUBMIT_TRACE=path: one line per guest submission (E: time, id, queue, buffers of each
 // kind still unfinished, the submitting thread's name), per translated buffer (X: id, kind, draws, draws whose pixel shader or compute shader is in
@@ -1179,10 +1184,10 @@ bool EnvIs(const char* name, const char* value) {
 	return v != nullptr && std::strcmp(v, value) == 0;
 }
 
-// KYTY_VO_KEEP_DCC=1, read once: a video-out buffer registered again as the same surface keeps the DCC state
-// learned for it (superkeka#39, Ghost of Yotei after a graphics-mode change). Unset: the state is reset.
+// A video-out buffer registered again as the same surface keeps the DCC state learned for it (superkeka#39, PPSA26344
+// after a graphics-mode change). KYTY_VO_KEEP_DCC=0, read once: the state is reset.
 static bool VoKeepDcc() {
-	static const bool on = EnvOn("KYTY_VO_KEEP_DCC");
+	static const bool on = EnvNotOff("KYTY_VO_KEEP_DCC");
 	return on;
 }
 
@@ -3899,7 +3904,7 @@ public:
 		// A buffer registered again as the same surface keeps how the title drew it with DCC: that is learned when
 		// the title next sets up the target, which a title that only changes its mode may not do after registering.
 		// Registered as another surface (size, format, tiling, metadata), what was learned no longer describes it.
-		// Opt-in (KYTY_VO_KEEP_DCC=1); unset, every registration starts without DCC state, as before.
+		// With KYTY_VO_KEEP_DCC=0 every registration starts without DCC state, as before.
 		const auto&    old   = slot.surface;
 		const bool     same  = VoKeepDcc() && old.address == s.address && old.size == s.size && old.metadata == s.metadata &&
 		                       old.metadata_size == s.metadata_size && old.width == s.width && old.height == s.height &&
@@ -13133,10 +13138,10 @@ private:
 		// a title that stops inlining does not keep the buffer for good. kFlatIdleDcbs is meant to be far above the
 		// DCBs of one frame (not measured), so a title with one large DCB per frame keeps its buffer; in any case
 		// there is at most one free per kFlatIdleDcbs DCBs.
-		// KYTY_NATIVE_GPU_FLATTEN_BOUND=1 (read once; off by default): the free is opt-in. It came from a code review
-		// (erewego, d9ed4556), not from a title seen growing the buffer, and after a free the next large DCB grows it
+		// KYTY_NATIVE_GPU_FLATTEN_BOUND=0 (read once): never freed. The free came from a code review
+		// (erewego, d9ed4556), not from a title seen growing the buffer, and after one the next large DCB grows it
 		// again (reallocations, copies, page faults). The growth cap in AppendDwords stays on: it cannot change output.
-		static const bool flatten_bound = EnvOn("KYTY_NATIVE_GPU_FLATTEN_BOUND");
+		static const bool flatten_bound = EnvNotOff("KYTY_NATIVE_GPU_FLATTEN_BOUND");
 		constexpr uint32_t kFlatIdleDcbs = 1024;
 		if (!flatten_bound) {
 			m_chunk_flat_idle = 0;

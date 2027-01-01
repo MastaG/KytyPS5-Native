@@ -154,7 +154,7 @@ void RenderContext::DeleteInterruptEq(LibKernel::EventQueue::KernelEqueue eq, in
 bool AgcEventDataPacked() {
 	static const bool packed = [] {
 		const char* v = std::getenv("KYTY_AGC_EVENT_DATA_PACKED");
-		return v != nullptr && v[0] == '1';
+		return v == nullptr || v[0] != '0';
 	}();
 	return packed;
 }
@@ -185,8 +185,8 @@ void RenderContext::TriggerInterrupt(int event_id, uint32_t context_id) {
 	if (watch && registrations.empty()) {
 		NativeGpu::WwatchIrq(event_id, context_id, 0, 0, -1);
 	}
-	// KYTY_AGC_EVENT_DATA_PACKED=1: the event data is (context_id << 16) | event_id (upstream 8adeaa1e);
-	// unset: the bare context id, as before. Every registration here has registration.event_id == event_id.
+	// The event data is (context_id << 16) | event_id (upstream 8adeaa1e);
+	// KYTY_AGC_EVENT_DATA_PACKED=0: the bare context id, as before. Every registration here has registration.event_id == event_id.
 	const bool packed = AgcEventDataPacked();
 	for (const auto& registration: registrations) {
 		if (watch) {

@@ -1374,12 +1374,12 @@ public:
 	static bool TranslateSplitDefault();
 	static void OverrideTranslateSplitDefault(int on); // for tests, as OverrideTranslateFastDefault
 	void        SetTranslateSplit(bool on) { m_split = on; }
-	// KYTY_NATIVE_GPU_REGISTER_ONCE=1 (dmorazasanchez's, his 0.1.3 snapshot 08b86013): a SET_CONTEXT_REG or SET_SH_REG
+	// KYTY_NATIVE_GPU_REGISTER_ONCE (on; 0 turns it off; dmorazasanchez's, his 0.1.3 snapshot 08b86013): a SET_CONTEXT_REG or SET_SH_REG
 	// whose range holds no register PatchContext / PatchSh can change with the current switches (no-DCC, target mask,
 	// PS5 register overrides, depth experiment, CU clamp) is proven unchanged once per packet instead of per register;
 	// such a packet is not compared with memcmp afterwards, and on the copied path (no direct runs, gfx ring, outside a
 	// COND_EXEC range) consecutive ones are appended to the IB in one copy. Same IB, results and state as without it
-	// (tests/NativeGpuPm4TranslatorTests.cpp compares). Off by default; the setter is for the tests.
+	// (tests/NativeGpuPm4TranslatorTests.cpp compares). The setter is for the tests.
 	static bool RegisterOnceDefault();
 	static void OverrideRegisterOnceDefault(int on); // for tests, as OverrideTranslateFastDefault
 	static uint64_t RegisterOnceJoined(); // packets appended to an open coalesced copy so far, all translators (tests)
