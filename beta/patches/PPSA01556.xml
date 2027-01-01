@@ -20,4 +20,39 @@
         Value="4084f67431498bbd400b0000be0100000031d2e808dbffff85c00f852a9080fd4180bdf80a0000000f85d88f80fd4c89efbe010000004088b7f80a0000e9bf7180fd" />
     </PatchList>
   </Metadata>
+  <Metadata Title="PPSA01556" Name="Examine texts at what you look at" Note="VR: the text of a sign or a thing that you examine is about as far away as what you look at, 1.8 m at most, and no longer always 1.8 m: a near sign and its text can be read together. It may jump nearer or further when you turn your head. Subtitles and spoken lines stay as they are. Not tried in play yet." Author="erewego" PatchVer="1.0" AppVer="01.210.000" AppElf="eboot.bin" CodeRoom="written">
+    <PatchList>
+      <!-- The title draws every caption on a flat panel 1.8 m ahead (VR2DTarget 3), though each caption also has a rule of its own that works out a place in the
+           world: as far as what rays from the head hit, 1.0 m at most, and as large as it looks the same at every distance. For a text of the kind "Interact"
+           that nobody speaks, this draws the caption by that rule, at 1.8 m at most (the rule adds up to 0.15 m to it). Anything else that the same caption
+           shows goes back to the panel.
+
+           The end of the caption's onShow: its last step, which builds the rules anew, and then to piece 1.
+           was:  mov rax, [rax-18h]; mov rax, [rax+18h]; pop rbx; pop r14; pop rbp; jmp rax
+           now:  mov rax, [rax-18h]; mov rax, [rax+18h]; jmp piece 1 -->
+      <Line Type="bytes" Address="0xba2cb4" Expect="488b40e8488b40185b415e5dffe0" Value="488b40e8488b4018e9bf8b3a0990" />
+      <!-- setViewSetting, which goes over each GUI's view at each update, by way of piece 2.
+           was:  mov rcx, [the VR manager]; mov r9, [rdx+70h] -->
+      <Line Type="bytes" Address="0x3099e96" Expect="488b0d6370460c4c8b4a70" Value="e9d61beb06909090909090" />
+      <!-- The rule's nearest distance, by way of piece 3.   was:  vmaxss xmm3, xmm0, [0.25] -->
+      <Line Type="bytes" Address="0x3c61100" Expect="c5fa5f1d241a2a07" Value="e9cea92e06909090" />
+      <!-- The pieces, in the unused rest of the code's last page, behind "VR start fix".
+
+           1. rbx: the thread's context, [rbx+50h]+18h is not 0 after an error; r14: the caption, +108h its controller, +160h its message.
+                 the title's last step, as before; after an error, or where something is not there: done
+                 wanted = the message is of the kind "Interact", has not both a sound (work+20h) and a speaker (work+28h), the rule is the one that looks for
+                          walls, the other one turns it with the head, and the caption's offset has no rotation
+                 the view's data has the mark E7h at +17h, where the class has no field (a copy made here):
+                     its type = wanted ? 1 (world) : 0; wanted: rule; else: done
+                 not wanted, or the title's own data is of type 1, or VR2DTarget is not 3: done, nothing is touched
+                 a copy of the data, type 1, no depth test, overlay, with the mark, for this caption alone: to the title's createViewUpdater
+           rule: the rule's farthest distance 1.8 m and size 1/6 (3.2 m wide at 1.8 m, as the panel); its face to the player
+           2. what the two replaced instructions did; then, for a view with a marked copy and the caption's own GUI:
+                 GUIVRSettings' VR2DTarget = type 1 and not the title's flat mode (the manager's +30h, in menus and films) ? 0 : 3
+           3. the larger of distance and 0.25, as before; and where the rule's farthest distance is 1.8, which only piece 1 sets: of that and 0.4 -->
+      <Line Type="bytes" Address="0x9f4b880"
+        Expect="00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        Value="41544155ffd0488b435048837818000f85fb0000004d8ba6080100004d85e40f84eb0000004d8b6c24584d85ed0f84dd000000498b4d284885c90f84d0000000e8d4000000807917e7751cc74110000000004885c00f84b5000000c7411001000000e98a0000004885c00f84a0000000837910000f8596000000498b7d10e8380100004885c00f848400000083783003757e488b35f7c45a054889df31d2e80d5091fc488b4b50488379180075624885c0745d498b4d28c5f8104110c5f81140108b4920894820c740100100000066c740140001c64017e74889df4c89e64889c2e87ae4dff6488b4b504883791800751f498b442460488b502048b96666e63fabaa2a3e48894a18488b5028c6421901415d415c5b415e5dc331c0498b96600100004885d20f848f000000488b7210488b3d82595c054885f6747f4885ff747a8b76103b77107572488b52404885d2740d48837a28007406837a2000755c498b5424604885d27452488b52204885d27449488b3a488b3f483b3d02015605753a498b542460488b7a284885ff742c488b3f488b3f483b3d4d015605751d488b52184885d27414488b52184885d2740b817a2c0000803f7502ffc0c35031c04885ff742c488b0d666a5805488b151f5860058b0981e1ffff0300488b0cca4885c9740d488b4910488b7140e8611a92fc59c3488b0d88545b054c8b4a70488b46284885c07449807817e77543483b5618753d4d85c97438575652514151488b7e10e896ffffff4159595a5e5f4885c0741e4c8b462841ba0300000080793000750a418378100175034531d244895030e9cee314f9c5fa5f1d5170fb00817b186666e63f7508c5e25f1d3840e000e91756d1f9" />
+    </PatchList>
+  </Metadata>
 </Patch>

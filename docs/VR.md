@@ -6,6 +6,8 @@ once, for 157 s. Both apps show the pictures through OpenXR (SteamVR). A third t
 PPSA01556 crashes at some of its starts in VR, in its own code. For its version 01.210.000 a patch is on from the start that is meant to prevent it
 ("VR start fix" on the menu's Patches page); it ran in 4 starts on the BC-250,
 none of which crashed, with a made-up headset only. If it crashes, start it again. Not tried: a Quest, and a PS VR2 on a PC.
+Its text over a sign that is examined lies 1.8 m away while the sign is nearer, so one of the two is seen double. A second patch for that version, "Examine
+texts at what you look at", draws such a text at the distance of what is looked at. It is off; its code ran in a test with made-up captions, never in the title.
 
 ## What works
 

@@ -917,6 +917,16 @@ target_link_libraries(own_patch_code_tests common fmt::fmt nlohmann_json::nlohma
 target_include_directories(own_patch_code_tests PRIVATE ${inc_headers})
 target_compile_definitions(own_patch_code_tests PRIVATE KYTY_OWN_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/beta/patches/own")
 
+# The code that the patch of beta/patches/PPSA01556.xml for the texts of examined things brings, run on made-up captions.
+add_executable(caption_patch_code_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/CaptionPatchCodeTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/elf.cpp"
+	"${KYTY_SOURCE_DIR}/loader/gamePatch.cpp"
+	"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+target_link_libraries(caption_patch_code_tests common fmt::fmt nlohmann_json::nlohmann_json Zydis::Zydis)
+target_include_directories(caption_patch_code_tests PRIVATE ${inc_headers})
+target_compile_definitions(caption_patch_code_tests PRIVATE KYTY_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/beta/patches")
+
 # Which title supports VR, on made-up executables.
 add_executable(vr_support_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VrSupportTests.cpp"
