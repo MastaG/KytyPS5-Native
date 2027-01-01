@@ -139,7 +139,7 @@ STATUS_SHM_MARK = b"status shm: flip intervals in "
 RR_COMPOSITE_MARK = b"the render mode table wrote no render size"
 # Rows of switches newer than a Kyty may be: a log format each brings.
 VRR_ANCHOR_MARK = b"counted from their due time (KYTY_VRR_ANCHOR="
-VRR_TELL_MARK = b"KYTY_VRR_TELL_TITLE=1: the title is told"
+VRR_TELL_MARK = b": with VRR in use a title is told "
 # What amdgpu says of each connector's variable refresh range (its debug files, which root may read).
 VRR_RANGE_FILES = "/sys/kernel/debug/dri/*/*/vrr_range"
 VBLANK_FOLLOW_MARK = b"KYTY_VBLANK_FOLLOW"

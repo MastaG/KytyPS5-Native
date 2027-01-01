@@ -4,12 +4,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <string>
 
 #if defined(KYTY_DIRECT_PRESENT) && KYTY_DIRECT_PRESENT
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <string>
 #include <thread>
 #include <vector>
 #include <xcb/xcb.h>
@@ -20,11 +20,14 @@ namespace Libs::VideoOut::Vrr {
 namespace {
 
 std::atomic<bool>     g_gamescope_vrr {false};
+std::atomic<bool>     g_gamescope_says {false}; // gamescope says whether VRR is in use
 std::atomic<uint32_t> g_display_hz {0};
 std::atomic<uint32_t> g_fps_limit {0};
 std::atomic<float>    g_window_hz {0};
 std::atomic<bool>     g_pegged {false};
 std::atomic<bool>     g_headset {false};
+std::atomic<uint32_t> g_screen_range {0}; // lowest << 16 | highest (ScreenRange)
+const char*           g_screens_folder = "/sys/class/drm"; // (a test has its own)
 std::once_flag        g_started;
 
 // KYTY_VRR: -1 unset (follow gamescope), 0 off, 1 on.
@@ -37,6 +40,39 @@ int Mode() {
 		return v[0] == '0' ? 0 : 1;
 	}();
 	return mode;
+}
+
+ScreenRange RangeNow() {
+	const uint32_t both = g_screen_range.load(std::memory_order_relaxed);
+	return {static_cast<uint16_t>(both >> 16), static_cast<uint16_t>(both & 0xffff)};
+}
+
+std::string Words(const TitleRange& told) {
+	return told.Vrr() ? std::to_string(told.min_hz) + " to " + std::to_string(told.max_hz) + " Hz" : "no VRR";
+}
+// Reads the screen's range again, and says what comes of it when that is something else than before. One thread at a time (Start, or the one it starts).
+void LookAtScreens() {
+	static std::string said;
+	const Screens      now = ReadScreens(g_screens_folder);
+	g_screen_range.store(static_cast<uint32_t>(now.range.min_hz) << 16 | now.range.max_hz, std::memory_order_relaxed);
+	std::string line;
+	if (now.range.Known()) {
+		line = std::string("the screen (") + now.name + ") takes " + std::to_string(now.range.min_hz) + " to " +
+		       (now.range.max_hz != 0 ? std::to_string(now.range.max_hz) : std::string("its mode's")) + " Hz with VRR (" + SourceName(now.range.source) + ")";
+	} else {
+		line = now.on == 0 ? "no screen is found" : now.differ ? "the screens in use have different VRR ranges" : std::string("the screen (") + now.name + ") names no VRR range";
+	}
+	const Tell     tell = Telling();
+	const uint32_t hz   = DisplayHz();
+	line += std::string("; KYTY_VRR_TELL_TITLE=") + (tell == Tell::Clamped ? "clamped" : "console") + ": with VRR in use a title is told " + Words(RangeFor(tell, now.range, hz, false)) +
+	        ", in its 120 Hz mode " + Words(RangeFor(tell, now.range, hz, true));
+	if (line == said) return;
+	std::fprintf(stderr, "video out: %s\n", line.c_str());
+	said = std::move(line);
+}
+// Whether anybody needs to know the range.
+bool RangeMatters() {
+	return TellsTitle() && Mode() != 0;
 }
 
 #if defined(KYTY_DIRECT_PRESENT) && KYTY_DIRECT_PRESENT
@@ -144,10 +180,11 @@ Root FindRoot() {
 // What gamescope says of its display now. A value that is not set, or not a CARDINAL, is 0.
 struct Said {
 	uint32_t vrr = 0, hz = 0, limit = 0;
+	bool     says = false; // it has an answer about VRR
 };
 Said Ask(const Root& root) {
 	Said said;
-	(void)Cardinal(root.conn, root.root, root.feedback, &said.vrr);
+	said.says = Cardinal(root.conn, root.root, root.feedback, &said.vrr);
 	(void)Cardinal(root.conn, root.root, root.refresh, &said.hz);
 	(void)Cardinal(root.conn, root.root, root.limit, &said.limit);
 	return said;
@@ -156,6 +193,7 @@ Said Ask(const Root& root) {
 bool Take(const Said& said) {
 	g_display_hz.store(said.hz, std::memory_order_relaxed);
 	g_gamescope_vrr.store(said.vrr != 0, std::memory_order_relaxed);
+	g_gamescope_says.store(said.says, std::memory_order_relaxed);
 	return g_fps_limit.exchange(said.limit, std::memory_order_relaxed) != said.limit;
 }
 
@@ -166,6 +204,7 @@ void Poll() {
 	for (;;) {
 		Root root = FindRoot();
 		if (root.conn == nullptr) {
+			if (RangeMatters()) LookAtScreens();
 			break;
 		}
 		// Without gamescope's state on any display, the search runs again every 10 s (gamescope may
@@ -187,6 +226,7 @@ void Poll() {
 				last_vrr = vrr;
 				last_hz  = hz;
 			}
+			if (RangeMatters() && polls % 10 == 0) LookAtScreens(); // (another screen may be on by now)
 			std::this_thread::sleep_for(std::chrono::seconds(1));
 		}
 		const bool lost = xcb_connection_has_error(root.conn) != 0;
@@ -217,15 +257,18 @@ bool InUseOnDisplay() {
 	return g_gamescope_vrr.load(std::memory_order_relaxed);
 }
 
-bool TellsTitleFrom(const char* value) {
-	return value != nullptr && value[0] == '1';
+Tell Telling() {
+	static const Tell tell = [] {
+		const char* value = std::getenv("KYTY_VRR_TELL_TITLE");
+		if (value == nullptr) value = "";
+		if (!TellKnown(value)) std::fprintf(stderr, "video out: KYTY_VRR_TELL_TITLE=%s is none of clamped, console and off: clamped it is\n", value);
+		return TellFrom(value);
+	}();
+	return tell;
 }
-bool TellsTitle() {
-	static const bool tells = TellsTitleFrom(std::getenv("KYTY_VRR_TELL_TITLE"));
-	return tells;
-}
-bool TitleSees() {
-	return TellsTitle() && (Mode() == 1 || (Mode() < 0 && g_gamescope_vrr.load(std::memory_order_relaxed)));
+TitleRange Told(bool high_rate) {
+	const bool in_use = Mode() != 0 && (g_gamescope_says.load(std::memory_order_relaxed) ? InUseOnDisplay() : Mode() == 1);
+	return in_use && !g_headset.load(std::memory_order_relaxed) ? RangeFor(Telling(), RangeNow(), DisplayHz(), high_rate) : TitleRange {};
 }
 
 uint32_t DisplayHz() {
@@ -270,15 +313,17 @@ void Start() {
 		if (Mode() == 1) {
 			std::fprintf(stderr, "video out: KYTY_VRR=1: flips are timed for VRR\n");
 		}
-		if (TellsTitle()) {
-			std::fprintf(stderr, "video out: KYTY_VRR_TELL_TITLE=1: the title is told whether VRR is in use%s\n", Mode() == 0 ? " (KYTY_VRR=0: never)" : "");
+		if (!RangeMatters()) {
+			std::fprintf(stderr, "video out: %s: the title is told of no VRR\n", TellsTitle() ? "KYTY_VRR=0" : "KYTY_VRR_TELL_TITLE=off");
 		}
 #if defined(KYTY_DIRECT_PRESENT) && KYTY_DIRECT_PRESENT
 		if (std::getenv("DISPLAY") != nullptr || std::getenv("KYTYPS5_ROOT_DISPLAY") != nullptr) {
 			// Never joined: a connection that blocks holds only this thread, until the process ends.
 			std::thread(Poll).detach();
+			return;
 		}
 #endif
+		if (RangeMatters()) LookAtScreens();
 	});
 }
 

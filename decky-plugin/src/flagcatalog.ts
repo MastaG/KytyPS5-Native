@@ -258,7 +258,11 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "vrr_anchor",
           },
           {
-            ...f("KYTY_VRR_TELL_TITLE", "Tell the game about VRR", "Off", "On a VRR screen the game is told that VRR is in use, as on a console, and can choose its pacing for it: some games then offer a VRR option, or a higher frame rate in their 120 Hz mode. A game may also ask for a fixed rate then. Not measured yet"),
+            ...f("KYTY_VRR_TELL_TITLE", "Tell the game about VRR", "Within the screen's range", "What the game is told while VRR is in use; some games then offer a VRR option, or a higher frame rate in their 120 Hz mode. Within the screen's range: the console's 48 to 60 Hz, or 48 to 120 in the 120 Hz mode, as far as the screen can do it; that there is no VRR if the screen does not say what it can do. As on the console: always the console's range, whatever the screen can do. No VRR: Kyty still times the pictures for it. A game that is told of VRR may ask for a fixed rate where its own VRR option is off", [
+              ["clamped", "Within the screen's range"],
+              ["console", "As on the console"],
+              ["off", "No VRR"],
+            ]),
             needs: "vrr_tell",
             screen: "vrr",
           },

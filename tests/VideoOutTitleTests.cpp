@@ -67,7 +67,9 @@ World*                         g = nullptr;
 std::atomic<int64_t>           g_now {0};
 std::atomic<int64_t>           g_lost {0}; // the thread that next reads the process time loses the CPU for so long just before, once
 std::atomic<bool>              g_waits {false}, g_go {false}, g_end {false}, g_follows {false};
-std::atomic<bool>              g_sees {false}; // the title is told of VRR (Vrr::TitleSees)
+std::atomic<bool>              g_sees {false}; // the title is told of VRR (Vrr::Told)
+std::atomic<bool>              g_sees_at_120 {true}; // ... in its 120 Hz mode too
+std::atomic<int>               g_lowest {0};         // not 0: `clamped`, and the screen's lowest rate
 Libs::VideoOut::VideoOutDriver* g_driver = nullptr;
 const char*                    g_case   = "";
 alignas(64) std::byte          g_nothing[1 << 16]; // stands for the parts that are only passed on
@@ -317,8 +319,11 @@ namespace Vrr {
 void     Start() {}
 bool     Active() { return g_follows; }
 bool     InUseOnDisplay() { return g->vrr || g_follows; }
-bool     TellsTitle() { return true; }
-bool     TitleSees() { return g_sees; }
+Tell     Telling() { return Tell::Clamped; }
+TitleRange Told(bool high) { // (vrr.cpp: VideoOutGamescopeTests)
+	if (g_sees && g_lowest != 0) return RangeFor(Tell::Clamped, {static_cast<uint16_t>(g_lowest.load()), 120}, 120, high);
+	return g_sees && (!high || g_sees_at_120) ? RangeFor(Tell::Console, {40, 120}, 120, high) : TitleRange {};
+}
 uint32_t DisplayHz() { return g->display_hz; }
 bool     ByDisplay() { return g->by_display; }
 double   PictureHz() { return PictureHz(g->display_hz, ByDisplay() ? g->limit : 0, InUseOnDisplay()); } // (vrr.cpp: VideoOutGamescopeTests)
@@ -489,6 +494,7 @@ World Play(World w, PaceMode mode) {
 	g_waits = g_go = g_end = false;
 	g_follows              = w.follows;
 	g_sees                 = false;
+	g_sees_at_120          = true;
 	VideoOutSetFlipRateOverride(w.cap); // (as a start has it: nothing of the run before)
 	Graphics::Presenter          presenter(*reinterpret_cast<Graphics::WindowContext*>(g_nothing));
 	{
@@ -1017,6 +1023,27 @@ void VrrIsTold() {
 	const Events events = Of(Play(w, PaceMode::Midway), 14);
 	CHECK(asked == 6 && events.at.size() == 2);
 	CHECK(events.what[0] == 1 && events.at[0] - 1500 * kMs < 2 * kPeriod && events.what[1] == 0);
+	// A screen whose range holds the console's 60 Hz one only: the title's own change to the 120 Hz mode ends VRR for it, and the change back brings it again.
+	World narrow {.follows = true, .cost = Even(12)};
+	narrow.at[100] = [&] { g_sees_at_120 = false, g_sees = true; };
+	narrow.at[500] = [&] {
+		is(true, 60), asked++;
+		CHECK(VideoOutConfigureOutput(1, 15, nullptr, nullptr, 0) == 0);
+		is(false, 120), asked++;
+	};
+	narrow.at[1000] = [&] {
+		CHECK(VideoOutConfigureOutput(1, 1, nullptr, nullptr, 0) == 0);
+		is(true, 60), asked++;
+	};
+	const Events changes = Of(Play(narrow, PaceMode::Midway), 14);
+	CHECK(asked == 9 && changes.at.size() == 3 && changes.what[0] == 1 && changes.what[1] == 0 && changes.what[2] == 1);
+	// VRR stays, and its range becomes another one: that is news too.
+	World other {.follows = true, .cost = Even(12)};
+	other.at[100] = [&] { g_lowest = 50, g_sees = true; };
+	other.at[500] = [&] { g_lowest = 55; };
+	const Events ranges = Of(Play(other, PaceMode::Midway), 14);
+	g_lowest = 0;
+	CHECK(ranges.at.size() == 2 && ranges.what[0] == 1 && ranges.what[1] == 1);
 	EventQueue::KernelEvent ev {};
 	ev.ident  = VideoOutEventId(VideoOutEventKind::VrrStatus);
 	ev.filter = EventQueue::KERNEL_EVFILT_VIDEO_OUT;

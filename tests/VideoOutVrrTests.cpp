@@ -199,6 +199,129 @@ void TestUnlocked() {
 	Check(Vrr::SteadyVblank(5.0, 5.0001) == 5.0 && Vrr::SteadyVblank(5.0, 5.09) == 5.0 && Vrr::SteadyVblank(5.0, 5.2) == 5.2, "counted from the due time, unless the process stood still");
 }
 
+// The VRR range in a screen's EDID, and what a title is told of it.
+struct Edid {
+	std::vector<uint8_t> bytes = std::vector<uint8_t>(256);
+	size_t               end   = 132; // of the data blocks
+	Edid() {
+		for (int i = 1; i < 7; i++) bytes[i] = 0xff;
+		bytes[18] = 1, bytes[19] = 4;
+		bytes[126] = 1, bytes[128] = 2, bytes[129] = 3;
+	}
+	Edid& Block(uint8_t tag, std::vector<uint8_t> data) {
+		bytes[end++] = static_cast<uint8_t>(tag << 5 | data.size());
+		for (const uint8_t b: data) bytes[end++] = b;
+		return *this;
+	}
+	Edid& Limits(uint8_t low, uint8_t high, uint8_t offsets = 0, uint8_t kind = 1, bool any_rate = true) {
+		const uint8_t d[] = {0, 0, 0, 0xfd, offsets, low, high, 30, 60, 0, kind};
+		std::copy(std::begin(d), std::end(d), bytes.begin() + 72);
+		bytes[24] = any_rate ? 1 : 0;
+		return *this;
+	}
+	[[nodiscard]] std::vector<uint8_t> Done() const {
+		auto out = bytes;
+		if (out[130] == 0) out[130] = static_cast<uint8_t>(end - 128);
+		for (size_t at = 0; at + 128 <= out.size(); at += 128) {
+			uint8_t sum = 0;
+			for (size_t i = 0; i < 127; i++) sum = static_cast<uint8_t>(sum + out[at + i]);
+			out[at + 127] = static_cast<uint8_t>(-sum);
+		}
+		return out;
+	}
+};
+void TestScreenRange() {
+	using Vrr::RangeOfEdid;
+	using Vrr::ScreenRange;
+	using Source = ScreenRange::Source;
+	const std::vector<uint8_t> amd = {0x1a, 0, 0, 1, 1, 40, 120, 0, 0}, forum = {0xd8, 0x5d, 0xc4, 1, 120, 128, 91, 2, 48, 144}, none;
+	const auto                 is  = [](const Edid& e, const ScreenRange& want, const char* what) { Check(RangeOfEdid(e.Done()) == want, what); };
+	is(Edid(), {}, "nothing in it");
+	// A TV: range limits that are wider and not for every rate between, both vendor blocks.
+	is(Edid().Limits(24, 120, 0, 0, false).Block(2, {1, 2, 3}).Block(3, forum).Block(3, amd), {40, 120, Source::Amd}, "FreeSync goes first, wherever it lies");
+	is(Edid().Limits(24, 120).Block(3, forum), {48, 144, Source::HdmiForum}, "then HDMI's");
+	is(Edid().Block(7, {0x79, 0, 0, 1, 120, 128, 91, 2, 48, 144}), {48, 144, Source::HdmiForum}, "HDMI's in the block of its own");
+	is(Edid().Block(3, {0xd8, 0x5d, 0xc4, 1, 120, 128, 91, 2, 48 | 0x40, 0}), {48, 256, Source::HdmiForum}, "a highest rate over 255");
+	is(Edid().Block(3, {0xd8, 0x5d, 0xc4, 1, 120, 128, 91, 2, 48, 0}), {48, 0, Source::HdmiForum}, "up to the mode's rate");
+	is(Edid().Block(3, {0xd8, 0x5d, 0xc4, 1, 120, 128, 91, 2, 0, 0}), {}, "HDMI without VRR");
+	is(Edid().Block(3, {0xd8, 0x5d, 0xc4, 1, 120, 128, 91}), {}, "an HDMI block without the fields");
+	is(Edid().Block(3, {0x1a, 0, 0, 1, 0, 40, 120}), {}, "FreeSync not supported");
+	is(Edid().Block(3, {0x1a, 0, 0, 1, 1, 120, 40}), {}, "upside down");
+	is(Edid().Block(3, {0x1a, 0, 0, 1, 1, 40}), {}, "a FreeSync block cut short");
+	is(Edid().Block(3, {0x1a, 0}), {}, "shorter than a vendor's number");
+	is(Edid().Limits(48, 165), {48, 165, Source::RangeLimits}, "range limits");
+	is(Edid().Limits(48, 105, 2), {48, 360, Source::RangeLimits}, "range limits over 255");
+	is(Edid().Limits(48, 165, 0, 1, false), {}, "range limits of a screen that does not take every rate");
+	is(Edid().Limits(48, 165, 0, 0), {}, "range limits for a timing formula");
+	auto older = Edid().Limits(48, 165);
+	older.bytes[19] = 3;
+	is(older, {}, "range limits before EDID 1.4");
+	auto more = Edid().Block(3, forum); // an extension that byte 126 does not count
+	more.bytes.resize(384);
+	more.bytes[130] = static_cast<uint8_t>(more.end - 128);
+	more.bytes[256] = 2, more.bytes[257] = 3, more.bytes[258] = static_cast<uint8_t>(4 + 1 + amd.size());
+	more.end = 260;
+	more.Block(3, amd);
+	is(more, {40, 120, Source::Amd}, "a block in the third extension");
+	// Bytes that do not hold together: nothing is read past a block, and nothing is believed of one that does not add up.
+	const auto whole = Edid().Block(3, amd).Done();
+	Check(RangeOfEdid(whole).Known(), "whole");
+	for (size_t n = 0; n < 256; n++) Check(!RangeOfEdid(std::span(whole).first(n)).Known(), "cut short");
+	for (size_t i = 0; i < 256; i++) {
+		auto bad = whole;
+		bad[i] ^= 0x10;
+		Check(!RangeOfEdid(bad).Known(), "one bit is wrong");
+	}
+	auto longer = Edid();
+	longer.bytes[130] = 7; // (the blocks end inside this one)
+	longer.Block(3, amd);
+	is(longer, {}, "a data block over the end");
+	auto past = Edid();
+	past.bytes[130] = 0xff;
+	past.Block(3, amd);
+	is(past, {}, "an end past the extension");
+	uint32_t seed = 1; // any bytes with sums that are right: no read outside (the vectors are exact)
+	for (int round = 0; round < 20000; round++) {
+		auto e = Edid();
+		for (size_t i = 130; i < 255; i++) seed = seed * 1664525 + 1013904223, e.bytes[i] = static_cast<uint8_t>(seed >> 24);
+		const auto range = RangeOfEdid(e.Done());
+		Check(!range.Known() || range.max_hz == 0 || range.min_hz < range.max_hz, "any bytes");
+	}
+}
+void TestTold() {
+	using Vrr::RangeFor;
+	using Vrr::ScreenRange;
+	using Vrr::Tell;
+	using Vrr::TitleRange;
+	for (const char* v: {"", "console", "1", "clamped", "off", "0"}) Check(Vrr::TellKnown(v), "a known word");
+	for (const char* v: {"2", "On", "consol", "clamped ", "real"}) Check(!Vrr::TellKnown(v) && Vrr::TellFrom(v) == Tell::Clamped, "an unknown word");
+	struct Row {
+		ScreenRange screen;
+		uint32_t    display_hz;
+		TitleRange  at_60, at_120; // clamped
+	};
+	const TitleRange no, c60 {48, 60, 60}, c120 {48, 120, 120};
+	const Row        rows[] = {
+        {{40, 120}, 120, c60, c120},
+        {{48, 120}, 120, c60, c120},
+        {{48, 119}, 119, c60, c120},                 // 119.88
+        {{40, 0}, 120, c60, c120},                   // up to the mode's rate
+        {{40, 120}, 0, c60, c120},                   // the mode's rate is not known
+        {{40, 120}, 60, c60, {48, 60, 120}},         // a 60 Hz mode
+        {{48, 75}, 75, c60, {48, 75, 120}},
+        {{55, 144}, 144, {55, 60, 60}, {55, 120, 120}},
+        {{60, 144}, 144, no, {60, 120, 120}},        // nothing is left at 60
+        {{1, 240}, 240, c60, c120},
+        {{30, 48}, 48, no, no},                      // nothing in common
+        {{}, 120, no, no},
+    };
+	for (const auto& r: rows) {
+		Check(RangeFor(Tell::Clamped, r.screen, r.display_hz, false) == r.at_60 && RangeFor(Tell::Clamped, r.screen, r.display_hz, true) == r.at_120, "clamped");
+		Check(RangeFor(Tell::Console, r.screen, r.display_hz, false) == c60 && RangeFor(Tell::Console, r.screen, r.display_hz, true) == c120, "console");
+		Check(!RangeFor(Tell::Off, r.screen, r.display_hz, false).Vrr() && !RangeFor(Tell::Off, r.screen, r.display_hz, true).Vrr(), "off");
+	}
+}
+
 void TestNextVblank() {
 	const auto t = Vrr::MakeTiming(60, 60);
 	// Nothing to show: one period, as at a fixed rate; a pending flip holds it to the lowest refresh.
@@ -450,6 +573,8 @@ int main() {
 	TestRefreshes();
 	TestFlipDue();
 	TestUnlocked();
+	TestScreenRange();
+	TestTold();
 	TestNextVblank();
 	TestTitles();
 	TestDisplayVblank();

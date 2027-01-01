@@ -1,10 +1,13 @@
 // What gamescope says on its root window, and what becomes of it (graphics/presentation/vrr.cpp): its frame limit, the display's rate, VRR. The X server is the
 // test's own: it holds the window's properties and answers for one as X does, with nothing where it is of another type than the one asked for.
 #define KYTY_DIRECT_PRESENT 1
+#include "graphics/presentation/screenRange.cpp"
 #include "graphics/presentation/vrr.cpp"
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <string>
@@ -135,23 +138,103 @@ void TheLimit(bool by_display) {
 	}
 }
 
-// What a title is told of VRR (KYTY_VRR_TELL_TITLE, KYTY_VRR): in use on the display, whatever the title pegs; nothing without the switch.
+// A folder as /sys/class/drm, with connectors of the test's own.
+struct Connectors {
+	std::filesystem::path folder;
+	Connectors() {
+		char name[] = "/tmp/kyty-screens-XXXXXX";
+		folder      = mkdtemp(name);
+		Vrr::g_screens_folder = folder.c_str();
+	}
+	~Connectors() {
+		std::error_code error;
+		std::filesystem::remove_all(folder, error);
+	}
+	// A screen with a FreeSync block of this range (0: a screen without one).
+	void Put(const std::string& name, uint8_t low, uint8_t high, const char* status = "connected\n", const char* enabled = "enabled\n") const {
+		std::vector<uint8_t> edid(256);
+		for (int i = 1; i < 7; i++) edid[i] = 0xff;
+		edid[126] = 1, edid[128] = 2, edid[129] = 3, edid[130] = low != 0 ? 12 : 4;
+		if (low != 0) {
+			const uint8_t block[] = {0x67, 0x1a, 0, 0, 1, 1, low, high};
+			std::copy(std::begin(block), std::end(block), edid.begin() + 132);
+		}
+		for (const int at: {0, 128}) {
+			uint8_t sum = 0;
+			for (int i = 0; i < 127; i++) sum = static_cast<uint8_t>(sum + edid[at + i]);
+			edid[at + 127] = static_cast<uint8_t>(-sum);
+		}
+		const auto path = folder / name;
+		std::filesystem::create_directories(path);
+		std::ofstream(path / "edid", std::ios::binary).write(reinterpret_cast<const char*>(edid.data()), static_cast<std::streamsize>(edid.size()));
+		std::ofstream(path / "status") << status;
+		std::ofstream(path / "enabled") << enabled;
+	}
+};
+// The screen that counts: one that is there and gets a picture; of several only what they agree on.
+void WhichScreen() {
+	using Vrr::ReadScreens;
+	using Source = Vrr::ScreenRange::Source;
+	const Connectors c;
+	const auto       read = [&c] { return ReadScreens(c.folder.c_str()); };
+	CHECK(read().on == 0 && !read().range.Known() && ReadScreens("/nowhere/at/all").on == 0);
+	std::filesystem::create_directories(c.folder / "card1");
+	std::filesystem::create_directories(c.folder / "renderD128");
+	c.Put("card1-DP-2", 48, 75, "disconnected\n", "disabled\n");
+	c.Put("card1-DP-3", 48, 75, "connected\n", "disabled\n");
+	CHECK(read().on == 0);
+	c.Put("card1-DP-1", 40, 120);
+	CHECK(read().on == 1 && (read().range == Vrr::ScreenRange {40, 120, Source::Amd}) && std::string(read().name) == "DP-1");
+	c.Put("card1-HDMI-A-1", 40, 120);
+	CHECK(read().on == 2 && read().range.min_hz == 40 && !read().differ);
+	c.Put("card1-HDMI-A-1", 48, 144);
+	CHECK(read().on == 2 && !read().range.Known() && read().differ);
+	c.Put("card1-HDMI-A-1", 0, 0);
+	CHECK(!read().range.Known() && read().differ);
+	std::filesystem::remove(c.folder / "card1-HDMI-A-1" / "edid");
+	c.Put("card1-DP-1", 0, 0);
+	CHECK(read().on == 2 && !read().range.Known() && !read().differ);
+}
+
+// What a title is told of VRR (KYTY_VRR_TELL_TITLE, KYTY_VRR): in use on the display, whatever the title pegs, and with the range that the screen and the switch make.
 void WhatIsTold(const char* tell, const char* mode) {
 	Vrr::Root root;
 	CHECK(root.Connect(":0"));
-	const bool tells = tell != nullptr && tell[0] == '1';
-	CHECK(Vrr::TellsTitle() == tells);
+	using Vrr::TitleRange;
+	const std::string word = tell != nullptr ? tell : "";
+	const bool        off = word == "off" || word == "0", console = word == "console" || word == "1";
+	CHECK(Vrr::Telling() == (off ? Vrr::Tell::Off : console ? Vrr::Tell::Console : Vrr::Tell::Clamped) && Vrr::TellsTitle() == !off);
+	const Connectors c;
+	(void)Hz(root, {}, 120, true);
+	CHECK(Vrr::Told(false).Vrr() == (console && (mode == nullptr || mode[0] == '1')) && Vrr::Told(true).Vrr() == Vrr::Told(false).Vrr()); // (the screen's range is not known)
+	c.Put("card1-DP-1", 40, 120);
+	Vrr::LookAtScreens();
+	const TitleRange at_60 {48, 60, 60}, at_120 {48, 120, 120};
 	for (const bool in_use: {false, true, false, true}) {
 		(void)Hz(root, {}, 120, in_use);
-		const bool timed = mode == nullptr ? in_use : mode[0] == '1';
+		const bool timed = mode == nullptr ? in_use : mode[0] == '1', told = timed && in_use; // (KYTY_VRR=1 does not make the screen do it)
 		for (const bool pegged: {false, true, false}) {
 			Vrr::SetPegged(pegged);
 			CHECK(Vrr::Active() == (timed && !pegged));
-			CHECK(Vrr::TitleSees() == (tells && timed));
+			CHECK(Vrr::Told(false) == (!off && told ? at_60 : TitleRange {}));
+			CHECK(Vrr::Told(true) == (!off && told ? at_120 : TitleRange {}));
+			Vrr::SetHeadset(true);
+			CHECK(!Vrr::Told(false).Vrr() && !Vrr::Told(true).Vrr());
+			Vrr::SetHeadset(false);
 		}
 	}
-	CHECK((Vrr::RangeFor(true, false) == Vrr::TitleRange {48, 60, 60}) && (Vrr::RangeFor(true, true) == Vrr::TitleRange {48, 120, 120}));
-	CHECK((Vrr::RangeFor(false, true) == Vrr::TitleRange {0, 0, 0}));
+	// Without gamescope's word KYTY_VRR=1 has to do.
+	(void)Vrr::Take({.hz = 120});
+	CHECK(Vrr::Told(true) == (!off && mode != nullptr && mode[0] == '1' ? at_120 : TitleRange {}));
+	// Another screen, one that does not go as low as the console: `clamped` tells of what it can do. And one that is gone.
+	const bool timed = mode == nullptr || mode[0] == '1';
+	(void)Hz(root, {}, 120, true);
+	c.Put("card1-DP-1", 55, 120);
+	Vrr::LookAtScreens();
+	CHECK(Vrr::Told(true) == (off || !timed ? TitleRange {} : console ? at_120 : TitleRange {55, 120, 120}));
+	c.Put("card1-DP-1", 55, 120, "disconnected\n", "disabled\n");
+	Vrr::LookAtScreens();
+	CHECK(Vrr::Told(true) == (console && timed ? at_120 : TitleRange {}));
 }
 int ToldInAnother(const char* tell, const char* mode) {
 	const pid_t child = fork();
@@ -186,7 +269,8 @@ int InAnother(const char* value) { // the switch is read once a process
 int main() {
 	CHECK(Vrr::ByDisplayFrom(nullptr) && Vrr::ByDisplayFrom("") && Vrr::ByDisplayFrom("1") && !Vrr::ByDisplayFrom("0"));
 	for (const char* value: {static_cast<const char*>(nullptr), "", "1", "0"}) CHECK(InAnother(value) == 0);
-	for (const char* tell: {static_cast<const char*>(nullptr), "", "0", "1"}) {
+	WhichScreen();
+	for (const char* tell: {static_cast<const char*>(nullptr), "", "0", "1", "off", "console", "clamped", "real"}) {
 		for (const char* mode: {static_cast<const char*>(nullptr), "0", "1"}) CHECK(ToldInAnother(tell, mode) == 0);
 	}
 	if (g_failed == 0) std::puts("VideoOutGamescopeTests: ok");
