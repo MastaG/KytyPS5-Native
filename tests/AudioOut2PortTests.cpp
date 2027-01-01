@@ -566,6 +566,42 @@ void TestSynchronousPushLeavesFreeEntry() {
 	}
 }
 
+// A sound engine with two threads, as PPSA24096 has it. One waits for a semaphore, pushes and wakes the mixer; the mixer asks for the queue
+// level, advances once for each free entry, posts the semaphore as often, and sleeps again. Nobody else wakes either of them, so a push that
+// returns at a full queue leaves both asleep for good. Gives the pushes until then, at most `most`.
+int PushesUntilBothSleep(uint32_t depth, int most) {
+	uint32_t   pcm[512] {};
+	const auto context = CreateContext(depth);
+	const auto port    = CreatePort(context, MakeParam());
+	int        posted  = 0;
+	const auto mixer   = [&] {
+		uint32_t level = 0, available = 0;
+		(void)AudioOut2::AudioOut2ContextGetQueueLevel(context, &level, &available);
+		for (; available > 0; available--) {
+			SetPcm(port, pcm);
+			Check(AudioOut2::AudioOut2ContextAdvance(context) == OK, "an advance into a free entry was refused");
+			posted++;
+		}
+	};
+	int pushes = 0;
+	for (mixer(); pushes < most && posted > 0; pushes++) {
+		posted--;
+		Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "sync push failed");
+		mixer();
+	}
+	AudioOut2::AudioOut2PortDestroy(port);
+	AudioOut2::AudioOut2ContextDestroy(context);
+	return pushes;
+}
+
+void TestTwoThreadsNeverBothSleep() {
+	for (const uint32_t depth: {1u, 2u, 4u}) {
+		const int pushes = PushesUntilBothSleep(depth, 500);
+		std::printf("two sound threads, queue depth %u: %d of 500 pushes\n", depth, pushes);
+		Check(pushes == (g_push_wait_slot ? 500 : static_cast<int>(depth)), "two threads that wake each other: not as expected");
+	}
+}
+
 // KYTY_AUDIO_SPATIAL=1 or neuralx: a full third-order plane wave is loudest on
 // the speaker it comes from. With neuralx a sound above on one side is alike in
 // the front and back of that side, and one at ear level is not.
@@ -1540,6 +1576,7 @@ int main(int, char** argv) {
 	TestConcurrentCreates();
 	TestContextDestroyCancelsPendingCreate();
 	TestSynchronousDevicePushBypassesModelledQueue();
+	TestTwoThreadsNeverBothSleep();
 	if (g_push_wait_slot) {
 		TestSynchronousPushLeavesFreeEntry();
 		TestAdvanceFillsTheQueueAsAConsole();
