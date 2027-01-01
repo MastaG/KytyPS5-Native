@@ -65,9 +65,9 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Synchronisation",
         flags: [
-          f("KYTY_SYNC_FASTPATH", "Lockless sync fast path", "Off", "Event flag waits and semaphores skip the lock while no thread is queued"),
-          f("KYTY_EQUEUE_WAKE_ALL", "Wake every event-queue waiter", "Off", "Adding or triggering an event wakes all threads waiting on the queue"),
-          f("KYTY_EVENT_FLAG_WAKE_UNLOCKED", "Wake event-flag waiters after unlock", "Off", "Waiters an event-flag Set releases are woken after the flag's lock is left, not under it, so other threads wait less for that lock. A line in ~/.config/KytyPS5-Native/live also changes it while a game runs. Not measured in a game"),
+          f("KYTY_SYNC_FASTPATH", "Lockless sync fast path", "On", "Event flag waits and semaphores skip the lock while no thread is queued"),
+          f("KYTY_EQUEUE_WAKE_ALL", "Wake every event-queue waiter", "On", "Adding or triggering an event wakes all threads waiting on the queue"),
+          f("KYTY_EVENT_FLAG_WAKE_UNLOCKED", "Wake event-flag waiters after unlock", "On", "Waiters an event-flag Set releases are woken after the flag's lock is left, not under it, so other threads wait less for that lock. A line in ~/.config/KytyPS5-Native/live also changes it while a game runs"),
           f("KYTY_GUEST_MUTEX_FAST", "Fast game mutexes", "Off", "A contended game mutex spins before sleeping and waiters are not handed the mutex in strict order until they have waited the starvation limit. Off: every unlock hands it to the first waiter, as before. The open-world title streams harder with it and overflowed its streaming buffer at load"),
           f("KYTY_GUEST_MUTEX_SPIN", "Mutex spin tries", "256", "How often a contended game mutex is tried before the thread sleeps; 0 sleeps at once", nums("0", "64", "1024")),
           f("KYTY_GUEST_MUTEX_STARVE_US", "Mutex starvation limit (us)", "1000", "A thread that has waited this long for a game mutex gets it handed over at the next unlock", nums("250", "4000")),
@@ -79,7 +79,7 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_POSIX_SETCANCELTYPE", "pthread_setcanceltype", "Off", "Provides the call to games that import it; threads stay deferred"),
           f("KYTY_LIBC_GUEST_GETENV", "Game-only getenv/setenv", "Off", "The game's getenv and setenv see an environment of their own, not the host's"),
           f("KYTY_REACHABILITY_DIR_SLASH", "Directory path ending in /", "Off", "CheckReachability reports such a path as not found. Not checked against a PS5"),
-          f("KYTY_MEM_TRANSIENT_RETRY", "Retry faults during remaps", "Off", "A fault while memory is being replaced waits and retries instead of crashing"),
+          f("KYTY_MEM_TRANSIENT_RETRY", "Retry faults during remaps", "On", "A fault while memory is being replaced waits and retries instead of crashing"),
         ],
       },
     ],
@@ -152,11 +152,11 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_NATIVE_PATH", "Run command buffers as written", "On", "The game's command buffers run on the GPU from the game's own memory; only the packets Kyty must change go through the translator (superkeka's native path). Turns on all of its parts. Tried on nine games; a game that hangs or stalls with it on runs with it off"),
           f("KYTY_NATIVE_GPU_TYPED_BASES", "Keep indirect draw bases", "On", "Indirect draws keep the game's bases; off gives superkeka's form"),
           f("KYTY_NATIVE_GPU_TYPED_BASE_ELISION", "Leave out repeated draw bases", "Off", "A base the GPU provably holds already is not set again. Acts only with \"Keep indirect draw bases\" on. Not measured"),
-          f("KYTY_NATIVE_GPU_PACK_RESTORE", "Pack restored registers", "Off", "Adjacent restored registers go out in one packet: same values, fewer dwords. Not measured"),
+          f("KYTY_NATIVE_GPU_PACK_RESTORE", "Pack restored registers", "On", "Adjacent restored registers go out in one packet: same values, fewer dwords."),
           f("KYTY_NATIVE_GPU_TRANSLATE_FAST", "Faster command translation", "On", "The translator keeps its register copies between calls instead of copying them each time: same output, about 4-10% less translation time in MastaG's bench. Not measured in a game here"),
           f("KYTY_NATIVE_GPU_TRANSLATE_SPLIT", "Translation helper thread", "Off", "A helper thread does the translator's memory-reference work alongside it: same output, about 5-8% less with the faster translation. Slower when the translating thread has under two CPUs of its own (two threads of one core included). Not measured in a game here"),
-          f("KYTY_NATIVE_GPU_REGISTER_ONCE", "Copy unpatched register runs at once", "Off", "Register packets that none of the active patches can change skip the per-register walk and are copied in runs: same output (dmorazasanchez's; on by default in his build). Not measured in a game here"),
-          f("KYTY_NATIVE_GPU_FLATTEN_BOUND", "Free the idle flatten buffer", "Off", "Frees the kept command-flattening buffer (over 4 MiB) after 1024 command buffers in a row used under a quarter of it. The next large one grows it again. From a code review, not a title seen growing it"),
+          f("KYTY_NATIVE_GPU_REGISTER_ONCE", "Copy unpatched register runs at once", "On", "Register packets that none of the active patches can change skip the per-register walk and are copied in runs: same output (dmorazasanchez's)"),
+          f("KYTY_NATIVE_GPU_FLATTEN_BOUND", "Free the idle flatten buffer", "On", "Frees the kept command-flattening buffer (over 4 MiB) after 1024 command buffers in a row used under a quarter of it. The next large one grows it again. From a code review, not a title seen growing it"),
           f("KYTY_NATIVE_GPU_LABEL_AHEAD", "Run labels as written", "Off", "Labels a wait depends on run in the order written. Risk: the mechanism of an earlier freeze"),
           f("KYTY_NATIVE_GPU_COND_WAITS_NATIVE", "Keep conditional waits on the GPU", "Off", "A game's wait inside a conditional block stays on the GPU instead of cutting the command buffer there, which drops the block with the rest of the buffer (Cralant's PR 42; on by default in his build). Not measured here"),
           f("KYTY_NATIVE_GPU_TESS_FLUSH", "Flush before the tessellation rings", "Off", "Native mode: Kyty sends the two flush events (VS_PARTIAL_FLUSH, VGT_FLUSH) before it rewrites the tessellation ring registers at the start of each graphics job, as Mesa's drivers do (huntyh's PR 74; on by default in his build). Only acts once a game has set tessellation rings. Its cost at every job start is not measured here; a candidate for rare graphics stalls, not proven"),
@@ -173,7 +173,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "stream_guards",
           },
           f("KYTY_NATIVE_GPU_REWIND_RELEASE", "End stream before rewind waits", "Off", "Ends the open stream before inlining sleeps on a rewind wait"),
-          f("KYTY_NATIVE_GPU_PICK_CURSOR", "Rotating slot cursor", "Off", "Submission slots are searched from a rotating start"),
+          f("KYTY_NATIVE_GPU_PICK_CURSOR", "Rotating slot cursor", "On", "Submission slots are searched from a rotating start"),
           f("KYTY_NATIVE_GPU_SPIN_PACER", "GPU spin pacer", "Keep", "Leaves out a game's GPU frame-pacer dispatch", [
             ["skip", "Skip"],
             ["keep", "Keep"],
@@ -183,7 +183,7 @@ export const FLAG_TABS: FlagTab[] = [
             ["very_low", "Very low"],
             ["normal", "Normal"],
           ]),
-          f("KYTY_AGC_EVENT_DATA_PACKED", "Packed interrupt event data", "Off", "Interrupt event data carries the context id in its upper half"),
+          f("KYTY_AGC_EVENT_DATA_PACKED", "Packed interrupt event data", "On", "Interrupt event data carries the context id in its upper half"),
           f("KYTY_GPU_DRAIN_IN_SUBMIT_WAIT", "Work while waiting for a flip slot", "Off", "The GPU thread runs queued host commands while it waits"),
           f("KYTY_NATIVE_GPU_ACB_CUS_PER_SH", "Async compute CU cap", "Off", "Experiment: the game's asynchronous compute runs on at most this many CUs of each shader array, graphics keeps all; 6 is a factory 24-CU BC-250's share. For an async compute question, not a setting", nums("4", "6", "8")),
           {
@@ -207,7 +207,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Presentation",
         flags: [
-          f("KYTY_FLIP_AHEAD", "Flip ahead", "Off", "A flip's copy is queued right behind its frame. Effect not measured"),
+          f("KYTY_FLIP_AHEAD", "Flip ahead", "On", "A flip's copy is queued right behind its frame, not at the flip's interrupt. Never with frame generation on"),
           {
             ...f("KYTY_VBLANK_FOLLOW", "Vblank follows the screen", "On", "No frame is repeated or dropped every 16 seconds on a TV of 59.94 Hz. Without VRR, the game's vblanks keep step with the screen's, as on the console; Off: a timer of Kyty's own, 60.00 a second", [
               ["0", "Off"],
@@ -224,12 +224,12 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_VBLANK_HIGH_RATE", "120 Hz for every game", "Only games that ask", "Games without a 120 Hz mode can reach 120 fps too, but some then run at twice their speed. Only with Screen refresh rate set to 120 Hz by hand, not on Screen; by default only a game that asks for the PS5's 120 Hz mode gets 120, the rest 60", [
             ["always", "Every game"],
           ]),
-          f("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC", "Explicit sync on display buffers", "Off", "Buffers the presenter imports skip the kernel's implicit fences. Ignored with flip ahead; risk of a torn or stale image. Not measured"),
+          f("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC", "Explicit sync on display buffers", "Off", "Buffers the presenter imports skip the kernel's implicit fences. Does nothing unless flip ahead is off; risk of a torn or stale image. Not measured"),
           {
             ...f("KYTY_PRESENT_QUEUE_HIGH", "High GPU priority for Kyty's pictures", "Off", "The queue that brings pictures to the display goes ahead of the game's work. It helps when the game fills the whole GPU and pictures come late, and can cost pictures otherwise: with frame generation, generated ones were ready 3 ms later in one game. While it is on for a game a small starter is installed (kyty-gpu-right), with which your own programs can ask for a GPU queue of high priority"),
             needs: "present_queue_high",
           },
-          f("KYTY_VO_KEEP_DCC", "Keep compression on re-registered buffers", "Off", "A video-out buffer registered again keeps its DCC state"),
+          f("KYTY_VO_KEEP_DCC", "Keep compression on re-registered buffers", "On", "A video-out buffer registered again keeps its DCC state"),
           {
             ...f("KYTY_PRESENT_TILED_IMPORT", "Tiled import of display buffers", "On", "Native mode (on by default since 2026-12-17): the game's display buffer is carved into one VRAM buffer and shown as a tiled Vulkan image, one copy into the frame instead of a detile pass. Present passes 0.84 -> 0.36 ms a flip at 1080p and at 4K (2+2 and 1+1 runs); same picture. Smoke clean on 8 titles (2026-12-17). Under gamescope 3.17.0 frames came less even; not seen with 3.17.1. Buffers that are compressed (DCC) are left to the DCC import row", [
               ["0", "Off"],
@@ -251,9 +251,9 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "present_import_gtt",
           },
           {
-            ...f("KYTY_VRR_ANCHOR", "VRR: count vblanks from their due time", "Off", "On a VRR screen a 60 fps game runs at 60 fps and not at 59.8; hardly visible. The next vblank and flip are counted from when they were due, not from when Kyty's vblank thread woke (about 50 us late each time), (16.720 -> 16.667 ms a frame measured). Log only: the lateness every 600 vblanks, timing unchanged. No effect without VRR", [
-              ["1", "On"],
-              ["0", "Log only"],
+            ...f("KYTY_VRR_ANCHOR", "VRR: count vblanks from their due time", "On", "On a VRR screen a 60 fps game runs at 60 fps and not at 59.8; hardly visible. The next vblank and flip are counted from when they were due, not from when Kyty's vblank thread woke (about 50 us late each time), (16.720 -> 16.667 ms a frame measured). The log line tells the lateness every 600 vblanks. No effect without VRR", [
+              ["1", "On, with a log line"],
+              ["0", "Off, with a log line"],
             ]),
             needs: "vrr_anchor",
           },
@@ -327,8 +327,8 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Streaming (AMPR)",
         flags: [
-          f("KYTY_AMPR_CROSS_WAKE", "Wake across engines", "Off", "A waiting worker wakes when the other engine moves instead of polling"),
-          f("KYTY_AMPR_SINGLE_POLLER", "Single poller", "Off", "One waiting worker polls, the others sleep"),
+          f("KYTY_AMPR_CROSS_WAKE", "Wake across engines", "On", "A waiting worker wakes when the other engine moves instead of polling"),
+          f("KYTY_AMPR_SINGLE_POLLER", "Single poller", "On", "One waiting worker polls, the others sleep"),
           f("KYTY_AMPR_OWNER_LOOKUP", "Resolve buffer owners", "Off", "Map commands are matched to the command buffer that owns the buffer"),
           f("KYTY_APR_DIRECT", "Direct reads", "Off", "Game data read with O_DIRECT, bypassing the page cache"),
           f("KYTY_APR_LOOKAHEAD", "Read look-ahead", "Also next submissions", "More game-data reads in flight at once, so slow storage overlaps them. 2 (the default for every title) cut a title's startup slow frames by about 20 % from a USB drive; neutral on the other titles checked", [
@@ -348,10 +348,10 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "GPU memory reclaim (AMM)",
         flags: [
-          f("KYTY_AMM_RESIDENT_PACK", "Reclaim GTT", "Off", "Packs resident blocks to free GTT memory"),
+          f("KYTY_AMM_RESIDENT_PACK", "Reclaim GTT", "On", "Packs resident blocks to free GTT memory"),
           f("KYTY_AMM_DEMOTE", "Demote unused blocks", "Off", "Blocks not used lately are moved out of VRAM"),
           f("KYTY_AMM_VA_BATCH", "Batch address updates", "Off", "Address-space updates are sent in batches"),
-          f("KYTY_AMM_FAST_RESERVE", "Indexed placement search", "Off", "Automatic memory placements are found through a per-block index instead of a full scan, with the same result; Compare runs both and logs the first difference. Acts only with \"Reclaim GTT\" on in this build. A line in ~/.config/KytyPS5-Native/live also changes it while a game runs", [
+          f("KYTY_AMM_FAST_RESERVE", "Indexed placement search", "On", "Automatic memory placements are found through a per-block index instead of a full scan, with the same result; Compare runs both and logs the first difference. Acts only with \"Reclaim GTT\" on in this build. A line in ~/.config/KytyPS5-Native/live also changes it while a game runs", [
             ["0", "Off"],
             ["1", "On"],
             ["2", "Compare"],
@@ -361,7 +361,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Host memory",
         flags: [
-          f("KYTY_MALLOC_MMAP_THRESHOLD", "Allocator mmap threshold", "glibc's", "Fixes glibc's threshold, so less freed memory stays held (20-70 MiB instead of 433 MiB in the title measured)", nums("1M", "4M", "16M", "32M")),
+          f("KYTY_MALLOC_MMAP_THRESHOLD", "Allocator mmap threshold", "256K", "Fixes glibc's threshold, so less freed memory stays held (20-70 MiB instead of 433 MiB in the title measured)", [["off", "glibc's own"], ["256K", "256K"], ["1M", "1M"], ["4M", "4M"], ["16M", "16M"], ["32M", "32M"]]),
           f("KYTY_DIRECT_MEMORY_SHRINK_MB", "Shrink game memory (MiB)", "0", "Tells the game this many MiB less direct memory than a PS5 gives, for a game that fills all of it, so an upscaler fits. The game may stream less detail. Applies at the next start", [
             ["0", "Off"],
             ["1024", "1024 MiB"],
@@ -718,7 +718,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "hlx_skip_guard",
           },
           {
-            ...f("KYTY_HLX_SKIP_RETRY", "Skip list: one more try", "Off", "HelixSR cannot tell a shader set that fails to build from a game stopped (from Steam, a time limit, out of memory) while it was building: either leaves the set out for good. On: at the game's start, a line for the vkd3d-proton in use seen for the first time is dropped (the file kept as a backup first) and noted; if HelixSR writes it again, it stays. A set that really fails is built, and fails, once more"),
+            ...f("KYTY_HLX_SKIP_RETRY", "Skip list: one more try", "On", "HelixSR cannot tell a shader set that fails to build from a game stopped (from Steam, a time limit, out of memory) while it was building: either leaves the set out for good. At the game's start, a line for the vkd3d-proton in use seen for the first time is dropped (the file kept as a backup first) and noted; if HelixSR writes it again, it stays. A set that really fails is built, and fails, once more"),
             needs: "hlx_skip_retry",
           },
           f("KYTY_HLX_PREWARM", "Prewarm the helper", "On", "HLX's Vulkan route loads its upscaler before the first frame; Off loads it at the first frame", [
