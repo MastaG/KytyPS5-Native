@@ -1222,6 +1222,7 @@ static void Pictures(const char* folder) {
 		MenuState ask {Page::UnpairAsk};
 		ask.device = "cc";
 		(void)picture(w, h, ask, "unpair");
+		(void)picture(w, h, {Page::ConfirmExit, ConfirmCancel}, "exit"); // (beside it the boxes of BoxPictures: one look)
 		g_new = {.may = May::Allowed, .code = "482917", .device = "Tablet"};
 		(void)picture(w, h, {Page::LinkedDevices, 5}, "devices-code");
 		(void)picture(w, h, {Page::TurnAwayAsk}, "turn-away");
@@ -1274,6 +1275,121 @@ static void Pictures(const char* folder) {
 	}
 	std::tie(Controller::g_player, Controller::g_name) = was;
 }
+
+// The on-screen keyboard without its picture: every key can be reached, and the caret is always in sight.
+static void KeyboardKeys() {
+	using namespace Keyboard;
+	for (const bool number: {false, true}) {
+		for (const bool symbols: {false, true}) {
+			for (const bool multiline: {false, true}) {
+				const auto rows = Keys({.number = number, .symbols = symbols, .multiline = multiline});
+				std::vector<At> reached {{0, 0}};
+				for (size_t i = 0; i < reached.size(); i++) {
+					for (const auto& [right, down]: {std::pair {1, 0}, std::pair {-1, 0}, std::pair {0, 1}, std::pair {0, -1}}) {
+						const auto to = Move(rows, reached[i], right, down);
+						CHECK(to.row >= 0 && to.row < static_cast<int>(rows.size()) && to.column >= 0 && to.column < static_cast<int>(rows[static_cast<size_t>(to.row)].size()));
+						if (std::ranges::find(reached, to) == reached.end()) reached.push_back(to);
+					}
+				}
+				size_t all = 0;
+				for (const auto& row: rows) {
+					all += row.size();
+					float end = -0.001f;
+					for (const auto& key: row) {
+						CHECK(key.x >= end && key.w > 0.0f);
+						end = key.x + key.w;
+					}
+					CHECK(end < 1.001f);
+				}
+				CHECK(reached.size() == all);
+				CHECK(Find(rows, Action::Newline).has_value() == multiline && Find(rows, Action::Shift).has_value() == !number);
+				CHECK(Find(rows, Action::Done) && Find(rows, Action::Cancel) && Find(rows, Action::Delete));
+			}
+		}
+	}
+	const auto letters = Keys({});
+	CHECK(KeyAt(letters, {1, 0}).types == u'q' && KeyAt(Keys({.shift = true}), {1, 0}).types == u'Q' && KeyAt(Keys({.symbols = true}), {1, 0}).types == u'!');
+	CHECK(KeyAt(letters, Move(letters, {1, 4}, 0, 1)).types == u'd' || KeyAt(letters, Move(letters, {1, 4}, 0, 1)).types == u'f');
+	CHECK(Keys({.keys = false}).size() == 1 && Keys({.keys = false})[0].size() == 2);
+	CHECK(Move(Keys({.symbols = true}), {4, 6}, 0, 0).row == 3); // from rows that had one more
+
+	const std::vector<float> ten(40, 10.0f);
+	for (size_t caret = 0; caret <= ten.size(); caret++) {
+		const auto one = Seen(ten, caret, 105.0f, 1);
+		CHECK(one.size() == 1 && one[0].begin <= caret && caret <= one[0].end && one[0].end - one[0].begin == 10);
+		const auto two = Seen(ten, caret, 105.0f, 2);
+		CHECK(!two.empty() && two.size() <= 2 && two.front().begin <= caret && caret <= two.back().end);
+	}
+	// "ab cdef" in a line of five: the word goes down whole, and the caret before it with it. A word longer than the line is cut.
+	const std::vector<bool> blank {false, false, true, false, false, false, false};
+	CHECK((Seen(std::vector<float>(7, 10.0f), 3, 50.0f, 2, blank) == std::vector<Line> {{0, 3}, {3, 7}}));
+	CHECK((Seen(std::vector<float>(7, 10.0f), 7, 50.0f, 1 + 1, {}) == std::vector<Line> {{0, 5}, {5, 7}}));
+	CHECK((Seen(std::vector<float>(7, 10.0f), 7, 30.0f, 3, blank) == std::vector<Line> {{0, 3}, {3, 6}, {6, 7}}));
+	CHECK((Seen({10, 0, 10}, 3, 100.0f, 2) == std::vector<Line> {{0, 2}, {2, 3}}));
+	CHECK((Seen({10, 0}, 2, 100.0f, 2) == std::vector<Line> {{0, 2}, {2, 2}}));
+	CHECK((Seen({}, 0, 100.0f, 2) == std::vector<Line> {{0, 0}}));
+	CHECK((Seen({500}, 0, 100.0f, 2) == std::vector<Line> {{0, 1}})); // wider than the field: a line of its own, no endless search
+}
+
+// The boxes a title asks for besides its own message (systemOverlay.cpp gives them their words), and the on-screen keyboard.
+static void BoxPictures(const char* folder) {
+	auto&      io      = ImGui::GetIO();
+	const auto picture = [&](int w, int h, const char* name, auto draw) {
+		io.DisplaySize = {static_cast<float>(w), static_cast<float>(h)};
+		for (int i = 0; i < 2; i++) {
+			ImGui::NewFrame();
+			TvOnly::NewFrame();
+			draw(vk::Extent2D {static_cast<uint32_t>(w), static_cast<uint32_t>(h)});
+			ImGui::Render();
+			if (i == 0) MenuPicture textures(1, 1, 0);
+		}
+		MenuPicture drawn(w, h, IM_COL32(70, 96, 120, 255));
+		if (folder != nullptr) CHECK(drawn.Save(std::string(folder) + "/" + name + "-" + std::to_string(w) + ".bmp"));
+		return drawn;
+	};
+	for (const auto& [w, h]: {std::pair {1920, 1080}, std::pair {3840, 2160}, std::pair {1280, 800}}) {
+		const auto box = [&](const char* name, const char* title, const char* text) {
+			return picture(w, h, name, [&](vk::Extent2D extent) { (void)DrawMessageCard({.title = title, .text = text, .buttons = {"OK"}}, extent); });
+		};
+		const auto with = box("box-signin", "Sign in to PlayStation Network", "PlayStation Network sign-in is unavailable.");
+		CHECK(with.pixels != box("box-plain", "", "PlayStation Network sign-in is unavailable.").pixels);
+		(void)box("box-error", "Error", "You are not signed in to PlayStation Network.\nError code: 0x80550006");
+		(void)box("box-notice", "System settings not recommended",
+		          "The kernel's amdgpu options, GTT size or VRAM share differ from the recommended ones: expect lower performance "
+		          "or hangs.\nApply the recommended settings from the README (Requirements) and reboot.");
+		const auto keyboard = [&](const char* name, Keyboard::Wanted want, KeyboardCard card, float pw, float ph, Keyboard::At focus) {
+			const float k   = static_cast<float>(h) / 1080.0f;
+			want.done       = "Search";
+			const auto rows = Keyboard::Keys(want);
+			card.rows = &rows, card.focus = focus, card.multiline = want.multiline;
+			card.width = pw * k, card.height = ph * k, card.scale = k * 0.5f;
+			card.x = (static_cast<float>(w) - card.width) * 0.5f, card.y = (static_cast<float>(h) - card.height) * 0.5f;
+			const auto drawn = picture(w, h, name, [&](vk::Extent2D) { (void)DrawKeyboardCard(card); });
+			// Nothing outside of the place the title gave it, but for the shadow.
+			for (int x = 0; x < w; x++) CHECK(drawn.At(static_cast<float>(x), 2.0f) == IM_COL32(70, 96, 120, 255));
+			return drawn;
+		};
+		(void)keyboard("keys", {}, {.title = "Name of the character", .text = u"Traveller", .caret = 9, .count = "9 / 16"}, 793, 528, {1, 4});
+		(void)keyboard("keys-empty", {.shift = true}, {.title = "Search", .hint = "Type a name", .count = "0 / 32"}, 793, 528, {0, 0});
+		(void)keyboard("keys-symbols", {.symbols = true}, {.text = u"a+b", .caret = 1, .count = "3 / 99"}, 793, 408, {3, 1});
+		(void)keyboard("keys-lines", {.multiline = true}, {.title = "Message", .text = u"The first line\nand a second one that is a good deal longer than the field is wide, so it goes on below", .caret = 40, .count = "103 / 400"}, 793, 628, {2, 3});
+		(void)keyboard("keys-number", {.number = true}, {.title = "Amount", .text = u"120", .caret = 3, .count = "3 / 6"}, 370, 522, {1, 1});
+		(void)keyboard("keys-number-small", {.number = true}, {.text = u"120", .caret = 3, .count = "3 / 6"}, 370, 402, {1, 1});
+		(void)keyboard("keys-hidden", {.keys = false}, {.title = "Name of the character", .text = u"Traveller", .caret = 9}, 793, 103, {0, 1});
+		(void)keyboard("keys-hidden-number", {.number = true, .keys = false}, {.title = "Amount", .text = u"120", .caret = 3}, 370, 102, {0, 1});
+		(void)keyboard("keys-hidden-lines", {.keys = false, .multiline = true}, {.title = "Message", .text = u"Two\nlines", .caret = 9}, 793, 203, {0, 1});
+		// The mouse finds the key that is drawn there.
+		const auto   rows  = Keyboard::Keys({});
+		KeyboardCard card {.rows = &rows, .x = 0, .y = 0, .width = 1000, .height = 600, .scale = 0.5f};
+		std::optional<Keyboard::At> found;
+		io.MousePos = {500.0f, 560.0f};
+		(void)picture(w, h, "keys-mouse", [&](vk::Extent2D) { found = DrawKeyboardCard(card); });
+		CHECK(!found || found->row == 4);
+		io.MousePos = {0.0f, 0.0f};
+		(void)picture(w, h, "keys-mouse", [&](vk::Extent2D) { found = DrawKeyboardCard(card); });
+		CHECK(!found);
+	}
+}
 } // namespace Libs::Graphics
 
 int main(int argc, char** argv) {
@@ -1298,7 +1414,9 @@ int main(int argc, char** argv) {
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();
 	Libs::Graphics::ForTheTvOnly();
+	Libs::Graphics::KeyboardKeys();
 	Libs::Graphics::Pictures(argc > 1 ? argv[1] : nullptr);
+	Libs::Graphics::BoxPictures(argc > 1 ? argv[1] : nullptr);
 	std::fflush(stdout);
 	CHECK(std::system(("KYTY_VR_HAND_POSE= '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' pointing").c_str()) == 0);
 	std::puts("menu headset tests passed");

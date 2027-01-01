@@ -5179,7 +5179,7 @@ V2CardResult V2DrawCard(ImFont* font, ImVec2 display, const V2Card& card) {
 	bg->AddRect(c0, {c0.x + cw, c0.y + ch}, IM_COL32(255, 255, 255, 28), 28.0f * s, 0, 2.0f * s);
 	float cy = c0.y + cpad;
 	if (!card.title.empty()) {
-		bg->AddText(font, f_head, {c0.x + cpad, cy}, c_text, card.title.c_str());
+		bg->AddText(font, f_head, {c0.x + cpad, cy}, c_text, V2Fit(font, f_head, card.title, tw).c_str());
 		cy += f_head + 24.0f * s;
 	}
 	if (result.max_scroll > 0.0f) bg->PushClipRect({c0.x, cy}, {c0.x + cw, cy + shown}, true);
@@ -6385,6 +6385,119 @@ int DrawSaveListCard(const std::string& title, const std::vector<SaveCardRow>& r
 	return hovered;
 }
 
+std::optional<Keyboard::At> DrawKeyboardCard(const KeyboardCard& card) {
+	const float  s      = card.scale;
+	const float  f_text = 48.0f * s, f_small = 40.0f * s;
+	const ImU32  c_text = IM_COL32(236, 238, 244, 255), c_grey = IM_COL32(160, 166, 180, 255), c_dim = IM_COL32(110, 114, 126, 255), c_accent = IM_COL32(120, 170, 255, 255);
+	auto*        bg     = ImGui::GetBackgroundDrawList();
+	const auto&  rows   = *card.rows;
+	const bool   small  = rows.size() == 1; // no keys: the field, and beside it what ends the entry
+	const float  pad = (small ? 24.0f : 40.0f) * s, gap = 12.0f * s;
+	const ImVec2 c0(card.x, card.y), c1(card.x + card.width, card.y + card.height);
+	const float  x = c0.x + pad, tw = card.width - 2.0f * pad;
+	V2PanelShadow(bg, c0, c1, 28.0f * s, s);
+	bg->AddRectFilled(c0, c1, IM_COL32(22, 25, 33, 248), 28.0f * s);
+	bg->AddRect(c0, c1, IM_COL32(255, 255, 255, 28), 28.0f * s, 0, 2.0f * s);
+	bg->PushClipRect(c0, c1, true);
+
+	// What is left for the keys once the title, the field and the controls' line have theirs.
+	const float line = 56.0f * s;
+	const float head = card.title.empty() ? 0.0f : f_small + (small ? 12.0f : 20.0f) * s;
+	const float foot = small || !card.pad ? 0.0f : f_small + 20.0f * s;
+	const float room = card.height - 2.0f * pad - head - foot;
+	const int   most = !card.multiline ? 1 : small ? static_cast<int>((room - 24.0f * s) / line) : room > 800.0f * s ? 4 : 2;
+	const int   seen = std::max(most, 1);
+	const float fh   = static_cast<float>(seen) * line + 24.0f * s; // the field
+	float       y    = c0.y + pad;
+	if (!card.title.empty()) {
+		ImFont* font = V2FontFor(card.title);
+		bg->AddText(font, f_small, {x, y}, c_grey, V2Fit(font, f_small, card.title, tw).c_str());
+		y += head;
+	}
+
+	// The text. Its characters are counted one by one: the title may allow any script, and the caret stands between two of them.
+	const float        fw = small ? tw * 0.58f : tw;
+	std::vector<std::string> letters;
+	size_t             caret = 0;
+	std::string        all;
+	for (size_t i = 0; i < card.text.size();) {
+		const size_t n = card.text[i] >= 0xd800 && card.text[i] <= 0xdbff && i + 1 < card.text.size() ? 2 : 1;
+		if (i < card.caret) caret++;
+		letters.push_back(Common::Utf16ToUtf8(card.text.substr(i, n).c_str()));
+		all += letters.back();
+		i += n;
+	}
+	ImFont*            font  = V2FontFor(all.empty() ? card.hint : all);
+	ImFont* const      plain = V2FontFor(card.count);
+	const float        cw    = card.count.empty() ? 0.0f : V2TextSize(plain, f_small, card.count.c_str()).x + 24.0f * s;
+	const float        inner = fw - 48.0f * s - cw;
+	std::vector<float> wide;
+	std::vector<bool>  space;
+	for (const auto& l: letters) {
+		wide.push_back(l == "\n" || l == "\r" ? 0.0f : std::max(V2TextSize(font, f_text, l.c_str()).x, 1.0f));
+		space.push_back(l == " ");
+	}
+	bg->AddRectFilled({x, y}, {x + fw, y + fh}, IM_COL32(255, 255, 255, 22), 16.0f * s);
+	bg->PushClipRect({x, y}, {x + fw, y + fh}, true);
+	float ty = y + 12.0f * s + (line - f_text) * 0.5f;
+	const float tx = x + 24.0f * s;
+	const auto  stroke = [&](float at) { bg->AddRectFilled({at, ty - 2.0f * s}, {at + 4.0f * s, ty + f_text + 2.0f * s}, c_accent); };
+	if (letters.empty()) {
+		bg->AddText(font, f_text, {tx + 12.0f * s, ty}, c_dim, V2Fit(font, f_text, card.hint, inner).c_str());
+		stroke(tx);
+	}
+	const auto shown = letters.empty() ? std::vector<Keyboard::Line> {} : Keyboard::Seen(wide, caret, inner, static_cast<size_t>(seen), space);
+	for (size_t i = 0; i < shown.size(); i++) {
+		float at = tx;
+		for (size_t k = shown[i].begin; k < shown[i].end; k++) {
+			if (k == caret) stroke(at - 2.0f * s);
+			if (wide[k] > 0.0f) bg->AddText(font, f_text, {at, ty}, c_text, letters[k].c_str());
+			at += wide[k];
+		}
+		// Behind the last character; at the end of a line that is full, the caret is at the next one's beginning.
+		if (caret == shown[i].end && (i + 1 == shown.size() || shown[i + 1].begin != caret)) stroke(at);
+		ty += line;
+	}
+	bg->PopClipRect();
+	if (!card.count.empty()) bg->AddText(plain, f_small, {x + fw - cw, y + fh - 12.0f * s - (line + f_small) * 0.5f}, c_dim, card.count.c_str());
+
+	// The keys.
+	std::optional<Keyboard::At> hovered;
+	const ImVec2                mouse = ImGui::GetIO().MousePos;
+	const float                 kx = small ? x + fw + gap : x, kw = small ? tw - fw - gap : tw;
+	const auto                  n  = static_cast<float>(rows.size());
+	float                       ky = small ? y : y + fh + 20.0f * s;
+	const float                 kh = small ? std::min(fh, 2.0f * line) : std::max((c1.y - pad - foot - ky - (n - 1.0f) * gap) / n, 1.0f);
+	ImFont*                     keys = V2FontFor("A");
+	for (size_t r = 0; r < rows.size(); r++) {
+		for (size_t c = 0; c < rows[r].size(); c++) {
+			const auto&        key = rows[r][c];
+			const Keyboard::At here {static_cast<int>(r), static_cast<int>(c)};
+			const ImVec2       a(kx + key.x * kw, ky), b(a.x + key.w * kw, ky + kh);
+			const bool         focus = card.pad && here == card.focus, word = key.label.size() > 1;
+			float              size  = word ? f_small : f_text;
+			if (const float had = V2TextSize(keys, size, key.label.c_str()).x, has = b.x - a.x - 16.0f * s; had > has) size *= has / had;
+			bg->AddRectFilled(a, b, IM_COL32(255, 255, 255, focus ? 64 : key.on ? 46 : word ? 16 : 26), 16.0f * s);
+			if (focus) bg->AddRect(a, b, c_text, 16.0f * s, 0, 3.0f * s);
+			const ImVec2 ts = V2TextSize(keys, size, key.label.c_str());
+			bg->AddText(keys, size, {(a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f}, focus || key.on || !word ? c_text : c_grey, key.label.c_str());
+			if (mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y) hovered = here;
+		}
+		ky += kh + gap;
+	}
+	if (foot > 0.0f) {
+		float       hx = x;
+		const float hy = c1.y - pad - f_small;
+		for (const V2Prompt& h: {V2Prompt {V2Icon::Cross, "Select"}, V2Prompt {V2Icon::Triangle, "Delete"}, V2Prompt {V2Icon::Circle, "Cancel"}}) {
+			hx += V2DrawIcon(bg, keys, h.icon, {hx, hy}, f_small, c_grey) + f_small * 0.3f;
+			bg->AddText(keys, f_small, {hx, hy}, c_grey, h.label.c_str());
+			hx += V2TextSize(keys, f_small, h.label.c_str()).x + 32.0f * s;
+		}
+	}
+	bg->PopClipRect();
+	return hovered;
+}
+
 void DrawCodeCard(const std::string& code, const std::string& device, const PerformanceOverlayEdges& performance, vk::Extent2D extent) {
 	const float  s      = std::max(static_cast<float>(extent.height) / 2160.0f, 0.3f); // sizes for 4K, as in V2DrawCard
 	const float  f_desc = 48.0f * s, f_small = 40.0f * s, f_code = 150.0f * s;
@@ -6438,17 +6551,21 @@ void DrawCodeCard(const std::string& code, const std::string& device, const Perf
 }
 
 MessageCardResult DrawMessageCard(const MessageCard& message, vk::Extent2D extent) {
-	std::string all = message.text;
+	std::string all = message.title + message.text;
 	for (const auto& b: message.buttons) all += b;
 	ImFont* font = V2FontFor(all);
 	V2Card card;
+	card.title  = message.title;
 	card.lines  = {message.text};
-	card.bright = true;
+	card.bright = message.title.empty();
 	card.focus  = message.focus;
 	card.bar    = message.bar;
 	card.scroll = message.scroll;
-	for (const auto& b: message.buttons) card.buttons.push_back({b, std::nullopt});
-	if (!message.buttons.empty()) card.hints.push_back({V2Icon::Cross, "Select"});
+	// One answer is nothing to choose from: the button says itself what presses it, as in the menu's own questions (Exit, Restart, Keep).
+	const bool one = message.buttons.size() == 1;
+	if (one) card.focus = -1;
+	for (const auto& b: message.buttons) card.buttons.push_back({b, one ? std::optional(V2Icon::Cross) : std::nullopt});
+	if (message.buttons.size() > 1) card.hints.push_back({V2Icon::Cross, "Select"});
 	if (!message.circle.empty()) card.hints.push_back({V2Icon::Circle, message.circle});
 	const auto drawn = V2DrawCard(font,
 	                              {static_cast<float>(extent.width), static_cast<float>(extent.height)}, card);

@@ -587,41 +587,6 @@ std::string PrepareTrophySubtitle(int language) {
 	return Common::Utf16ToUtf8(visual);
 }
 
-std::string VisibleText(const Ime::HostSnapshot& snapshot, size_t max_units) {
-	const size_t cursor        = std::min<size_t>(snapshot.cursor, snapshot.text.size());
-	const size_t payload_units = max_units > 4 ? max_units - 4 : 1;
-	size_t       begin         = cursor > payload_units / 2 ? cursor - payload_units / 2 : 0;
-	size_t       end           = std::min(snapshot.text.size(), begin + payload_units);
-	if (end == snapshot.text.size() && end - begin < payload_units) {
-		begin = end > payload_units ? end - payload_units : 0;
-	}
-	if (begin > 0 && snapshot.text[begin] >= 0xdc00 && snapshot.text[begin] <= 0xdfff) {
-		begin--;
-	}
-	if (end < snapshot.text.size() && end > begin && snapshot.text[end - 1] >= 0xd800 &&
-	    snapshot.text[end - 1] <= 0xdbff) {
-		end--;
-	}
-
-	std::u16string visible;
-	if (begin != 0) {
-		visible.push_back(u'\u2026');
-	}
-	const size_t caret = visible.size() + cursor - begin;
-	if ((snapshot.option & Ime::OPTION_PASSWORD) != 0) {
-		visible.append(end - begin, u'*');
-	} else {
-		visible.append(snapshot.text, begin, end - begin);
-		std::replace(visible.begin(), visible.end(), u'\n', u'\u21b5');
-		std::replace(visible.begin(), visible.end(), u'\r', u'\u21b5');
-	}
-	visible.insert(std::min(caret, visible.size()), 1, u'|');
-	if (end != snapshot.text.size()) {
-		visible.push_back(u'\u2026');
-	}
-	return Common::Utf16ToUtf8(visible.c_str());
-}
-
 const char* EnterLabel(Ime::EnterLabel label) {
 	switch (label) {
 		case Ime::EnterLabel::Send: return "Send";
@@ -1273,68 +1238,13 @@ struct SystemOverlay::Impl {
 		}
 	}
 
-	void KeyButton(std::string_view label, char16_t value, uint64_t generation, float width,
-	               bool default_focus) {
-		const bool pressed = ImGui::Button(label.data(), {width, button_height});
-		if (default_focus) {
-			ImGui::SetItemDefaultFocus();
-		}
-		if (pressed) {
-			Ime::HostInsertText(generation, std::u16string_view(&value, 1));
-		}
-	}
-
-	void DrawKeyRows(const Ime::HostSnapshot& snapshot, float width) {
-		static constexpr std::array<std::string_view, 4> lower   = {"1234567890", "qwertyuiop",
-		                                                            "asdfghjkl", "zxcvbnm"};
-		static constexpr std::array<std::string_view, 4> upper   = {"1234567890", "QWERTYUIOP",
-		                                                            "ASDFGHJKL", "ZXCVBNM"};
-		static constexpr std::array<std::string_view, 3> symbols = {"1234567890", "!@#$%^&*()",
-		                                                            "-_=+/:?."};
-		static constexpr std::array<std::string_view, 4> number  = {"123", "456", "789", "-0."};
-
-		std::span<const std::string_view> rows;
-		if (snapshot.type == Ime::Type::Number) {
-			rows = number;
-		} else if (symbol_mode) {
-			rows = symbols;
-		} else {
-			rows = shift ? std::span<const std::string_view>(upper)
-			             : std::span<const std::string_view>(lower);
-		}
-		bool   first     = focus_pending;
-		size_t row_index = 0;
-		for (const auto row: rows) {
-			const float key_width =
-			    std::min(56.0f * ui_scale, (width - 8.0f * (row.size() - 1)) / row.size());
-			const float row_width = key_width * row.size() + 8.0f * (row.size() - 1);
-			ImGui::SetCursorPosX((width - row_width) * 0.5f);
-			ImGui::PushID(static_cast<int>(row_index++));
-			for (size_t i = 0; i < row.size(); i++) {
-				ImGui::PushID(static_cast<int>(i));
-				const char label[2] = {row[i], '\0'};
-				KeyButton(label, static_cast<char16_t>(row[i]), snapshot.generation, key_width,
-				          first);
-				first = false;
-				ImGui::PopID();
-				if (i + 1 < row.size()) ImGui::SameLine();
-			}
-			ImGui::PopID();
-		}
-		focus_pending = false;
-	}
-
 	void DrawIme(const Ime::HostSnapshot& snapshot, vk::Extent2D extent) {
 		const ImVec2 display(static_cast<float>(extent.width), static_cast<float>(extent.height));
-		const bool   over_2k          = (snapshot.option & Ime::OPTION_USE_OVER_2K) != 0;
-		const float  reference_width  = over_2k ? 3840.0f : 1920.0f;
-		const float  reference_height = over_2k ? 2160.0f : 1080.0f;
-		const float  scale_x          = display.x / reference_width;
-		const float  scale_y          = display.y / reference_height;
-		const float  width            = static_cast<float>(snapshot.panel_width) * scale_x;
-		const float  height           = static_cast<float>(snapshot.panel_height) * scale_y;
-		ui_scale                      = std::min(scale_x, scale_y) * (over_2k ? 2.0f : 1.0f);
-		button_height                 = std::max(28.0f, 42.0f * ui_scale);
+		const bool   over_2k = (snapshot.option & Ime::OPTION_USE_OVER_2K) != 0;
+		const float  scale_x = display.x / (over_2k ? 3840.0f : 1920.0f);
+		const float  scale_y = display.y / (over_2k ? 2160.0f : 1080.0f);
+		const float  width   = static_cast<float>(snapshot.panel_width) * scale_x;
+		const float  height  = static_cast<float>(snapshot.panel_height) * scale_y;
 
 		const ImVec2 pivot {AlignmentPivot(snapshot.horizontal_alignment),
 		                    AlignmentPivot(snapshot.vertical_alignment)};
@@ -1351,96 +1261,71 @@ struct SystemOverlay::Impl {
 			position.y   = std::clamp(position.y, 0.0f, std::max(display.y - height, 0.0f));
 			panel_offset = {position.x - base_position.x, position.y - base_position.y};
 		}
-		ImGui::SetNextWindowPos(position, ImGuiCond_Always);
-		ImGui::SetNextWindowSize({width, height}, ImGuiCond_Always);
-		constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-		                                   ImGuiWindowFlags_NoSavedSettings;
-		ImGui::Begin("##Ime", nullptr, flags);
 
-		const std::u16string title = snapshot.title.empty() ? u"Enter text" : snapshot.title;
-		if (!snapshot.key_panel_visible) {
-			std::string compact     = Common::Utf16ToUtf8(title.c_str()) + ": ";
-			const float glyph_width = std::max(ImGui::CalcTextSize("M").x, 1.0f);
-			const float text_width =
-			    std::max(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(compact.c_str()).x,
-			             glyph_width);
-			const size_t visible_units =
-			    std::max<size_t>(6, static_cast<size_t>(text_width / glyph_width));
-			compact += snapshot.text.empty() && !snapshot.placeholder.empty()
-			               ? Common::Utf16ToUtf8(snapshot.placeholder.c_str())
-			               : VisibleText(snapshot, visible_units);
-			ImGui::TextUnformatted(compact.c_str());
-			const float compact_height = std::min(button_height, 28.0f * ui_scale);
-			if (ImGui::Button("Cancel", {90.0f * ui_scale, compact_height})) {
-				Ime::HostCancel(snapshot.generation);
-			}
-			ImGui::SameLine();
-			if (ImGui::Button(EnterLabel(snapshot.enter_label),
-			                  {90.0f * ui_scale, compact_height})) {
-				Ime::HostAccept(snapshot.generation);
-			}
-			ImGui::End();
+		const auto rows_now = [&] {
+			return Keyboard::Keys({.number    = snapshot.type == Ime::Type::Number,
+			                       .keys      = snapshot.key_panel_visible,
+			                       .shift     = shift,
+			                       .symbols   = symbol_mode,
+			                       .multiline = (snapshot.option & Ime::OPTION_MULTILINE) != 0,
+			                       .done      = EnterLabel(snapshot.enter_label)});
+		};
+		auto rows = rows_now();
+		if (focus_pending) {
+			key_focus     = snapshot.key_panel_visible ? Keyboard::At {} : Keyboard::Find(rows, Keyboard::Action::Done).value_or(Keyboard::At {});
+			focus_pending = false;
+		}
+		const bool pad   = (snapshot.disable_device & Ime::DISABLE_DEVICE_CONTROLLER) == 0;
+		const auto moved = [](ImGuiKey key, ImGuiKey stick) { return (ImGui::IsKeyPressed(key, true) || ImGui::IsKeyPressed(stick, true)) ? 1 : 0; };
+		if (pad && !Covered()) {
+			key_focus = Keyboard::Move(rows, key_focus,
+			                           moved(ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight) - moved(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft),
+			                           moved(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown) - moved(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp));
+		}
+
+		KeyboardCard card;
+		card.title = Common::Utf16ToUtf8(snapshot.title.c_str());
+		card.text  = snapshot.text;
+		card.caret = snapshot.cursor;
+		if ((snapshot.option & Ime::OPTION_PASSWORD) != 0) {
+			std::fill(card.text.begin(), card.text.end(), u'\u2022');
+		}
+		card.hint      = Common::Utf16ToUtf8(snapshot.placeholder.c_str());
+		card.count     = snapshot.max_text_length != 0 ? std::to_string(snapshot.text.size()) + " / " + std::to_string(snapshot.max_text_length) : std::string();
+		card.multiline = (snapshot.option & Ime::OPTION_MULTILINE) != 0;
+		card.pad       = pad;
+		card.rows      = &rows;
+		card.focus     = key_focus;
+		card.x         = position.x;
+		card.y         = position.y;
+		card.width     = width;
+		card.height    = height;
+		card.scale     = std::min(scale_x, scale_y) * (over_2k ? 1.0f : 0.5f);
+		const auto hovered = DrawKeyboardCard(card);
+		if (Covered()) {
 			return;
 		}
-
-		ImGui::TextUnformatted(Common::Utf16ToUtf8(title.c_str()).c_str());
-		ImGui::Separator();
-		const float text_height = std::max(
-		    32.0f, ((snapshot.option & Ime::OPTION_MULTILINE) != 0 ? 80.0f : 48.0f) * ui_scale);
-		ImGui::BeginChild("##ImeText", {0.0f, text_height}, true);
-		if (snapshot.text.empty() && !snapshot.placeholder.empty()) {
-			ImGui::TextDisabled("%s", Common::Utf16ToUtf8(snapshot.placeholder.c_str()).c_str());
-		} else {
-			const float  glyph_width = std::max(ImGui::CalcTextSize("M").x, 1.0f);
-			const size_t columns     = std::max<size_t>(
-			    8, static_cast<size_t>(ImGui::GetContentRegionAvail().x / glyph_width));
-			const size_t lines =
-			    std::max<size_t>(1, static_cast<size_t>(ImGui::GetContentRegionAvail().y /
-			                                            ImGui::GetTextLineHeightWithSpacing()));
-			const auto text = VisibleText(snapshot, columns * lines);
-			ImGui::TextWrapped("%s", text.c_str());
+		if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+			key_focus = *hovered;
+		} else if (!pad || !ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+			return;
 		}
-		ImGui::EndChild();
-		ImGui::TextDisabled("%zu / %u", snapshot.text.size(), snapshot.max_text_length);
-		ImGui::Separator();
-
-		const float content_width = ImGui::GetContentRegionAvail().x;
-		DrawKeyRows(snapshot, content_width);
-		if (snapshot.type != Ime::Type::Number) {
-			if (ImGui::Button(shift ? "Lower" : "Shift", {84.0f * ui_scale, button_height})) {
-				shift = !shift;
-			}
-			ImGui::SameLine();
-			if (ImGui::Button(symbol_mode ? "ABC" : "Symbols", {84.0f * ui_scale, button_height})) {
-				symbol_mode = !symbol_mode;
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("Space", {120.0f * ui_scale, button_height})) {
-				Ime::HostInsertText(snapshot.generation, u" ");
-			}
-			ImGui::SameLine();
+		const auto key = Keyboard::KeyAt(rows, key_focus);
+		switch (key.action) {
+			case Keyboard::Action::Type: Ime::HostInsertText(snapshot.generation, std::u16string_view(&key.types, 1)); break;
+			case Keyboard::Action::Newline: Ime::HostInsertText(snapshot.generation, u"\n"); break;
+			case Keyboard::Action::Delete: Ime::HostBackspace(snapshot.generation); break;
+			case Keyboard::Action::Cancel: Ime::HostCancel(snapshot.generation); break;
+			case Keyboard::Action::Done: Ime::HostAccept(snapshot.generation); break;
+			case Keyboard::Action::Shift:
+			case Keyboard::Action::Symbols:
+				// Shift brings the letters back. The focus stays on the key that was pressed: the signs have a row less.
+				shift       = key.action == Keyboard::Action::Shift ? symbol_mode || !shift : shift;
+				symbol_mode = key.action == Keyboard::Action::Symbols && !symbol_mode;
+				rows        = rows_now();
+				key_focus   = Keyboard::Find(rows, key.action).value_or(key_focus);
+				break;
 		}
-		const float action_width = snapshot.type == Ime::Type::Number
-		                               ? std::max((content_width - 16.0f) / 3.0f, 48.0f)
-		                               : 100.0f * ui_scale;
-		if (ImGui::Button("Backspace", {action_width, button_height})) {
-			Ime::HostBackspace(snapshot.generation);
-		}
-		ImGui::SameLine();
-		if ((snapshot.option & Ime::OPTION_MULTILINE) != 0) {
-			if (ImGui::Button("Newline", {action_width, button_height})) {
-				Ime::HostInsertText(snapshot.generation, u"\n");
-			}
-			ImGui::SameLine();
-		}
-		if (ImGui::Button("Cancel", {action_width, button_height})) {
-			Ime::HostCancel(snapshot.generation);
-		}
-		ImGui::SameLine();
-		if (ImGui::Button(EnterLabel(snapshot.enter_label), {action_width, button_height})) {
-			Ime::HostAccept(snapshot.generation);
-		}
-		ImGui::End();
 	}
 
 	// The Home menu, or a controller's question to join, lies on top of the game's dialogs: a press or a click is not theirs then. (The menu
@@ -1449,8 +1334,8 @@ struct SystemOverlay::Impl {
 		return GameMenuOpen();
 	}
 
-	// The game's own message box: Left / Right move between its buttons, Cross presses the one with the focus, Circle is the last one.
-	void DrawMessage(const SystemDialog::HostSnapshot& snapshot, vk::Extent2D extent) {
+	// A box of text. Left / Right move between its buttons, Cross presses the one with the focus. Gives the button from 1, 0 for Circle.
+	std::optional<int> DrawMessage(const SystemDialog::HostSnapshot& snapshot, vk::Extent2D extent) {
 		const int count = static_cast<int>(snapshot.buttons.size());
 		if (focus_pending) {
 			message_focus  = snapshot.focus;
@@ -1467,18 +1352,18 @@ struct SystemOverlay::Impl {
 		message_scroll += ((held(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown) ? 1.0f : 0.0f) -
 		                   (held(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp) ? 1.0f : 0.0f) + right_stick.y) *
 		                  static_cast<float>(extent.height) * 0.6f * ImGui::GetIO().DeltaTime;
-		const auto drawn = DrawMessageCard({snapshot.text, snapshot.buttons, message_focus, snapshot.bar, message_scroll, snapshot.circle}, extent);
+		const auto drawn = DrawMessageCard({snapshot.title, snapshot.text, snapshot.buttons, message_focus, snapshot.bar, message_scroll, snapshot.circle}, extent);
 		message_scroll   = std::clamp(message_scroll, 0.0f, drawn.max_scroll);
 		if (Covered()) {
-			return;
+			return std::nullopt;
 		}
 		if (drawn.hovered >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-			SystemDialog::HostAnswer(snapshot.generation, drawn.hovered + 1);
-		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
-			SystemDialog::HostAnswer(snapshot.generation, message_focus + 1);
-		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
-			SystemDialog::HostAnswer(snapshot.generation, 0);
+			return drawn.hovered + 1;
 		}
+		if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+			return message_focus + 1;
+		}
+		return ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ? std::optional(0) : std::nullopt;
 	}
 
 	// The game's list of saves: Up / Down (held: on and on) move, Cross or a click takes the row, Circle leaves where the game allows it.
@@ -1518,52 +1403,25 @@ struct SystemOverlay::Impl {
 			return;
 		}
 		if (snapshot.kind == SystemDialog::Kind::Message) {
-			DrawMessage(snapshot, extent);
+			if (const auto answer = DrawMessage(snapshot, extent)) { // (Circle is the last button)
+				SystemDialog::HostAnswer(snapshot.generation, *answer);
+			}
 			return;
 		}
-		const ImVec2 display(static_cast<float>(extent.width), static_cast<float>(extent.height));
-		const float  scale = std::max(std::min(display.x / 1280.0f, display.y / 720.0f), 0.5f);
-		DimBehind(ImGui::GetBackgroundDrawList(), display, 160);
-		ImGui::SetNextWindowPos({display.x * 0.5f, display.y * 0.5f}, ImGuiCond_Always,
-		                        {0.5f, 0.5f});
-		ImGui::SetNextWindowSize(
-		    {std::max(std::min(620.0f * scale, display.x - 32.0f), 1.0f), 0.0f}, ImGuiCond_Always);
-		if (focus_pending) {
-			ImGui::SetNextWindowFocus();
+		// A game asks for the sign-in, tells of an error, or Kyty says something itself: one answer, and each of them closes the box.
+		SystemDialog::HostSnapshot box = snapshot;
+		box.buttons                    = {"OK"};
+		if (snapshot.kind == SystemDialog::Kind::Signin) {
+			box.title = "Sign in to PlayStation Network";
+			box.text  = "PlayStation Network sign-in is unavailable.";
+		} else if (snapshot.kind == SystemDialog::Kind::Error) {
+			const auto code = static_cast<uint32_t>(snapshot.error_code);
+			char       number[32];
+			std::snprintf(number, sizeof(number), "Error code: 0x%08X", code);
+			box.title = "Error";
+			box.text  = std::string(code == 0x80550006u ? "You are not signed in to PlayStation Network." : "An error has occurred.") + "\n" + number;
 		}
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {24.0f * scale, 24.0f * scale});
-		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12.0f * scale, 16.0f * scale});
-		ImGui::PushFont(nullptr, 20.0f * scale);
-		constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-		                                   ImGuiWindowFlags_NoSavedSettings |
-		                                   ImGuiWindowFlags_AlwaysAutoResize;
-		const bool                 signin = snapshot.kind == SystemDialog::Kind::Signin;
-		const bool                 notice = snapshot.kind == SystemDialog::Kind::Notice;
-		ImGui::Begin("##SystemDialog", nullptr, flags);
-		ImGui::TextUnformatted(notice ? snapshot.title.c_str() : signin ? "Sign in to PlayStation Network" : "Error");
-		ImGui::Separator();
-		const auto error_code = static_cast<uint32_t>(snapshot.error_code);
-		ImGui::TextWrapped("%s", notice ? snapshot.text.c_str()
-		                         : signin ? "PlayStation Network sign-in is unavailable."
-		                         : error_code == 0x80550006u
-		                             ? "You are not signed in to PlayStation Network."
-		                             : "An error has occurred.");
-		if (!signin && !notice) {
-			ImGui::TextDisabled("Error code: 0x%08X", error_code);
-		}
-		const float button_width = std::min(140.0f * scale, ImGui::GetContentRegionAvail().x);
-		ImGui::SetCursorPosX((ImGui::GetWindowSize().x - button_width) * 0.5f);
-		const bool accepted =
-		    ImGui::Button(signin ? "Cancel" : "OK", {button_width, 44.0f * scale}) ||
-		    (signin && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false));
-		if (focus_pending) {
-			ImGui::SetItemDefaultFocus();
-			focus_pending = false;
-		}
-		ImGui::End();
-		ImGui::PopFont();
-		ImGui::PopStyleVar(2);
-		if (accepted) {
+		if (DrawMessage(box, extent)) {
 			SystemDialog::HostClose(snapshot.generation);
 		}
 	}
@@ -2350,8 +2208,7 @@ struct SystemOverlay::Impl {
 	bool                                  shift              = false;
 	bool                                  symbol_mode        = false;
 	bool                                  focus_pending      = true;
-	float                                 ui_scale           = 1.0f;
-	float                                 button_height      = 42.0f;
+	Keyboard::At                          key_focus; // the on-screen keyboard
 	ImVec2                                panel_offset {};
 	ImVec2                                right_stick {};
 	int                                   message_focus  = 0; // the game's message box: the button with the focus, the text's scroll
