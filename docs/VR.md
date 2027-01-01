@@ -24,7 +24,7 @@ none of which crashed, with a made-up headset only. If it crashes, start it agai
   to be so from one title's code. When the title reads no controller for more than 250 ms meanwhile, the second starts again. Without View, Menu that was held for longer than that before the stick is pressed resets the view first and then opens Kyty's menu.
 - With KytyLink there is one center. A player who recentres in the headset's own software, SteamVR's for one, moves the headset's, and the title is asked to reset the view. Options held moves the headset's
   center in KytyLink's app to where the head is, and then the title is asked. SteamVR's own room stays as it is: no app can move that. This and SteamVR's
-  recentring need a KytyLink app after 0.1.2: with an older one Options resets the title's view alone. A title that resets its view by itself does not move the headset's center.
+  recentring need KytyLink 0.1.3 or newer: with an older one Options resets the title's view alone. A title that resets its view by itself does not move the headset's center.
 
 ### What of it was seen, and where
 
