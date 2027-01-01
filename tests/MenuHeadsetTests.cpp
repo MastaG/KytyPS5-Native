@@ -1280,9 +1280,9 @@ static void Pictures(const char* folder) {
 static void KeyboardKeys() {
 	using namespace Keyboard;
 	for (const bool number: {false, true}) {
-		for (const bool symbols: {false, true}) {
+		for (const int page: {0, 1, 2}) {
 			for (const bool multiline: {false, true}) {
-				const auto rows = Keys({.number = number, .symbols = symbols, .multiline = multiline});
+				const auto rows = Keys({.number = number, .mode = {.page = page}, .multiline = multiline});
 				std::vector<At> reached {{0, 0}};
 				for (size_t i = 0; i < reached.size(); i++) {
 					for (const auto& [right, down]: {std::pair {1, 0}, std::pair {-1, 0}, std::pair {0, 1}, std::pair {0, -1}}) {
@@ -1302,21 +1302,65 @@ static void KeyboardKeys() {
 					CHECK(end < 1.001f);
 				}
 				CHECK(reached.size() == all);
-				CHECK(Find(rows, Action::Newline).has_value() == multiline && Find(rows, Action::Shift).has_value() == !number);
+				CHECK(Find(rows, Action::Newline).has_value() == (multiline && !number) && Find(rows, Action::Shift).has_value() == !number);
 				CHECK(Find(rows, Action::Done) && Find(rows, Action::Cancel) && Find(rows, Action::Delete));
 			}
 		}
 	}
 	const auto letters = Keys({});
-	CHECK(KeyAt(letters, {1, 0}).types == u'q' && KeyAt(Keys({.shift = true}), {1, 0}).types == u'Q' && KeyAt(Keys({.symbols = true}), {1, 0}).types == u'!');
-	CHECK(KeyAt(letters, Move(letters, {1, 4}, 0, 1)).types == u'd' || KeyAt(letters, Move(letters, {1, 4}, 0, 1)).types == u'f');
-	CHECK(Keys({.keys = false}).size() == 1 && Keys({.keys = false})[0].size() == 2);
-	CHECK(Move(Keys({.symbols = true}), {4, 6}, 0, 0).row == 3); // from rows that had one more
+	CHECK(KeyAt(letters, {1, 0}).types == u'q' && KeyAt(Keys({.mode = {.shift = Shift::Once}}), {1, 0}).types == u'Q' && KeyAt(Keys({.mode = {.page = 1}}), {1, 0}).types == u'!');
+	CHECK(KeyAt(letters, Home(letters)).types == u'g' && KeyAt(Keys({.number = true}), Home(Keys({.number = true}))).types == u'5');
+	CHECK(Keys({.keys = false}).size() == 1 && Keys({.keys = false})[0].size() == 2 && KeyAt(Keys({.keys = false}), Home(Keys({.keys = false}))).action == Action::Done);
+	// Every page has its keys at the same places, and a title that takes ASCII alone can be given all of it, and nothing else.
+	for (const bool latin: {false, true}) {
+		std::u16string all;
+		for (const auto& mode: {Mode {}, Mode {.shift = Shift::Once}, Mode {.page = 1}, Mode {.page = 2}}) {
+			const auto rows = Keys({.mode = mode, .latin = latin});
+			CHECK(rows.size() == letters.size());
+			for (size_t r = 0; r < rows.size(); r++) {
+				CHECK(rows[r].size() == letters[r].size());
+				for (size_t c = 0; c < rows[r].size(); c++) {
+					CHECK(rows[r][c].x == letters[r][c].x && rows[r][c].w == letters[r][c].w && rows[r][c].action == letters[r][c].action);
+					if (rows[r][c].action == Action::Type) all += rows[r][c].types;
+				}
+			}
+		}
+		for (char16_t c = u' '; c <= u'~'; c++) CHECK(all.find(c) != std::u16string::npos);
+		CHECK(std::ranges::all_of(all, [](char16_t c) { return c < 0x7f; }) == latin);
+	}
+	CHECK(Utf8(u'a') == "a" && Utf8(u'\u00a3') == "\xc2\xa3" && Utf8(u'\u20ac') == "\xe2\x82\xac");
+	// Shift is for one letter, twice in a row it stays; on the signs it turns the page.
+	Mode mode;
+	mode.PressShift(5000);
+	mode.Typed(u'1');
+	CHECK(mode.shift == Shift::Once);
+	mode.Typed(u'Q');
+	CHECK(mode.shift == Shift::Off);
+	mode.PressShift(6000);
+	mode.PressShift(6200);
+	mode.Typed(u'Q');
+	CHECK(mode.shift == Shift::Lock);
+	mode.PressShift(6300);
+	CHECK(mode.shift == Shift::Off);
+	mode.PressShift(7000);
+	mode.PressShift(8000);
+	CHECK(mode.shift == Shift::Off);
+	Mode capital {.shift = Shift::Once}; // as a text begins: one press takes it away
+	capital.PressShift(100);
+	CHECK(capital.shift == Shift::Off);
+	mode.PressSymbols();
+	mode.PressShift(9000);
+	CHECK(mode.page == 2);
+	mode.PressShift(9100);
+	CHECK(mode.page == 1);
+	mode.PressSymbols();
+	CHECK(mode.page == 0 && mode.shift == Shift::Off);
 
 	const std::vector<float> ten(40, 10.0f);
 	for (size_t caret = 0; caret <= ten.size(); caret++) {
 		const auto one = Seen(ten, caret, 105.0f, 1);
 		CHECK(one.size() == 1 && one[0].begin <= caret && caret <= one[0].end && one[0].end - one[0].begin == 10);
+		CHECK(caret == ten.size() || one[0].end > caret); // what comes after the caret is seen too
 		const auto two = Seen(ten, caret, 105.0f, 2);
 		CHECK(!two.empty() && two.size() <= 2 && two.front().begin <= caret && caret <= two.back().end);
 	}
@@ -1325,6 +1369,9 @@ static void KeyboardKeys() {
 	CHECK((Seen(std::vector<float>(7, 10.0f), 3, 50.0f, 2, blank) == std::vector<Line> {{0, 3}, {3, 7}}));
 	CHECK((Seen(std::vector<float>(7, 10.0f), 7, 50.0f, 1 + 1, {}) == std::vector<Line> {{0, 5}, {5, 7}}));
 	CHECK((Seen(std::vector<float>(7, 10.0f), 7, 30.0f, 3, blank) == std::vector<Line> {{0, 3}, {3, 6}, {6, 7}}));
+	// A space at a full line stays there; a word carried down that does not fit with its next letter is cut.
+	CHECK((Seen(std::vector<float>(6, 10.0f), 6, 50.0f, 2, {false, false, false, false, false, true}) == std::vector<Line> {{0, 6}}));
+	CHECK((Seen({10, 20, 20, 20, 20, 25}, 6, 100.0f, 3, {true}) == std::vector<Line> {{0, 1}, {1, 5}, {5, 6}}));
 	CHECK((Seen({10, 0, 10}, 3, 100.0f, 2) == std::vector<Line> {{0, 2}, {2, 3}}));
 	CHECK((Seen({10, 0}, 2, 100.0f, 2) == std::vector<Line> {{0, 2}, {2, 2}}));
 	CHECK((Seen({}, 0, 100.0f, 2) == std::vector<Line> {{0, 0}}));
@@ -1370,8 +1417,10 @@ static void BoxPictures(const char* folder) {
 			return drawn;
 		};
 		(void)keyboard("keys", {}, {.title = "Name of the character", .text = u"Traveller", .caret = 9, .count = "9 / 16"}, 793, 528, {1, 4});
-		(void)keyboard("keys-empty", {.shift = true}, {.title = "Search", .hint = "Type a name", .count = "0 / 32"}, 793, 528, {0, 0});
-		(void)keyboard("keys-symbols", {.symbols = true}, {.text = u"a+b", .caret = 1, .count = "3 / 99"}, 793, 408, {3, 1});
+		(void)keyboard("keys-empty", {.mode = {.shift = Keyboard::Shift::Once}}, {.title = "Search", .hint = "Type a name", .count = "0 / 32"}, 793, 528, {0, 0});
+		(void)keyboard("keys-symbols", {.mode = {.page = 1}}, {.text = u"a+b", .caret = 1, .count = "3 / 99"}, 793, 408, {4, 1});
+		(void)keyboard("keys-symbols2", {.mode = {.page = 2}}, {.title = "Name of the character", .text = u"a long name that does not fit into the one line of the field at all", .caret = 30, .count = "66 / 99"}, 793, 528, {3, 0});
+		(void)keyboard("keys-caps", {.mode = {.shift = Keyboard::Shift::Lock}}, {.title = "Name of the character", .text = u"TRA", .caret = 3, .count = "3 / 16"}, 793, 528, {2, 4});
 		(void)keyboard("keys-lines", {.multiline = true}, {.title = "Message", .text = u"The first line\nand a second one that is a good deal longer than the field is wide, so it goes on below", .caret = 40, .count = "103 / 400"}, 793, 628, {2, 3});
 		(void)keyboard("keys-number", {.number = true}, {.title = "Amount", .text = u"120", .caret = 3, .count = "3 / 6"}, 370, 522, {1, 1});
 		(void)keyboard("keys-number-small", {.number = true}, {.text = u"120", .caret = 3, .count = "3 / 6"}, 370, 402, {1, 1});
@@ -1382,9 +1431,9 @@ static void BoxPictures(const char* folder) {
 		const auto   rows  = Keyboard::Keys({});
 		KeyboardCard card {.rows = &rows, .x = 0, .y = 0, .width = 1000, .height = 600, .scale = 0.5f};
 		std::optional<Keyboard::At> found;
-		io.MousePos = {500.0f, 560.0f};
+		io.MousePos = {500.0f, 520.0f};
 		(void)picture(w, h, "keys-mouse", [&](vk::Extent2D) { found = DrawKeyboardCard(card); });
-		CHECK(!found || found->row == 4);
+		CHECK(found && Keyboard::KeyAt(rows, *found).label == "Space");
 		io.MousePos = {0.0f, 0.0f};
 		(void)picture(w, h, "keys-mouse", [&](vk::Extent2D) { found = DrawKeyboardCard(card); });
 		CHECK(!found);

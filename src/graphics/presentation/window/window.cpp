@@ -599,6 +599,7 @@ void WindowContext::ProcessEvent(double time_s) {
 	}
 	if (const int sync = TakeGameMenuPadSync(); sync != 0) {
 		SyncPadsForMenu(sync == 1, time_s);
+		SystemOverlayLooksAtTriggers();
 	}
 	// Graphics::MenuPause on: the title is also told its controller was taken while the menu is up, as a console does
 	// while its own menu is up; with the status flag (libSystemService) this is what a title pauses on. Compared on

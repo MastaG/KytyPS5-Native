@@ -50,6 +50,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include <xxhash.h>
@@ -115,6 +116,13 @@ bool HostInsertText(uint64_t generation, std::u16string_view text) {
 bool HostBackspace(uint64_t generation) {
 	return IsCoreGeneration(generation) ? CoreIme::HostBackspace(UnpackGeneration(generation))
 	                                    : DialogIme::HostBackspace(generation);
+}
+
+bool HostMoveCursor(uint64_t generation, int delta) {
+	if (!IsCoreGeneration(generation)) return DialogIme::HostMoveCursor(generation, delta);
+	ExternalInput input;
+	input.action = delta < 0 ? ExternalAction::MoveLeft : ExternalAction::MoveRight;
+	return CoreIme::HostQueueExternalInput(UnpackGeneration(generation), std::move(input));
 }
 
 bool HostAccept(uint64_t generation) {
@@ -604,8 +612,39 @@ float AlignmentPivot(Ime::Alignment alignment) {
 	}
 }
 
+// The triggers are axes: pulled and let go they are queued as buttons of these numbers.
+constexpr int TRIGGER_BUTTON_LEFT = 1000, TRIGGER_BUTTON_RIGHT = 1001;
+
+constexpr int TRIGGER_PULLED = 16000, TRIGGER_LET_GO = 9000;
+struct HeldTrigger {
+	SDL_JoystickID pad;
+	int            axis;
+	bool           operator==(const HeldTrigger&) const = default;
+};
+std::vector<HeldTrigger> g_triggers_held; // at most two a pad that is there now (SDL event thread)
+
+// Whether a trigger has just been pulled or let go.
+std::optional<bool> TriggerTurned(const SDL_GamepadAxisEvent& axis) {
+	if (axis.axis != SDL_GAMEPAD_AXIS_LEFT_TRIGGER && axis.axis != SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) return std::nullopt;
+	const HeldTrigger it {axis.which, axis.axis};
+	const bool        held = std::ranges::find(g_triggers_held, it) != g_triggers_held.end();
+	if (!held && axis.value > TRIGGER_PULLED) {
+		g_triggers_held.push_back(it);
+		return true;
+	}
+	if (held && axis.value < TRIGGER_LET_GO) {
+		std::erase(g_triggers_held, it);
+		return false;
+	}
+	return std::nullopt;
+}
+
 ImGuiKey ControllerButtonToKey(int button) {
 	switch (button) {
+		case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return ImGuiKey_GamepadL1;
+		case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return ImGuiKey_GamepadR1;
+		case TRIGGER_BUTTON_LEFT: return ImGuiKey_GamepadL2;
+		case TRIGGER_BUTTON_RIGHT: return ImGuiKey_GamepadR2;
 		case SDL_GAMEPAD_BUTTON_SOUTH: return ImGuiKey_GamepadFaceDown;
 		case SDL_GAMEPAD_BUTTON_EAST: return ImGuiKey_GamepadFaceRight;
 		case SDL_GAMEPAD_BUTTON_WEST: return ImGuiKey_GamepadFaceLeft;
@@ -742,6 +781,19 @@ SystemOverlayVisualState GetSystemOverlayVisualState() noexcept {
 	            PerformanceOverlayRevision() + GameMenuRevision()};
 }
 
+void SystemOverlayLooksAtTriggers() {
+	g_triggers_held.clear();
+	int   count = 0;
+	auto* pads  = SDL_GetGamepads(&count);
+	for (int i = 0; i < count; i++) {
+		auto* pad = SDL_GetGamepadFromID(pads[i]);
+		for (const auto axis: {SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER}) {
+			if (pad != nullptr && SDL_GetGamepadAxis(pad, axis) > TRIGGER_LET_GO) g_triggers_held.push_back({pads[i], axis});
+		}
+	}
+	SDL_free(pads);
+}
+
 bool ProcessSystemOverlayInput(const SDL_Event& event) {
 	RetryVisibilityWakeup();
 	if (event.type == g_visibility_event.load(std::memory_order_acquire)) {
@@ -762,6 +814,7 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 		g_input_controller      = update.capture_controller;
 		g_input_keyboard        = update.capture_keyboard;
 		g_input_multiline       = update.multiline;
+		SystemOverlayLooksAtTriggers();
 		if (update.text_input) {
 			SDL_StartTextInput(g_input_window);
 		} else if (SDL_TextInputActive(g_input_window)) {
@@ -771,6 +824,7 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 	}
 	if (event.type == SDL_EVENT_GAMEPAD_REMOVED || event.type == SDL_EVENT_GAMEPAD_REMAPPED) {
 		if (g_input_active && g_input_controller) {
+			SystemOverlayLooksAtTriggers();
 			QueueInput({InputKind::ResetController, g_input_session, 0, 0.0f, 0.0f});
 		}
 		return false;
@@ -861,6 +915,9 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 			            event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? 1.0f : 0.0f, 0.0f});
 			return true;
 		case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+			if (const auto trigger = TriggerTurned(event.gaxis)) {
+				QueueInput({InputKind::Button, session, event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? TRIGGER_BUTTON_LEFT : TRIGGER_BUTTON_RIGHT, *trigger ? 1.0f : 0.0f, 0.0f});
+			}
 			QueueInput({InputKind::Axis, session, event.gaxis.axis,
 			            static_cast<float>(event.gaxis.value), 0.0f});
 			return true;
@@ -1186,15 +1243,8 @@ struct SystemOverlay::Impl {
 			}
 			switch (event.kind) {
 				case InputKind::Button: {
-					const bool down = event.x != 0.0f;
-					if (session.kind == OverlayKind::Ime && down) {
-						if (event.id == SDL_GAMEPAD_BUTTON_EAST) {
-							Ime::HostCancel(session.generation);
-						} else if (event.id == SDL_GAMEPAD_BUTTON_NORTH) {
-							Ime::HostBackspace(session.generation);
-						}
-					}
-					const ImGuiKey key = ControllerButtonToKey(event.id);
+					const bool     down = event.x != 0.0f;
+					const ImGuiKey key  = ControllerButtonToKey(event.id);
 					if (key != ImGuiKey_None) {
 						io.AddKeyEvent(key, down);
 					}
@@ -1265,14 +1315,14 @@ struct SystemOverlay::Impl {
 		const auto rows_now = [&] {
 			return Keyboard::Keys({.number    = snapshot.type == Ime::Type::Number,
 			                       .keys      = snapshot.key_panel_visible,
-			                       .shift     = shift,
-			                       .symbols   = symbol_mode,
+			                       .mode      = key_mode,
+			                       .latin     = snapshot.type != Ime::Type::Default,
 			                       .multiline = (snapshot.option & Ime::OPTION_MULTILINE) != 0,
 			                       .done      = EnterLabel(snapshot.enter_label)});
 		};
-		auto rows = rows_now();
+		const auto rows = rows_now();
 		if (focus_pending) {
-			key_focus     = snapshot.key_panel_visible ? Keyboard::At {} : Keyboard::Find(rows, Keyboard::Action::Done).value_or(Keyboard::At {});
+			key_focus     = Keyboard::Home(rows);
 			focus_pending = false;
 		}
 		const bool pad   = (snapshot.disable_device & Ime::DISABLE_DEVICE_CONTROLLER) == 0;
@@ -1305,26 +1355,48 @@ struct SystemOverlay::Impl {
 		if (Covered()) {
 			return;
 		}
+		const auto act = [&](const Keyboard::Key& key) {
+			switch (key.action) {
+				case Keyboard::Action::Type:
+					Ime::HostInsertText(snapshot.generation, std::u16string_view(&key.types, 1));
+					key_mode.Typed(key.types);
+					break;
+				case Keyboard::Action::Newline: Ime::HostInsertText(snapshot.generation, u"\n"); break;
+				case Keyboard::Action::Delete: Ime::HostBackspace(snapshot.generation); break;
+				case Keyboard::Action::Cancel: Ime::HostCancel(snapshot.generation); break;
+				case Keyboard::Action::Done: Ime::HostAccept(snapshot.generation); break;
+				case Keyboard::Action::Shift: key_mode.PressShift(SDL_GetTicks()); break;
+				case Keyboard::Action::Symbols: key_mode.PressSymbols(); break;
+			}
+		};
 		if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 			key_focus = *hovered;
-		} else if (!pad || !ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+			act(Keyboard::KeyAt(rows, key_focus));
 			return;
 		}
-		const auto key = Keyboard::KeyAt(rows, key_focus);
-		switch (key.action) {
-			case Keyboard::Action::Type: Ime::HostInsertText(snapshot.generation, std::u16string_view(&key.types, 1)); break;
-			case Keyboard::Action::Newline: Ime::HostInsertText(snapshot.generation, u"\n"); break;
-			case Keyboard::Action::Delete: Ime::HostBackspace(snapshot.generation); break;
-			case Keyboard::Action::Cancel: Ime::HostCancel(snapshot.generation); break;
-			case Keyboard::Action::Done: Ime::HostAccept(snapshot.generation); break;
-			case Keyboard::Action::Shift:
-			case Keyboard::Action::Symbols:
-				// Shift brings the letters back. The focus stays on the key that was pressed: the signs have a row less.
-				shift       = key.action == Keyboard::Action::Shift ? symbol_mode || !shift : shift;
-				symbol_mode = key.action == Keyboard::Action::Symbols && !symbol_mode;
-				rows        = rows_now();
-				key_focus   = Keyboard::Find(rows, key.action).value_or(key_focus);
-				break;
+		if (!pad) {
+			return;
+		}
+		if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+			act(Keyboard::KeyAt(rows, key_focus));
+		}
+		// The buttons that do a key's work wherever the focus is, and those of the caret; held, the ones that go on.
+		static constexpr std::array<std::tuple<ImGuiKey, Keyboard::Button, bool>, 5> BUTTONS {{{ImGuiKey_GamepadFaceLeft, Keyboard::Button::Square, true},
+		                                                                                      {ImGuiKey_GamepadFaceUp, Keyboard::Button::Triangle, true},
+		                                                                                      {ImGuiKey_GamepadL2, Keyboard::Button::L2, false},
+		                                                                                      {ImGuiKey_GamepadR2, Keyboard::Button::R2, false},
+		                                                                                      {ImGuiKey_GamepadFaceRight, Keyboard::Button::Circle, false}}};
+		for (const auto& [key, button, goes_on]: BUTTONS) {
+			if (!ImGui::IsKeyPressed(key, goes_on)) continue;
+			if (!snapshot.key_panel_visible && button == Keyboard::Button::Square) Ime::HostBackspace(snapshot.generation); // (the key is not there)
+			for (const auto& row: rows) {
+				for (const auto& k: row) {
+					if (k.button == button) act(k);
+				}
+			}
+		}
+		if (const int by = (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, true) ? 1 : 0) - (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, true) ? 1 : 0); by != 0) {
+			Ime::HostMoveCursor(snapshot.generation, by);
 		}
 	}
 
@@ -1825,9 +1897,11 @@ struct SystemOverlay::Impl {
 		if (session != snapshot.session) {
 			session       = snapshot.session;
 			focus_pending = true;
-			shift         = session.kind == OverlayKind::Ime &&
-			                (snapshot.ime.option & Ime::OPTION_NO_AUTO_CAPITALIZE) == 0;
-			symbol_mode   = false;
+			// A text that begins gets a capital letter, where the title does not say otherwise and it is a text.
+			const bool capital = session.kind == OverlayKind::Ime && snapshot.ime.text.empty() &&
+			                     (snapshot.ime.option & (Ime::OPTION_NO_AUTO_CAPITALIZE | Ime::OPTION_PASSWORD)) == 0 &&
+			                     (snapshot.ime.type == Ime::Type::Default || snapshot.ime.type == Ime::Type::BasicLatin);
+			key_mode           = {.shift = capital ? Keyboard::Shift::Once : Keyboard::Shift::Off};
 			panel_offset  = {};
 			right_stick   = {};
 			auto& io      = ImGui::GetIO();
@@ -2205,8 +2279,7 @@ struct SystemOverlay::Impl {
 	vk::Format                            panel_format       = vk::Format::eUndefined;
 	bool                                  vulkan_initialized = false;
 	int                                   backend_images     = 0; // what it was begun with
-	bool                                  shift              = false;
-	bool                                  symbol_mode        = false;
+	Keyboard::Mode                        key_mode; // the on-screen keyboard: letters or signs, Shift
 	bool                                  focus_pending      = true;
 	Keyboard::At                          key_focus; // the on-screen keyboard
 	ImVec2                                panel_offset {};
