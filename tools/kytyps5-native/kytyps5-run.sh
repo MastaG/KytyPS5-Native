@@ -178,6 +178,14 @@ CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/KytyPS5-Native
 SHARE=${XDG_DATA_HOME:-$HOME/.local/share}/KytyPS5-Native
 mkdir -p "$SHARE/data" "$SHARE/logs"
 LOG=$SHARE/logs/$TITLE.log
+# A crash: what lay in the memory its registers point to. Beside the log and not in it, for it is the game's data and logs are passed on.
+# The last five are kept. KYTY_CRASH_MEMORY=0 (env file): none.
+export KYTY_CRASH_MEMORY_FILE=$SHARE/logs/crash-memory-$TITLE-$(date +%Y%m%d-%H%M%S).txt
+n=0
+for f in $(ls -t "$SHARE/logs" 2>/dev/null | grep -E '^crash-memory-[A-Za-z0-9_-]+\.txt$'); do
+	n=$((n + 1))
+	[ $n -lt 5 ] || rm -f "$SHARE/logs/$f"
+done
 RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 NEXT=$RUNTIME/kytyps5-next-start
 RUN_SHELL= RUN_LINK= EMU_STATUS= WATCH= LEFT=0
@@ -1978,7 +1986,9 @@ if status == 65:
     m = list(re.finditer(r'^--- (?:Fatal )?Error ---\n(.{0,2000}?)\n? in (?:[^\s]*/)?([^/\s]+\.(?:cpp|inc|h):\d+)$', text, re.M | re.S))
     if m:
         error, place = clean(m[-1].group(1)), clean(m[-1].group(2), 60)
-        frames = re.findall(r'^  \[ *\d+\] [0-9a-f]+ (eboot\+0x[0-9a-f]+)$', text[max(0, m[-1].start() - 8000):m[-1].start()], re.M)[:4]
+        before = text[max(0, m[-1].start() - 16000):m[-1].start()]
+        # (number 0 is the place of the crash itself, which the error names)
+        frames = re.findall(r'^  \[ *[1-9]\d*\] [0-9a-f]+ ([\w.+-]+\+0x[0-9a-f]+)( \(a guess\))?', before[max(0, before.rfind('\ncall stack (')):], re.M)[:6]
         h = re.search(r'Unhandled host exception: type=\d+ code=(\d+) pc=0x0*([0-9a-f]+)(?: \((eboot\+0x[0-9a-f]+)\))?', error)
         if h and re.search(r'^guest fatal assert', text[max(0, m[-1].start() - 12000):m[-1].start()], re.M):
             where = 'The game stopped itself at ' + (h.group(3) or '0x' + h.group(2))
@@ -2003,7 +2013,7 @@ if reason: report.append('Reason: ' + clean(reason, 160))
 if status == 1 and m: report.append('Refused: ' + clean(m[-1].group(1), 160))
 if where and not where.startswith('Kyty stopped'): report.append(where)
 elif error: report.append('Error: ' + clean(error, 160))
-if frames: report.append('Called from: ' + ' '.join(x[6:] for x in frames))
+if frames: report.append('Called from: ' + ' '.join((x[6:] if x.startswith('eboot+') else x) + ('?' if guess else '') for x, guess in frames))
 ids = ''
 for f in glob.glob('/sys/class/drm/card*/device/device'):
     try: ids += open(f).read()
@@ -2245,6 +2255,7 @@ oom_adj() {
 		EXTRA_ARGS+=(--printf-direction Silent)
 		export KYTY_GEM_LOCK_STATS=${KYTY_GEM_LOCK_STATS:-0} KYTY_NATIVE_GPU_VA_JOURNAL=${KYTY_NATIVE_GPU_VA_JOURNAL:-0}
 		echo "logging off (KYTYPS5_LOG=0)"
+		unset KYTY_CRASH_MEMORY_FILE
 		# KYTYPS5_STDERR=<file> (env file): keep raw stdout and stderr (native watch, stats, unresolved imports) while Kyty's printf stays silent.
 		if [ -n "${KYTYPS5_STDERR:-}" ]; then run_emu >>"$KYTYPS5_STDERR" 2>&1; else run_emu >/dev/null 2>&1; fi
 	else
@@ -2273,6 +2284,7 @@ EMU_STATUS=$?
 vrr_back
 has_left && LEFT=1
 [ "$EMU_STATUS" = "$RESTART_STATUS" ] && is_unwanted && EMU_STATUS=143 # (both in one moment: it does not go on)
+[ "$EMU_STATUS" != 65 ] || [ ! -f "$HERE/kytyps5-crash-names.py" ] || python3 -I "$HERE/kytyps5-crash-names.py" "$LOG" "$LOG_FROM" "$EMU" >> "$LOG" 2>/dev/null
 end_reason "$EMU_STATUS" "$LEFT"
 say_ended "$EMU_STATUS" "$LEFT"
 running_is ended
