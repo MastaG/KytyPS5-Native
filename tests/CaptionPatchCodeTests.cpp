@@ -54,7 +54,7 @@ int g_failures = 0;
 
 namespace Patch = Loader::GamePatch;
 constexpr uint64_t kConsoleBase = 0x400000;
-constexpr char     kName[] = "Examine texts at what you look at", kOther[] = "VR start fix";
+constexpr char     kName[] = "VR sign text fix", kOther[] = "VR start fix";
 
 // The title's places, from the executable's start.
 constexpr uint64_t kShow = 0x7a2cb4, kView = 0x2c99e96, kNearest = 0x3861100, kPiece = 0x9b4b880;                                          // code
@@ -102,7 +102,7 @@ struct World {
 	Manager    manager {};
 	Rule       rule {&wall, {}, 1.0f, 0.07f};
 	Turn       turn {&head, {}, 0, 0};
-	TrackData  offset {.pad = {}, .x = 0, .y = 0, .z = 0, .w = 1.0f};
+	TrackData  offset {.pad = {}, .x = -0.13052620f, .y = 0, .z = 0, .w = 0.99144489f}; // as the title has it for all its captions: leaned back by 15 degrees
 	Track      track {.pad = {}, .data = &offset};
 	Rules      rules {.pad = {}, .track = &track, .place = &rule, .turn = &turn};
 	void*      methods[4] {};
@@ -530,6 +530,9 @@ void TestNotOurs(Title& title) {
 	stays([](World& w) { w.rules.track = nullptr; });
 	stays([](World& w) { w.track.data = nullptr; });
 	stays([](World& w) { w.offset.w = 0.5f; });
+	stays([](World& w) { w.offset.w = 0.9499f; });
+	stays([](World& w) { w.offset.w = 0; });
+	stays([](World& w) { w.offset.w = -1.0f; });
 	stays([](World& w) { w.rules.turn = nullptr; });
 	stays([](World& w) { w.turn.type = &w.other_turn; });
 	stays([](World& w) { w.controller.rules = nullptr; });
