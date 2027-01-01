@@ -235,6 +235,20 @@ static uint8_t ToByte(float value) {
 	return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
 }
 
+// What the sensors in the controller feel, in its own axes: PPSA01556 takes the turning so. That gravity is in the acceleration, and that it is in g, is
+// taken from the DualSense; so is that the sensors' axes are those of the pose. Of one whose speed nobody knows: that it is at rest.
+static void MotionSensors(const Vr::VrControllerInput& hand, PadVrControllerData& data) {
+	constexpr float G        = 9.80665f;
+	const auto&     felt     = hand.motion;
+	const float     up[3]    = {felt.acceleration[0] / G, felt.acceleration[1] / G + 1.0f, felt.acceleration[2] / G};
+	const auto [x, y, z, w]  = hand.pose.orientation;
+	const Vr::VrPose back    = {true, {-x, -y, -z, w}, {0.0f, 0.0f, 0.0f}};
+	const auto       pull    = Vr::Turned(back, up);
+	const auto       turning = Vr::Turned(back, felt.turning);
+	std::copy(pull.begin(), pull.end(), data.acceleration);
+	std::copy(turning.begin(), turning.end(), data.angular_velocity);
+}
+
 int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data) {
 	PRINT_NAME();
 
@@ -282,6 +296,9 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 		trigger                = ToByte(xr.trigger);
 		if (xr.pose.valid || xr.unseen) { // (else it would be the one of player 1's pad)
 			std::memcpy(data->orientation, xr.pose.orientation, sizeof(data->orientation));
+			if (Vr::TellsMotion()) {
+				MotionSensors(xr, *data);
+			}
 		}
 		// The same four bytes in both: L1, R1, L2, R2. PPSA01556 takes them so of the pair; that one controller alone has its two at their places there is
 		// assumed.

@@ -180,6 +180,7 @@ void GotState(const Link::State& s) {
 	shared.come_back.Step(shared.input); // (it is not new after a gap in the link: a throttle held through it is still held)
 	SenseButtons(shared.input);
 	shared.input[0].at_ms = shared.input[1].at_ms = shared.clock.Step(shared.state_ms);
+	shared.motion.Step(shared.state, shared.state_ms, shared.head, shared.input, shared.origin_in_stage);
 	Controller::g_headset_vibration_port.store(shared.input[0].connected || shared.input[1].connected, std::memory_order_relaxed);
 	(void)CombineEyes(left, right, o.eye_offset_m * 2.0f, shared.optics);
 }
@@ -442,7 +443,7 @@ void LinkMain() {
 				continue;
 			}
 			const auto&   slot = g.staging[index];
-			const auto& [h, o, state] = slot.drawn_for;
+			const auto& [h, o, state, motion] = slot.drawn_for;
 			Link::Picture picture;
 			picture.number = ++number;
 			picture.state  = state;

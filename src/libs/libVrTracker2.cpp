@@ -34,7 +34,11 @@ constexpr int32_t  DEVICE_TYPE_VR_CONTROLLER_LEFT = 2;
 constexpr uint32_t STATUS_NOT_TRACKING            = 0; // (inferred: what a device that is not registered gets)
 constexpr uint32_t STATUS_TRACKING                = 1;
 constexpr uint32_t QUALITY_FULL                   = 9;
-constexpr uint8_t  MOTION_SENSOR_DATA_VALID       = 3; // Velocity and acceleration.
+// Which of the speeds are. PPSA01556 takes a controller as at rest when the last two are set, its acceleration is below 1 and its turning below 0.314:
+// so the acceleration is without gravity.
+constexpr uint8_t  VELOCITY_VALID                 = 1;
+constexpr uint8_t  ACCELERATION_VALID             = 2;
+constexpr uint8_t  ANGULAR_VELOCITY_VALID         = 4;
 constexpr uint32_t COORDINATE_SYSTEM_LOCAL_FLOOR  = 0;
 constexpr uint32_t COORDINATE_SYSTEM_LOCAL        = 1;
 constexpr uint32_t COORDINATE_SYSTEM_STAGE        = 2;
@@ -290,11 +294,10 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 	}
 	const bool there = Vr::HeadsetNow() != Vr::HeadsetState::Absent;
 	if (there) {
-		result->connected                  = 1;
-		result->status                     = STATUS_TRACKING;
-		result->positionQuality            = QUALITY_FULL;
-		result->orientationQuality         = QUALITY_FULL;
-		result->motionSensorDataValidFlags = MOTION_SENSOR_DATA_VALID;
+		result->connected          = 1;
+		result->status             = STATUS_TRACKING;
+		result->positionQuality    = QUALITY_FULL;
+		result->orientationQuality = QUALITY_FULL;
 	}
 	// A headset that is there and does not see the device: connected, without a place. (KYTY_VR_VIRTUAL: the head stands at the origin.)
 	const auto unseen = [&](const Vr::VrPose& pose) {
@@ -303,11 +306,33 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 			result->positionQuality = result->orientationQuality = 0;
 		}
 	};
-	const auto origin                  = OriginInCoordinateSystem(g_coordinate_system.load());
+	const auto origin = OriginInCoordinateSystem(g_coordinate_system.load());
+	const auto put    = [&](const Vr::VrMotion& motion) {
+		if (!there) {
+			return;
+		}
+		if (!Vr::TellsMotion()) {
+			result->motionSensorDataValidFlags = VELOCITY_VALID | ACCELERATION_VALID;
+			return;
+		}
+		if (!motion.valid) { // (the head that KYTY_VR_VIRTUAL stands at the origin does not move, and that is known)
+			result->motionSensorDataValidFlags = Vr::HeadsetThere() ? 0 : VELOCITY_VALID | ACCELERATION_VALID | ANGULAR_VELOCITY_VALID;
+			return;
+		}
+		const auto as = [&](const float (&speed)[3]) {
+			const auto [x, y, z] = Vr::Turned(origin, speed);
+			return Hmd2::SceFVector3 {x, y, z};
+		};
+		result->velocity                   = as(motion.velocity);
+		result->acceleration               = as(motion.acceleration);
+		result->angularVelocity            = as(motion.turning);
+		result->motionSensorDataValidFlags = VELOCITY_VALID | ACCELERATION_VALID | ANGULAR_VELOCITY_VALID;
+	};
 	if (type == DEVICE_TYPE_HMD) {
 		const auto head = Vr::ReadHead();
 		const auto pose = Vr::Compose(origin, head.pose);
 		unseen(head.pose);
+		put(head.motion);
 		// PPSA01556 asks twice for a picture: for the time it is shown, which it draws with, and for that of the last look of the eyes.
 		Hmd2::KeepHead(param->flipArg, head, param->predictionTime == 0 || param->predictionTime > now);
 		Hmd2::TraceFrame("Head", param->flipArg, head.state);
@@ -323,6 +348,7 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 	auto&      controller = result->vrControllerInfo;
 	const auto input      = there ? Vr::ReadController(type == DEVICE_TYPE_VR_CONTROLLER_LEFT ? 0 : 1) : Vr::VrControllerInput {};
 	unseen(input.pose);
+	put(input.motion);
 	SetPose(controller.devicePose, Vr::Compose(origin, input.pose));
 	// Of one that no camera sees: when it was seen last. It never runs back, though a title may ask for an earlier time.
 	static std::atomic<uint64_t> seen_at[2];
