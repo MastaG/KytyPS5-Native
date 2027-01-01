@@ -395,7 +395,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Audio",
         flags: [
-          f("KYTY_AUDIO2_PUSH_WAIT_SLOT", "Audio queue as on the console", "Off", "The game's sound queue holds one block more, and a waiting push returns only once a block is free, as on the console. Up to 21 ms more sound delay in some games; no gain measured yet"),
+          f("KYTY_AUDIO2_PUSH_WAIT_SLOT", "Audio queue as on the console", "On", "The game's sound queue holds one block more, and a waiting push returns only once a block is free, as on the console. Off: as Kyty did before; some games then stand still when a level starts. On can mean up to 21 ms more sound delay in some games"),
           f("KYTY_ACM_ASYNC", "Audio codec on its own thread", "Off", "ACM batch jobs run on a thread of their own"),
           f("KYTY_SPEAKER_ANGLES", "Speaker directions as on the console", "On", "A game that asks where the speakers stand is told left and right, sides and backs as a console says them. Off: as Kyty said before, left and right the other way round, for a game whose sound seems mirrored"),
           f("KYTY_ACM_PANNER", "Mix the console's sound chip does", "On", "Some games hand part of their mix to the console's sound hardware: the echo of a room worked out by ray tracing, or a busy scene's effects. On: Kyty does that mix. Off: it is left out, as before, and the echo has the wrong colour or sounds are missing"),
