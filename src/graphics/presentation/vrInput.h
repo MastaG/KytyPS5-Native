@@ -206,6 +206,7 @@ enum VrPart : uint32_t {
 struct VrControllerInput {
 	bool   connected = false;
 	VrPose pose;
+	bool   unseen      = false; // the pose is where it was last, or a guess, and not valid once that is too long ago
 	float  trigger     = 0.0f;
 	float  squeeze     = 0.0f;
 	float  stick_x     = 0.0f;

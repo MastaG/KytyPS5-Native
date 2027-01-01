@@ -448,6 +448,50 @@ void Controllers() {
 	CHECK(!PoseOf({}).valid && PoseOf(KytyLink::Pose {}).valid && ProfileName(pad) == "frame_controller_valve");
 }
 
+// An app that says whether they are there, also when no camera sees them.
+void UnseenHands() {
+	using KytyLink::HandIs;
+	KytyLink::HostPad pad {.plugged = 1};
+	std::strcpy(pad.about.profile.data(), "/interaction_profiles/valve/frame_controller_valve");
+	const KytyLink::Pose        place {.orientation = {0, 0, 0, 1}, .position = {1, 2, 3}};
+	KytyLink::HeadsetState      headset {.hands = {place, place}, .hands_are = std::array {HandIs::Seen, HandIs::Seen}};
+	Libs::Vr::VrControllerInput out[2];
+	Hands                       hands;
+	const auto                  at = [&](uint64_t now) { return hands.Step(now, pad, headset, out); };
+	CHECK(at(1000) && !out[0].connected && at(1050) && out[0].connected && out[1].connected && out[1].pose.valid && !out[1].unseen);
+	headset.hands_are = std::array {HandIs::Seen, HandIs::Guessed};
+	CHECK(at(1100) && out[1].pose.valid && out[1].unseen && !out[0].unseen);
+	// Nobody knows where the right one is: it rests there for a while, and stays connected for as long as it takes.
+	headset.hands[1].reset();
+	headset.hands_are = std::array {HandIs::Seen, HandIs::Unseen};
+	CHECK(at(3000) && out[1].connected && out[1].pose.valid && out[1].unseen && out[1].pose.position[2] == 3);
+	CHECK(at(3100) && out[1].connected && !out[1].pose.valid && out[1].pose.position[2] == 3);
+	CHECK(at(600000) && out[1].connected && !out[1].pose.valid && out[0].pose.valid);
+	headset.hands[1]  = place;
+	headset.hands_are = std::array {HandIs::Seen, HandIs::Seen};
+	CHECK(at(600010) && out[1].pose.valid && !out[1].unseen);
+	// The headset's own menu, and nobody can say: as they were.
+	headset.hands = {};
+	headset.hands_are.reset();
+	CHECK(at(600020) && out[0].connected && out[0].pose.valid && at(700000) && out[0].connected && out[1].connected && !out[0].pose.valid);
+	// One is switched off meanwhile.
+	headset.hands     = {place, std::nullopt};
+	headset.hands_are = std::array {HandIs::Seen, HandIs::Missing};
+	CHECK(at(700010) && out[0].pose.valid && out[1].connected && at(704000) && out[1].connected && at(705010) && !out[1].connected && out[0].connected);
+	headset.hands_are = std::array {HandIs::Seen, HandIs::Unseen}; // and on again, out of sight
+	CHECK(at(705020) && out[1].connected && !out[1].pose.valid);
+	// Others: what was known of those before does not count.
+	pad.plugged   = 2;
+	headset.hands = {};
+	CHECK(at(705030) && !out[0].connected && !out[1].connected);
+	// An older app does not say it.
+	headset.hands = {place, place};
+	headset.hands_are.reset();
+	CHECK(at(706000) && out[1].connected);
+	headset.hands = {};
+	CHECK(at(706100) && out[1].connected && !out[1].pose.valid && !out[1].unseen && at(711100) && !out[1].connected);
+}
+
 // What a newer app says of each hand: its buttons, fingers, grips, and where it points.
 void HandsOfANewerApp() {
 	using namespace KytyLink;
@@ -1792,7 +1836,7 @@ constexpr SideBySide::Case<void (*)()> CASES[] = {
 	CASE(PadThatGoes), CASE(PadOfTheApp), CASE(WhoeverListensLast), CASE(NoRoomOnTheDisk), CASE(ATitleAtTheService), CASE(Locked), CASE(Watched),
 	CASE(PairedByACode), CASE(ThePluginAsks), CASE(WhoMayStart), CASE(TooManyWrong), CASE(KeepsCount), CASE(PadKinds), CASE(Pieces), CASE(Mixed),
 	CASE(WhoIsPaired), CASE(AllowedOrBlocked), CASE(TurnedAway), CASE(WhoseFiles), CASE(Switches), CASE(WhenDue), CASE(HowLarge), CASE(HowOften), CASE(InTurn),
-	CASE(AskedAgain), CASE(Where), CASE(Secret), CASE(WhoIsToBlame), CASE(Controllers), CASE(HandsOfANewerApp),
+	CASE(AskedAgain), CASE(Where), CASE(Secret), CASE(WhoIsToBlame), CASE(Controllers), CASE(HandsOfANewerApp), CASE(UnseenHands),
 	CASE(WhatIsHeard), CASE(WhomItIsFor), CASE(Menu)};
 #undef CASE
 

@@ -32,8 +32,9 @@ VrPose OriginInStage() {
 VrOptics ReadOptics() {
 	return {};
 }
-VrControllerInput ReadController(int) {
-	return {};
+VrControllerInput hand_inputs[2];
+VrControllerInput ReadController(int hand) {
+	return hand_inputs[hand];
 }
 uint32_t recentred = 0;
 uint32_t Recentred() {
@@ -285,6 +286,66 @@ TEST(VrTracker2, DevicesComeWithTheHeadset) {
 			}
 		}
 	}
+}
+
+// A controller that no camera sees: connected, where it was last, and it says when that was.
+TEST(VrTracker2, AnUnseenControllerStaysConnected) {
+	Loader::SymbolDatabase symbols;
+	Libs::InitVrTracker2_1(&symbols);
+	const auto find = [&](const char* nid) {
+		return symbols.FindByNid(nid, Loader::SymbolType::Func)->vaddr;
+	};
+	const auto initialize = reinterpret_cast<int(KYTY_SYSV_ABI*)(const void*)>(find("6Jy73SRfG-o"));
+	const auto add        = reinterpret_cast<int(KYTY_SYSV_ABI*)(int, int)>(find("Dog+g25QYjw"));
+	const auto get_result = reinterpret_cast<int(KYTY_SYSV_ABI*)(const void*, void*)>(find("J4Vh3VVX0iU"));
+	std::array<uint64_t, 9> param {};
+	param[4] = reinterpret_cast<uint64_t>(&param);
+	(void)initialize(param.data());
+	ASSERT_EQ(add(2, 22), 0);
+	struct Answer {
+		uint32_t             connected, status;
+		std::array<float, 3> place;
+		uint64_t             seen;
+	};
+	const auto answer = [&](uint64_t time) {
+		alignas(8) std::array<uint8_t, 0x1a8> result {};
+		std::array<uint64_t, 6>               get {};
+		get[0] = sizeof(get) | uint64_t {22} << 32u;
+		get[2] = time;
+		EXPECT_EQ(get_result(get.data(), result.data()), 0);
+		Answer is {};
+		std::memcpy(&is.connected, &result[4], 4);
+		std::memcpy(&is.status, &result[0x18], 4);
+		std::memcpy(is.place.data(), &result[0x60], 12);
+		std::memcpy(&is.seen, &result[0xa0], 8);
+		return is;
+	};
+	Libs::Vr::headset_state = Libs::Vr::HeadsetState::Worn;
+	Libs::Vr::headset_there = true;
+	auto& hand              = Libs::Vr::hand_inputs[0];
+	hand.connected          = true;
+	hand.pose               = {true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.1f, 0.2f, 0.3f}};
+	const auto seen         = answer(1000000);
+	EXPECT_EQ(seen.connected, 1u);
+	EXPECT_EQ(seen.status, 1u);
+	EXPECT_EQ(seen.seen, 1000000u);
+	hand.unseen      = true;
+	const auto rests = answer(2000000);
+	EXPECT_EQ(rests.status, 1u);
+	EXPECT_EQ(rests.seen, 1000000u);
+	EXPECT_EQ(rests.place, seen.place);
+	hand.pose.valid  = false;
+	const auto later = answer(3000000);
+	EXPECT_EQ(later.connected, 1u);
+	EXPECT_NE(later.status, 1u);
+	EXPECT_EQ(later.seen, 1000000u);
+	EXPECT_EQ(later.place, seen.place);
+	EXPECT_EQ(answer(900000).seen, 900000u); // never later than the time that it is asked for
+	hand.pose.valid = true;
+	hand.unseen     = false;
+	EXPECT_EQ(answer(4000000).seen, 4000000u);
+	hand                    = {};
+	Libs::Vr::headset_there = false;
 }
 
 // PPSA01556 in VR, call by call: it recentres, takes that as done when the counter has gone up, asks where the floor is, and leaves.

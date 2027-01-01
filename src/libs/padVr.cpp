@@ -280,7 +280,7 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 		data->stick_x          = ToByte(stick[0] * 0.5f + 0.5f);
 		data->stick_y          = ToByte(0.5f - stick[1] * 0.5f);
 		trigger                = ToByte(xr.trigger);
-		if (xr.pose.valid) {
+		if (xr.pose.valid || xr.unseen) { // (else it would be the one of player 1's pad)
 			std::memcpy(data->orientation, xr.pose.orientation, sizeof(data->orientation));
 		}
 		// The same four bytes in both: L1, R1, L2, R2. PPSA01556 takes them so of the pair; that one controller alone has its two at their places there is

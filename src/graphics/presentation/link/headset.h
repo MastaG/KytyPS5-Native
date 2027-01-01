@@ -28,6 +28,9 @@ private:
 	uint64_t                m_plugged_ms = 0;
 	KytyLink::PadState      m_before;
 	std::array<uint64_t, 2> m_seen_ms {}; // 0: not since they were plugged in
+	std::array<bool, 2>     m_there {};   // by the app's last word on it (HeadsetState::hands_are)
+	Vr::VrPose              m_last[2];    // where each was seen last, as its grip is held,
+	std::array<uint64_t, 2> m_last_ms {}; // and when
 	uint32_t                m_described    = 0; // HostPad::described: another number may be other controllers
 	uint64_t                m_described_ms = 0;
 	Vr::VrPose              m_aim[2]; // where each points, as its grip sees it: the same for as long as they are these controllers
