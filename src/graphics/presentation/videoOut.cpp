@@ -915,16 +915,21 @@ static uint32_t PortVblankHz(const VideoOutConfig& cfg) {
 }
 
 // The timing of VRR vblanks now: the output mode's period and the display's highest refresh.
-// KYTY_VRR_ANCHOR (read once). Under VRR the vblank thread times the next vblank (Vrr::NextVblank) and a port's
-// next flip (Vrr::FlipDue, from vrr_flip_time) from the previous ones. Unset: from the time the thread woke for them,
-// as before, so its wake-up lateness (Linux's default timer slack is 50 us) adds to every period and 60 vblanks a
-// second come at ~59.8. =1: from the time they were due, when the thread woke less than kVrrAnchorMax after that; a
+// KYTY_VRR_ANCHOR (read once; on). Under VRR the vblank thread times the next vblank (Vrr::NextVblank) and a port's
+// next flip (Vrr::FlipDue, from vrr_flip_time) from the previous ones. =0: from the time the thread woke for them,
+// so its wake-up lateness (Linux's default timer slack is 50 us) adds to every period and 60 vblanks a
+// second come at ~59.8. Unset or =1: from the time they were due, when the thread woke less than kVrrAnchorMax after that; a
 // later vblank (a frame that came late, a preempted thread) still counts from when it came. =0 or =1: every 600 VRR
 // vblanks one line with how late the thread woke (mean, max, count over kVrrAnchorMax) and how many were anchored.
-static int VrrAnchorMode() {
-	static const int mode = [] {
-		const char* v = std::getenv("KYTY_VRR_ANCHOR");
-		return v != nullptr && (v[0] == '0' || v[0] == '1') && v[1] == '\0' ? v[0] - '0' : -1;
+struct VrrAnchor {
+	bool on  = true;
+	bool log = false;
+};
+static VrrAnchor VrrAnchorMode() {
+	static const VrrAnchor mode = [] {
+		const char* v   = std::getenv("KYTY_VRR_ANCHOR");
+		const bool  set = v != nullptr && (v[0] == '0' || v[0] == '1') && v[1] == '\0';
+		return VrrAnchor {!set || v[0] == '1', set};
 	}();
 	return mode;
 }
@@ -1896,11 +1901,11 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 				break;
 			}
 			const double late   = now - scheduled;
-			const bool   anchor = !came.steady && VrrAnchorMode() == 1 && late >= 0 && late < kVrrAnchorMax;
+			const bool   anchor = !came.steady && VrrAnchorMode().on && late >= 0 && late < kVrrAnchorMax;
 			// The time the next vblank and flip are counted from. Steady vblanks (Unlocked) from when they were due, flips then from when they go out.
 			const double at      = came.steady ? (came.vblank ? Vrr::SteadyVblank(scheduled, now) : now) : anchor ? scheduled : now;
 			const double flip_at = came.steady ? now : at;
-			if (VrrAnchorMode() >= 0) {
+			if (VrrAnchorMode().log) {
 				vrr_n++;
 				vrr_late_sum += std::max(late, 0.0);
 				vrr_late_max = std::max(vrr_late_max, late);
@@ -1911,7 +1916,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 					             "video out: VRR vblanks, last 600: woke %.1f us late on average, max %.1f us, %u over %.1f ms; "
 					             "%u counted from their due time (KYTY_VRR_ANCHOR=%d)\n",
 					             vrr_late_sum / vrr_n * 1e6, vrr_late_max * 1e6, vrr_over, kVrrAnchorMax * 1e3, vrr_anchored,
-					             VrrAnchorMode());
+					             VrrAnchorMode().on ? 1 : 0);
 					vrr_n = vrr_over = vrr_anchored = 0;
 					vrr_late_sum = vrr_late_max = 0;
 				}
@@ -2528,7 +2533,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 }
 
 // Flips ahead (EopFlipAhead, PrepareAhead): decided by the pipeline's worker (nativeShadow.cpp: KYTY_FLIP_AHEAD, live,
-// default 0) and, from etisare's dev, never while frame generation is on (see FlipAheadOn there): those flips are copied
+// default 1) and, from etisare's dev, never while frame generation is on (see FlipAheadOn there): those flips are copied
 // at their interrupt. The frame's guides are set by Prepare for both paths.
 bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	m_ahead_draw = nullptr;

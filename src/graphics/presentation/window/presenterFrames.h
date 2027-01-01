@@ -85,7 +85,7 @@ private:
 	size_t Images() const; // frames that have one; m_mutex is held
 	void   FreeImage(Presenter::Frame& frame);
 
-	// With KYTY_FRAMEPOOL_GROW, the pool grows past a free frame still being presented only up to this many frames;
+	// Unless KYTY_FRAMEPOOL_GROW=0, the pool grows past a free frame still being presented only up to this many frames;
 	// beyond it Acquire waits for that presentation, as it always does with the setting off.
 	static constexpr size_t kGrowCap = 5;
 
