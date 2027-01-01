@@ -16,6 +16,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -951,8 +952,8 @@ bool StatsEnabled();
 // 256 KiB span). They are mapped directly and recycled through a small pool instead of going
 // through malloc: freeing a span on a different decoder thread used to leave 256 KiB chunks
 // stranded in glibc's per-thread arenas, so RSS grew to roughly twice the configured decoded
-// cache and pushed the game into direct reclaim (PSI "Waiting on memory"). Buffers are also
-// left uninitialised because the decoder writes every byte of the span/prefix.
+// cache and pushed the game into direct reclaim (PSI "Waiting on memory"). Recycled buffers
+// are cleared before reuse; a partial decode leaves the unused tail deterministic.
 class SpanBufferPool {
 public:
 	static constexpr size_t kChunk = 0x20000;
@@ -969,7 +970,8 @@ public:
 	}
 
 	uint8_t* Acquire(size_t capacity) {
-		auto& list = capacity == kChunk ? free_chunk : free_span;
+		auto&    list   = capacity == kChunk ? free_chunk : free_span;
+		uint8_t* reuse  = nullptr;
 		{
 			const bool track = g_call_trace != nullptr;
 			const auto t0 = track ? std::chrono::steady_clock::now()
@@ -982,13 +984,16 @@ public:
 				        .count()));
 			}
 			if (!list.empty()) {
-				uint8_t* p = list.back();
+				reuse = list.back();
 				list.pop_back();
-				if (StatsEnabled()) {
-					Stats().pool_reuse.fetch_add(1, std::memory_order_relaxed);
-				}
-				return p;
 			}
+		}
+		if (reuse != nullptr) {
+			std::memset(reuse, 0, capacity);
+			if (StatsEnabled()) {
+				Stats().pool_reuse.fetch_add(1, std::memory_order_relaxed);
+			}
+			return reuse;
 		}
 		return Alloc(capacity);
 	}
@@ -1064,11 +1069,11 @@ private:
 			        .count()), std::memory_order_relaxed);
 		}
 		if (p == MAP_FAILED) {
-			std::abort();
+			return nullptr;
 		}
 		return static_cast<uint8_t*>(p);
 #else
-		return new uint8_t[capacity];
+		return new (std::nothrow) uint8_t[capacity]();
 #endif
 	}
 
@@ -1121,18 +1126,25 @@ struct SpanBuffer {
 	}
 	~SpanBuffer() { Clear(); }
 
-	void Resize(size_t n) {
+	bool Resize(size_t n) {
 		if (n == 0) {
 			Clear();
-			return;
+			return true;
 		}
 		const size_t need = n <= SpanBufferPool::kChunk ? SpanBufferPool::kChunk : SpanBufferPool::kSpan;
 		if (bytes == nullptr || capacity != need) {
 			Clear();
-			bytes    = SpanBufferPool::Instance().Acquire(need);
+			uint8_t* p = SpanBufferPool::Instance().Acquire(need);
+			if (p == nullptr) {
+				return false;
+			}
+			bytes    = p;
 			capacity = need;
+		} else {
+			std::memset(bytes, 0, capacity);
 		}
 		size = n;
+		return true;
 	}
 	void Clear() {
 		if (bytes != nullptr) {
@@ -1152,6 +1164,24 @@ struct SpanBuffer {
 	uint8_t*       data() { return bytes; }
 	const uint8_t* data() const { return bytes; }
 	size_t         length() const { return size; }
+};
+
+// Per-thread read/decode scratch vectors keep their allocation across calls, but release it
+// when a large request grows them past a bounded retention size. APR workers are long-lived,
+// so an unbounded thread_local vector would stay resident for the process lifetime.
+constexpr size_t kThreadStoredKeep = SpanBufferPool::kSpan;
+constexpr size_t kThreadInputKeep  = 4 * SpanBufferPool::kSpan;
+
+void TrimThreadBuffer(std::vector<uint8_t>& buffer, size_t keep_capacity) {
+	if (buffer.capacity() > keep_capacity) {
+		std::vector<uint8_t>().swap(buffer);
+	}
+}
+
+struct ThreadBufferTrim {
+	std::vector<uint8_t>& buffer;
+	size_t                keep;
+	~ThreadBufferTrim() { TrimThreadBuffer(buffer, keep); }
 };
 
 
@@ -2014,7 +2044,9 @@ struct PkgArchive::Impl {
 	}
 
 	bool DecodeSpan(const NapsSpan& span, const uint8_t* stored, SpanBuffer* out) {
-		out->Resize(span.uncompressed_length);
+		if (!out->Resize(span.uncompressed_length)) {
+			return false;
+		}
 		return DecodeSpanInto(span, stored, out->data());
 	}
 
@@ -2448,6 +2480,7 @@ struct PkgArchive::Impl {
 				bool       path_chunk1 = false;
 				bool       path_full   = false;
 				thread_local std::vector<uint8_t> stored;
+				ThreadBufferTrim stored_trim {stored, kThreadStoredKeep};
 				const bool low_reuse = partial_chunk0 == 2 &&
 				    span.file_index < reuse_stat_count &&
 				    reuse_stats[span.file_index].partial.load(std::memory_order_relaxed) != 0;
@@ -2461,33 +2494,34 @@ struct PkgArchive::Impl {
 					                  span.compressed_offset + span.first_chunk_comp,
 					                  stored.data(), stored.size())) {
 						PrefetchNextSpanAfter(span);
-						data->Resize(span.uncompressed_length);
-						std::memcpy(data->data(), prefix->data(), kChunkMax);
-						const int flags = ((span.even & 4) != 0 ? 0x02 : 0) |
-						                  ((span.even & 2) != 0 ? 0x01 : 0) |
-						                  ((span.odd & 4) != 0 ? 0x20 : 0) |
-						                  ((span.odd & 2) != 0 ? 0x10 : 0);
-						const uint32_t stop = PartialStop(
-						    need_end, span.uncompressed_length, low_reuse ? auto_partial_step : 0);
-						const int rc = kyty_kraken_decode_pfs_chunk1(
-						    stored.data(), stored.size(), span.uncompressed_length, flags,
-						    data->data(), data->length(), stop);
-						if (rc == 0) {
-							ok = true;
-							data->SetLength(stop);
-							decoded_added = stop - kChunkMax;
-							Stats().dec_reuse.fetch_add(1, std::memory_order_relaxed);
-							if (stop < span.uncompressed_length) {
-								Stats().dec_partial.fetch_add(1, std::memory_order_relaxed);
-								Stats().dec_partial_saved.fetch_add(
-								    span.uncompressed_length - stop, std::memory_order_relaxed);
+						if (data->Resize(span.uncompressed_length)) {
+							std::memcpy(data->data(), prefix->data(), kChunkMax);
+							const int flags = ((span.even & 4) != 0 ? 0x02 : 0) |
+							                  ((span.even & 2) != 0 ? 0x01 : 0) |
+							                  ((span.odd & 4) != 0 ? 0x20 : 0) |
+							                  ((span.odd & 2) != 0 ? 0x10 : 0);
+							const uint32_t stop = PartialStop(
+							    need_end, span.uncompressed_length, low_reuse ? auto_partial_step : 0);
+							const int rc = kyty_kraken_decode_pfs_chunk1(
+							    stored.data(), stored.size(), span.uncompressed_length, flags,
+							    data->data(), data->length(), stop);
+							if (rc == 0) {
+								ok = true;
+								data->SetLength(stop);
+								decoded_added = stop - kChunkMax;
+								Stats().dec_reuse.fetch_add(1, std::memory_order_relaxed);
+								if (stop < span.uncompressed_length) {
+									Stats().dec_partial.fetch_add(1, std::memory_order_relaxed);
+									Stats().dec_partial_saved.fetch_add(
+									    span.uncompressed_length - stop, std::memory_order_relaxed);
+								}
+								path_chunk1   = true;
+							} else if (DebugEnabled()) {
+								std::fprintf(
+								    stderr,
+								    "[pkg] Kraken chunk1 span %u failed rc=%d comp=%u first=%u\n",
+								    span.index, rc, span.compressed_length, span.first_chunk_comp);
 							}
-							path_chunk1   = true;
-						} else if (DebugEnabled()) {
-							std::fprintf(
-							    stderr,
-							    "[pkg] Kraken chunk1 span %u failed rc=%d comp=%u first=%u\n",
-							    span.index, rc, span.compressed_length, span.first_chunk_comp);
 						}
 					}
 				}
@@ -2496,32 +2530,33 @@ struct PkgArchive::Impl {
 					if (ReadOuterFile(pfs_image_file, span.compressed_offset, stored.data(),
 					                  stored.size())) {
 						PrefetchNextSpanAfter(span, span.compressed_offset + span.first_chunk_comp);
-						data->Resize(kChunkMax);
-						// Chunk 0 is normally cached whole: a shortened chunk-0 prefix
-						// makes a later request in the same span re-decode it from
-						// scratch (phase 1 can't resume), which can cancel the
-						// phase-2 saving. KYTY_PKG_PARTIAL_CHUNK0=1 experiments with
-						// partial chunk-0 output for low-reuse files.
-						const bool auto_partial = low_reuse;
-						const bool use_partial = partial_chunk0 == 1 || auto_partial;
-						const size_t chunk0_step = auto_partial ? auto_partial_step : partial_step;
-						const uint32_t stop = use_partial ? PartialStop(need_end, kChunkMax, chunk0_step)
-						                                  : kChunkMax;
-						ok = DecodeSpanPrefixInto(span, stored.data(),
-						                          static_cast<uint32_t>(stored.size()),
-						                          data->data(), stop);
-						if (ok) {
-							if (stop < kChunkMax) {
-								data->SetLength(stop);
-								Stats().dec_partial.fetch_add(1, std::memory_order_relaxed);
-								if (auto_partial) {
-									Stats().dec_partial0.fetch_add(1, std::memory_order_relaxed);
+						if (data->Resize(kChunkMax)) {
+							// Chunk 0 is normally cached whole: a shortened chunk-0 prefix
+							// makes a later request in the same span re-decode it from
+							// scratch (phase 1 can't resume), which can cancel the
+							// phase-2 saving. KYTY_PKG_PARTIAL_CHUNK0=1 experiments with
+							// partial chunk-0 output for low-reuse files.
+							const bool auto_partial = low_reuse;
+							const bool use_partial = partial_chunk0 == 1 || auto_partial;
+							const size_t chunk0_step = auto_partial ? auto_partial_step : partial_step;
+							const uint32_t stop = use_partial ? PartialStop(need_end, kChunkMax, chunk0_step)
+							                                  : kChunkMax;
+							ok = DecodeSpanPrefixInto(span, stored.data(),
+							                          static_cast<uint32_t>(stored.size()),
+							                          data->data(), stop);
+							if (ok) {
+								if (stop < kChunkMax) {
+									data->SetLength(stop);
+									Stats().dec_partial.fetch_add(1, std::memory_order_relaxed);
+									if (auto_partial) {
+										Stats().dec_partial0.fetch_add(1, std::memory_order_relaxed);
+									}
+									Stats().dec_partial_saved.fetch_add(
+									    kChunkMax - stop, std::memory_order_relaxed);
 								}
-								Stats().dec_partial_saved.fetch_add(
-								    kChunkMax - stop, std::memory_order_relaxed);
+								decoded_added = data->length();
+								path_prefix   = true;
 							}
-							decoded_added = data->length();
-							path_prefix   = true;
 						}
 					}
 				}
@@ -2540,8 +2575,9 @@ struct PkgArchive::Impl {
 							stop = PartialStop(need_end, span.uncompressed_length,
 							                   low_reuse ? auto_partial_step : 0);
 						}
-						data->Resize(span.uncompressed_length);
-						ok = DecodeSpanInto(span, stored.data(), data->data(), stop);
+						if (data->Resize(span.uncompressed_length)) {
+							ok = DecodeSpanInto(span, stored.data(), data->data(), stop);
+						}
 						if (ok) {
 							if (stop != 0 && stop < span.uncompressed_length) {
 								data->SetLength(stop);
@@ -2758,6 +2794,7 @@ struct PkgArchive::Impl {
 			                  spans[read_last_u].first_chunk_comp - compressed_offset;
 		}
 		thread_local std::vector<uint8_t> input;
+		ThreadBufferTrim input_trim {input, kThreadInputKeep};
 		if (input.size() < compressed_size) {
 			input.resize(static_cast<size_t>(compressed_size));
 		}
@@ -2796,8 +2833,8 @@ struct PkgArchive::Impl {
 					    head_prefix->length() < span.uncompressed_length &&
 					    span.uncompressed_length > kChunkMax && span.kde == 0 &&
 					    span.shuffle == 0 && span.first_chunk_comp > 0 &&
-					    span.first_chunk_comp < span.compressed_length) {
-						data->Resize(span.uncompressed_length);
+					    span.first_chunk_comp < span.compressed_length &&
+					    data->Resize(span.uncompressed_length)) {
 						std::memcpy(data->data(), head_prefix->data(), kChunkMax);
 						const int flags = ((span.even & 4) != 0 ? 0x02 : 0) |
 						                  ((span.even & 2) != 0 ? 0x01 : 0) |
@@ -2819,8 +2856,8 @@ struct PkgArchive::Impl {
 						}
 					}
 					if (!head_ok) {
-						data->Resize(span.uncompressed_length);
-						head_ok = DecodeSpanInto(span, in, data->data());
+						head_ok = data->Resize(span.uncompressed_length) &&
+						          DecodeSpanInto(span, in, data->data());
 						added   = span.uncompressed_length;
 					}
 					if (!head_ok) {
@@ -2836,8 +2873,8 @@ struct PkgArchive::Impl {
 					bool     tail_ok = false;
 					uint64_t added   = span.uncompressed_length;
 					if (tail_prefix_only) {
-						data->Resize(kChunkMax);
-						tail_ok = DecodeSpanPrefixInto(span, in, span.first_chunk_comp,
+						tail_ok = data->Resize(kChunkMax) &&
+						          DecodeSpanPrefixInto(span, in, span.first_chunk_comp,
 						                               data->data());
 						if (tail_ok) {
 							added = kChunkMax;
@@ -2849,8 +2886,8 @@ struct PkgArchive::Impl {
 								ok = false;
 								break;
 							}
-							data->Resize(span.uncompressed_length);
-							tail_ok = DecodeSpanInto(span, full.data(), data->data());
+							tail_ok = data->Resize(span.uncompressed_length) &&
+							          DecodeSpanInto(span, full.data(), data->data());
 						}
 					} else {
 						constexpr uint32_t kChunkMax = 0x20000;
@@ -2858,8 +2895,8 @@ struct PkgArchive::Impl {
 						    tail_prefix->length() < span.uncompressed_length &&
 						    span.uncompressed_length > kChunkMax && span.kde == 0 &&
 						    span.shuffle == 0 && span.first_chunk_comp > 0 &&
-						    span.first_chunk_comp < span.compressed_length) {
-							data->Resize(span.uncompressed_length);
+						    span.first_chunk_comp < span.compressed_length &&
+						    data->Resize(span.uncompressed_length)) {
 							std::memcpy(data->data(), tail_prefix->data(), kChunkMax);
 							const int flags = ((span.even & 4) != 0 ? 0x02 : 0) |
 							                  ((span.even & 2) != 0 ? 0x01 : 0) |
@@ -2881,8 +2918,8 @@ struct PkgArchive::Impl {
 							}
 						}
 						if (!tail_ok) {
-							data->Resize(span.uncompressed_length);
-							tail_ok = DecodeSpanInto(span, in, data->data());
+							tail_ok = data->Resize(span.uncompressed_length) &&
+							          DecodeSpanInto(span, in, data->data());
 							added   = span.uncompressed_length;
 						}
 					}
@@ -2953,6 +2990,7 @@ struct PkgArchive::Impl {
 		const uint64_t compressed_size =
 		    spans[last].compressed_offset + spans[last].compressed_length - compressed_offset;
 		thread_local std::vector<uint8_t> input;
+		ThreadBufferTrim input_trim {input, kThreadInputKeep};
 		if (input.size() < compressed_size) {
 			input.resize(static_cast<size_t>(compressed_size));
 		}
