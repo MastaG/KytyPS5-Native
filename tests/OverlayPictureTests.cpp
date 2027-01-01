@@ -173,7 +173,7 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	const float w = std::min(high.x, static_cast<float>(width)) - std::max(0.0f, low.x), h = std::min(high.y, static_cast<float>(height)) - std::max(0.0f, low.y);
 	const bool  headset = c.figures.link && c.figures.link->headset;
 	// In its corner to the pixel, or as far from both edges as in the others.
-	const float in_x = headset ? std::round(240 * whole) : marks && !right ? 40 * whole : 0, in_y = headset ? std::round(200 * whole) : marks && !bottom ? 60 * whole : c.figures.link && (position == Position::TopRight || (position == Position::TopCenter && corner.x > static_cast<float>(width) - 270 * whole)) ? std::round(58 * whole) : 0;
+	const float in_x = headset ? std::round(240 * whole) : marks && !right ? 40 * whole : 0, in_y = headset ? std::round(200 * whole) : marks && !bottom ? 60 * whole : 0; // (with KytyLink as without it)
 	CHECK(center ? std::abs(static_cast<float>(width) - corner.x - a.x * scale) <= 1.5f : std::abs((right ? static_cast<float>(width) - corner.x : a.x * scale) - in_x) <= (in_x > 0 ? 1.5f : 0.5f), of);
 	CHECK(std::abs((bottom ? static_cast<float>(height) - corner.y : a.y * scale) - in_y) <= (in_y > 0 ? 1.5f : 0.5f), of);
 	CHECK(a.left == (!right && !center && in_x == 0) && a.right == (right && !headset) && a.top == (!bottom && in_y == 0) && a.bottom == (bottom && !headset), of);

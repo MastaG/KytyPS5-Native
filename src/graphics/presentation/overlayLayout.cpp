@@ -17,7 +17,6 @@ constexpr float  LINE_MOST = 672;                           // a third of the di
 constexpr float  BAR_MOST = 1640, BAR_MOST_HEADSET = 1440;  // KytyLink's sign begins at 1666. In a headset both sides stay free
 constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // the picture's edges are out of sight there
 constexpr float  HEADSET_ROUND = 14;                        // it hangs free there, and a screen's corners are a fifth of a degree: nobody would see them
-constexpr float  SIGN_WIDTH = 270, UNDER_SIGN = 58;       // KytyLink's sign is in the upper right corner, 16 to 50
 constexpr float  UNDER_STRIP = 60, BESIDE_BAR = 40;          // FKAT's strip is at the middle of the upper edge, its bar at the left one. They lie over the overlay
 // The places of a load and of a thread's name (Row::Value::place). A name has 15 characters at most, and hardly one is as wide as so many n.
 constexpr const char* A_LOAD = "100 %";
@@ -512,9 +511,9 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 		a.x     = HEADSET_X / size;
 		a.y     = HEADSET_Y / size;
 		a.round = HEADSET_ROUND;
-	} else if (figures.link && place.at == Position::TopRight) {
-		a.y = UNDER_SIGN / size;
 	}
+	// (KytyLink's app has a sign for a weak network in the upper right corner, 16 to 50. It is there for seconds, and nobody here is told when:
+	// no room is kept for it.)
 	if (AtCenter(place.at)) {
 		a.x = Arranged::SHADOW; // (one on both sides)
 	}
@@ -531,10 +530,6 @@ Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const 
 	const auto put = [&] {
 		const float room = place.width / size - a.width;
 		a.x              = right ? room - a.x : center ? room / 2 : a.x;
-		if (figures.link && !figures.link->headset && place.at == Position::TopCenter && a.x + a.width > (place.width - SIGN_WIDTH) / size) {
-			a.y = std::max(a.y, UNDER_SIGN / size);
-			a.height -= edge;
-		}
 		a.top    = !bottom && a.y <= 0;
 		a.bottom = bottom && a.y <= 0;
 		a.y      = bottom ? place.height / size - a.height - a.y : a.y;
