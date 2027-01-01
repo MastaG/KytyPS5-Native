@@ -16,7 +16,7 @@ constexpr float  DISPLAY_WIDTH = 1920, DISPLAY_HEIGHT = 1080;
 constexpr float  LINE_MOST = 672;                           // a third of the display: it stays left of what titles have in the middle
 constexpr float  BAR_MOST = 1640, BAR_MOST_HEADSET = 1440;  // KytyLink's sign begins at 1666. In a headset both sides stay free
 constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // the picture's edges are out of sight there
-constexpr float  HEADSET_ROUND = 14;                        // it hangs free there, and a screen's corners are a fifth of a degree: nobody would see them
+constexpr float  HEADSET_ROUND = 7;                         // it hangs free there, and a screen's corners are a fifth of a degree: nobody would see them
 constexpr float  UNDER_STRIP = 60, BESIDE_BAR = 40;          // FKAT's strip is at the middle of the upper edge, its bar at the left one. They lie over the overlay
 // The places of a load and of a thread's name (Row::Value::place). A name has 15 characters at most, and hardly one is as wide as so many n.
 constexpr const char* A_LOAD = "100 %";
