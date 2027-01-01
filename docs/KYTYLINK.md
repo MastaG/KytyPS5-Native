@@ -243,7 +243,8 @@ a Kyty that does not know of either skips it: then these rows have "-", and Drop
 some numbers counted for each picture. How the game reads its controllers is looked at only while the overlay is on.
 
 **Its position in a headset.** While the app in a headset is connected, the row "Performance overlay position" on the menu's first page is the headset's: it is remembered apart from the TV's
-(`KYTY_OVERLAY_POSITION_VR`, for every game), and until it is changed there it follows the TV's. Beside the six corners and edges it has Left hand and Right hand, below that controller, and Left sleeve and
+(`KYTY_OVERLAY_POSITION_VR`, for every game), and until it is changed there it follows the TV's. So do what it shows and its size (`KYTY_OVERLAY_LEVEL_VR`, `KYTY_OVERLAY_SCALE_VR`): what is chosen
+while the headset is connected is the headset's, and the display beside it shows the same until the headset is gone; then it has its own back. Beside the six corners and edges it has Left hand and Right hand, below that controller, and Left sleeve and
 Right sleeve, on that forearm, where it is seen only while you look at it, as with a watch. Hold the arm across your body to read it. While that controller is off it is in front of the game.
 While this menu is open it can be moved, and is also seen on the sleeve: point at it with the other controller, or hold that one to it, and hold the grip. Where you let go it stays at that hand, for every game;
 the app remembers one place for the hand and one for the sleeve, and the other hand has the mirror image. Press that controller's stick while you hold it, and it is back where it was at first.

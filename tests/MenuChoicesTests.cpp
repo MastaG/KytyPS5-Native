@@ -131,6 +131,10 @@ static int                    g_overlay_percent = 100;
 static OverlayRules::Position g_overlay_at      = OverlayRules::Position::TopLeft;
 int                           PerformanceOverlayScale() noexcept { return g_overlay_percent; }
 void                          KeepPerformanceOverlay() {}
+static bool                   g_overlay_vr = false; // in a headset
+bool                          PerformanceOverlayInHeadset() noexcept { return g_overlay_vr; }
+void                          PerformanceOverlayLevelAsOnTv() {}
+void                          PerformanceOverlayScaleAsOnTv() noexcept { g_overlay_percent = 100; }
 void                          SetPerformanceOverlayScale(int percent) noexcept { g_overlay_percent = percent; }
 OverlayRules::Position        PerformanceOverlayPosition() noexcept { return g_overlay_at; }
 void                          SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept { g_overlay_at = position; }
@@ -393,6 +397,16 @@ static void OverlayForEveryGame() {
 	for (int i = 0; i < 20; i++) at().step(1);
 	position = at();
 	CHECK(position.value == "Right sleeve" && !position.can_right && position.desc.find("watch") != std::string::npos && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_POSITION_VR=right_sleeve\n");
+	// The scale as well: what is chosen in the headset is the headset's.
+	g_overlay_vr = true;
+	const std::string before_scale = text();
+	row(V2OverlayScaleRow).step(1);
+	CHECK(row(V2OverlayScaleRow).value == "125 %" && row(V2OverlayScaleRow).desc.find("TV keeps its own") != std::string::npos && text() == before_scale + "KYTY_OVERLAY_SCALE_VR=125\n");
+	row(V2OverlayScaleRow).step(-1);
+	CHECK(text() == before_scale + "KYTY_OVERLAY_SCALE_VR=100\n"); // (chosen, and not the TV's)
+	row(V2OverlayScaleRow).reset();
+	CHECK(text() == before_scale);
+	g_overlay_vr = false;
 	// A game that has the controllers as a pad: the corners and edges only, and what is chosen there is for such games.
 	Libs::Controller::g_sense = false;
 	CHECK(at().value == "Top-center" && at().desc.find("does not use VR controllers") != std::string::npos);

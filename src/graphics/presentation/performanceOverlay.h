@@ -33,6 +33,11 @@ void              SetPerformanceOverlayMode(int mode) noexcept;
 // How large the new one is drawn, in percent: one of OverlayRules::SCALES.
 [[nodiscard]] int PerformanceOverlayScale() noexcept;
 void              SetPerformanceOverlayScale(int percent) noexcept;
+// While an app in a headset is connected, the level and the scale are the headset's, as is what is chosen then; when it goes, the display has its own back. One that was never chosen there is as on the
+// display, and that is so again after AsOnTv.
+[[nodiscard]] bool PerformanceOverlayInHeadset() noexcept;
+void               PerformanceOverlayLevelAsOnTv();
+void               PerformanceOverlayScaleAsOnTv() noexcept;
 // The new overlay: its level, or that it is off, is kept for every game and the next start (menuEveryGame.h), unless
 // this game has a level of its own. The F2 keys do it themselves.
 void                                 KeepPerformanceOverlay();
@@ -42,7 +47,7 @@ void                                 SetPerformanceOverlayPosition(OverlayRules:
 // `hands`: the title has opened the VR controllers' ports. For one that has not they are a pad: no overlay hangs at a hand or a sleeve, and where one was chosen such titles have a corner of their own.
 [[nodiscard]] std::optional<OverlayRules::Position> PerformanceOverlayVrPosition(bool hands = true) noexcept;
 void                                 SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position, bool hands = true) noexcept;
-// Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE, KYTY_OVERLAY_POSITION, KYTY_OVERLAY_POSITION_VR), for the new overlay.
+// Once, before the first picture: what the player chose for every game (KYTY_OVERLAY_LEVEL, KYTY_OVERLAY_SCALE, KYTY_OVERLAY_POSITION, KYTY_OVERLAY_POSITION_VR, KYTY_OVERLAY_LEVEL_VR, KYTY_OVERLAY_SCALE_VR), for the new overlay.
 void StartPerformanceOverlay() noexcept;
 
 // Changes when the panel needs a repaint without a guest flip (toggled, or the guest stalled).

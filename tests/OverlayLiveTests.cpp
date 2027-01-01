@@ -303,6 +303,51 @@ int main() {
 		unsetenv("KYTY_EVERY_GAME_OVERRIDDEN");
 		start("bar", nullptr);
 		CHECK(PerformanceOverlayMode() == 3);
+		// In a headset the level and the scale are as on the display until others are chosen there. Those are the headset's alone, now and at the next start.
+		const auto headset = [](bool there) {
+			Vr::g_headset_app = there ? Vr::HeadsetApp::ForArm : Vr::HeadsetApp::None;
+			Vr::HeadsetAppChanged(true);
+		};
+		SetPerformanceOverlayScale(150);
+		const auto flat = [] { return PerformanceOverlayMode() == 3 && PerformanceOverlayScale() == 150 && !PerformanceOverlayInHeadset(); };
+		headset(true);
+		CHECK(PerformanceOverlayInHeadset() && PerformanceOverlayMode() == 3 && PerformanceOverlayScale() == 150);
+		SetPerformanceOverlayMode(4);
+		KeepPerformanceOverlay();
+		SetPerformanceOverlayScale(75);
+		CHECK(kept() == own + "KYTY_OVERLAY_LEVEL_VR=panel\n");
+		headset(false);
+		CHECK(flat());
+		headset(true);
+		CHECK(PerformanceOverlayMode() == 4 && PerformanceOverlayScale() == 75);
+		Vr::HeadsetAppChanged(false); // (switched off in the menu)
+		CHECK(flat());
+		Vr::HeadsetAppChanged(true);
+		TogglePerformanceOverlay(); // off there, and on again with the level of there
+		CHECK(PerformanceOverlayMode() == 0 && kept() == own + "KYTY_OVERLAY_LEVEL_VR=off\n");
+		headset(false);
+		CHECK(flat());
+		headset(true);
+		CHECK(PerformanceOverlayMode() == 0);
+		PerformanceOverlayLevelAsOnTv();
+		PerformanceOverlayScaleAsOnTv();
+		CHECK(PerformanceOverlayMode() == 3 && PerformanceOverlayScale() == 150 && kept() == own);
+		headset(false);
+		CHECK(flat());
+		// Off on the display, and seen in the headset from the start; F2 has the display's level afterwards.
+		setenv("KYTY_OVERLAY_LEVEL_VR", "line", 1);
+		setenv("KYTY_OVERLAY_SCALE_VR", "100", 1);
+		start(nullptr, "bar");
+		CHECK(PerformanceOverlayMode() == 0);
+		headset(true);
+		CHECK(PerformanceOverlayMode() == 2 && PerformanceOverlayEnabled() && PerformanceOverlayScale() == 100);
+		headset(false);
+		CHECK(PerformanceOverlayMode() == 0 && !PerformanceOverlayEnabled());
+		TogglePerformanceOverlay();
+		CHECK(PerformanceOverlayMode() == 3 && kept() == own + "KYTY_OVERLAY_LEVEL=bar\n");
+		unsetenv("KYTY_OVERLAY_LEVEL_VR");
+		unsetenv("KYTY_OVERLAY_SCALE_VR");
+		start("bar", nullptr);
 		unsetenv("KYTY_MENU_SETTINGS");
 		std::filesystem::remove_all(folder);
 		g_line.clear();

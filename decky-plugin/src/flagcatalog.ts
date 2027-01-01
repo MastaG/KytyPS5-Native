@@ -315,8 +315,32 @@ export const FLAG_TABS: FlagTab[] = [
             with: "KYTY_OVERLAY_NEW",
           },
           {
+            ...f("KYTY_OVERLAY_LEVEL_VR", "Performance overlay in a headset", "As on the TV", "For the new performance overlay while a headset with KytyLink is connected: what it shows there. The Home menu has the same choice then, and the TV keeps its own", [
+              ["off", "Off"],
+              ["fps", "FPS"],
+              ["line", "Line"],
+              ["bar", "Bar"],
+              ["panel", "Panel"],
+              ["full", "Full"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
             ...f("KYTY_OVERLAY_SCALE", "Performance overlay scale", "100 %", "For the new performance overlay: its size. When large, it leaves out what has no room. The Home menu has the same choice while the overlay is shown", [
               ["75", "75 %"],
+              ["125", "125 %"],
+              ["150", "150 %"],
+              ["175", "175 %"],
+              ["200", "200 %"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
+            ...f("KYTY_OVERLAY_SCALE_VR", "Performance overlay scale in a headset", "As on the TV", "For the new performance overlay while a headset with KytyLink is connected: its size there. The Home menu has the same choice then, and the TV keeps its own", [
+              ["75", "75 %"],
+              ["100", "100 %"],
               ["125", "125 %"],
               ["150", "150 %"],
               ["175", "175 %"],

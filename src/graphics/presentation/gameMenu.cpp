@@ -1542,7 +1542,15 @@ void KeepOverlay(const char* key, const std::string& value) {
 }
 void SetOverlayScale(int percent) {
 	SetPerformanceOverlayScale(percent);
-	KeepOverlay("KYTY_OVERLAY_SCALE", percent == 100 ? "" : std::to_string(percent));
+	PerformanceOverlayInHeadset() ? KeepOverlay("KYTY_OVERLAY_SCALE_VR", std::to_string(percent)) : KeepOverlay("KYTY_OVERLAY_SCALE", percent == 100 ? "" : std::to_string(percent));
+}
+void ResetOverlayScale() {
+	if (PerformanceOverlayInHeadset()) {
+		PerformanceOverlayScaleAsOnTv();
+		KeepOverlay("KYTY_OVERLAY_SCALE_VR", "");
+	} else {
+		SetOverlayScale(100);
+	}
 }
 void SetOverlayPosition(OverlayRules::Position position) {
 	SetPerformanceOverlayPosition(position);
@@ -3781,11 +3789,13 @@ void V2OverlayRows(V2Page& p) {
 	r.value     = MonitoringLabel(mode);
 	r.can_left  = mode > 0;
 	r.can_right = mode < PerformanceOverlayModes() - 1;
-	r.desc      = OwnMonitoring() ? "This game starts with its own level (Decky, Flags). A change here lasts until it is closed."
+	const bool vr = PerformanceOverlayInHeadset();
+	r.desc      = OwnMonitoring(vr ? "KYTY_OVERLAY_LEVEL_VR" : "KYTY_OVERLAY_LEVEL") ? "This game starts with its own level (Decky, Flags). A change here lasts until it is closed."
+	              : vr                    ? "In the headset. The TV keeps its own. Line: what runs. Bar: the machine too. Panel: with a graph. Full: everything."
 	              : OverlayLive::Chosen() ? "Line: what runs. Bar: the machine too. Panel: with a graph. Full: everything."
 	                                    : "Bar: one line with CPU, GPU, memory and the time. Compact: also a frame-time graph. Full: everything.";
 	r.step      = [](int d) { StepMonitoring(d); };
-	r.reset     = [] { SetPerformanceOverlayMode(0); KeepPerformanceOverlay(); g_revision.fetch_add(1, std::memory_order_acq_rel); };
+	r.reset     = [vr] { vr ? PerformanceOverlayLevelAsOnTv() : (SetPerformanceOverlayMode(0), KeepPerformanceOverlay()); g_revision.fetch_add(1, std::memory_order_acq_rel); };
 	p.rows.push_back(std::move(r));
 }
 
@@ -3832,10 +3842,12 @@ void V2OverlayScaleRow(V2Page& p) {
 	r.value     = std::to_string(PerformanceOverlayScale()) + " %";
 	r.can_left  = at > 0;
 	r.can_right = at < last;
-	r.desc      = OwnMonitoring("KYTY_OVERLAY_SCALE") ? "This game starts with its own scale (Decky, Flags). A change here lasts until it is closed."
+	const bool vr = PerformanceOverlayInHeadset();
+	r.desc      = OwnMonitoring(vr ? "KYTY_OVERLAY_SCALE_VR" : "KYTY_OVERLAY_SCALE") ? "This game starts with its own scale (Decky, Flags). A change here lasts until it is closed."
+	              : vr ? "The overlay's size in the headset. The TV keeps its own."
 	                                                  : "The overlay's size. When large, it leaves out what has no room.";
 	r.step      = [at, last](int d) { SetOverlayScale(OverlayRules::SCALES[static_cast<size_t>(std::clamp(at + (d < 0 ? -1 : 1), 0, last))]); };
-	r.reset     = [] { SetOverlayScale(100); };
+	r.reset     = [] { ResetOverlayScale(); };
 	p.rows.push_back(std::move(r));
 }
 

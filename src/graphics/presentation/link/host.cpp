@@ -562,6 +562,7 @@ void Host::Work() {
 static void SetHeadsetApp(Vr::HeadsetApp now) {
 	if (Vr::g_headset_app.exchange(now) != now) {
 		Vr::g_link_revision++; // (the menu's row is another)
+		Vr::HeadsetAppChanged(Vr::HeadsetSwitchedOn());
 	}
 }
 

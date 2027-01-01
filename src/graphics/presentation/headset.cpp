@@ -322,6 +322,7 @@ void SwitchHeadset(bool on) {
 			HeadsetShowsNothing();
 		}
 		Controller::PadPartsChanged(); // (a title's Sense controllers are an ordinary pad without it)
+		HeadsetAppChanged(on);
 	}
 }
 

@@ -46,6 +46,13 @@ inline std::atomic<uint64_t> g_link_revision {0};
 // KytyLink's app in a headset, while one is connected: the performance overlay has a position of its own there. ForArm: it can hang it at a hand or a sleeve, which an older one cannot.
 enum class HeadsetApp : uint8_t { None, InView, ForArm };
 inline std::atomic<HeadsetApp> g_headset_app {HeadsetApp::None};
+// Called when such an app came or went, or the headset was switched on or off in the menu: the performance overlay has settings of its own while there is one.
+inline std::atomic<void (*)(bool there)> g_headset_app_changed {nullptr};
+inline void HeadsetAppChanged(bool switched_on) {
+	if (const auto tell = g_headset_app_changed.load()) {
+		tell(switched_on && g_headset_app != HeadsetApp::None);
+	}
+}
 // Whether the device of KytyLink's app may end the title in Kyty's menu, and see the code of a new one (link/host.cpp). Asked when a button is pressed there, and for each picture with a code.
 inline std::atomic<bool (*)()> g_app_may_leave {nullptr};
 // The title has shown its first picture (videoOut.cpp), and when that was. A title's next program begins anew.
