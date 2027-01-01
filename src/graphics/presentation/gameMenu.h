@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_GAMEMENU_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_GAMEMENU_H_
 
+#include "graphics/presentation/keyboardKeys.h"
 #include "graphics/presentation/overlayLive.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/host_gpu/vulkanCommon.h"
@@ -70,8 +71,10 @@ void                   GameMenuIdleTick() noexcept;
 // as a user texture; null when it cannot be decoded. Shared by the menu's trophy list and the trophy popup.
 [[nodiscard]] std::unique_ptr<ImTextureData> DecodeMenuIcon(const std::vector<std::byte>& png, int px);
 
-// The game's message box (Libs::Dialog::SystemDialog, Kind::Message) as one of the menu's dialog cards. Present thread, as DrawGameMenu.
+// The game's message box (Libs::Dialog::SystemDialog, Kind::Message) as one of the menu's dialog cards; the boxes with a title (sign-in, error,
+// Kyty's own notice) too. Present thread, as DrawGameMenu.
 struct MessageCard {
+	std::string              title; // empty: the text is the message itself
 	std::string              text;
 	std::vector<std::string> buttons;
 	int                      focus  = 0;
@@ -93,6 +96,23 @@ struct SaveCardRow {
 	std::string when;
 };
 int DrawSaveListCard(const std::string& title, const std::vector<SaveCardRow>& rows, int focus, const std::string& circle, vk::Extent2D extent);
+
+// The on-screen keyboard (keyboardKeys.h) in the same style, in the place the title gives it: nothing behind it is darkened, the title shows
+// there what the text is for. Gives the key under the mouse.
+struct KeyboardCard {
+	std::string            title; // empty: none
+	std::u16string         text;
+	size_t                 caret = 0; // in `text`
+	std::string            hint;      // in place of an empty text
+	std::string            count;     // "3 / 16"; empty: not said
+	bool                   multiline = false;
+	bool                   pad       = true; // the title lets a controller type
+	const Keyboard::Rows*  rows      = nullptr;
+	Keyboard::At           focus;
+	float                  x = 0, y = 0, width = 0, height = 0;
+	float                  scale = 1.0f; // 1: a picture of 2160 lines
+};
+std::optional<Keyboard::At> DrawKeyboardCard(const KeyboardCard& card);
 
 // The code that a new device has to type (link/linkedDevices.h), over the game and over the menu: in tiles of its own at the top, away from `device`, the name that this
 // device gives itself.

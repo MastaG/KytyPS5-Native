@@ -33,6 +33,9 @@ void                     HideSplashScreen();
 void                     InitializeSystemOverlayInput(SDL_Window* window);
 void                     ShutdownSystemOverlayInput();
 bool                     ProcessSystemOverlayInput(const SDL_Event& event);
+// The Home menu has opened or closed, and took the pads' events in between: a trigger that is held now has to be let go before the keyboard
+// counts it, and one that was let go meanwhile is free again. Also asked when something of the title's opens and when a pad goes.
+void                     SystemOverlayLooksAtTriggers();
 SystemOverlayVisualState GetSystemOverlayVisualState() noexcept;
 void                     NotifyTrophyUnlocked(std::string_view name, int32_t grade,
                                               std::span<const std::byte> icon_png);
