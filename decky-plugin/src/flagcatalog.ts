@@ -196,8 +196,14 @@ export const FLAG_TABS: FlagTab[] = [
         ],
       },
       {
-        title: "HDR calibration",
+        title: "HDR",
         flags: [
+          {
+            ...f("KYTY_SDR_OUTPUT", "SDR games in SDR", "On", "With the screen in HDR, a game that shows SDR takes it to SDR while it runs, as a PS5 does with HDR on when supported: your screen's own SDR settings apply. It happens about five seconds into the game and may blink; HDR is back when the game ends, or when the game goes to HDR itself. Off: the SDR picture is shown inside HDR, at the SDR brightness set in Steam. Needs gamescope 3.17", [
+              ["0", "Off"],
+            ]),
+            needs: "sdr_output",
+          },
           f("KYTY_HDR_PEAK_NITS", "Display peak brightness (nits)", "981", "What a game is told when it asks for the console's HDR adjustment: the brightest small highlight your display shows. Games that ask fit their HDR picture to it; a value above what the display can do loses detail in highlights. Read at game start. Not used in SDR. Not tried in games yet", nums("400", "500", "600", "700", "800", "981", "1000", "1200", "1500", "2000", "4000")),
           f("KYTY_HDR_FRAME_NITS", "Display full-screen brightness (nits)", "637", "The brightest level your display holds over the whole screen; never above the peak (a higher value is not used, and the peak is answered instead when the peak is lower than this default)", nums("200", "300", "400", "500", "637", "800", "1000")),
           f("KYTY_HDR_MIN_NITS", "Display darkest level (nits)", "0.125", "The darkest level above black your display shows; 0 for an OLED", nums("0", "0.005", "0.05", "0.125", "0.3")),
@@ -264,6 +270,11 @@ export const FLAG_TABS: FlagTab[] = [
               ["off", "No VRR"],
             ]),
             needs: "vrr_tell",
+            screen: "vrr",
+          },
+          {
+            ...f("KYTY_VRR_PEG_DISPLAY", "Fixed rate on the screen too", "Off", "Some games ask for a fixed refresh rate, often where their own VRR option is off. On: the screen leaves VRR until the game asks for it back, as on the console. Pictures that come late are then more uneven. Off: only Kyty times the pictures at the fixed rate and the screen stays in VRR. A screen whose rate is no multiple of the game's, such as 144 Hz, stays in VRR either way", ONOFF),
+            needs: "vrr_peg",
             screen: "vrr",
           },
           f("KYTY_MENU_PAUSE", "Pause in menu", "On", "While the Home menu or Steam's in KytyLink is open, the game is told a menu covers it. A game that checks this pauses itself and goes on when the menu closes; one that does not check keeps running. Online games usually keep running by design. The Home menu has the same choice (Settings, Console), where it takes effect at once; both change the same setting for every game, and a value on a game's own page wins for that game", [

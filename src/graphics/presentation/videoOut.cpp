@@ -1900,6 +1900,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 				between    = false;
 			}
 			last_output = output;
+			Vrr::NoteVblankHz(hz);
 		}
 		TellVrrChange();
 		const bool vrr_now  = Vrr::Active();

@@ -43,6 +43,7 @@
 #include "loader/taaJitterOrder.h"
 #endif
 #include "loader/selfStop.h"
+#include "loader/stackWalk.h"
 #include "loader/symbolDatabase.h"
 #include "loader/systemContent.h"
 #include "loader/timeStep.h"
@@ -84,7 +85,7 @@
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
 #include <dlfcn.h>
-#include <execinfo.h>
+#include <fcntl.h>
 #endif
 
 namespace Libs::LibKernel {
@@ -1068,6 +1069,28 @@ struct GuestStackFrame {
 
 static bool IsReadableRange(uint64_t addr, uint64_t size);
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+// process_vm_readv refuses memory without page structs (VM_PFNMAP: what a GPU buffer backs, the stacks of a title's threads among it),
+// though the thread itself reads it. write() copies as the thread would and answers EFAULT instead of raising a signal, so a pipe carries
+// the bytes. The spare one is made beforehand, for a process that has used up its file descriptors.
+static int g_spare_pipe[2] = {-1, -1};
+
+static bool CopyThroughPipe(uint64_t from, void* to, size_t size) { // size: up to PIPE_BUF
+	int        ends[2];
+	const bool own = pipe2(ends, O_CLOEXEC | O_NONBLOCK) == 0;
+	if (!own) {
+		std::copy(std::begin(g_spare_pipe), std::end(g_spare_pipe), ends);
+	}
+	const auto length = static_cast<ssize_t>(size);
+	const bool copied = ends[0] >= 0 && write(ends[1], reinterpret_cast<const void*>(from), size) == length && read(ends[0], to, size) == length;
+	if (own) {
+		close(ends[0]);
+		close(ends[1]);
+	}
+	return copied;
+}
+#endif
+
 static int WalkGuestStack(uint64_t rbp, uint64_t rsp, void** stack, int capacity) {
 	constexpr uintptr_t STACK_SIZE = 1024u * 1024u;
 	const uintptr_t     code_start = SYSTEM_RESERVED + CODE_BASE_OFFSET;
@@ -1153,7 +1176,8 @@ static bool IsReadableRange(uint64_t addr, uint64_t size) {
 		iovec remote {reinterpret_cast<void*>(current), sizeof(probe)};
 
 		if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) !=
-		    static_cast<ssize_t>(sizeof(probe))) {
+		        static_cast<ssize_t>(sizeof(probe)) &&
+		    !CopyThroughPipe(current, &probe, sizeof(probe))) {
 			return false;
 		}
 
@@ -1170,6 +1194,126 @@ static bool IsReadableRange(uint64_t addr, uint64_t size) {
 }
 
 static KYTY_MS_ABI uint8_t* TlsMainGetAddr();
+
+// Never by the thread's own reading: other threads go on and may unmap the memory meanwhile, and a second fault in the handler ends the
+// process with the report half written.
+static bool ReadMemorySafely(uint64_t from, void* to, size_t size) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	iovec local {to, size};
+	iovec remote {reinterpret_cast<void*>(from), size};
+	return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size) || CopyThroughPipe(from, to, size);
+#else
+	if (!IsReadableRange(from, size)) {
+		return false;
+	}
+	std::memcpy(to, reinterpret_cast<const void*>(from), size);
+	return true;
+#endif
+}
+
+static bool FindAnyModule(uint64_t address, StackWalk::Module* module) {
+	return StackWalk::Modules::Find(address, module) || StackWalk::FindHostModule(address, module);
+}
+
+static int WalkFromFault(const Common::HostException::ExceptionInfo& info, StackWalk::Frame* frames, int capacity) {
+	StackWalk::Registers registers;
+	const uint64_t       values[] = {info.rax, info.rdx, info.rcx, info.rbx, info.rsi, info.rdi, info.rbp, info.rsp, info.r8,
+	                                 info.r9,  info.r10, info.r11, info.r12, info.r13, info.r14, info.r15, info.exception_address};
+	static_assert(std::size(values) == StackWalk::REGISTERS);
+	for (size_t i = 0; i < std::size(values); i++) {
+		registers.Set(static_cast<StackWalk::Register>(i), values[i]);
+	}
+	return StackWalk::Walk(registers, FindAnyModule, ReadMemorySafely, frames, capacity);
+}
+
+static void PrintCallStack(const StackWalk::Frame* frames, int depth) {
+	std::printf("call stack (%d):\n", depth);
+	for (int i = 0; i < depth; i++) {
+		const auto&       frame = frames[i];
+		StackWalk::Module module;
+		const bool        known = FindAnyModule(frame.pc, &module);
+		const char*       guess = frame.certain ? "" : " (a guess)";
+		if (!known) {
+			std::printf("  [%2d] %016" PRIx64 " (no module)%s\n", i, frame.pc, guess);
+			continue;
+		}
+		std::printf("  [%2d] %016" PRIx64 " %s+0x%" PRIx64 "%s\n", i, frame.pc, module.name, frame.pc - module.start, guess);
+		// What the title's function kept in the registers that a callee leaves alone: often the object it works on.
+		if (i != 0 && StackWalk::Modules::Find(frame.pc, &module)) {
+			static constexpr struct {
+				StackWalk::Register number;
+				const char*         name;
+			} KEPT[] = {{StackWalk::RBX, "rbx"}, {StackWalk::RBP, "rbp"}, {StackWalk::R12, "r12"},
+			            {StackWalk::R13, "r13"}, {StackWalk::R14, "r14"}, {StackWalk::R15, "r15"}};
+			std::printf("      ");
+			for (const auto& kept: KEPT) {
+				if (frame.registers.Knows(kept.number)) {
+					std::printf(" %s=%" PRIx64, kept.name, frame.registers.value[kept.number]);
+				}
+			}
+			std::printf("\n");
+		}
+	}
+}
+
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+// What lay behind the registers of the crash and of the title's callers, and the stack. In a file of its own (KYTY_CRASH_MEMORY_FILE,
+// which the run script names), as it is the title's memory: the log is what people pass on. KYTY_CRASH_MEMORY=0: not written.
+static void WriteCrashMemory(const StackWalk::Frame* frames, int depth) {
+	constexpr uint64_t BEFORE = 64;
+	constexpr uint64_t SIZE   = 384;
+	constexpr uint64_t STACK  = 8192;
+	constexpr int      PLACES = 96;
+	const char*        path   = std::getenv("KYTY_CRASH_MEMORY_FILE");
+	const char*        on     = std::getenv("KYTY_CRASH_MEMORY");
+	if (path == nullptr || *path == 0 || (on != nullptr && on[0] == '0') || depth <= 0) {
+		return;
+	}
+	const int file = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (file < 0) {
+		return;
+	}
+	auto dump = [file](uint64_t from, uint64_t size) {
+		for (uint64_t at = from; at < from + size; at += 32) {
+			uint64_t words[4];
+			if (ReadMemorySafely(at, words, sizeof(words))) {
+				dprintf(file, "%016" PRIx64 ": %016" PRIx64 " %016" PRIx64 " %016" PRIx64 " %016" PRIx64 "\n", at, words[0], words[1],
+				        words[2], words[3]);
+			}
+		}
+	};
+	static constexpr const char* NAMES[] = {"rax", "rdx", "rcx", "rbx", "rsi", "rdi", "rbp", "rsp",
+	                                        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+	uint64_t                     done[PLACES];
+	int                          places = 0;
+	const uint64_t               stack  = frames[0].registers.value[StackWalk::RSP] & ~uint64_t {31};
+	for (int i = 0; i < depth; i++) {
+		StackWalk::Module module;
+		if (i != 0 && !StackWalk::Modules::Find(frames[i].pc, &module)) {
+			continue; // (of Kyty's own functions only the one that crashed)
+		}
+		for (size_t r = 0; r < std::size(NAMES); r++) {
+			const auto number = static_cast<StackWalk::Register>(r);
+			const auto value  = frames[i].registers.value[r];
+			if (number == StackWalk::RSP || !frames[i].registers.Knows(number) || value < 0x10000 || (value >= stack && value < stack + STACK)) {
+				continue;
+			}
+			const uint64_t from = (value & ~uint64_t {31}) - BEFORE;
+			if (places >= PLACES || std::find(done, done + places, from) != done + places || !IsReadableRange(value & ~uint64_t {31}, 32)) {
+				continue;
+			}
+			done[places++] = from;
+			dprintf(file, "-- frame %d, %s = %016" PRIx64 "\n", i, NAMES[r], value);
+			dump(from, SIZE);
+		}
+	}
+	dprintf(file, "-- stack\n");
+	dump(stack, STACK);
+	close(file);
+	const char* slash = std::strrchr(path, '/');
+	std::printf("the memory behind these registers: %s (beside the log; it holds the title's data)\n", slash != nullptr ? slash + 1 : path);
+}
+#endif
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
 // `mov <reg>, gs:[0]` (PatchProgram's form of the guest's fs:[0] read) on a thread whose gs base is not
@@ -1355,43 +1499,15 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 			}
 			std::printf("\n");
 		}
-		// Guest return addresses along the rbp chain. Lock-free on purpose (FindProgramByAddr takes
-		// the linker mutex): only the main program is named, as eboot+<ELF vaddr>.
-		{
-			void*       guest_frames[32];
-			const int   depth        = WalkGuestStack(info->rbp, info->rsp, guest_frames,
-			                                          static_cast<int>(std::size(guest_frames)));
-			std::printf("guest frames (rbp chain, %d):\n", depth);
-			for (int i = 0; i < depth; i++) {
-				const auto addr = reinterpret_cast<uint64_t>(guest_frames[i]);
-				if (InMainProgram(addr)) {
-					std::printf("  [%2d] %016" PRIx64 " eboot+0x%" PRIx64 "\n", i, addr,
-					            addr - g_tls_main_program->base_vaddr);
-				} else {
-					std::printf("  [%2d] %016" PRIx64 "\n", i, addr);
-				}
-			}
-		}
+		// Each place as module+offset: the title's with the modules of its dump, Kyty's with the link map of its build, which
+		// kytyps5-crash-names.py puts in beside the log. What was found so far goes out first.
+		std::fflush(stdout);
+		StackWalk::Frame frames[40];
+		const int        depth = WalkFromFault(*info, frames, static_cast<int>(std::size(frames)));
+		PrintCallStack(frames, depth);
+		std::fflush(stdout);
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
-		// Host frames as module+offset, so a crash in emulator code can be symbolized afterwards
-		// (llvm-symbolizer --obj=kyty_emulator 0xOFFSET) without knowing the PIE load base.
-		auto print_frame = [](const char* what, uint64_t addr) {
-			Dl_info dl {};
-			if (dladdr(reinterpret_cast<void*>(addr), &dl) != 0 && dl.dli_fname != nullptr) {
-				std::printf("  %s %016" PRIx64 " %s+0x%" PRIx64 "%s%s\n", what, addr, dl.dli_fname,
-				            addr - reinterpret_cast<uint64_t>(dl.dli_fbase), dl.dli_sname != nullptr ? " " : "",
-				            dl.dli_sname != nullptr ? dl.dli_sname : "");
-			} else {
-				std::printf("  %s %016" PRIx64 " (no module)\n", what, addr);
-			}
-		};
-		std::printf("host frames:\n");
-		print_frame("pc   ", info->exception_address);
-		void*     frames[32];
-		const int count = backtrace(frames, 32);
-		for (int i = 0; i < count; i++) {
-			print_frame("frame", reinterpret_cast<uint64_t>(frames[i]));
-		}
+		WriteCrashMemory(frames, depth);
 #endif
 		std::fflush(stdout);
 	}
@@ -2735,6 +2851,11 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 		LOGF("tls_handler_size       = 0x%016" PRIx64 "\n", tls_handler_size);
 	}
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	if (g_spare_pipe[0] < 0 && pipe2(g_spare_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+		g_spare_pipe[0] = g_spare_pipe[1] = -1;
+	}
+#endif
 	if (!Common::HostException::InstallHandler(KytyExceptionHandler)) {
 		EXIT("Failed to install the required vectored exception handler\n");
 	}
@@ -2812,11 +2933,15 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			program->proc_param_vaddr = phdr[i].p_vaddr + program->base_vaddr;
 		}
 
-		if (patch_guest_instructions && phdr[i].p_type == PT_GNU_EH_FRAME) {
+		if (phdr[i].p_type == PT_GNU_EH_FRAME) {
 			eh_frame_header_addr = phdr[i].p_vaddr + program->base_vaddr;
 			eh_frame_header_size = phdr[i].p_memsz;
 		}
 	}
+
+	// (for the call stack of a crash report; the main program is the eboot whatever its file is called)
+	StackWalk::Modules::Add(program->base_vaddr, program->mapped_size, eh_frame_header_addr,
+	                        is_shared ? Common::PathToString(program->file_name.filename()).c_str() : "eboot");
 
 	if (patch_guest_instructions) {
 		std::vector<uintptr_t> function_starts;
@@ -2908,6 +3033,7 @@ void RuntimeLinker::DeleteProgram(Program* p) {
 
 	if (program->base_vaddr != 0 || program->mapped_size != 0) {
 		EXIT_IF(program->base_vaddr == 0 || program->mapped_size == 0);
+		StackWalk::Modules::Remove(program->base_vaddr);
 		if (program->instruction_trampoline_size != 0) {
 			UnregisterGuestInstructionPatchModule(reinterpret_cast<void*>(program->base_vaddr));
 		}

@@ -1,6 +1,7 @@
 #include "graphics/presentation/vrr.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -8,9 +9,13 @@
 
 #if defined(KYTY_DIRECT_PRESENT) && KYTY_DIRECT_PRESENT
 #include <algorithm>
-#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <future>
+#include <memory>
 #include <thread>
+#include <unistd.h>
+#include <utility>
 #include <vector>
 #include <xcb/xcb.h>
 #endif
@@ -26,6 +31,9 @@ std::atomic<uint32_t> g_fps_limit {0};
 std::atomic<float>    g_window_hz {0};
 std::atomic<bool>     g_pegged {false};
 std::atomic<bool>     g_headset {false};
+std::atomic<uint32_t> g_vblank_hz {0};
+std::atomic<int64_t>  g_peg_changed {0}; // when the title pegged or unpegged last; steady clock, ns
+std::atomic<bool>     g_left_vrr {false}; // the screen is out of VRR for the title's fixed rate, and only for that: the title is still told of VRR (Told)
 std::atomic<uint32_t> g_screen_range {0}; // lowest << 16 | highest (ScreenRange)
 const char*           g_screens_folder = "/sys/class/drm"; // (a test has its own)
 std::once_flag        g_started;
@@ -70,6 +78,16 @@ void LookAtScreens() {
 	std::fprintf(stderr, "video out: %s\n", line.c_str());
 	said = std::move(line);
 }
+int64_t SteadyNs() {
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+bool PegReachesDisplay() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_VRR_PEG_DISPLAY");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
 // Whether anybody needs to know the range.
 bool RangeMatters() {
 	return TellsTitle() && Mode() != 0;
@@ -102,6 +120,17 @@ bool Cardinal(xcb_connection_t* conn, xcb_window_t root, xcb_atom_t atom, uint32
 	return ok;
 }
 
+// Whether the property is Kyty's own 0 (HELD_MARK).
+bool IsHeld(xcb_connection_t* conn, xcb_window_t root, xcb_atom_t atom) {
+	auto* reply = xcb_get_property_reply(conn, xcb_get_property(conn, 0, root, atom, XCB_ATOM_CARDINAL, 0, 2), nullptr);
+	if (reply == nullptr) return false;
+	uint32_t   value[2] {};
+	const bool two = reply->type == XCB_ATOM_CARDINAL && reply->format == 32 && xcb_get_property_value_length(reply) >= 8;
+	if (two) std::memcpy(value, xcb_get_property_value(reply), sizeof(value));
+	std::free(reply);
+	return two && value[0] == 0 && value[1] == HELD_MARK;
+}
+
 // gamescope's root window on one X display, on a connection of its own (xcb is thread-safe; SDL's Xlib
 // display stays the window's).
 struct Root {
@@ -110,6 +139,7 @@ struct Root {
 	xcb_atom_t        feedback = XCB_ATOM_NONE;
 	xcb_atom_t        refresh  = XCB_ATOM_NONE;
 	xcb_atom_t        limit    = XCB_ATOM_NONE;
+	xcb_atom_t        enabled  = XCB_ATOM_NONE;
 	std::string       name;
 
 	bool Connect(const std::string& display) {
@@ -127,6 +157,7 @@ struct Root {
 		feedback = Atom(conn, "GAMESCOPE_VRR_FEEDBACK");
 		refresh  = Atom(conn, "GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK");
 		limit    = Atom(conn, "GAMESCOPE_FPS_LIMIT");
+		enabled  = Atom(conn, "GAMESCOPE_VRR_ENABLED");
 		name     = display;
 		return true;
 	}
@@ -197,6 +228,142 @@ bool Take(const Said& said) {
 	return g_fps_limit.exchange(said.limit, std::memory_order_relaxed) != said.limit;
 }
 
+// The title's fixed rate on the screen (KYTY_VRR_PEG_DISPLAY). Poll's thread has it; g_hold_mutex is for the emulator's end, which may come meanwhile.
+struct Hold {
+	bool    held = false, said_unfit = false;
+	int64_t given_up = -1; // g_peg_changed of the peg during which somebody else wrote the property
+	int64_t back_at  = 0;  // VRR was asked for again and has not come yet; 0: no
+};
+std::mutex              g_hold_mutex;
+bool                    g_ends = false; // the emulator: nothing is asked any more
+std::mutex              g_wake_mutex;
+std::condition_variable g_wake;
+bool                    g_woken = false;
+void Wake() {
+	{
+		std::lock_guard lock(g_wake_mutex);
+		g_woken = true;
+	}
+	g_wake.notify_one();
+}
+
+void AskVrr(const Root& root, bool on) {
+	const uint32_t value[] = {on ? 1u : 0u, HELD_MARK};
+	xcb_change_property(root.conn, XCB_PROP_MODE_REPLACE, root.root, root.enabled, XCB_ATOM_CARDINAL, 32, on ? 1 : 2, value);
+	xcb_flush(root.conn);
+}
+// Until gamescope has done what it was asked, or 400 ms: it took 60 (3.17.1).
+void AwaitVrr(const Root& root, bool on) {
+	for (int i = 0; i < 20 && (Ask(root).vrr != 0) != on; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+}
+// An emulator before this one (a game's, or this title's program before it started another) ended while it had the screen out of VRR.
+bool PutLeftoverBack(const Root& root) {
+	if (!IsHeld(root.conn, root.root, root.enabled)) return false;
+	AskVrr(root, true);
+	std::fprintf(stderr, "video out: VRR was still off for a fixed rate from before this start: it is asked on again\n");
+	return true;
+}
+
+HoldStep HoldRound(const Root& root, Hold& hold) {
+	const std::lock_guard lock(g_hold_mutex);
+	if (g_ends) return HoldStep::None;
+	const int64_t  changed = g_peg_changed.load(std::memory_order_relaxed);
+	const bool     pegged = g_pegged.load(std::memory_order_relaxed), headset = g_headset.load(std::memory_order_relaxed);
+	const uint32_t hz = DisplayHz(), vblank = g_vblank_hz.load(std::memory_order_relaxed);
+	const bool     fits = FixedRateFits(hz, vblank);
+	const Said     said = Ask(root);
+	HoldNow        now {.wanted   = pegged && fits && PegReachesDisplay() && Mode() != 0 && !headset,
+	                    .stood    = static_cast<double>(SteadyNs() - changed) * 1e-9,
+	                    .at_once  = pegged || headset,
+	                    .held     = hold.held,
+	                    .ours     = hold.held && IsHeld(root.conn, root.root, root.enabled),
+	                    .given_up = hold.given_up == changed,
+	                    .in_use   = said.vrr != 0};
+	if (uint32_t value = 0; Cardinal(root.conn, root.root, root.enabled, &value)) now.enabled = value;
+	if (pegged && !fits && now.in_use && !hold.said_unfit && hz != 0 && vblank != 0) {
+		hold.said_unfit = true;
+		std::fprintf(stderr, "video out: the screen stays in VRR at the title's fixed rate: its %u Hz are no multiple of %u\n", hz, vblank);
+	}
+	// What the title is told goes by the screen alone again once VRR is back, or does not come.
+	if (hold.back_at != 0 && (now.in_use || SteadyNs() - hold.back_at > 2'000'000'000)) {
+		hold.back_at = 0;
+		if (!hold.held) {
+			(void)Take(said);
+			g_left_vrr.store(false, std::memory_order_relaxed);
+		}
+	}
+	const HoldStep step = HoldNext(now);
+	switch (step) {
+		case HoldStep::None: return step;
+		case HoldStep::Leave:
+			hold.held    = true;
+			hold.back_at = 0;
+			g_left_vrr.store(true, std::memory_order_relaxed);
+			AskVrr(root, false);
+			break;
+		case HoldStep::GiveUp: hold.given_up = changed; [[fallthrough]];
+		case HoldStep::Back:
+			hold.held    = false;
+			hold.back_at = SteadyNs();
+			if (step == HoldStep::Back) AskVrr(root, true);
+			break;
+	}
+	static int lines = 0;
+	if (lines++ < 100) {
+		std::fprintf(stderr, "video out: the screen %s\n",
+		             step == HoldStep::Leave  ? "is asked to leave VRR for the title's fixed rate (KYTY_VRR_PEG_DISPLAY=0: it stays)"
+		             : step == HoldStep::Back ? "is asked back to VRR"
+		                                      : "had its VRR set by somebody else during the title's fixed rate: it stays as they set it");
+	}
+	return step;
+}
+
+// Until gamescope's state is looked at again: a second, less once something has changed about the title's fixed rate. Without one it asks nothing.
+void Rest(const Root& root, Hold& hold) {
+	using Clock      = std::chrono::steady_clock;
+	const auto until = Clock::now() + std::chrono::seconds(1);
+	while (Clock::now() < until && xcb_connection_has_error(root.conn) == 0) {
+		const auto due = Clock::time_point(std::chrono::nanoseconds(g_peg_changed.load(std::memory_order_relaxed))) +
+		                 std::chrono::milliseconds(static_cast<int>(HOLD_AFTER * 1000) + 5);
+		const bool pegged = g_pegged.load(std::memory_order_relaxed);
+		if (hold.held || hold.back_at != 0 || (pegged && Clock::now() >= due)) {
+			if (const HoldStep step = HoldRound(root, hold); step != HoldStep::None) {
+				if (step != HoldStep::GiveUp) AwaitVrr(root, step == HoldStep::Back);
+				return; // (the timing is to go by it at once)
+			}
+		}
+		const auto       next = pegged != hold.held && due > Clock::now() ? std::min(until, due) : until;
+		std::unique_lock lock(g_wake_mutex);
+		g_wake.wait_until(lock, next, [] { return g_woken; });
+		g_woken = false;
+	}
+}
+
+// The emulator ends, in whatever state the title is: VRR goes back on if Kyty has it off. On a connection of its own, since Poll's thread is still there, and
+// on a thread of its own: an X server that does not answer must not keep the emulator from ending.
+void PutBackAtTheEnd() {
+	if (!g_left_vrr.load(std::memory_order_relaxed)) return;
+	const auto done = std::make_shared<std::promise<void>>();
+	auto       back = done->get_future();
+	std::thread([done] {
+		{
+			const std::lock_guard lock(g_hold_mutex);
+			g_ends = true;
+		}
+		if (Root root = FindRoot(); root.conn != nullptr) {
+			if (IsHeld(root.conn, root.root, root.enabled)) {
+				AskVrr(root, true);
+				(void)Ask(root); // (answered: X has the one before, too)
+			}
+			root.Close();
+		}
+		done->set_value();
+	}).detach();
+	if (back.wait_for(std::chrono::milliseconds(500)) != std::future_status::ready) {
+		std::fprintf(stderr, "video out: the X server does not answer: VRR may stay off until the next start\n");
+	}
+}
+
 void Poll() {
 	bool     logged   = false;
 	bool     last_vrr = false;
@@ -210,6 +377,8 @@ void Poll() {
 		// Without gamescope's state on any display, the search runs again every 10 s (gamescope may
 		// come up later); on the display that has it, polling goes on as long as the connection.
 		const bool has_state = root.HasState();
+		Hold       hold;
+		if (has_state && PutLeftoverBack(root)) AwaitVrr(root, true); // (else the title would be told that there is none)
 		for (int polls = 0; xcb_connection_has_error(root.conn) == 0 && (has_state || polls < 10); polls++) {
 			const Said     said = Ask(root);
 			const uint32_t hz   = said.hz;
@@ -227,8 +396,13 @@ void Poll() {
 				last_hz  = hz;
 			}
 			if (RangeMatters() && polls % 10 == 0) LookAtScreens(); // (another screen may be on by now)
-			std::this_thread::sleep_for(std::chrono::seconds(1));
+			if (has_state) {
+				Rest(root, hold);
+			} else {
+				std::this_thread::sleep_for(std::chrono::seconds(1));
+			}
 		}
+		g_left_vrr.store(false, std::memory_order_relaxed);
 		const bool lost = xcb_connection_has_error(root.conn) != 0;
 		root.Close();
 		if (lost) {
@@ -267,7 +441,7 @@ Tell Telling() {
 	return tell;
 }
 TitleRange Told(bool high_rate) {
-	const bool in_use = Mode() != 0 && (g_gamescope_says.load(std::memory_order_relaxed) ? InUseOnDisplay() : Mode() == 1);
+	const bool in_use = Mode() != 0 && (g_gamescope_says.load(std::memory_order_relaxed) ? InUseOnDisplay() || g_left_vrr.load(std::memory_order_relaxed) : Mode() == 1);
 	return in_use && !g_headset.load(std::memory_order_relaxed) ? RangeFor(Telling(), RangeNow(), DisplayHz(), high_rate) : TitleRange {};
 }
 
@@ -298,14 +472,33 @@ void NoteWindowDisplayHz(float hz) {
 
 void SetPegged(bool pegged) {
 	static std::atomic<int> said {0}; // (the first 200 changes of a run, as of the flip rate)
-	if (g_pegged.exchange(pegged, std::memory_order_relaxed) != pegged && said.load(std::memory_order_relaxed) < 200) {
+	if (pegged != g_pegged.load(std::memory_order_relaxed)) g_peg_changed.store(SteadyNs(), std::memory_order_relaxed);
+	const bool news = g_pegged.exchange(pegged, std::memory_order_relaxed) != pegged;
+#if defined(KYTY_DIRECT_PRESENT) && KYTY_DIRECT_PRESENT
+	if (news) Wake();
+#endif
+	if (news && said.load(std::memory_order_relaxed) < 200) {
 		std::fprintf(stderr, "video out: the title %s the output %s a fixed rate%s\n", pegged ? "pegs" : "unpegs", pegged ? "to" : "from",
 		             said.fetch_add(1, std::memory_order_relaxed) == 199 ? "; further changes are not logged" : "");
 	}
 }
 
+void NoteVblankHz(uint32_t hz) {
+	const bool news = g_vblank_hz.exchange(hz, std::memory_order_relaxed) != hz;
+#if defined(KYTY_DIRECT_PRESENT) && KYTY_DIRECT_PRESENT
+	if (news) Wake();
+#else
+	(void)news;
+#endif
+}
+
 void SetHeadset(bool on) {
-	g_headset.store(on, std::memory_order_relaxed);
+	const bool news = g_headset.exchange(on, std::memory_order_relaxed) != on;
+#if defined(KYTY_DIRECT_PRESENT) && KYTY_DIRECT_PRESENT
+	if (news) Wake();
+#else
+	(void)news;
+#endif
 }
 
 void Start() {
@@ -320,6 +513,13 @@ void Start() {
 		if (std::getenv("DISPLAY") != nullptr || std::getenv("KYTYPS5_ROOT_DISPLAY") != nullptr) {
 			// Never joined: a connection that blocks holds only this thread, until the process ends.
 			std::thread(Poll).detach();
+			// (of this process alone, not of one forked from it)
+			static const pid_t emulator = getpid();
+			constexpr auto     at_end   = [] {
+				if (getpid() == emulator) PutBackAtTheEnd();
+			};
+			(void)std::atexit(at_end);
+			(void)std::at_quick_exit(at_end);
 			return;
 		}
 #endif

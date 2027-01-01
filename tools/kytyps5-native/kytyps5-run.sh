@@ -178,6 +178,14 @@ CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/KytyPS5-Native
 SHARE=${XDG_DATA_HOME:-$HOME/.local/share}/KytyPS5-Native
 mkdir -p "$SHARE/data" "$SHARE/logs"
 LOG=$SHARE/logs/$TITLE.log
+# A crash: what lay in the memory its registers point to. Beside the log and not in it, for it is the game's data and logs are passed on.
+# The last five are kept. KYTY_CRASH_MEMORY=0 (env file): none.
+export KYTY_CRASH_MEMORY_FILE=$SHARE/logs/crash-memory-$TITLE-$(date +%Y%m%d-%H%M%S).txt
+n=0
+for f in $(ls -t "$SHARE/logs" 2>/dev/null | grep -E '^crash-memory-[A-Za-z0-9_-]+\.txt$'); do
+	n=$((n + 1))
+	[ $n -lt 5 ] || rm -f "$SHARE/logs/$f"
+done
 RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 NEXT=$RUNTIME/kytyps5-next-start
 RUN_SHELL= RUN_LINK= EMU_STATUS= WATCH= LEFT=0
@@ -201,6 +209,55 @@ has_left() { [ -e "$MARKER" ] || { [ -n "$WATCH" ] && { wait "$WATCH"; [ $? = 10
 has_ended() { ! kill -0 "$1" 2>/dev/null || [[ $(cat "/proc/$1/stat" 2>/dev/null) = *') Z '* ]]; } # <process of this shell>
 # This script is told to end (its unit is stopped, or a test ends its run), mostly with the game. How that has ended before stays said, and is
 # said now when the game has crashed since this script looked last.
+# A game that asked for a fixed refresh rate had the screen leave VRR (KYTY_VRR_PEG_DISPLAY), which leaves Kyty's mark behind the 0 of gamescope's property
+# (HELD_MARK, src/graphics/presentation/vrr.h). The emulator puts VRR back as it ends; after a crash it is done here. Without the mark the property is somebody
+# else's. Nothing is done while the emulator is still there.
+vrr_back() {
+	local i
+	for i in {1..30}; do
+		[ -n "$RUN_SHELL" ] && ! has_ended "$RUN_SHELL" || break
+		[ "$i" -lt 30 ] || return 0
+		sleep 0.1
+	done
+	[[ $(DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root GAMESCOPE_VRR_ENABLED 2>/dev/null) = *' = 0, 1266242642' ]] || return 0
+	if DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root -f GAMESCOPE_VRR_ENABLED 32c -set GAMESCOPE_VRR_ENABLED 1 2>/dev/null; then
+		echo "== $(date) VRR is on again: the game ended at a fixed refresh rate" >> "$LOG"
+	else
+		echo "== $(date) VRR could not be switched on again after the game's fixed refresh rate" >> "$LOG"
+	fi
+}
+# A title in SDR takes the screen out of HDR, as on a console set to "HDR: on when supported" (KYTY_SDR_OUTPUT=0, in the env file or env-default: not). Kyty makes
+# $SDR_SHOWN once it knows that the title shows SDR; gamescope's hdr_content_driven is switched on then, by which the screen is in HDR only while a window shows
+# HDR, and off again when the game has ended. gamescope does not tell what it was before (asked without a value it switches it off), so that is its own default:
+# who has it on for good sets KYTY_SDR_OUTPUT=0.
+SDR_SHOWN=$RUNTIME/kytyps5-sdr-shown
+SDR_HELD=$RUNTIME/kytyps5-sdr-held # the setting is on by this script; kept after a script that was ended before it could take it back
+content_driven() { # <1 | 0>
+	GAMESCOPE_WAYLAND_DISPLAY=${GAMESCOPE_WAYLAND_DISPLAY:-$(sed -n 's/^GAMESCOPE_WAYLAND_DISPLAY=//p' "$RUNTIME/gamescope-environment" 2>/dev/null)} \
+		XDG_RUNTIME_DIR=$RUNTIME timeout 5 gamescopectl hdr_content_driven "$1" < /dev/null > /dev/null 2>&1
+}
+sdr_shown() {
+	rm -f "$SDR_SHOWN"
+	: > "$SDR_HELD"
+	if content_driven 1; then
+		: > "$SDR_HELD"
+		has_ended "$EMUPID" && { hdr_back; return; } # (the game ended meanwhile, and with it maybe the one who takes it back)
+		echo "== $(date) the game shows SDR: the screen leaves HDR for it (gamescope's hdr_content_driven)" >> "$LOG"
+	else
+		rm -f "$SDR_HELD"
+		echo "== $(date) the game shows SDR, but gamescope could not be asked to leave HDR for it" >> "$LOG"
+	fi
+}
+hdr_back() {
+	rm -f "$SDR_SHOWN"
+	[ -e "$SDR_HELD" ] || return 0
+	if content_driven 0; then
+		rm -f "$SDR_HELD"
+		echo "== $(date) the screen is in HDR again" >> "$LOG"
+	else
+		echo "== $(date) gamescope could not be asked for HDR again after a game in SDR" >> "$LOG"
+	fi
+}
 stopped() {
 	[ -z "$HAS_SAID" ] || return
 	if [ -n "$RUN_SHELL" ] && has_ended "$RUN_SHELL"; then
@@ -463,7 +520,7 @@ fi
 rm -f "$SHARE/data/.ended-$TITLE"
 [ -n "${KYTYPS5_RESTARTS:-}" ] || rm -f "$RUNTIME/kytyps5-stopped" # (of a run whose script was ended before it could take it away)
 running_is runs
-trap 'stop_setup; stopped; exit 143' TERM INT HUP
+trap 'stop_setup; stopped; vrr_back; hdr_back; exit 143' TERM INT HUP
 # On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.
 PLAY_ON=${KYTYPS5_PLAY_ON:-}
 if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
@@ -557,7 +614,7 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 	}
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
-	trap 'trap - EXIT; stop_setup; stopped; restore_steam; exit 143' TERM INT HUP
+	trap 'trap - EXIT; stop_setup; stopped; vrr_back; hdr_back; restore_steam; exit 143' TERM INT HUP
 	# A restart: Steam, mangoapp and Decky's plugins are down already (the traps above bring them back at the end).
 	if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
 		# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
@@ -1929,7 +1986,9 @@ if status == 65:
     m = list(re.finditer(r'^--- (?:Fatal )?Error ---\n(.{0,2000}?)\n? in (?:[^\s]*/)?([^/\s]+\.(?:cpp|inc|h):\d+)$', text, re.M | re.S))
     if m:
         error, place = clean(m[-1].group(1)), clean(m[-1].group(2), 60)
-        frames = re.findall(r'^  \[ *\d+\] [0-9a-f]+ (eboot\+0x[0-9a-f]+)$', text[max(0, m[-1].start() - 8000):m[-1].start()], re.M)[:4]
+        before = text[max(0, m[-1].start() - 16000):m[-1].start()]
+        # (number 0 is the place of the crash itself, which the error names)
+        frames = re.findall(r'^  \[ *[1-9]\d*\] [0-9a-f]+ ([\w.+-]+\+0x[0-9a-f]+)( \(a guess\))?', before[max(0, before.rfind('\ncall stack (')):], re.M)[:6]
         h = re.search(r'Unhandled host exception: type=\d+ code=(\d+) pc=0x0*([0-9a-f]+)(?: \((eboot\+0x[0-9a-f]+)\))?', error)
         if h and re.search(r'^guest fatal assert', text[max(0, m[-1].start() - 12000):m[-1].start()], re.M):
             where = 'The game stopped itself at ' + (h.group(3) or '0x' + h.group(2))
@@ -1954,7 +2013,7 @@ if reason: report.append('Reason: ' + clean(reason, 160))
 if status == 1 and m: report.append('Refused: ' + clean(m[-1].group(1), 160))
 if where and not where.startswith('Kyty stopped'): report.append(where)
 elif error: report.append('Error: ' + clean(error, 160))
-if frames: report.append('Called from: ' + ' '.join(x[6:] for x in frames))
+if frames: report.append('Called from: ' + ' '.join((x[6:] if x.startswith('eboot+') else x) + ('?' if guess else '') for x, guess in frames))
 ids = ''
 for f in glob.glob('/sys/class/drm/card*/device/device'):
     try: ids += open(f).read()
@@ -2029,6 +2088,13 @@ end_notice() { # <exit status>
 	rm -f "$END_NOTICE"
 }
 front "$GAME_APPID"
+[ -n "${KYTYPS5_RESTARTS:-}" ] || hdr_back # (of a run whose script was ended before it could)
+# (gamescopectl does not say that a gamescope is too old to have the setting: 3.17 has it)
+if [ "$hdr_display" = 1 ] && command -v gamescopectl > /dev/null && grep -qaF hdr_content_driven "$(command -v gamescope)" 2>/dev/null; then
+	export KYTY_SDR_OUTPUT_FILE=$SDR_SHOWN
+else
+	unset KYTY_SDR_OUTPUT_FILE
+fi
 # KYTYPS5_OOM_ADJ=<n> (the env file, or env-default for every game; unset: off): Kyty and everything it starts get
 # oom_score_adj <n> (-999 to 1000) instead of the session's 200, so that when RAM runs out the kernel's OOM killer picks
 # another process first (a lower value is picked later; system services have 0). Called in the block below that runs
@@ -2189,6 +2255,7 @@ oom_adj() {
 		EXTRA_ARGS+=(--printf-direction Silent)
 		export KYTY_GEM_LOCK_STATS=${KYTY_GEM_LOCK_STATS:-0} KYTY_NATIVE_GPU_VA_JOURNAL=${KYTY_NATIVE_GPU_VA_JOURNAL:-0}
 		echo "logging off (KYTYPS5_LOG=0)"
+		unset KYTY_CRASH_MEMORY_FILE
 		# KYTYPS5_STDERR=<file> (env file): keep raw stdout and stderr (native watch, stats, unresolved imports) while Kyty's printf stays silent.
 		if [ -n "${KYTYPS5_STDERR:-}" ]; then run_emu >>"$KYTYPS5_STDERR" 2>&1; else run_emu >/dev/null 2>&1; fi
 	else
@@ -2206,6 +2273,7 @@ RUN_SHELL=$EMUPID # (which has said so itself, above)
 while :; do
 	[ -e "$MARKER" ] && { play_video "$CONFIG/exit.webm"; rm -f "$MARKER"; exit 10; }
 	kill -0 $EMUPID 2>/dev/null || break
+	[ ! -e "$SDR_SHOWN" ] || sdr_shown
 	n=$(((n + 1) % 20))
 	[ $n = 0 ] && [ ! -e "$VIDEO_FLAG" ] && front "$GAME_APPID"
 	sleep 0.1
@@ -2213,8 +2281,10 @@ done ) &
 WATCH=$!
 wait $EMUPID # (its end is seen at once)
 EMU_STATUS=$?
+vrr_back
 has_left && LEFT=1
 [ "$EMU_STATUS" = "$RESTART_STATUS" ] && is_unwanted && EMU_STATUS=143 # (both in one moment: it does not go on)
+[ "$EMU_STATUS" != 65 ] || [ ! -f "$HERE/kytyps5-crash-names.py" ] || python3 -I "$HERE/kytyps5-crash-names.py" "$LOG" "$LOG_FROM" "$EMU" >> "$LOG" 2>/dev/null
 end_reason "$EMU_STATUS" "$LEFT"
 say_ended "$EMU_STATUS" "$LEFT"
 running_is ended
@@ -2255,6 +2325,7 @@ if [ "$EMU_STATUS" = "$RESTART_STATUS" ]; then
 	fi
 	ended_by "$RESTART_STATUS" not-started 'Not restarted' # (the player wanted it to go on)
 fi
+hdr_back # (not before a restart, which would only change the screen's mode twice)
 # The Home menu's "After the game" for the Decky plugin (Settings > System) with Steam kept running (--keep-steam,
 # --launcher): done here, the game has ended. With Steam unloaded the EXIT trap does it (restore_steam).
 if [ -z "${KYTYPS5_DETACHED:-}" ] && [ -e "$SHARE/decky-install-request" ]; then

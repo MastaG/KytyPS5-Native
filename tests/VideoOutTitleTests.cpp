@@ -328,6 +328,7 @@ uint32_t DisplayHz() { return g->display_hz; }
 bool     ByDisplay() { return g->by_display; }
 double   PictureHz() { return PictureHz(g->display_hz, ByDisplay() ? g->limit : 0, InUseOnDisplay()); } // (vrr.cpp: VideoOutGamescopeTests)
 void     SetPegged(bool) {}
+void     NoteVblankHz(uint32_t) {}
 bool     g_headset = false; // vblanks are a headset's
 void     SetHeadset(bool on) { g_headset = on; }
 } // namespace Vrr
