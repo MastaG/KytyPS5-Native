@@ -3,6 +3,10 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdlib>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 // KYTY_MALLOC_MMAP_THRESHOLD parsing: what fixes the threshold and what leaves glibc's own.
 
@@ -56,17 +60,35 @@ TEST(MallocMmapThreshold, SuffixEdges) {
 	EXPECT_FALSE(Process::ParseMallocMmapThreshold("32769K"));
 }
 
-// The switch itself: unset and empty never reach mallopt; a bad value is reported and not used; a good one is applied
-// (in this test process, where it is harmless).
-TEST(MallocMmapThreshold, ApplyIsOptIn) {
-	EXPECT_EQ(Process::ApplyMallocTuning(nullptr), Process::MallocTuning::Unset);
-	EXPECT_EQ(Process::ApplyMallocTuning(""), Process::MallocTuning::Unset);
+// The switch itself: unset and empty fix the default threshold; "off", "0" and a bad value never reach mallopt; a good
+// one is applied (in this test process, where it is harmless).
+TEST(MallocMmapThreshold, ApplyIsOnUnlessOff) {
+#if defined(__GLIBC__)
+	EXPECT_EQ(Process::ApplyMallocTuning(nullptr), Process::MallocTuning::Fixed);
+	EXPECT_EQ(Process::ApplyMallocTuning(""), Process::MallocTuning::Fixed);
+#endif
 	EXPECT_EQ(Process::ApplyMallocTuning("off"), Process::MallocTuning::NotUsed);
+	EXPECT_EQ(Process::ApplyMallocTuning("0"), Process::MallocTuning::NotUsed);
 	EXPECT_EQ(Process::ApplyMallocTuning("256KB"), Process::MallocTuning::NotUsed);
 #if defined(__GLIBC__)
 	EXPECT_EQ(Process::ApplyMallocTuning("256K"), Process::MallocTuning::Fixed);
 #endif
 }
+
+#if defined(__GLIBC__)
+// What the default does to the heap: after a large mapped block was freed, glibc alone keeps the next one of that size in
+// its heap areas; with the threshold fixed it gets a mapping of its own again.
+TEST(MallocMmapThreshold, DefaultKeepsLargeBlocksMapped) {
+	ASSERT_EQ(Process::ApplyMallocTuning(nullptr), Process::MallocTuning::Fixed);
+	constexpr size_t size = 4 * MiB;
+	std::free(std::malloc(size));
+	const size_t before = mallinfo2().hblks;
+	void*        block  = std::malloc(size);
+	ASSERT_NE(block, nullptr);
+	EXPECT_EQ(mallinfo2().hblks, before + 1);
+	std::free(block);
+}
+#endif
 
 int main(int argc, char** argv) {
 	::testing::InitGoogleTest(&argc, argv);
