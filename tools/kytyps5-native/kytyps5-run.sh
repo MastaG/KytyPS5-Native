@@ -1201,12 +1201,12 @@ def hlx_setup():
 # vkd3d-proton since replaced, which builds everything anew) are dropped, the file kept first as
 # HLX_FSR_skip.txt.bak-<date> (the last 3 kept); lines for the current one stay (HelixSR wrote them after a real failure),
 # as do lines of another form. Either way, a skip list left afterwards is named in the log. HLX FSR 4 Full has none.
-# KYTY_HLX_SKIP_RETRY=1 (default off; hlx_skip_retry) gives a line for the current d3d12core.dll one more try.
+# A line for the current d3d12core.dll gets one more try (hlx_skip_retry; KYTY_HLX_SKIP_RETRY=0: none).
 #
 # HelixSR cannot tell a tier that fails to build from a game ended from outside while it was building (stopped from Steam
 # or the Home menu, a test run's time limit, the kernel's out-of-memory killer, a Kyty crash): either leaves the tier out
 # for good. On 2026-12-12 the BC-250 got "tier 0, tier 8" for its current d3d12core.dll twice in a day, and tier 0 built
-# and ran each time the file was moved aside. With the switch, a line for the current d3d12core.dll seen for the
+# and ran each time the file was moved aside. A line for the current d3d12core.dll seen for the
 # first time is dropped (the file kept first as HLX_FSR_skip.txt.bak-<date>, as above) and noted in HLX_FSR_skip.kyty
 # next to it; if HelixSR writes the same line again, it stays. A note goes when HLX_FSR.log (the last load's) names that
 # tier active, or when the d3d12core.dll changes; at most 32 notes. A tier that really fails is thus built, and fails,
@@ -1257,7 +1257,7 @@ def hlx_skip_retry(home, skip, note, current, read, entry):
 def hlx_skip_guard(home):
     skip = os.path.join(home, 'dlls/hlx/HLX_FSR_skip.txt')
     note = os.path.join(home, 'dlls/hlx/HLX_FSR_skip.kyty')
-    retry = E.get('KYTY_HLX_SKIP_RETRY') == '1'
+    retry = E.get('KYTY_HLX_SKIP_RETRY') != '0'
     if not os.path.isfile(skip) and not (retry and os.path.isfile(note)): return
     try: current = os.path.getsize(os.path.join(home, 'wine-prefix/drive_c/windows/system32/d3d12core.dll'))
     except OSError: current = None
