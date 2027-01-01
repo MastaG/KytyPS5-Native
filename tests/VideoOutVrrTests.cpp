@@ -1,5 +1,6 @@
 // VRR vblank timing (graphics/presentation/vrr.h), driven through a simulated title and display.
 #include "graphics/presentation/displayVblank.h"
+#include "graphics/presentation/sdrScreen.h"
 #include "graphics/presentation/vblankStamp.h"
 #include "graphics/presentation/vrr.h"
 
@@ -567,7 +568,29 @@ void TestDisplayThatWasOff() {
 }
 #endif
 
+// When a title counts as one in SDR, for which the screen leaves HDR.
+void TestSdrScreen() {
+	using Libs::Graphics::SdrScreen::Watch;
+	const auto first = [](double hz, double hdr_from, double until) {
+		Watch watch;
+		for (int i = 0; i / hz < until; i++) {
+			if (watch.Shown(i / hz, i / hz >= hdr_from)) return i / hz;
+		}
+		return INF;
+	};
+	const double at = first(60.0, INF, 20.0);
+	Check(at >= Watch::kSeconds && at < Watch::kSeconds + 0.1, "a title in SDR: after five seconds of it");
+	Check(first(60.0, 0.0, 20.0) == INF, "a title in HDR: never");
+	Check(first(60.0, 4.5, 60.0) == INF, "a logo in SDR, then HDR: never");
+	Check(first(1.0, INF, 30.0) == INF && first(1.0, INF, 90.0) != INF, "a few pictures while it loads do not count");
+	Watch watch;
+	int   asked = 0;
+	for (int i = 0; i < 6000; i++) asked += watch.Shown(i / 60.0, i > 3000) ? 1 : 0;
+	Check(asked == 1 && watch.Over(), "asked once; HDR later is gamescope's to follow");
+}
+
 int main() {
+	TestSdrScreen();
 	TestTitleVblankHz();
 	TestStamps();
 	TestRefreshes();

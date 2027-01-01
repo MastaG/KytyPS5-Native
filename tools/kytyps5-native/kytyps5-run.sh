@@ -218,6 +218,38 @@ vrr_back() {
 		echo "== $(date) VRR could not be switched on again after the game's fixed refresh rate" >> "$LOG"
 	fi
 }
+# A title in SDR takes the screen out of HDR, as on a console set to "HDR: on when supported" (KYTY_SDR_OUTPUT=0, in the env file or env-default: not). Kyty makes
+# $SDR_SHOWN once it knows that the title shows SDR; gamescope's hdr_content_driven is switched on then, by which the screen is in HDR only while a window shows
+# HDR, and off again when the game has ended. gamescope does not tell what it was before (asked without a value it switches it off), so that is its own default:
+# who has it on for good sets KYTY_SDR_OUTPUT=0.
+SDR_SHOWN=$RUNTIME/kytyps5-sdr-shown
+SDR_HELD=$RUNTIME/kytyps5-sdr-held # the setting is on by this script; kept after a script that was ended before it could take it back
+content_driven() { # <1 | 0>
+	GAMESCOPE_WAYLAND_DISPLAY=${GAMESCOPE_WAYLAND_DISPLAY:-$(sed -n 's/^GAMESCOPE_WAYLAND_DISPLAY=//p' "$RUNTIME/gamescope-environment" 2>/dev/null)} \
+		XDG_RUNTIME_DIR=$RUNTIME timeout 5 gamescopectl hdr_content_driven "$1" < /dev/null > /dev/null 2>&1
+}
+sdr_shown() {
+	rm -f "$SDR_SHOWN"
+	: > "$SDR_HELD"
+	if content_driven 1; then
+		: > "$SDR_HELD"
+		has_ended "$EMUPID" && { hdr_back; return; } # (the game ended meanwhile, and with it maybe the one who takes it back)
+		echo "== $(date) the game shows SDR: the screen leaves HDR for it (gamescope's hdr_content_driven)" >> "$LOG"
+	else
+		rm -f "$SDR_HELD"
+		echo "== $(date) the game shows SDR, but gamescope could not be asked to leave HDR for it" >> "$LOG"
+	fi
+}
+hdr_back() {
+	rm -f "$SDR_SHOWN"
+	[ -e "$SDR_HELD" ] || return 0
+	if content_driven 0; then
+		rm -f "$SDR_HELD"
+		echo "== $(date) the screen is in HDR again" >> "$LOG"
+	else
+		echo "== $(date) gamescope could not be asked for HDR again after a game in SDR" >> "$LOG"
+	fi
+}
 stopped() {
 	[ -z "$HAS_SAID" ] || return
 	if [ -n "$RUN_SHELL" ] && has_ended "$RUN_SHELL"; then
@@ -480,7 +512,7 @@ fi
 rm -f "$SHARE/data/.ended-$TITLE"
 [ -n "${KYTYPS5_RESTARTS:-}" ] || rm -f "$RUNTIME/kytyps5-stopped" # (of a run whose script was ended before it could take it away)
 running_is runs
-trap 'stop_setup; stopped; vrr_back; exit 143' TERM INT HUP
+trap 'stop_setup; stopped; vrr_back; hdr_back; exit 143' TERM INT HUP
 # On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.
 PLAY_ON=${KYTYPS5_PLAY_ON:-}
 if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
@@ -574,7 +606,7 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 	}
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
-	trap 'trap - EXIT; stop_setup; stopped; vrr_back; restore_steam; exit 143' TERM INT HUP
+	trap 'trap - EXIT; stop_setup; stopped; vrr_back; hdr_back; restore_steam; exit 143' TERM INT HUP
 	# A restart: Steam, mangoapp and Decky's plugins are down already (the traps above bring them back at the end).
 	if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
 		# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
@@ -2046,6 +2078,13 @@ end_notice() { # <exit status>
 	rm -f "$END_NOTICE"
 }
 front "$GAME_APPID"
+[ -n "${KYTYPS5_RESTARTS:-}" ] || hdr_back # (of a run whose script was ended before it could)
+# (gamescopectl does not say that a gamescope is too old to have the setting: 3.17 has it)
+if [ "$hdr_display" = 1 ] && command -v gamescopectl > /dev/null && grep -qaF hdr_content_driven "$(command -v gamescope)" 2>/dev/null; then
+	export KYTY_SDR_OUTPUT_FILE=$SDR_SHOWN
+else
+	unset KYTY_SDR_OUTPUT_FILE
+fi
 # KYTYPS5_OOM_ADJ=<n> (the env file, or env-default for every game; unset: off): Kyty and everything it starts get
 # oom_score_adj <n> (-999 to 1000) instead of the session's 200, so that when RAM runs out the kernel's OOM killer picks
 # another process first (a lower value is picked later; system services have 0). Called in the block below that runs
@@ -2223,6 +2262,7 @@ RUN_SHELL=$EMUPID # (which has said so itself, above)
 while :; do
 	[ -e "$MARKER" ] && { play_video "$CONFIG/exit.webm"; rm -f "$MARKER"; exit 10; }
 	kill -0 $EMUPID 2>/dev/null || break
+	[ ! -e "$SDR_SHOWN" ] || sdr_shown
 	n=$(((n + 1) % 20))
 	[ $n = 0 ] && [ ! -e "$VIDEO_FLAG" ] && front "$GAME_APPID"
 	sleep 0.1
@@ -2273,6 +2313,7 @@ if [ "$EMU_STATUS" = "$RESTART_STATUS" ]; then
 	fi
 	ended_by "$RESTART_STATUS" not-started 'Not restarted' # (the player wanted it to go on)
 fi
+hdr_back # (not before a restart, which would only change the screen's mode twice)
 # The Home menu's "After the game" for the Decky plugin (Settings > System) with Steam kept running (--keep-steam,
 # --launcher): done here, the game has ended. With Steam unloaded the EXIT trap does it (restore_steam).
 if [ -z "${KYTYPS5_DETACHED:-}" ] && [ -e "$SHARE/decky-install-request" ]; then
