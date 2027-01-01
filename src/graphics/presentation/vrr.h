@@ -247,8 +247,9 @@ constexpr uint32_t     KnownHz(uint32_t gamescope_hz, float window_hz) {
 }
 void                   SetPegged(bool pegged);
 void                   NoteVblankHz(uint32_t hz); // the vblanks a second that the title has: the fixed rate it means when it pegs the output
-// KYTY_VRR_PEG_DISPLAY (default 1), read once: a title that pegs the output to a fixed rate has the screen leave VRR too, as on a console, until it unpegs:
-// gamescope is asked to (GAMESCOPE_VRR_ENABLED on its root window). 0: only Kyty's own timing is fixed, the screen stays in VRR.
+// KYTY_VRR_PEG_DISPLAY=1 (default 0), read once: a title that pegs the output to a fixed rate has the screen leave VRR too, as on a console, until it unpegs:
+// gamescope is asked to (GAMESCOPE_VRR_ENABLED on its root window). 0: only Kyty's own timing is fixed, the screen stays in VRR. That is the default because a
+// title here does not always hold its rate: each late picture then waits for the next refresh, where VRR shows it at once.
 // Not where the screen's rate is no multiple of the title's (60 on 144 Hz): a fixed rate is uneven there, and with VRR it is not. Not for a headset.
 // While it lasts the property has HELD_MARK behind its 0. gamescope reads the first value only, and who else writes the property takes the mark away: then it is
 // theirs, on or off, and stays. Who finds the mark without a game puts VRR back: the emulator as it ends, kytyps5-run.sh after a crash, else the next start.

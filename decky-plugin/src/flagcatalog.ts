@@ -273,7 +273,7 @@ export const FLAG_TABS: FlagTab[] = [
             screen: "vrr",
           },
           {
-            ...f("KYTY_VRR_PEG_DISPLAY", "Fixed rate on the screen too", "On", "Some games ask for a fixed refresh rate, often where their own VRR option is off. On: the screen leaves VRR until the game asks for it back, as on the console. Off: only Kyty times the pictures at the fixed rate and the screen stays in VRR. A screen whose rate is no multiple of the game's, such as 144 Hz, stays in VRR either way", ONOFF),
+            ...f("KYTY_VRR_PEG_DISPLAY", "Fixed rate on the screen too", "Off", "Some games ask for a fixed refresh rate, often where their own VRR option is off. On: the screen leaves VRR until the game asks for it back, as on the console. Pictures that come late are then more uneven. Off: only Kyty times the pictures at the fixed rate and the screen stays in VRR. A screen whose rate is no multiple of the game's, such as 144 Hz, stays in VRR either way", ONOFF),
             needs: "vrr_peg",
             screen: "vrr",
           },

@@ -414,7 +414,7 @@ pid_t FixedRateInAnother(const char* value, const char* mode) { // (most of it i
 	if (child == 0) {
 		value != nullptr ? setenv("KYTY_VRR_PEG_DISPLAY", value, 1) : unsetenv("KYTY_VRR_PEG_DISPLAY");
 		mode != nullptr ? setenv("KYTY_VRR", mode, 1) : unsetenv("KYTY_VRR");
-		TheFixedRate(value == nullptr || value[0] != '0', mode == nullptr ? -1 : mode[0] - '0');
+		TheFixedRate(value != nullptr && value[0] == '1', mode == nullptr ? -1 : mode[0] - '0');
 		std::fflush(stdout);
 		_exit(g_failed != 0 ? 1 : 0);
 	}

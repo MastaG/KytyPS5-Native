@@ -84,7 +84,7 @@ int64_t SteadyNs() {
 bool PegReachesDisplay() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_VRR_PEG_DISPLAY");
-		return v == nullptr || v[0] != '0';
+		return v != nullptr && v[0] == '1';
 	}();
 	return on;
 }
