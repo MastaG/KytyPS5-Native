@@ -41,6 +41,13 @@ void TellAndLog(const Tell& tell, const Qssr::CopyFacts& facts) {
 	        facts.bad_end.c_str());
 }
 
+void LogRenamed(const Qssr::Store& store) {
+	for (const auto& r: store.NameChanged()) {
+		LogJson("{\"event\":\"qssr_store\",\"step\":\"%s\",\"from\":\"%s\",\"to\":\"%s\",\"reason\":\"%s\"}", r.error.empty() ? "renamed" : "not renamed", r.from.c_str(), r.to.c_str(),
+		        (r.error.empty() ? r.reason : r.error).c_str());
+	}
+}
+
 void TakeAndLog(const fs::path& game, const Control::QssrSwitches& qssr, const Tell& tell) {
 	using Step = Qssr::Taken::Step;
 	auto known = Known();
@@ -50,6 +57,7 @@ void TakeAndLog(const fs::path& game, const Control::QssrSwitches& qssr, const T
 		return;
 	}
 	const Qssr::Store store = StoreOf(qssr, std::move(known));
+	LogRenamed(store);
 	const auto        last  = store.LastMark(); // (first: this run may leave its own soon)
 	const auto        taken = store.TakeFrom(game, Qssr::How::GameStart);
 	const auto        found = [&] {
@@ -63,7 +71,7 @@ void TakeAndLog(const fs::path& game, const Control::QssrSwitches& qssr, const T
 	TellAndLog(tell, facts);
 	if (taken.step != Qssr::Taken::Step::NotThere) { // (as nearly every game)
 		LogJson("{\"event\":\"qssr_store\",\"step\":\"%s\",\"build\":\"%s\",\"reason\":\"%s\"}", Qssr::Name(taken.step), taken.found.build.build_text.c_str(),
-		        taken.reason.c_str());
+		        (taken.reason.empty() ? taken.found.reason : taken.reason).c_str()); // (of one that is stored: that it is not known, or was changed)
 	}
 	// The best copy, whichever game it came with. After a no to an untested one the next has its turn.
 	const auto look = [] {
@@ -105,7 +113,11 @@ int CheckQssr(const Loader::SymbolDatabase& functions, Gpu::CallWalk walk, bool 
 		std::printf("failed: %s\n", known.error.c_str());
 		return 1;
 	}
-	return Qssr::Check(StoreOf(qssr, std::move(known)), functions, walk, KYTY_GIT_HASH, stdout, missing);
+	const Qssr::Store store = StoreOf(qssr, std::move(known));
+	if (!missing) { // (Kyty's own look comes after the start of a game has done it)
+		for (const auto& r: store.NameChanged()) std::printf("copy %s: %s\n", r.from.c_str(), (r.error.empty() ? r.reason + "; it is now " + r.to : r.error).c_str());
+	}
+	return Qssr::Check(store, functions, walk, KYTY_GIT_HASH, stdout, missing);
 }
 
 } // namespace Picture::Run

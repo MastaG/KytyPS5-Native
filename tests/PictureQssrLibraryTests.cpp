@@ -169,8 +169,9 @@ PICTURE_TEST(QssrUnknownAndChanged) {
 	CHECK(other.verdict == Verdict::UnknownBuild && other.build.build_text == "1.2.3.4 build 61" && Holds(other.reason, "1.2.3.4 build 61"));
 	CHECK(other.build.may_stay_unanswered.empty());
 	const auto changed = Recognise(With(Library(), kCodeAt, 0), table);
-	CHECK(changed.verdict == Verdict::Damaged && changed.build.checksum.empty() && Holds(changed.reason, "1.2.3.4 build 5"));
-	CHECK(Recognise(With(Library(), ProgramAt(0) + 4, 7), table).verdict == Verdict::Damaged);
+	CHECK(changed.verdict == Verdict::UnknownBuild && changed.build.changed && !changed.build.tested && changed.build.checksum != table[0].checksum);
+	CHECK(Holds(changed.reason, "1.2.3.4 build 5") && Holds(changed.reason, "changed") && changed.build.may_stay_unanswered.empty() && !other.build.changed);
+	CHECK(Recognise(With(Library(), ProgramAt(0) + 4, 7), table).build.changed);
 	for (const char* none: {"", "1.2.3 build 5", "1.2.3.4 build ", ".1.2.3 build 5", "a build x"}) {
 		const auto found = Recognise(Library({.text = none}), table);
 		CHECK(found.verdict == Verdict::UnknownBuild && found.build.build_text.empty() && !found.reason.empty());
@@ -285,7 +286,7 @@ PICTURE_TEST(QssrBothPlacesAndTheOverlay) {
 	const Bytes library = Library();
 	const Store store(place.Folder(), {BuildOf(library)});
 	Game(place, "game", With(library, kCodeAt, 0));
-	CHECK(store.TakeFrom(place.root / "game", How::GameStart).found.verdict == Verdict::Damaged);
+	CHECK(store.TakeFrom(place.root / "game", How::GameStart).found.build.changed);
 	CHECK(store.TakeFrom(Game(place, "game", library, "sce_module"), How::GameStart).step == Step::Stored); // the good one of two
 	fs::remove_all(place.Folder());
 	// What lies in the game's overlay is what the game gets.
@@ -324,7 +325,7 @@ PICTURE_TEST(QssrRefusedIsNotStored) {
 	const Bytes library = Library();
 	const Store store(place.Folder(), {BuildOf(library)});
 	const std::pair<Bytes, Verdict> refused[] = {{Library({.text = "1.2.3.4 build 6"}), Verdict::UnknownBuild},
-	                                             {With(library, kCodeAt, 0), Verdict::Damaged},
+	                                             {With(library, kCodeAt, 0), Verdict::UnknownBuild},
 	                                             {Bytes(library.begin(), library.begin() + 0x500), Verdict::Damaged},
 	                                             {Bytes(), Verdict::Damaged},
 	                                             {Bytes(kMostBytes + 1, 0), Verdict::Damaged},
@@ -347,6 +348,9 @@ PICTURE_TEST(QssrWhatIsKnownOfTheCopy) {
 	CHECK(is(Copy::UnknownBuild, "1.2.3.4 build 6"));
 	CHECK(Store(place.Folder(), {build, BuildOf(other)}).Facts("a").copy == Copy::None); // (a later Kyty: it needs the game once more)
 	(void)store.TakeFrom(Game(place, "game", With(library, kCodeAt, 0)), How::GameStart);
+	CHECK(is(Copy::UnknownBuild, "1.2.3.4 build 5, changed"));
+	CHECK(Store(place.Folder(), {build}, Untested::Take).Facts("a").copy == Copy::None); // (the player allows it now: it needs the game once more)
+	(void)store.TakeFrom(Game(place, "game", Bytes(library.begin(), library.begin() + 0x500)), How::GameStart);
 	CHECK(is(Copy::Damaged));
 	(void)store.TakeFrom(Game(place, "game", With(library, 64, 0x06)), How::GameStart);
 	CHECK(is(Copy::Encrypted));
@@ -500,10 +504,9 @@ PICTURE_TEST(QssrUntestedIsTaken) {
 	CHECK(take(Library({.text = "1.2.3.4 build 2"})).step == Step::Stored && !has(sixth) && take(sixth).step == Step::Outranked);
 
 	// A file that is not what its name says is passed over, and that is told.
-	WriteFile(place.Copy(BuildOf(tenth)), sixth);
+	WriteFile(place.Copy(BuildOf(tenth)), Bytes(tenth.begin(), tenth.begin() + 0x500));
 	CHECK(best() == sum(newer) && Holds(store.Load().reason, "an untested version") && store.Load(sum(tenth)).state != Is::Ready);
-	WriteFile(place.Copy(BuildOf(tenth)), With(tenth, kCodeAt, 0));
-	CHECK(best() == sum(newer) && !store.KeepContextSizes(sum(tenth), {1, 0, "a", {}}).empty());
+	CHECK(!store.KeepContextSizes(sum(tenth), {1, 0, "a", {}}).empty());
 	WriteFile(place.Copy(BuildOf(tenth)), {1, 2, 3});
 	CHECK(best() == sum(newer));
 
@@ -517,6 +520,54 @@ PICTURE_TEST(QssrUntestedIsTaken) {
 	fs::remove(place.Copy(BuildOf(tenth)));
 	CHECK(take(sixth).step == Step::Stored && best() == sum(newer)); // (a tested copy that is broken is no reason)
 	CHECK(take(library).step == Step::Stored && best() == known.checksum);
+}
+// A changed file is the player's matter: it is used as any build that nobody has tested, and told of.
+PICTURE_TEST(QssrChangedIsTaken) {
+	const Place place;
+	const Bytes library = Library(), changed = With(library, kCodeAt, 0), twice = With(changed, kCodeAt + 1, 0);
+	const auto  known = BuildOf(library);
+	const Store store(place.Folder(), {known}, Untested::Take, "a"), strict(place.Folder(), {known});
+	const auto  take  = [&](const Bytes& file) { return store.TakeFrom(Game(place, "game", file), How::GameStart); };
+	const auto  sum   = [](const Bytes& file) { return BuildOf(file).checksum; };
+	const auto  is    = [&](const Bytes& file, uint32_t rule) {
+        const auto loaded = store.Load();
+        return loaded.state == Is::Ready && loaded.library->bytes == file && loaded.library->build.checksum == sum(file) && loaded.library->build.changed && !loaded.library->build.tested &&
+               loaded.dispatch_rule == rule && Names(place.Folder()) == std::set<std::string> {CopyName(BuildOf(file)), "CACHEDIR.TAG", "state.json"};
+	};
+	const auto first = take(changed);
+	CHECK(first.step == Step::Stored && Holds(first.found.reason, "changed") && is(changed, 0));
+	CHECK((store.Facts("a") == CopyFacts {.copy = Copy::Unchecked, .untested = "1.2.3.4 build 5, changed"}));
+	CHECK(store.KeepContextSizes(sum(changed), {1, 0, "a", {}, kDispatchRule}).empty() && is(changed, kDispatchRule) && store.Facts("a").copy == Copy::Ready);
+	CHECK(strict.Load().state == Is::NoCopy); // (who wants the tested ones alone has it so)
+	// Changed where it lies: it is used all the same, without the yes that was for the other bytes.
+	CHECK(store.NameChanged().empty());
+	WriteFile(place.Copy(BuildOf(changed)), twice);
+	CHECK(store.Load().state == Is::Unusable && Holds(store.Load().reason, "another checksum"));
+	const auto named = store.NameChanged();
+	CHECK(named.size() == 1 && named[0].from == CopyName(BuildOf(changed)) && named[0].to == CopyName(BuildOf(twice)) && named[0].error.empty() && Holds(named[0].reason, "another checksum"));
+	CHECK(is(twice, 0) && store.KeepContextSizes(sum(twice), {1, 0, "a", {}, kDispatchRule}).empty() && is(twice, kDispatchRule));
+	// The tested one goes before it. Changed in its turn it is one more untested copy, until a game brings it as it was.
+	CHECK(take(library).step == Step::Stored && store.Load().library->build.tested);
+	fs::remove(place.Copy(BuildOf(twice)));
+	WriteFile(place.Copy(known), changed);
+	CHECK(strict.NameChanged().empty() && strict.Load().state == Is::Unusable && ReadFile(place.Copy(known)) == changed); // (nothing is renamed then)
+	CHECK(store.NameChanged().size() == 1);
+	CHECK(is(changed, 0)); // (the yes that it once had went with its copy: it is looked at again)
+	CHECK(take(library).step == Step::Stored && store.Load().library->build.tested);
+	// Two copies with the same bytes become one.
+	CHECK(store.KeepContextSizes(sum(changed), {1, 0, "a", {}, kDispatchRule}).empty());
+	WriteFile(place.Copy(known), changed);
+	CHECK(store.NameChanged().size() == 1 && is(changed, kDispatchRule));
+	// One under the name of another that has a wrong name too: that one goes first, and none is lost. Two with each other's names stay, and that is told.
+	const auto at = [&](const Bytes& file) { return place.Copy(BuildOf(file)); };
+	const Bytes third = With(changed, kCodeAt + 2, 0);
+	WriteFile(at(changed), twice);
+	WriteFile(at(twice), third);
+	CHECK(store.NameChanged().size() == 2 && ReadFile(at(twice)) == twice && ReadFile(at(third)) == third && !fs::exists(at(changed)));
+	WriteFile(at(twice), third);
+	WriteFile(at(third), twice);
+	const auto stay = store.NameChanged();
+	CHECK(stay.size() == 2 && !stay[0].error.empty() && !stay[1].error.empty() && ReadFile(at(twice)) == third && ReadFile(at(third)) == twice);
 }
 PICTURE_TEST(QssrNoesOfCopiesThatAreGone) {
 	const Place place;
@@ -540,7 +591,6 @@ PICTURE_TEST(QssrUntestedHasToBeWhole) {
 	const Bytes library = Library(), other = Library({.text = "1.2.3.4 build 6"});
 	const Store store(place.Folder(), {BuildOf(library)}, Untested::Take, "a");
 	const auto  take = [&](const Bytes& file) { return store.TakeFrom(Game(place, "game", file), How::GameStart).step; };
-	CHECK(take(With(library, kCodeAt, 0)) == Step::Refused && store.Facts("a").copy == Copy::Damaged); // (a changed file of a tested build)
 	CHECK(take(With(other, 64, 0x06)) == Step::Refused && store.Facts("a").copy == Copy::Encrypted);
 	CHECK(take(Bytes(other.begin(), other.begin() + kDataAt)) == Step::Refused && store.Facts("a").copy == Copy::Damaged);
 	CHECK(store.Load().state == Is::NoCopy);
@@ -552,7 +602,7 @@ PICTURE_TEST(QssrUntestedHasToBeWhole) {
 		WriteFile(game / "sce_module" / kLibraryName, modules);
 		return store.TakeFrom(game, How::GameStart).found;
 	};
-	CHECK(two(With(library, kCodeAt, 0), other).build.build_text == "1.2.3.4 build 6" && store.Facts("a").copy == Copy::Unchecked);
+	CHECK(two(With(library, 64, 0x06), other).build.build_text == "1.2.3.4 build 6" && store.Facts("a").copy == Copy::Unchecked);
 	CHECK(two(other, library).verdict == Verdict::Known && store.Load().library->build.tested);
 }
 PICTURE_TEST(QssrStateUnreadable) {
