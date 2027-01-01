@@ -3,7 +3,6 @@
 #include "common/appOverlay.h"
 #include "common/archive.h"
 #include "common/file.h"
-#include "link_service/smallPicture.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -71,10 +70,10 @@ uint64_t StampOf(uint64_t mark, size_t index, size_t ending) {
 	return Mixed(mark, (index + 1) | ending << 8u | (index == LAYER ? 1u << 16u : 0u)) | 1u;
 }
 
-std::string Start(const ListedTitle& title, ArtKind kind, ArtSize size, uint64_t stamp) {
+std::string Start(const KytyLink::TitleId& id, ArtKind kind, ArtSize size, uint64_t stamp) {
 	std::array<char, 17> digits {};
 	(void)std::snprintf(digits.data(), digits.size(), "%016llx", static_cast<unsigned long long>(stamp));
-	return std::string(title.id.data()) + "." + std::to_string(static_cast<int>(kind)) + "." + (size == ArtSize::Small ? "s." : "l.") + digits.data() + ".";
+	return std::string(id.data()) + "." + std::to_string(static_cast<int>(kind)) + "." + (size == ArtSize::Small ? "s." : "l.") + digits.data() + ".";
 }
 
 bool WriteWhole(const fs::path& file, std::span<const uint8_t> bytes) {
@@ -181,13 +180,41 @@ ArtLack TitleArt::Get(const ListedTitle& title, ArtKind kind, ArtSize size, bool
 	if (index >= NAMES.size()) {
 		return ArtLack::NoArt;
 	}
-	const uint64_t stamp = Stamps(title)[index];
+	const auto make = [&](PictureSize within, SmallPicture& made, std::string& lacks) {
+		const auto   own = OwnFileOf(RootOf(title), title, index).file;
+		Common::File file;
+		bool         is = false;
+		if (own.empty() || !file.Open(own, Common::File::Mode::Read)) {
+			lacks = own.string() + " cannot be opened";
+			return Made::Later;
+		}
+		if (file.Size() > MOST_PICTURE_BYTES) {
+			lacks = "too many bytes";
+		} else {
+			is = MakeSmall(
+			    [&file](uint8_t* into, size_t most) {
+				    uint32_t got = 0;
+				    file.Read(into, static_cast<uint32_t>(most), &got);
+				    return size_t {got};
+			    },
+			    within, index == LAYER ? Is::Layer : Is::Picture, jpeg, KytyLink::MOST_ART_BYTES, made, lacks);
+		}
+		file.Close();
+		if (!lacks.empty()) {
+			lacks = own.string() + " is not shown: " + lacks;
+		}
+		return is ? Made::Yes : Made::None;
+	};
+	return Copy(title.id, kind, size, jpeg, title_runs, Stamps(title)[index], make, copy, why);
+}
+
+ArtLack TitleArt::Copy(const KytyLink::TitleId& id, ArtKind kind, ArtSize size, bool jpeg, bool title_runs, uint64_t stamp, const Making& make, KytyLink::TitlesHere::ArtCopy& copy, std::string& why) {
 	if (stamp == 0) {
 		return ArtLack::NoArt;
 	}
 	size             = size == ArtSize::Small ? size : ArtSize::Large;
 	copy.stamp       = stamp;
-	const auto start = Start(title, kind, size, stamp);
+	const auto start = Start(id, kind, size, stamp);
 	bool       none  = false;
 	if (Find(start, jpeg, copy, none)) {
 		return ArtLack::Comes;
@@ -198,33 +225,14 @@ ArtLack TitleArt::Get(const ListedTitle& title, ArtKind kind, ArtSize size, bool
 	if (title_runs) {
 		return ArtLack::ArtLater;
 	}
-	SmallPicture made;
-	bool         is = false;
-	{
-		const auto   own = OwnFileOf(RootOf(title), title, index).file;
-		Common::File file;
-		if (own.empty() || !file.Open(own, Common::File::Mode::Read)) {
-			why = own.string() + " cannot be opened";
-			return ArtLack::ArtLater;
-		}
-		if (file.Size() > MOST_PICTURE_BYTES) {
-			why = "too many bytes";
-		} else {
-			const PictureSize within = kind == ArtKind::Icon ? (size == ArtSize::Small ? PictureSize {256, 256} : PictureSize {512, 512})
-			                                                 : (size == ArtSize::Small ? PictureSize {1280, 720} : PictureSize {1920, 1080});
-			is = MakeSmall(
-			    [&file](uint8_t* into, size_t most) {
-				    uint32_t got = 0;
-				    file.Read(into, static_cast<uint32_t>(most), &got);
-				    return size_t {got};
-			    },
-			    within, index == LAYER ? Is::Layer : Is::Picture, jpeg, KytyLink::MOST_ART_BYTES, made, why);
-		}
-		file.Close();
-		if (!why.empty()) {
-			why = own.string() + " is not shown: " + why;
-		}
+	const PictureSize within = kind == ArtKind::Icon ? (size == ArtSize::Small ? PictureSize {256, 256} : PictureSize {512, 512})
+	                                                 : (size == ArtSize::Small ? PictureSize {1280, 720} : PictureSize {1920, 1080});
+	SmallPicture      made;
+	const Made        how = make(within, made, why);
+	if (how == Made::Later) {
+		return ArtLack::ArtLater;
 	}
+	const bool is = how == Made::Yes;
 	(void)malloc_trim(0); // (some 70 MB of it were needed for this moment)
 	std::error_code error;
 	fs::create_directories(m_folder, error);

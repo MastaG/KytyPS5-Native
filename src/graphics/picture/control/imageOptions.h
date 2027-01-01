@@ -4,7 +4,8 @@
 //
 // A row whose options make no sense in a state is hidden. An option that another row blocks stays, greyed, and its reason names that row.
 // One that is off for nothing but other choices (OptionState::unusable is empty) is kept in the menu file and does nothing until they allow it.
-// An option that can be chosen may carry a note, a code from the same list ("untested": the upscaler profile was not checked on this title ID).
+// An option that can be chosen may carry a note, a code from the same list ("untested": the upscaler profile was not checked on this title ID),
+// or a cause with its detail (Because::QssrUntested).
 //
 // It decides what the Home menu and Decky's game page offer, not what runs: the engine applies rules of its own (nativeUpscaler.cpp,
 // pssrUnlockInstall.h, the run script), which the rules here must agree with.
@@ -43,6 +44,7 @@ struct TitleCaps {
 	bool        profile            = false;
 	bool        profile_untested   = false; // not checked on this title ID (another region's copy)
 	bool        despeckle_route    = false; // the clean-up of black specks applies (NativeUpscaler::DespeckleApplies)
+	bool        tone_table         = false; // the pass that makes the game's tone table is known (NativeUpscaler::ToneCurveOffered)
 	bool        own_fsr3           = false; // the game upscales with FSR 3 of its own, and tells it how much to sharpen (NativeUpscaler::GameSharpens)
 	bool        own_stretches      = false; // the game's own TAA does not upscale: its last pass stretches the picture (NativeUpscaler::GameStretches)
 	std::string own_upscaler;               // the name of the game's own: "TAA (game)" (NativeUpscaler::GameUpscalerLabel); empty: not known
@@ -58,6 +60,7 @@ struct TitleCaps {
 	int         render_now_h = 0;          // the height in use, of a size that is set in play (0: not known)
 	Cause       in_frame_place;            // why this start of the game has no place for it (Run::Choices::NoPlaceInFrame); None: it has
 	Cause       in_frame_copy;             // what is the matter with its library (AgainstInFrame)
+	std::string in_frame_untested;         // the version of its library, where nobody has tested that with Kyty
 	uint32_t    in_frame_last_pass = 0; // its place is the game's last pass, which takes a scene of this format: with images of Kyty's (LastPassImagesMiB), and only in HDR
 	bool        picks_upscaler    = false; // on the game's PSSR path Kyty picks one where the player has chosen none (control/upscalerPick.h)
 
@@ -114,6 +117,7 @@ struct ImageSettings {
 	Source   source     = Source::Standard;
 	int      sharpen    = -1; // a step (optionValues.h)
 	int      despeckle  = 1;  // 0 off, 1 specks, 2 specks and glints
+	int      tone_curve = 0;  // control/settings.h, ToneCurve
 	FrameGenMode framegen   = FrameGenMode::Off;
 	int      output     = 0;  // 0 the title's, 1800, 1440, 1080
 	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd, 3 (kCap40) 40 frames a second, 4 (kCapUnlocked) up to 120

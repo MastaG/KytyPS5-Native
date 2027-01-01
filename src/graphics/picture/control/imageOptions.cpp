@@ -212,7 +212,9 @@ void UpscalerOption(const Ask& a, const OptionRoom& room, UpscalerKind u, Option
 	}
 	if (Upscale::Of(u).server == Upscale::Server::InFrame) {
 		SetMiB(o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
-		return InFrameOption(a, room, u, o);
+		InFrameOption(a, room, u, o);
+		if (o.ok && !caps.in_frame_untested.empty()) o.note = ReasonOf({Because::QssrUntested, caps.in_frame_untested});
+		return;
 	}
 	if (Upscale::Of(u).server == Upscale::Server::Helper && !caps.hlx_missing.empty()) Off(o, caps.hlx_missing);
 	// One that is built here comes with the next start, or from Decky, and never during play: HLX DLSS's took PPSA38500 from 31 to 27 fps, and the box to
@@ -367,6 +369,7 @@ void OpenRows(const Ask& a, Plan& p) {
 		int    selected;
 	} rows[] = {
 	    {RowKey::Despeckle, caps.profile && caps.despeckle_route && a.kyty, When::Live, std::clamp(s.despeckle, 0, 2)},
+	    {RowKey::ToneCurve, caps.tone_table, When::Live, s.tone_curve},
 	    {RowKey::FpsCap, true, When::Live, CapOption(s.fps_cap)},
 	    {RowKey::HlxBackend, caps.profile && caps.hlx_backend_row, When::NextStart, s.hlx_vulkan ? 1 : 0},
 	    {RowKey::HelixSize, IsHelix(s.framegen), When::Live, s.helix_full ? 1 : 0},
@@ -374,6 +377,7 @@ void OpenRows(const Ask& a, Plan& p) {
 	    {RowKey::RealPaceLead, fixed_2x, When::NextStart, s.real_pace_lead ? 0 : 1},
 	};
 	for (const auto& r: rows) SetRow(p, r.row, r.visible, r.when, r.selected);
+	if (!a.disp.hdr) Off(Option(p, {RowKey::ToneCurve, "vanilla_plus"}), "hdr_only");
 	if (!caps.vulkan_built) {
 		auto& vulkan = Option(p, {RowKey::HlxBackend, "vulkan"});
 		if (caps.built_at_start) {

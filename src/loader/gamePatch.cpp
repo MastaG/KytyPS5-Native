@@ -62,9 +62,12 @@ struct CheatRecord {
     std::string app_ver;     // XML: the game version the patch is for, "mask" = any (found by pattern)
     std::string note;        // XML, Note: what it does, for the player
     std::string switch_name; // XML, Switch: a variable of the environment; 0 leaves the patch out, whatever is chosen
+    bool hidden = false;     // see LiveCheat
+    bool replaces = false;   // see CheatInfo
 };
 struct LiveCheat {
     CheatInfo info;
+    bool hidden = false; // a file of the player's own has the patch too and decides: not listed, its selection stays as it is
     uint64_t target = 0;
     uint8_t original = 0;
     uint8_t modified = 0;
@@ -89,11 +92,24 @@ struct Plan {
 
 using Json = nlohmann::json;
 
-std::unique_ptr<Plan> g_pending_plan;
-std::vector<uint64_t> g_applied_cave_pages;
+// What a patch file has written: the bytes that were there, for the files behind it.
+struct Written {
+	const Program*       program = nullptr;
+	uint64_t             address = 0;
+	std::vector<uint8_t> before;
+	bool                 in_room = false, room_as_written = false; // in the zeros behind the title's code; of those, nothing but what it writes (Write)
+};
+// The patch files of this start, in the order in which they are applied: what comes with Kyty, then the player's. A patch that needs a place an earlier
+// file has written is left out.
+struct PatchFile {
+	std::filesystem::path  path;
+	std::unique_ptr<Plan>  pending; // until its module is loaded
+	std::vector<uint64_t>  cave_pages;
+	std::vector<Written>   written;
+	std::vector<LiveCheat> cheats; // under g_live_mutex
+};
+std::vector<std::unique_ptr<PatchFile>> g_files;
 std::mutex g_live_mutex;
-std::vector<LiveCheat> g_live_cheats;
-std::filesystem::path g_plan_path;
 // What the menu shows when the list is empty; the causes are in the log ("Game cheat error").
 constexpr const char* kNoPatches = "No patches for this game.";
 // Why a patch that is on was not applied, on its row in the menu.
@@ -101,14 +117,12 @@ constexpr const char* kOtherCode = "Not applied: the game's code is not what thi
 constexpr const char* kZeros     = "Not applied: the patch file gives zeros for code that is not zero in this game.";
 constexpr const char* kNothing   = "Not applied: the patch file does not say what code it replaces.";
 constexpr const char* kTwoPlaces = "Not applied: the patch fits more than one place in this game.";
-constexpr const char* kOwnFile   = "Not applied: your own patch file for this game is used in its place.";
-constexpr const char* kDeckyFile = "Not applied: the patches chosen in the Decky plugin are used in its place.";
-constexpr const char* kDeckyNone = "Not applied: the Decky plugin has patches for another version of this game. While they are there, no patch file is used.";
 constexpr const char* kFix       = "Not applied: one of Kyty's own fixes needs the same place in the game.";
+constexpr const char* kOther     = "Not applied: another patch that is on needs the same place in the game.";
 constexpr const char* kPreset    = "Not applied: with a Kyty upscaler the Render resolution row sets the size.";
 std::string g_live_status = kNoPatches;
-std::string g_left_out; // the patches that a fix of Kyty's kept out, for TakeNotice
-std::vector<CheatInfo> g_unused_cheats; // of a file that is not used (ListUnused): listed behind the others, and nothing else
+std::string g_unread;   // the player's files that could not be used, for TakeUnread
+std::string g_left_out; // the patches that a fix of Kyty's or another file's patch kept out, for TakeNotice
 
 bool Fail(std::string* error, std::string message) {
 	*error = std::move(message);
@@ -492,7 +506,7 @@ bool IsInsideProgram(const Program& program, uint64_t address, size_t size) {
 	       address + size <= program.base_vaddr + program.mapped_size;
 }
 
-// The bytes at a place as they were before Kyty's own changes: what a patch is made for.
+// The bytes at a place as they were before Kyty's own changes and those of the files so far: what a patch is made for.
 std::vector<uint8_t> Original(const Program& program, uint64_t target, size_t size) {
 	const auto*          at = reinterpret_cast<const uint8_t*>(target);
 	std::vector<uint8_t> bytes(at, at + size);
@@ -501,6 +515,14 @@ std::vector<uint8_t> Original(const Program& program, uint64_t target, size_t si
 	for (const auto& change: program.code_changes) {
 		for (size_t i = 0; i < change.len; i++) {
 			if (change.rva + i >= rva && change.rva + i - rva < size) bytes[change.rva + i - rva] = change.from[i];
+		}
+	}
+	for (const auto& file: g_files) {
+		for (auto it = file->written.rbegin(); it != file->written.rend(); ++it) { // (the last first: a patch may write a place twice)
+			const auto& w = *it;
+			if (w.program != &program || w.address >= target + size || target >= w.address + w.before.size()) continue;
+			const uint64_t from = std::max(w.address, target), to = std::min(w.address + w.before.size(), target + size);
+			std::copy_n(w.before.begin() + static_cast<ptrdiff_t>(from - w.address), to - from, bytes.begin() + static_cast<ptrdiff_t>(from - target));
 		}
 	}
 	for (size_t i = 0; program.code_room.Kytys() && i < size; i++) {
@@ -601,15 +623,30 @@ bool FindPattern(const Program& program, const std::vector<int16_t>& pattern, ui
 			}
 		}
 	}
-	// Where one of Kyty's changes is on such a place.
-	for (const auto& change: program.code_changes) {
+	// Where one of Kyty's changes, or an earlier file's, is on such a place.
+	struct Change {
+		uint64_t rva, len;
+	};
+	std::vector<Change> changes;
+	for (const auto& change: program.code_changes) changes.push_back({change.rva, change.len});
+	for (const auto& file: g_files) {
+		for (const auto& w: file->written) {
+			if (w.program == &program && IsInsideProgram(program, w.address, w.before.size())) changes.push_back({w.address - program.base_vaddr, w.before.size()});
+		}
+	}
+	std::vector<uint64_t> found_there; // (two changes beside each other: the place counts once)
+	for (const auto& change: changes) {
 		const uint64_t before = pattern.size() - 1, from = change.rva > before ? change.rva - before : 0;
 		if (from + 2 * pattern.size() + change.len > phdr->p_filesz) continue;
 		const auto     bytes = Original(program, program.base_vaddr + from, change.rva - from + change.len + before);
 		for (auto found = std::search(bytes.begin(), bytes.end(), pattern.begin(), pattern.end(), same); found != bytes.end();
 		     found      = std::search(found + 1, bytes.end(), pattern.begin(), pattern.end(), same)) {
 			const uint64_t at = from + static_cast<uint64_t>(found - bytes.begin());
-			if (at < change.rva + change.len && at + pattern.size() > change.rva && (*count)++ == 0) *rva = at;
+			if (at >= change.rva + change.len || at + pattern.size() <= change.rva || std::find(found_there.begin(), found_there.end(), at) != found_there.end()) continue;
+			// (a change that leaves the pattern as it is: found above)
+			if (std::equal(pattern.begin(), pattern.end(), reinterpret_cast<const uint8_t*>(program.base_vaddr + at), [&](int16_t want, uint8_t byte) { return same(byte, want); })) continue;
+			found_there.push_back(at);
+			if ((*count)++ == 0 || at < *rva) *rva = at; // (the first in the title's own code, whoever changed it)
 		}
 	}
 	return *count > 0;
@@ -754,19 +791,33 @@ bool NeedsFixesPlace(const Write& write, Program* program) {
 	if (!InCodeRoom(code, write.target_address, write.on.size())) return false;
 	return !(write.room_as_written ? program->code_room.TakeForPlayer(rva) : program->code_room.TakeForPlayer());
 }
-// Kyty's fixes come before patches (codeRoom.h): a patch that needs the place of one is left out whole, the others stay. It remains chosen, its row says why, and
-// the player is told (TakeNotice).
-void LeaveToFixes(Plan* plan, Program* program) {
-	std::vector<size_t> out;
+// Whether an earlier file's patch has written there, or may use it: who writes in the room behind the code has all of it, unless both say what they use (codeRoom.h).
+bool NeedsOthersPlace(const Write& write, Program* program) {
+	const bool in_room = InCodeRoom(CodeOf(program), write.target_address, write.on.size());
+	return std::any_of(g_files.begin(), g_files.end(), [&](const auto& file) {
+		return std::any_of(file->written.begin(), file->written.end(), [&](const Written& w) {
+			if (in_room && w.in_room && w.program == program && !(write.room_as_written && w.room_as_written)) return true;
+			return write.target_address < w.address + w.before.size() && w.address < write.target_address + write.on.size();
+		});
+	});
+}
+// Kyty's fixes come before patches (codeRoom.h), and what comes with Kyty before the player's: a patch that needs the place of one is left out whole, the others
+// stay. It remains chosen, its row says why, and the player is told (TakeNotice).
+void LeaveTakenPlaces(Plan* plan, Program* program) {
+	std::vector<std::pair<size_t, bool>> out; // (a patch, whether a fix has its place)
+	const auto                           is_out = [&](size_t i) { return std::any_of(out.begin(), out.end(), [i](const auto& o) { return o.first == i; }); };
 	for (const auto& write: plan->writes) {
-		if (write.cheat < plan->cheats.size() && std::find(out.begin(), out.end(), write.cheat) == out.end() && NeedsFixesPlace(write, program)) out.push_back(write.cheat);
+		if (write.cheat < plan->cheats.size() && !is_out(write.cheat) && NeedsOthersPlace(write, program)) out.emplace_back(write.cheat, false);
 	}
-	for (const size_t i: out) {
+	for (const auto& write: plan->writes) {
+		if (write.cheat < plan->cheats.size() && !is_out(write.cheat) && NeedsFixesPlace(write, program)) out.emplace_back(write.cheat, true);
+	}
+	for (const auto& [i, fix]: out) {
 		auto& cheat = plan->cheats[i];
-		LeaveOut(&cheat, kFix);
-		std::erase_if(plan->writes, [i](const Write& write) { return write.cheat == i; });
+		LeaveOut(&cheat, fix ? kFix : kOther);
+		std::erase_if(plan->writes, [i = i](const Write& write) { return write.cheat == i; });
 		std::erase(plan->mod_names, cheat.name);
-		::printf("Game patch: '%s' left out: one of Kyty's own fixes has the place that it needs\n", cheat.name.c_str());
+		::printf("Game patch: '%s' left out: %s has the place that it needs\n", cheat.name.c_str(), fix ? "one of Kyty's own fixes" : "a patch of another file");
 		std::scoped_lock lock(g_live_mutex);
 		g_left_out += (g_left_out.empty() ? "" : ", ") + cheat.name;
 	}
@@ -792,7 +843,10 @@ bool AllocateCave(Plan* plan, const Program& program, std::string* error) {
 		const auto write_end = write.target_address + write.off.size();
 		for (auto page = write.target_address & ~(kPageSize - 1); page < write_end;
 		     page += kPageSize) {
-			if (std::find(pages.begin(), pages.end(), page) == pages.end()) {
+			const bool there = std::any_of(g_files.begin(), g_files.end(), [page](const auto& file) { // (an earlier file's cave)
+				return std::find(file->cave_pages.begin(), file->cave_pages.end(), page) != file->cave_pages.end();
+			});
+			if (!there && std::find(pages.begin(), pages.end(), page) == pages.end()) {
 				pages.push_back(page);
 			}
 		}
@@ -876,7 +930,8 @@ void MoveConsoleAddresses(std::vector<uint8_t>* code, const Program& program, Mo
 	result->left += left;
 }
 
-bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
+bool ApplyWrites(Plan* plan, Program& program, std::vector<Written>* written, std::string* error) {
+	const auto code = CodeOf(&program);
 	if (!AllocateCave(plan, program, error)) {
 		return false;
 	}
@@ -903,6 +958,8 @@ bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
 			        !IsInsideProgram(program, write.target_address, write.on.size())) != external) {
 				continue;
 			}
+			const auto* there = reinterpret_cast<const uint8_t*>(write.target_address);
+			written->push_back({&program, write.target_address, {there, there + write.on.size()}, InCodeRoom(code, write.target_address, write.on.size()), write.room_as_written});
 			std::memcpy(reinterpret_cast<void*>(write.target_address), write.on.data(),
 			            write.on.size());
 			if (!Common::VirtualMemory::FlushInstructionCache(write.target_address,
@@ -917,7 +974,7 @@ bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
 // Called only after the loader has matched and translated the current module.
 // Runtime toggling is restricted to exactly one changed instruction byte,
 // with all other bytes checked and the module mapping verified.
-void PublishCheats(const Plan& plan, Program* program, uint64_t source_base) {
+void PublishCheats(PatchFile* file, const Plan& plan, Program* program, uint64_t source_base) {
     std::vector<LiveCheat> items;
     const auto code = CodeOf(program);
     for (const auto& entry : plan.cheats) {
@@ -927,6 +984,8 @@ void PublishCheats(const Plan& plan, Program* program, uint64_t source_base) {
         c.info.applied = entry.enabled && !entry.suppressed && program != nullptr;
         c.info.refused = entry.refused;
         c.info.note = entry.note;
+        c.info.replaces = entry.replaces;
+        c.hidden = entry.hidden;
         if (program && !plan.restart_only && entry.writes.size() == 1) {
             const auto& w = entry.writes.front();
             uint64_t target = 0;
@@ -955,20 +1014,24 @@ void PublishCheats(const Plan& plan, Program* program, uint64_t source_base) {
         items.push_back(std::move(c));
     }
     std::scoped_lock lock(g_live_mutex);
-    g_live_cheats = std::move(items);
+    file->cheats = std::move(items);
     g_live_status = kNoPatches;
 }
 
 // The patches that are on do not fit the title's executable. (They may be for a module that is loaded later: applied then, the reason goes.)
-void SayRefused(const char* why) {
+void SayRefused(PatchFile* file, const char* why) {
 	::printf("Game cheat: %s\n", why);
 	std::scoped_lock lock(g_live_mutex);
-	for (auto& cheat: g_live_cheats) {
+	for (auto& cheat: file->cheats) {
 		if (cheat.info.enabled && cheat.info.refused.empty()) cheat.info.refused = why;
 	}
 }
 
 } // namespace
+std::string TakeUnread() {
+	std::scoped_lock lock(g_live_mutex);
+	return std::exchange(g_unread, {});
+}
 std::string TakeNotice() {
 	std::scoped_lock lock(g_live_mutex);
 	return std::exchange(g_left_out, {});
@@ -976,19 +1039,19 @@ std::string TakeNotice() {
 namespace {
 
 // *error: the cause, for the log. *changed: the file no longer is the one that was read at start.
-bool SaveSelection(size_t index, bool enabled, std::string* error, bool* changed) {
-    if (g_plan_path.empty()) return Fail(error, "No active JSON patch file");
-    if (Common::EqualNoCase(g_plan_path.extension().string(), ".xml")) {
+bool SaveSelection(const PatchFile& file, size_t index, bool enabled, std::string* error, bool* changed) {
+    if (Common::EqualNoCase(file.path.extension().string(), ".xml")) {
         // The XML file stays as downloaded: the selection is the names in <file>.enabled.
-        const auto path = SelectionPath(g_plan_path);
+        const auto path = SelectionPath(file.path);
         const auto temp = path.string() + ".kyty-live.tmp";
+        auto names = ReadSelection(file.path); // (as it is now: the Decky plugin writes it too)
+        std::erase(names, file.cheats[index].info.name);
+        if (enabled) names.push_back(file.cheats[index].info.name);
         {
             std::ofstream output(temp, std::ios::binary | std::ios::trunc);
             if (!output) return Fail(error, "Cannot write the patch selection");
-            output << "# patches of " << g_plan_path.filename().string() << " that are on, one Name per line\n";
-            for (size_t i = 0; i < g_live_cheats.size(); i++) {
-                if (i == index ? enabled : g_live_cheats[i].info.enabled) output << g_live_cheats[i].info.name << '\n';
-            }
+            output << "# patches of " << file.path.filename().string() << " that are on, one Name per line\n";
+            for (const auto& name : names) output << name << '\n';
             if (!output.flush()) return Fail(error, "Failed to save the patch selection");
         }
         std::error_code ec;
@@ -999,7 +1062,7 @@ bool SaveSelection(size_t index, bool enabled, std::string* error, bool* changed
         }
         return true;
     }
-    std::ifstream input(g_plan_path, std::ios::binary);
+    std::ifstream input(file.path, std::ios::binary);
     if (!input) return Fail(error, "Could not open the JSON cheat file");
     auto json = Json::parse(input, nullptr, false);
     if (!json.is_object() || !json.contains("mods") || !json["mods"].is_array() ||
@@ -1009,12 +1072,12 @@ bool SaveSelection(size_t index, bool enabled, std::string* error, bool* changed
     }
     auto& entry = json["mods"][index];
     if (!entry.is_object() || !entry.contains("name") ||
-        entry["name"].get<std::string>() != g_live_cheats[index].info.name) {
+        entry["name"].get<std::string>() != file.cheats[index].info.name) {
         *changed = true;
         return Fail(error, "Cheat order changed externally");
     }
     entry["enabled"] = enabled;
-    const auto temp = g_plan_path.string() + ".kyty-live.tmp";
+    const auto temp = file.path.string() + ".kyty-live.tmp";
     {
         std::ofstream output(temp, std::ios::binary | std::ios::trunc);
         if (!output) return Fail(error, "Cannot write the updated cheat plan");
@@ -1027,7 +1090,7 @@ bool SaveSelection(size_t index, bool enabled, std::string* error, bool* changed
         }
     }
     std::error_code ec;
-    std::filesystem::rename(temp, g_plan_path, ec);
+    std::filesystem::rename(temp, file.path, ec);
     if (ec) {
         std::filesystem::remove(temp, ec);
         return Fail(error, "Failed to replace the cheat plan");
@@ -1040,9 +1103,11 @@ bool SaveSelection(size_t index, bool enabled, std::string* error, bool* changed
 std::vector<CheatInfo> ListCheats() {
     std::scoped_lock lock(g_live_mutex);
     std::vector<CheatInfo> result;
-    result.reserve(g_live_cheats.size() + g_unused_cheats.size());
-    for (const auto& c : g_live_cheats) result.push_back(c.info);
-    result.insert(result.end(), g_unused_cheats.begin(), g_unused_cheats.end());
+    for (const auto& file : g_files) {
+        for (const auto& c : file->cheats) {
+            if (!c.hidden) result.push_back(c.info);
+        }
+    }
     return result;
 }
 
@@ -1051,13 +1116,39 @@ std::string CheatStatus() {
     return g_live_status;
 }
 
+namespace {
+
+// Whether a byte may be in an instruction with one of `size` bytes at `address`.
+bool OneInstruction(uint64_t byte, uint64_t address, size_t size) {
+	constexpr uint64_t kLongest = 15;
+	return address < byte + kLongest && byte < address + size + kLongest;
+}
+// A patch of one file in an instruction that another file's has changed is not one to switch in play.
+void KeepApart() {
+	std::scoped_lock lock(g_live_mutex);
+	for (const auto& file: g_files) {
+		for (auto& cheat: file->cheats) {
+			cheat.info.live = cheat.info.live && std::none_of(g_files.begin(), g_files.end(), [&](const auto& other) {
+				return other != file && std::any_of(other->written.begin(), other->written.end(), [&](const Written& w) { return OneInstruction(cheat.target, w.address, w.before.size()); });
+			});
+		}
+	}
+}
+
+} // namespace
+
 CheatToggleResult ToggleCheat(size_t index) {
     std::scoped_lock lock(g_live_mutex);
-    if (index >= g_live_cheats.size()) {
-        const size_t unused = index - g_live_cheats.size();
-        return {false, false, unused < g_unused_cheats.size() ? g_unused_cheats[unused].name + ": not changed. Its patch file is not used." : ""};
+    PatchFile* file = nullptr;
+    size_t place = 0; // in the file's own list
+    for (const auto& f : g_files) {
+        for (size_t i = 0; i < f->cheats.size() && file == nullptr; i++) {
+            if (!f->cheats[i].hidden && index-- == 0) file = f.get(), place = i;
+        }
+        if (file != nullptr) break;
     }
-    auto& c = g_live_cheats[index];
+    if (file == nullptr) return {};
+    auto& c = file->cheats[place];
     // (the menu shows the message on every row: the patch's name in front)
     const auto refused = [&c](const char* why) -> CheatToggleResult {
         ::printf("Game cheat: %s not changed: %s\n", c.info.name.c_str(), why);
@@ -1086,7 +1177,7 @@ CheatToggleResult ToggleCheat(size_t index) {
     }
     std::string error;
     bool file_changed = false;
-    if (!SaveSelection(index, next, &error, &file_changed)) {
+    if (!SaveSelection(*file, place, next, &error, &file_changed)) {
         if (changed_live) {
             auto& byte = *reinterpret_cast<uint8_t*>(c.target);
             std::atomic_ref<uint8_t> atomic_byte(byte);
@@ -1099,62 +1190,52 @@ CheatToggleResult ToggleCheat(size_t index) {
         return {false, false, file_changed ? "The patch file was changed. Restart the game, then try again." : "Could not save."};
     }
     c.info.enabled = next;
-    if (changed_live) c.info.applied = next;
+    if (changed_live) {
+        c.info.applied = next;
+        for (const auto& other : g_files) { // (as KeepApart: this one has changed the instruction now)
+            for (auto& near : other->cheats) near.info.live = near.info.live && (other.get() == file || !OneInstruction(near.target, c.target, 1));
+        }
+    }
     return {true, changed_live,
             c.info.name + (!changed_live ? ": saved." : next ? ": on now and at every start." : ": off now and at every start.")};
 }
 
-// The bytes and the version decide in Apply; here only whether the player should hear of the patch.
-void ListUnused(const std::filesystem::path& used) {
-	const char* shipped = std::getenv("KYTY_PATCH_UNUSED");
-	if (shipped == nullptr || *shipped == '\0') {
-		return;
-	}
-	Plan        plan;
-	std::string error;
-	if (!LoadPlan(Common::PathFromUtf8(shipped), &plan, &error)) {
-		::printf("Game patch: %s, not used, cannot be listed: %s\n", shipped, error.c_str());
-		return;
-	}
-	std::string version;
-	(void)SystemContentParamSfoGetString("APP_VER", &version);
-	const bool       own = Common::EqualNoCase(used.extension().string(), ".xml");
-	std::scoped_lock lock(g_live_mutex);
-	g_unused_cheats.clear();
-	for (const auto& cheat: plan.cheats) {
-		const bool fits  = cheat.app_ver.empty() || Common::EqualNoCase(cheat.app_ver, "mask") || cheat.app_ver == version;
-		const bool there = std::any_of(g_live_cheats.begin(), g_live_cheats.end(), [&](const LiveCheat& c) { return c.info.name == cheat.name; });
-		if (!cheat.enabled || !fits || there) {
-			continue;
-		}
-		CheatInfo info;
-		info.name    = cheat.name;
-		info.enabled = true;
-		info.refused = used.empty() ? kDeckyNone : own ? kOwnFile : kDeckyFile;
-		info.note    = cheat.note;
-		::printf("Game patch: '%s' left out: %s %s\n", cheat.name.c_str(),
-		         used.empty() ? "the Decky plugin's patches are for another version, and no patch file is used; not used:" : "another patch file is used in place of", shipped);
-		g_unused_cheats.push_back(std::move(info));
-	}
+namespace {
+
+// Whether the patch is for this version of the game; "mask" patches find their places themselves.
+bool ForVersion(const CheatRecord& cheat, const std::string& version) {
+	return cheat.app_ver.empty() || Common::EqualNoCase(cheat.app_ver, "mask") || cheat.app_ver == version;
 }
 
-bool Apply(const std::filesystem::path& plan_path, Program* main_program,
-           const std::vector<Program*>& programs) {
+bool ApplyPending(PatchFile* file, Program* program);
+
+// A patch file as read, before anything of it is applied.
+struct Loaded {
+	Plan        plan;
+	std::string error; // why it is not usable for this title
+	bool        usable = false;
+};
+
+bool ApplyFile(const std::filesystem::path& plan_path, Loaded loaded, const std::vector<std::string>& hidden, Program* main_program, const std::vector<Program*>& programs) {
+    PatchFile* file = nullptr;
     {
         std::scoped_lock lock(g_live_mutex);
-        g_plan_path = plan_path;
+        g_files.push_back(std::make_unique<PatchFile>());
+        file = g_files.back().get();
+        file->path = plan_path;
         g_live_status = "Reading the patches.";
-        g_live_cheats.clear();
     }
-	Plan        plan;
-	std::string error;
-	if (!LoadPlan(plan_path, &plan, &error) || !ValidateGame(plan, main_program, &error)) {
+	Plan& plan = loaded.plan;
+	if (!loaded.usable) {
         {
             std::scoped_lock lock(g_live_mutex);
             g_live_status = "The patches for this game could not be used.";
         }
-		::printf("Game cheat error: %s\n", error.c_str());
-		return false;
+		::printf("Game cheat error: %s: %s\n", plan_path.filename().string().c_str(), loaded.error.c_str());
+		if (!Common::EqualNoCase(plan_path.extension().string(), ".xml")) return false;
+		std::scoped_lock lock(g_live_mutex); // nothing of it is written: the title runs without the file, and the player is told
+		g_unread += (g_unread.empty() ? "" : ", ") + plan_path.filename().string();
+		return true;
 	}
 	if (plan.xml) {
 		// A patch for another version than the game's is left out; "mask" patches find their places themselves.
@@ -1168,12 +1249,22 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
 			if (cheat.app_ver == version) mine.push_back(cheat.name);
 		}
 		std::erase_if(plan.cheats, [&](const CheatRecord& cheat) {
-			return !cheat.app_ver.empty() && !Common::EqualNoCase(cheat.app_ver, "mask") && cheat.app_ver != version &&
+			return !ForVersion(cheat, version) &&
 			       std::find(mine.begin(), mine.end(), cheat.name) != mine.end();
 		});
 		size_t enabled = 0;
 		for (auto& cheat: plan.cheats) {
-			if (!cheat.app_ver.empty() && !Common::EqualNoCase(cheat.app_ver, "mask") && cheat.app_ver != version) {
+			if (std::find(hidden.begin(), hidden.end(), cheat.name) != hidden.end()) {
+				if (cheat.enabled) ::printf("Game patch: '%s' of %s left out: the player's own file has it and decides\n", cheat.name.c_str(), plan_path.filename().string().c_str());
+				cheat.hidden = true;
+				LeaveOut(&cheat, {});
+				continue;
+			}
+			// (what the player reads on its row: Kyty's is not there, also where this one is off or does not fit)
+			cheat.replaces = std::any_of(g_files.begin(), g_files.end(), [&](const auto& other) {
+				return std::any_of(other->cheats.begin(), other->cheats.end(), [&](const LiveCheat& c) { return c.hidden && c.info.name == cheat.name; });
+			});
+			if (!ForVersion(cheat, version)) {
 				if (cheat.enabled) {
 					::printf("Game patch: '%s' is for version %s, the game is %s: left out\n", cheat.name.c_str(),
 					         cheat.app_ver.c_str(), version.c_str());
@@ -1201,23 +1292,23 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
             return false;
         }
         if (plan.writes.empty()) {
-            PublishCheats(plan,main_program,plan.source_base);
+            PublishCheats(file,plan,main_program,plan.source_base);
             return true;
         }
-        g_pending_plan=std::make_unique<Plan>(std::move(plan));
-        return ApplyPending(main_program) && g_pending_plan==nullptr;
+        file->pending=std::make_unique<Plan>(std::move(plan));
+        return ApplyPending(file, main_program) && file->pending==nullptr;
     }
-    PublishCheats(plan, nullptr, 0);
+    PublishCheats(file, plan, nullptr, 0);
 	if (plan.writes.empty() && !plan.xml) {
 		return true;
 	}
 
-	g_pending_plan = std::make_unique<Plan>(std::move(plan));
+	file->pending = std::make_unique<Plan>(std::move(plan));
 	for (auto* program: programs) {
-		if (!ApplyPending(program)) {
+		if (!ApplyPending(file, program)) {
 			return false;
 		}
-		if (g_pending_plan == nullptr) {
+		if (file->pending == nullptr) {
 			return true;
 		}
 	}
@@ -1225,53 +1316,77 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
 	return true;
 }
 
-bool ApplyPending(Program* program) {
+bool ApplyPending(PatchFile* file, Program* program) {
 	uint64_t    source_base = 0;
 	const char* refused     = nullptr;
-	if (g_pending_plan == nullptr || program == nullptr || program->elf == nullptr) {
+	if (file->pending == nullptr || program == nullptr || program->elf == nullptr) {
 		return true;
 	}
-	if (!Matches(g_pending_plan.get(), *program, &source_base, &refused)) {
-		if (refused != nullptr) SayRefused(refused);
+	if (!Matches(file->pending.get(), *program, &source_base, &refused)) {
+		if (refused != nullptr) SayRefused(file, refused);
 		return true;
 	}
 	::printf("Game cheat: matched %s with source base 0x%llx\n",
 	         program->file_name.filename().string().c_str(),
 	         static_cast<unsigned long long>(source_base));
 
-	LeaveToFixes(g_pending_plan.get(), program);
+	LeaveTakenPlaces(file->pending.get(), program);
 
 	std::string error;
-	if (!ApplyWrites(g_pending_plan.get(), *program, &error)) {
-		ReleaseCaves(&g_pending_plan->cave_pages);
-		g_pending_plan.reset();
+	if (!ApplyWrites(file->pending.get(), *program, &file->written, &error)) {
+		ReleaseCaves(&file->pending->cave_pages);
+		file->pending.reset();
 		::printf("Game cheat error: %s\n", error.c_str());
 		return false;
 	}
 
-    PublishCheats(*g_pending_plan, program, source_base);
-	for (const auto& name: g_pending_plan->mod_names) {
+    PublishCheats(file, *file->pending, program, source_base);
+	for (const auto& name: file->pending->mod_names) {
 		::printf("Successfully applied cheat: %s\n", name.c_str());
 	}
-	g_applied_cave_pages = std::move(g_pending_plan->cave_pages);
-	g_pending_plan.reset();
+	file->cave_pages = std::move(file->pending->cave_pages);
+	file->pending.reset();
 	return true;
 }
 
-void Clear() {
-    {
-        std::scoped_lock lock(g_live_mutex);
-        g_live_cheats.clear();
-        g_left_out.clear();
-        g_unused_cheats.clear();
-        g_plan_path.clear();
-        g_live_status = kNoPatches;
-    }
-	if (g_pending_plan != nullptr) {
-		ReleaseCaves(&g_pending_plan->cave_pages);
+} // namespace
+
+bool Apply(const std::vector<std::filesystem::path>& files, Program* main_program, const std::vector<Program*>& programs) {
+	std::string version;
+	(void)SystemContentParamSfoGetString("APP_VER", &version);
+	std::vector<Loaded> loaded(files.size());
+	for (size_t i = 0; i < files.size(); i++) loaded[i].usable = LoadPlan(files[i], &loaded[i].plan, &loaded[i].error) && ValidateGame(loaded[i].plan, main_program, &loaded[i].error);
+	for (size_t i = 0; i < files.size(); i++) {
+		// A patch that a later PS Patch System file has too is that file's: the player's own copy of what comes with Kyty.
+		std::vector<std::string> hidden;
+		for (size_t later = i + 1; later < files.size(); later++) {
+			if (!loaded[later].usable || !loaded[later].plan.xml) continue; // (its own turn says what is wrong)
+			for (const auto& cheat: loaded[later].plan.cheats) {
+				if (ForVersion(cheat, version)) hidden.push_back(cheat.name);
+			}
+		}
+		if (!ApplyFile(files[i], std::move(loaded[i]), hidden, main_program, programs)) return false;
 	}
-	g_pending_plan.reset();
-	ReleaseCaves(&g_applied_cave_pages);
+	KeepApart();
+	return true;
+}
+
+bool ApplyPending(Program* program) {
+	const bool done = std::all_of(g_files.begin(), g_files.end(), [program](const auto& file) { return ApplyPending(file.get(), program); });
+	KeepApart();
+	return done;
+}
+
+void Clear() {
+	std::scoped_lock lock(g_live_mutex);
+	for (const auto& file: g_files) {
+		if (file->pending != nullptr) ReleaseCaves(&file->pending->cave_pages);
+		ReleaseCaves(&file->cave_pages);
+	}
+	g_files.clear();
+	g_left_out.clear();
+	g_unread.clear();
+	g_live_status = kNoPatches;
 }
 
 } // namespace Loader::GamePatch

@@ -105,7 +105,7 @@ export interface GameInfo {
   // The game's Steam shortcut, 0 before it is made.
   appid: number;
   version: string;
-  // As last read from the collection: how many patches the game has, and how many are on.
+  // How many patches the game has, and how many are on: the collection's as last read, those that come with Kyty, the player's own.
   patches: number;
   patches_on: number;
   addons: Addon[];
@@ -229,6 +229,9 @@ export interface Patches {
   file: string;
   credits: string[];
   mods: Patch[];
+  // Beside the collection's, whatever its state: of the file that comes with Kyty, and of the player's own (.xml).
+  kyty: Patch[];
+  mine: Patch[];
   others: string[];
   error: string;
 }
@@ -499,7 +502,8 @@ export const setGameStrength = callable<[titleId: string, kind: string, key: str
 export const setGameMapping = callable<[titleId: string, kind: string, source: string | null, target: string | null], Result>(
   "set_game_mapping",
 );
-export const setPatch = callable<[titleId: string, name: string, on: boolean], Result>("set_patch");
+export type PatchSource = "collection" | "kyty" | "mine";
+export const setPatch = callable<[titleId: string, name: string, on: boolean, source: PatchSource], Result>("set_patch");
 
 export const toast = (body: string, title = "KytyPS5-Native") => toaster.toast({ title, body });
 // Release tags without the project name: 2026-10-29-6957c86 (nightly-2026-10-29-6957c86 stays as is).

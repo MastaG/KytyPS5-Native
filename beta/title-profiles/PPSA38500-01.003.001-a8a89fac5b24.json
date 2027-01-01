@@ -487,6 +487,16 @@
     "composite_note_1080": "At output 1080 the title draws its scene into the 1920x1080 8_8_8_8 display with 8331313a188faafa (one 3-vertex draw, no upscale), then its UI (c7603b87d980e3fb, ~138 draws): frame generation takes the HUD-less frame after it there."
    }
   },
+  "tone_table": {
+   "note": "4 x 4 x 64 groups on the graphics ring, once a frame, HDR and its settings as the game's 31 December 2026: a 64 x 64 x 64 table of 16-bit floats.",
+   "kind": "aces_settings_v1",
+   "shader_hash": "eea04375a6ba3186",
+   "table_ud": 2,
+   "table_bytes": 56,
+   "settings_offset": 0,
+   "constants_pointer": 48,
+   "constants_bytes": 44
+  },
   "pssr": {
    "pro_packets": true,
    "scene_pass": {

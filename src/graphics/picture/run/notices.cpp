@@ -36,9 +36,9 @@ using Control::UpscalerKind;
 using Control::UpscalerName;
 } // namespace
 
-Notices::Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, Changes& changes,
+Notices::Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, Changes& changes, ToneRoute& tone,
                  const Emulator& emulator)
-    : title_(title), choices_(choices), guides_(guides), hud_(hud), upscaler_(upscaler), frames_(frames), changes_(changes), emulator_(emulator) {}
+    : title_(title), choices_(choices), guides_(guides), hud_(hud), upscaler_(upscaler), frames_(frames), changes_(changes), tone_(tone), emulator_(emulator) {}
 
 Control::UpscalerFacts Notices::Facts() {
 	const auto             up    = choices_.Now().upscaler;
@@ -210,6 +210,7 @@ void Notices::Tick() {
 	const double time = MonoSec();
 	if (last_ >= 0 && time - last_ < 0.5) return;
 	last_ = time;
+	Report("tone_curve", tone_.NotAsAsked());
 	if (ToldWithoutWay()) return FollowPicture(true);
 	if (title_.PssrRoute()) choices_.Load(); // (the upscaler the settings choose, before the first packet)
 	auto up = choices_.Now().upscaler;

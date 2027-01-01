@@ -343,6 +343,18 @@ Facts::PssrFacts ReadPssr(Fields& runtime) {
 	return p;
 }
 
+std::optional<Facts::ToneTable> ReadToneTable(Fields& runtime) {
+	Fields f = runtime.In("tone_table");
+	if (!f.Present()) return std::nullopt;
+	Facts::ToneTable t;
+	const bool       read = f.Word("kind", {"aces_settings_v1"}) == 0 && f.Hash("shader_hash", &t.shader) && f.Number("table_ud", 0, 14, &t.user_data) &&
+	                  f.Number("table_bytes", kDescriptorBytes, t.kMostTable, &t.bytes, 4) &&
+	                  f.Number("settings_offset", 0, t.kMostTable - 16, &t.settings, 4) && f.Number("constants_pointer", 0, t.kMostTable - kPointerBytes, &t.constants, 8) &&
+	                  f.Number("constants_bytes", 4, t.kMostConstants, &t.constants_bytes, 4);
+	const bool inside = t.settings + 16 <= t.bytes && t.constants + kPointerBytes <= t.bytes && (t.constants >= t.settings + 16 || t.constants + kPointerBytes <= t.settings);
+	return read && inside ? std::optional(t) : std::nullopt;
+}
+
 std::optional<Facts::DepthConvention> ReadDepthConvention(Fields& runtime) {
 	Fields f = runtime.In("framegen_depth");
 	if (!f.Present()) return std::nullopt;
@@ -472,6 +484,7 @@ TitleProfile ParseProfile(const std::string& text, std::vector<std::string>* wit
 		return Unusable(p, "profile adapter " + adapter + " is not implemented in this build");
 	}
 	p.pssr           = ReadPssr(runtime);
+	p.tone           = ReadToneTable(runtime);
 	p.framegen.depth = ReadDepthConvention(runtime);
 	uint64_t version = 0;
 	p.outdated       = !Facts::JU64(Facts::JGet(&file, "schema_version"), &version) || version < kProfileVersion;

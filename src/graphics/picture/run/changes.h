@@ -40,6 +40,7 @@ public:
 	void FindBestAgain(); // that row is a share of the mode's best size: it is looked for once more
 	void SetSharpen(int step);
 	void SetDespeckle(int mode);
+	void SetToneCurve(Control::ToneCurve curve);
 	[[nodiscard]] bool Available(Control::UpscalerKind upscaler) const; // it can be chosen: its library is on this PC, or comes at the next start of a game
 
 	// The upscaler that Apply did not take.

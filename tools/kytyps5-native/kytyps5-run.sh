@@ -255,46 +255,66 @@ for dir in "${ADDCONT_DIRS[@]}"; do
 	[ -d "$dir" ] && [ -z "${addcont_seen[$key]:-}" ] && ADDCONT_ARGS+=(--addcont-dir "$dir")
 	addcont_seen[$key]=1
 done
-# Shipped PS Patch System files (patches/ next to this script, or /usr/share/kytyps5-native/patches from the package):
-# a game without a patch file of its own gets the one naming its title id, copied to $CONFIG/patches/<title id>.xml with
-# none of its patches on (the in-game menu, or <title id>.xml.enabled, turns them on). A copy left as it was follows the
-# shipped file's later versions ($CONFIG/patches/.<title id>.xml.shipped holds its checksum); an edited one stays.
-# A shipped <title id>.xml.enabled names patches that are on from the start (a title that does not start without one). It
-# is copied only while the player has no such file, with that patch file: the menu writes one at the first change, also
-# when it turns the last patch off.
-PATCH_UNUSED= # a shipped file that is passed over: Kyty takes one, the Decky plugin's or the player's own first. The log and the menu say so
-for shipped in "$HERE"/patches/*.xml /usr/share/kytyps5-native/patches/*.xml; do
-	[ -f "$shipped" ] && grep -q "<ID>$TITLE</ID>" "$shipped" || continue
-	mine=$CONFIG/patches/$TITLE.xml
-	stamp=$CONFIG/patches/.$TITLE.xml.shipped
-	[ -e "$CONFIG/patches/$TITLE.json" ] && { PATCH_UNUSED=$shipped; break; }
-	if [ ! -e "$mine" ] || { [ -f "$stamp" ] && [ "$(sha256sum < "$mine" | cut -d' ' -f1)" = "$(cat "$stamp")" ]; }; then
-		if ! cmp -s "$shipped" "$mine"; then
-			mkdir -p "$CONFIG/patches" && cp "$shipped" "$mine.new" && mv "$mine.new" "$mine" &&
-				sha256sum < "$mine" | cut -d' ' -f1 > "$stamp"
-		fi
-	fi
-	if [ -f "$shipped.enabled" ] && [ ! -e "$mine.enabled" ] && cmp -s "$shipped" "$mine"; then
-		cp "$shipped.enabled" "$mine.enabled.new" && mv "$mine.enabled.new" "$mine.enabled"
-	fi
-	[ -e "$mine" ] && ! cmp -s "$shipped" "$mine" && PATCH_UNUSED=$shipped
-	break
-done
-export KYTY_PATCH_UNUSED=$PATCH_UNUSED
-# Patches switched on in the Decky plugin. Kyty stops a game given patches for another version of
-# it (the game was updated since): then they are left out.
+# The game's patch files, all given to Kyty in this order; a patch that needs a place of an earlier file's is left out, and the menu says so.
 PATCH_ARGS=()
+# 1. The PS Patch System file that comes with Kyty (patches/ next to this script, or /usr/share/kytyps5-native/patches from the package) and names the
+# title id: copied to $CONFIG/patches/kyty/<title id>.xml, since the menu and the Decky plugin keep beside it which of its patches are on
+# (<title id>.xml.enabled). A shipped .enabled names those that are on from the start (a title that does not start without one); it is copied only
+# while there is none: the menu writes one at the first change, also when it turns the last patch off.
+# Until 2026-12-31 the copy was $CONFIG/patches/<title id>.xml, now the player's own file alone; .<title id>.xml.shipped has the checksum of such a copy,
+# and marks it also where a deploy has put a newer one there: the shipped file, or one before it that the deploy kept beside it (<file>.pre-*). What was on is taken over, and nothing is removed before its successor is in place.
+kytys=$CONFIG/patches/kyty/$TITLE.xml
+old=$CONFIG/patches/$TITLE.xml
+stamp=$CONFIG/patches/.$TITLE.xml.shipped
+shipped=
+for f in "$HERE"/patches/*.xml /usr/share/kytyps5-native/patches/*.xml; do
+	[ -f "$f" ] && grep -q "<ID>$TITLE</ID>" "$f" && { shipped=$f; break; }
+done
+put() { cp "$1" "$2.new" && cmp -s "$1" "$2.new" && mv "$2.new" "$2" || { rm -f "$2.new"; return 1; }; } # whole or not at all
+[ -z "$shipped" ] && [ ! -f "$stamp" ] || mkdir -p "$CONFIG/patches/kyty"
+kytys_copy() { # whether $old is one of Kyty's
+	local f
+	[ "$(sha256sum < "$old" | cut -d' ' -f1)" != "$(cat "$stamp")" ] || return 0
+	[ -n "$shipped" ] || return 1
+	for f in "$shipped" "$shipped".pre-*; do cmp -s "$old" "$f" && return 0; done
+	return 1
+}
+if [ -f "$stamp" ]; then
+	if [ ! -f "$old" ] || kytys_copy; then
+		{ [ ! -f "$old" ] || [ -f "$kytys" ] || put "$old" "$kytys"; } &&
+			{ [ ! -f "$old.enabled" ] || [ -f "$kytys.enabled" ] || put "$old.enabled" "$kytys.enabled"; } &&
+			rm -f "$old" "$old.enabled" "$stamp"
+	else
+		rm -f "$stamp" # changed by the player: it is theirs
+	fi
+fi
+if [ -n "$shipped" ]; then
+	cmp -s "$shipped" "$kytys" || put "$shipped" "$kytys"
+	# (not while what was on is still to be taken over: the next start would find these and drop it)
+	[ ! -f "$shipped.enabled" ] || [ -e "$kytys.enabled" ] || [ -f "$stamp" ] || put "$shipped.enabled" "$kytys.enabled"
+fi
+[ -f "$kytys" ] && PATCH_ARGS+=(--game-patch "$kytys")
+KYTYS_PATCH=("${PATCH_ARGS[@]}")
+# 2. The collection's patches switched on in the Decky plugin. Kyty stops a game given patches for another version of
+# it (the game was updated since): then they are left out.
 PATCH=$CONFIG/patches/$TITLE.json
+PATCH_OTHER= # that file when it is left out, for the log
 if [ -f "$PATCH" ]; then
 	version_of() { grep -o "\"$1\" *: *\"[^\"]*\"" | head -1 | sed 's/.*"\([^"]*\)"$/\1/'; }
 	game_version=$(printf '%s' "$PARAM" | version_of contentVersion)
 	patch_version=$(version_of version < "$PATCH")
-	[ -n "$patch_version" ] && [ "$patch_version" = "$game_version" ] && PATCH_ARGS=(--game-patch "$PATCH")
-elif [ -f "$CONFIG/patches/$TITLE.xml" ]; then
-	# A PS Patch System XML file as downloaded; the patches that are on are the names in $TITLE.xml.enabled. Kyty
-	# leaves out patches for another version of the game itself (patches by pattern work on any version).
-	PATCH=$CONFIG/patches/$TITLE.xml
-	PATCH_ARGS=(--game-patch "$PATCH")
+	if [ -n "$patch_version" ] && [ "$patch_version" = "$game_version" ]; then PATCH_ARGS+=(--game-patch "$PATCH"); else PATCH_OTHER=$PATCH; fi
+fi
+# 3. A PS Patch System XML file of the player's own, as downloaded; the patches that are on are the names in $TITLE.xml.enabled.
+# Kyty leaves out patches for another version of the game itself (patches by pattern work on any version). One that Kyty comes
+# with too, by its name, is this file's.
+[ -f "$old" ] && PATCH_ARGS+=(--game-patch "$old")
+takes_several() { grep -qaF "More than once: applied in this order" "$EMU"; }
+PATCH_ONE= # the one file that an emulator from before 2026-12-31 gets, which refuses a second: as then, the collection's, else the player's, else Kyty's
+if [ ${#PATCH_ARGS[@]} -gt 2 ] && ! takes_several; then
+	PATCH_ONE=${PATCH_ARGS[-1]}
+	[[ " ${PATCH_ARGS[*]} " != *" "$PATCH" "* ]] || PATCH_ONE=$PATCH
+	PATCH_ARGS=(--game-patch "$PATCH_ONE")
 fi
 # The game's present mode, when its page in the Decky plugin sets one; Kyty's default otherwise.
 PRESENT_ARGS=()
@@ -850,6 +870,7 @@ dlss_asked, dlss_before = False, ''
 # the plugin's Render resolution rows, read by Kyty itself for a title with a backend for them (PPSA38500's live render
 # scale with its own TAA, Ghost of Yotei's mapped table); no line: the title default. KYTY_HLX_DESPECKLE (0 or 2):
 # the menu's and the plugin's Despeckle row (the composite route's scene clean-up; Kyty's menu changes it live); no line: 1.
+# KYTY_TONE_CURVE (game, vanilla_plus): their Tone curve row, of a title whose tone table is known (live too); no line: game.
 # KYTY_PAD_GLYPHS (0, auto, ps, xbox, steam, switch): the menu's Controller prompts row; no line: auto (the default).
 # The image pipeline's rows (beta/image-options.json): KYTY_SHARPEN (game, off, 1..10; Kyty moves the former
 # KYTY_UPSCALER_SHARPNESS / KYTY_POSTFX_SHARPEN lines to it at the first start), KYTY_IMAGE_SOURCE (standard, pssr: below),
@@ -868,7 +889,7 @@ menu_set = set()  # the keys taken from the menu file
 # test compares them) that are set. Names only.
 PINNED = {FORMER_NAMES.get(x.strip(), x.strip()) for x in E.get('KYTYPS5_PIN', '').split(',') if x.strip()}
 def pinned(k): return 'all' in PINNED or k in PINNED
-IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE',
+IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE', 'KYTY_TONE_CURVE',
                   'KYTY_FRAMEGEN', 'KYTY_UPSCALE_OUTPUT', 'KYTY_FLIP_RATE', 'KYTY_HLX_BACKEND',
                   'KYTY_HELIXSR_FG_SIZE', 'KYTY_MAKO_FG_VARIANT', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_FRAMEGEN_PACE_LEAD',
                   'KYTYPS5_TRINITY')
@@ -883,7 +904,7 @@ try:
             if k == 'KYTY_UPSCALER_BEFORE' and v in UPSCALER_LABEL: dlss_before = v
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
                      'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION',
-                     'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
+                     'KYTY_HLX_DESPECKLE', 'KYTY_TONE_CURVE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
                      'KYTY_MAKO_FG_VARIANT', 'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_MOTION', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK',
                      'KYTY_FRAMEGEN_PACE_LEAD', 'KYTY_HELIXSR_FG_SIZE', 'KYTY_QSSR_AGAIN')
                     or k.startswith('KYTY_POSTFX_')) \
@@ -2060,12 +2081,9 @@ oom_adj() {
 	fi
 	oom_adj
 	[ ${#ADDCONT_ARGS[@]} -gt 0 ] && echo "add-ons: ${ADDCONT_ARGS[*]}"
-	if [ ${#PATCH_ARGS[@]} -gt 0 ]; then
-		echo "patches from $PATCH"
-	elif [ -f "$PATCH" ]; then
-		echo "patches in $PATCH are for version '$patch_version', the game is '$game_version': left out"
-	fi
-	[ -z "$PATCH_UNUSED" ] || echo "patches of $PATCH_UNUSED not used: $PATCH is there"
+	[ ${#PATCH_ARGS[@]} -eq 0 ] || echo "patches from ${PATCH_ARGS[*]}" | sed 's/ --game-patch//g'
+	[ -z "$PATCH_ONE" ] || echo "this emulator takes one patch file: the others are left out"
+	[ -z "$PATCH_OTHER" ] || echo "patches in $PATCH_OTHER are for version '$patch_version', the game is '$game_version': left out"
 	if [ ${#VBLANK_ARGS[@]} -gt 0 ]; then
 		echo "refresh rate from $VBLANK_FILE: $vblank_hz Hz"
 	elif [ -n "$VBLANK_FILE" ]; then
@@ -2096,13 +2114,13 @@ oom_adj() {
 	[ ${#RIGHT[@]} -eq 0 ] || export KYTY_GPU_RIGHT=${RIGHT[0]} # (for the title's next program: loadExec.cpp)
 	run_emu() {
 		if [ "$LAUNCHER" = 1 ]; then
-			# The launcher's arguments, then the title's patch file unless the launcher names one (its cheats) and
-			# the title defaults' flags.
+			# The title's patch files (with one that the launcher names, its cheats, only the file that comes with Kyty),
+			# the launcher's arguments and the title defaults' flags.
 			local patch=("${PATCH_ARGS[@]}") a
-			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && patch=(); done
+			for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --game-patch ] && { patch=("${KYTYS_PATCH[@]}") && takes_several || patch=(); }; done
 			SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \
 				KYTY_END_NOTICE="$END_NOTICE" "${RIGHT[@]}" "$EMU" \
-				"${LAUNCHER_ARGS[@]}" "${patch[@]}" "${EXTRA_ARGS[@]}"
+				"${patch[@]}" "${LAUNCHER_ARGS[@]}" "${EXTRA_ARGS[@]}"
 			return
 		fi
 		SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 KYTY_EXIT_MARKER="$MARKER" KYTY_RESTART_EXIT_CODE=$RESTART_STATUS \

@@ -9,6 +9,7 @@ static Uint64 g_ticks = 0; // the menu's clock, in ns
 #include "MenuPicture.h"
 
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <unistd.h>
@@ -58,6 +59,8 @@ static struct Run {
 	Libs::VideoOut::Vrr::Unlocked  unlocked = Libs::VideoOut::Vrr::Unlocked::Screen;
 	uint32_t                       vblanks = 60, pictures = 60, screen = 60;
 	bool                           keeps_speed = false;
+	bool                           hdr = false, tone_table = false;
+	Picture::Control::ToneCurve    tone_curve = Picture::Control::ToneCurve::Game;
 } g_run;
 
 namespace Picture::Run {
@@ -102,6 +105,9 @@ int                           Sharpen() { return -1; }
 int                           Despeckle() { return 1; }
 bool                          DespeckleApplies(UpscalerKind) { return false; }
 bool                          GameSharpens() { return false; }
+Control::ToneCurve            ToneCurveChosen() { return g_run.tone_curve; }
+void                          SetToneCurve(Control::ToneCurve curve) { g_run.tone_curve = curve; }
+bool                          ToneCurveOffered() { return g_run.tone_table; }
 FrameGenMode                  FrameGen() { return g_run.framegen; }
 void                          SetFrameGen(FrameGenMode m) { g_run.framegen = m; }
 int                           FrameGenCostMiB(FrameGenMode) { return 0; }
@@ -115,7 +121,7 @@ std::vector<LinkedDevice> LinkedDevices() { return {{.id = "a", .name = "Phone",
 } // namespace Libs::Link
 
 namespace Libs::Graphics {
-bool               PresentationHdr() noexcept { return false; }
+bool               PresentationHdr() noexcept { return g_run.hdr; }
 int                RestartExitCode() { return g_run.restart; }
 void               MarkUserRestart() { g_run.restarted++; }
 static std::string g_message;
@@ -193,6 +199,7 @@ void Request(int /*kind*/, int /*value*/) {}
 } // namespace RenderModeTable
 namespace GamePatch {
 std::string TakeNotice() { return {}; }
+std::string TakeUnread() { return {}; }
 } // namespace GamePatch
 namespace RenderFixedTier {
 Info State() { return g_run.tier; }
@@ -1129,6 +1136,40 @@ static void Pictures(const std::string& folder) {
 	}
 }
 
+// The Tone curve row: it acts at once, its line is written once the player changed it, and a saved choice outlives a start without HDR, where it is greyed.
+static void ToneCurveOfTheMenu() {
+	const auto curve = [] { return g_run.tone_curve; };
+	const auto saved = [](const std::function<void()>& change) {
+		Open();
+		change();
+		SaveMenuChoice();
+		Close();
+	};
+	using Picture::Control::ToneCurve;
+	Write("KYTY_TONE_CURVE=vanilla_plus\n"); // (a title without the table: the line stays as it is, and there is no row)
+	Start({});
+	saved([] { CHECK(!V2ImageNow().plan.Row(RowKey::ToneCurve).visible); });
+	CHECK(Has("KYTY_TONE_CURVE=vanilla_plus"));
+
+	g_run.tone_table = g_run.hdr = true;
+	Write("");
+	Start({});
+	saved([] { CHECK(Row(RowKey::ToneCurve).value == "Game" && !Row(RowKey::ToneCurve).next); });
+	CHECK(!HasKey("KYTY_TONE_CURVE"));
+	saved([] { V2StepImage(RowKey::ToneCurve, 1); });
+	CHECK(curve() == ToneCurve::VanillaPlus && Has("KYTY_TONE_CURVE=vanilla_plus"));
+	saved([] { Row(RowKey::ToneCurve).reset(); });
+	CHECK(curve() == ToneCurve::Game && Has("KYTY_TONE_CURVE=game"));
+
+	g_run.hdr = false;
+	Write("KYTY_TONE_CURVE=vanilla_plus\n");
+	Start({});
+	g_run.tone_curve = ToneCurve::VanillaPlus;
+	saved([] { CHECK(Row(RowKey::ToneCurve).value == "Vanilla+" && Row(RowKey::ToneCurve).greyed && Row(RowKey::ToneCurve).desc.find("Needs HDR") != std::string::npos); });
+	CHECK(Has("KYTY_TONE_CURVE=vanilla_plus"));
+	g_run.tone_table = false, g_run.tone_curve = ToneCurve::Game;
+}
+
 // The Frame rate cap of a title that has neither a profile nor a PSSR route (I136): its line is written once the player changed the row, and before that the file
 // stays as it is, whatever rate runs (a title default, or an env file that is pinned over the line).
 static void CapWithoutAnUpscaler() {
@@ -1267,6 +1308,7 @@ int main(int argc, char** argv) {
 		Libs::Graphics::SavedPercentage();
 		Libs::Graphics::SizeOfTheEngine();
 		Libs::Graphics::OneLineAKey();
+		Libs::Graphics::ToneCurveOfTheMenu();
 		Libs::Graphics::WhatStopped();
 		Libs::Graphics::WhatPauses();
 		Libs::Graphics::KytysPick();

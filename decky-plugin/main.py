@@ -544,12 +544,13 @@ POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
 SWITCHES = {'KYTY_QSSR': True}  # what each is where nobody has set it
 IMAGE_ROWS = {
     "KYTY_RENDER_RESOLUTION": ("game", "scale", "fixed"),
+    "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
     "KYTY_UPSCALER": ("game", "qssr", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),
     "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
     "KYTY_SHARPEN": ("game", "off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"),
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
+    "KYTY_TONE_CURVE": ("game", "vanilla_plus"),
     "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic", "lsfg"),
-    "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
     "KYTY_FLIP_RATE": ("title", "unlocked", "0", "40", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
     "KYTY_HELIXSR_FG_SIZE": ("half", "full"),
@@ -766,7 +767,7 @@ def _title_rates(tid, env):
 
 # What Kyty starts a row with when nothing sets its key.
 IMAGE_KYTY_DEFAULTS = {
-    "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
+    "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_TONE_CURVE": "game", "KYTY_FRAMEGEN": "off",
     "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_HELIXSR_FG_SIZE": "half",
     "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_FRAMEGEN_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_FRAMEGEN_PACE_LEAD": "1",
 }
@@ -3951,6 +3952,191 @@ def _patch_write(tid, doc, on):
     _write_file(path, json.dumps(out, indent=1, ensure_ascii=False))
 
 
+# The PS Patch System files (.xml): the one that comes with Kyty for a game, and one of the player's own. Kyty applies both beside the
+# collection's, its own first; which of a file's patches are on is in <file>.enabled, one name per line, as Kyty's menu writes it.
+_patch_xml_read = {}  # path: (its state, title ids, patches)
+_patch_choose_lock = threading.Lock()  # (two switches flipped at once both count)
+_PATCH_ATTRIBUTE = re.compile(r"""([^\s/=][^=]*?)\s*=[^"']*(["'])(.*?)\2""", re.S)
+_PATCH_NUMBER = re.compile(r"\s*[+-]?(?:0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)")
+_PATCH_BYTES = re.compile(r"(?:0[xX])?(?:[0-9a-fA-F]{2})+")
+_PATCH_PATTERN = re.compile(r"\s*(?:(?:\?\??|[0-9a-fA-F]{2})(?:\s+|$))+|\s*(?:\?\?|[0-9a-fA-F]{2})+\s*")
+
+
+def _patch_line(line):
+    """Whether Kyty can write a <Line>; ValueError where it refuses the whole file for it (gamePatch.cpp, LoadXmlPlan)."""
+    kind, value = line.get("type", "").lower(), line.get("value", "")
+    hexes = lambda text: _PATCH_BYTES.fullmatch(re.sub(r"\s", "", text))
+    if kind in ("float32", "float64"):
+        try:
+            float(value)
+        except ValueError:
+            return False
+    elif kind in ("bytes", "mask"):
+        if not hexes(value):
+            return False
+    elif kind != "utf8" and not (kind in ("byte", "bytes16", "bytes32", "bytes64") and _PATCH_NUMBER.fullmatch(value)):
+        return False
+    address = line.get("address", "")
+    if kind == "mask":
+        if not _PATCH_PATTERN.fullmatch(address) or not _PATCH_NUMBER.fullmatch(re.sub(r"^[+-]", "", line.get("offset", "")) or "0"):
+            raise ValueError("mask line")
+    elif not _PATCH_NUMBER.fullmatch(address) or int(re.sub(r"^0(?=[0-7])", "0o", address.strip()), 0) < 0x400000:
+        raise ValueError("address")
+    expect = line.get("expect", "")
+    if expect:
+        count = lambda text: len(re.sub(r"\s|^\s*0[xX]", "", text)) // 2
+        size = {"byte": 1, "bytes16": 2, "bytes32": 4, "bytes64": 8, "float32": 4, "float64": 8, "utf8": len(value.encode()) + 1}.get(kind) or count(value)
+        if not hexes(expect) or count(expect) != size:
+            raise ValueError("Expect")
+    return True
+
+
+def _patch_xml_mods(text):
+    """The patches of a PS Patch System file that Kyty can use, by its rules (gamePatch.cpp, LoadXmlPlan); ValueError where it refuses the file."""
+    def attributes(tag):
+        out = {}
+        for name, _, value in _PATCH_ATTRIBUTE.findall(tag):
+            out.setdefault(name.lower(), _xml_text(value))
+        return out
+    mods, elf = [], None
+    for m in re.finditer(r"<Metadata\b([^>]*)>", text):
+        end = text.find("</Metadata>", m.end())
+        a = attributes(m.group(1))
+        if end < 0 or not a.get("name") or not (a.get("switch") or "KYTY_").startswith("KYTY_") or a.get("coderoom", "written") not in ("", "written"):
+            raise ValueError("Metadata")
+        elf = elf or a.get("appelf") or "eboot.bin"  # (one executable a file: the first patch's)
+        if (a.get("appelf") or elf).lower() != elf.lower():
+            continue
+        lines = re.findall(r"<Line\b([^>]*)>", text[m.end():end])
+        if lines and all(_patch_line(attributes(line)) for line in lines):
+            mods.append({"name": a["name"], "hint": " ".join(a.get("note", "").split()), "version": a.get("appver", "")})
+    if text.count("<Metadata") != len(re.findall(r"<Metadata\b[^>]*>", text)):
+        raise ValueError("Metadata")
+    return mods
+
+
+def _patch_xml(path):
+    """(title ids, [{name, hint, version}]) of a PS Patch System file, of the patches that Kyty can use; none when there is no such file or Kyty
+    refuses it. Decky's Python has no XML parser."""
+    try:
+        st = os.stat(path)
+        state = (st.st_mtime_ns, st.st_size)
+        known = _patch_xml_read.get(path)
+        if known is None or known[0] != state:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = re.sub(r"<!--.*?(?:-->|\Z)", "", f.read(), flags=re.S)
+            try:
+                mods = _patch_xml_mods(text)
+            except ValueError as e:
+                decky.logger.error("%s: Kyty does not use this file: %s", path, e)
+                mods = []
+            if len(_patch_xml_read) >= 64:
+                _patch_xml_read.clear()
+            known = _patch_xml_read[path] = (state, {i.strip().upper() for i in re.findall(r"<ID>([^<]*)</ID>", text)}, mods)
+        return known[1], known[2]
+    except OSError:
+        return set(), []
+
+
+def _patch_selection(path):
+    """The names in a .enabled file; None when there is none."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return [n for n in (line.split("#", 1)[0].strip() for line in f) if n]
+    except OSError:
+        return None
+
+
+def _patch_old_copy(tid):
+    """Whether what the launch wrapper kept at <title id>.xml until 2026-12-31, its copy of Kyty's file, is still there (it moves it at the next start,
+    by the same rule). Also where the copy alone is gone: what was on is still there."""
+    try:
+        with open(os.path.join(PATCHES_DIR, f".{tid}.xml.shipped")) as f:
+            told = f.read().strip()
+    except OSError:
+        return False
+    try:
+        with open(os.path.join(PATCHES_DIR, tid + ".xml"), "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if hashlib.sha256(data).hexdigest() == told:
+        return True
+    shipped = _patch_shipped(tid)
+    for path in [shipped, *glob.glob(glob.escape(shipped) + ".pre-*")] if shipped else []:
+        try:
+            with open(path, "rb") as f:
+                if f.read() == data:
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def _patch_files_xml(tid, version):
+    """{"kyty": ..., "mine": ...}: the patches of the file that comes with Kyty and of the player's own that are for this version, on or off."""
+    def fitting(mods, on, without=()):
+        out, names = [], set(without)
+        for m in mods:
+            if m["name"] not in names and (m["version"] in ("", version) or m["version"].lower() == "mask"):
+                names.add(m["name"])
+                out.append({"name": m["name"], "hint": m["hint"], "on": m["name"] in on})
+        return out
+    own, old = os.path.join(PATCHES_DIR, tid + ".xml"), _patch_old_copy(tid)
+    ids, mods = _patch_xml(own)
+    mine = [] if old or tid not in ids else fitting(mods, _patch_selection(own + ".enabled") or [])
+    shipped = _patch_shipped(tid)
+    # (one that both have is the player's file's, as in Kyty)
+    kyty = fitting(_patch_xml(shipped)[1], _patch_on_from_kyty(tid, shipped), [m["name"] for m in mine]) if shipped else []
+    theirs = {m["name"] for m in _patch_xml(shipped)[1]} if shipped else set()
+    for m in mine:
+        if m["name"] in theirs:
+            m["hint"] = (m["hint"] + " " + PATCH_REPLACES).strip()
+    return {"kyty": kyty, "mine": mine}
+
+
+PATCH_REPLACES = "Kyty's patch of this name is not used."
+
+
+def _patch_shipped(tid):
+    """The file that comes with Kyty for a game, as the launch wrapper finds it, else the wrapper's copy of one from before; None without one."""
+    copy = os.path.join(PATCHES_DIR, "kyty", tid + ".xml")
+    return next((p for d in _wrapper_dirs("patches") for p in sorted(glob.glob(os.path.join(d, "*.xml"))) if tid in _patch_xml(p)[0]),
+                copy if os.path.exists(copy) else None)
+
+
+def _patch_has_files(tid):
+    return os.path.exists(os.path.join(PATCHES_DIR, tid + ".xml")) or _patch_shipped(tid) is not None
+
+
+def _patch_on_from_kyty(tid, shipped):
+    """The names that are on in Kyty's file: the player's choice, else what is on from the start."""
+    on = _patch_selection(_patch_chosen(tid, "kyty"))
+    if on is None:
+        on = _patch_selection(shipped + ".enabled")
+    return on or []
+
+
+def _patch_chosen(tid, source):
+    """The file with the names that are on. Kyty's is at the old place while its copy there has not been moved: what is running reads it there."""
+    path = os.path.join(PATCHES_DIR, "kyty", tid + ".xml.enabled")
+    return path if source == "kyty" and (os.path.exists(path) or not _patch_old_copy(tid)) else os.path.join(PATCHES_DIR, tid + ".xml.enabled")
+
+
+def _patch_choose(tid, version, source, name, on):
+    """Switches one patch of such a file (source: "kyty" or "mine"); False when it is not there any more."""
+    with _patch_choose_lock:
+        if name not in {m["name"] for m in _patch_files_xml(tid, version)[source]}:
+            return False
+        path = _patch_chosen(tid, source)
+        chosen = _patch_on_from_kyty(tid, _patch_shipped(tid)) if source == "kyty" else _patch_selection(path) or []
+        chosen = [n for n in chosen if n != name] + ([name] if on else [])
+        _write_file(path, f"# patches of {tid}.xml that are on, one Name per line\n" + "".join(n + "\n" for n in chosen))
+        return True
+
+
 def _patch_forget(tid):
     with _settings() as s:
         s.get("patches", {}).pop(tid, None)
@@ -4435,6 +4621,12 @@ class Plugin:
             g["addons"] = len(rows)
             g["addons_on"] = sum(r["on"] for r in rows)
             g["patches_on"] = len(s.get("patches", {}).get(g["title_id"], {}).get("on", []))
+            if _patch_has_files(g["title_id"]):
+                try:
+                    version = json.loads(_sce_sys(g["path"], "param.json") or b"").get("contentVersion") or ""
+                except ValueError:
+                    version = ""
+                g["patches_on"] += sum(m["on"] for mods in _patch_files_xml(g["title_id"], version).values() for m in mods)
         kyty = _kyty()
         release, local = _plugin_release()
         # Nothing here can be updated from GitHub: a notice left by an earlier check would be wrong.
@@ -4910,6 +5102,7 @@ class Plugin:
             param = {}
         entry = s.get("addcont", {}).get(title_id)
         patches = s.get("patches", {}).get(title_id, {})
+        files = [m for mods in _patch_files_xml(title_id, param.get("contentVersion") or "").values() for m in mods]
         return {
             "title_id": title_id,
             "name": g["name"],
@@ -4918,8 +5111,8 @@ class Plugin:
             "appid": s.get("games", {}).get(title_id, {}).get("appid", 0),
             "version": param.get("contentVersion") or "",
             # As last read from the collection (get_patches reads it again): how many there are and are on.
-            "patches": patches.get("count", 0),
-            "patches_on": len(patches.get("on", [])),
+            "patches": patches.get("count", 0) + len(files),
+            "patches_on": len(patches.get("on", [])) + sum(m["on"] for m in files),
             "addons": _addons(title_id, entry),
             # False while the game's executable is still being read for the first time.
             "addons_known": bool(entry) and entry.get("key") == _addon_key(g["path"], title_id),
@@ -5528,7 +5721,7 @@ class Plugin:
     async def get_patches(self, title_id, again=False):
         version = await self._version(title_id)
         if not version:
-            return {"state": "none", "version": "", "file": "", "credits": [], "mods": [], "others": [], "error": ""}
+            return {"state": "none", "version": "", "file": "", "credits": [], "mods": [], "others": [], "error": "", "kyty": [], "mine": []}
         try:
             doc, info = await asyncio.to_thread(_patch_read, title_id, version, again)
         except OSError as e:
@@ -5544,13 +5737,19 @@ class Plugin:
             "file": entry.get("file", "") if doc else "",
             "credits": doc["credits"] if doc else [],
             "mods": [{"name": m["name"], "hint": m["hint"], "on": m["name"] in on} for m in doc["mods"]] if doc else [],
+            **await asyncio.to_thread(_patch_files_xml, title_id, version),
         }
 
-    async def set_patch(self, title_id, name, on):
-        """Switches one patch; with no name and `on` false, all of them off."""
+    async def set_patch(self, title_id, name, on, source="collection"):
+        """Switches one patch; with no name and `on` false, all of the collection's off. source: also "kyty" (the file that comes with
+        Kyty) or "mine" (the player's own file)."""
         version = await self._version(title_id)
 
         def work():
+            if source != "collection":
+                if source not in ("kyty", "mine") or not _title_ok(title_id) or not _patch_choose(title_id, version or "", source, name, on):
+                    return {"ok": False, "log": "This patch is not there any more"}
+                return {"ok": True}
             doc, _ = _patch_read(title_id, version or "")
             with _settings() as s:
                 entry = s.get("patches", {}).get(title_id)

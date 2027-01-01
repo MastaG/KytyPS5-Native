@@ -18,13 +18,14 @@
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/hudPicture.h"
 #include "graphics/picture/run/title.h"
+#include "graphics/picture/run/toneRoute.h"
 #include "graphics/picture/run/upscaler.h"
 
 namespace Picture::Run {
 
 class Notices {
 public:
-	Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, Changes& changes,
+	Notices(const Title& title, Choices& choices, Guides& guides, HudPicture& hud, Upscaler& upscaler, Frames& frames, Changes& changes, ToneRoute& tone,
 	        const Emulator& emulator);
 	Notices(const Notices&)            = delete;
 	Notices& operator=(const Notices&) = delete;
@@ -55,6 +56,7 @@ private:
 	Upscaler&         upscaler_;
 	Frames&           frames_;
 	Changes&          changes_;
+	ToneRoute&        tone_;
 	const Emulator&   emulator_;
 
 	std::mutex  ticks_;               // for what follows

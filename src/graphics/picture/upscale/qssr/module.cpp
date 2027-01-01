@@ -115,6 +115,7 @@ WeightsLook Look(Bytes weights, Bytes where) {
 
 Module::Loaded Module::Load(const CheckedLibrary& library, const Loader::SymbolDatabase& kyty) {
 	const auto&              may_lack = library.build.may_stay_unanswered;
+	const bool               tested   = library.build.tested; // (of another nobody knows yet which it does without. A call of one is noted all the same, and is the end of it)
 	std::vector<std::string> unanswered;
 	const auto               answer = [&](const Loader::PrivateModule::Import& import) -> uint64_t {
 		if (import.type == Loader::SymbolType::Func) {
@@ -122,19 +123,20 @@ Module::Loaded Module::Load(const CheckedLibrary& library, const Loader::SymbolD
 		}
 		// By its code alone, which is made of its name: Kyty has the graphics functions under other library names than the console.
 		if (const auto* known = kyty.FindByNid(import.code, import.type); known != nullptr && known->vaddr != 0) return known->vaddr;
-		if (import.type != Loader::SymbolType::Func || std::find(may_lack.begin(), may_lack.end(), import.code) == may_lack.end()) return 0;
+		if (import.type != Loader::SymbolType::Func || (tested && std::find(may_lack.begin(), may_lack.end(), import.code) == may_lack.end())) return 0;
 		unanswered.push_back(import.code);
 		return StandIn();
 	};
 	auto code = Loader::PrivateModule::Load(library.bytes, "qssr", answer);
-	if (code.module == nullptr) return {nullptr, std::move(code.error), {}};
+	if (code.module == nullptr) return {nullptr, std::move(code.error), {}, code.passing};
 	std::unique_ptr<Module> module(new Module(std::move(code.module), library.build.weights_at, library.build.weights_bytes));
-	if (std::string wrong = module->Begin(library.build.build_text); !wrong.empty()) return {nullptr, std::move(wrong), {}};
+	bool passing = false;
+	if (std::string wrong = module->Begin(library.build.build_text, &passing); !wrong.empty()) return {nullptr, std::move(wrong), {}, passing};
 	return {std::move(module), {}, std::move(unanswered)};
 }
 
 // After a failure the module is not started a second time but loaded anew: an init whose set-up was refused would wait forever for the first one's end.
-std::string Module::Begin(const std::string& build) {
+std::string Module::Begin(const std::string& build, bool* passing) {
 	init_         = code_->Function(kInit);
 	context_size_ = code_->Function(kContextSize);
 	create_       = code_->Function(kCreate);
@@ -143,9 +145,11 @@ std::string Module::Begin(const std::string& build) {
 	context_size_more_ = code_->Function(kContextSizeMore);
 	create_more_       = code_->Function(kCreateMore);
 	if (init_ == 0 || context_size_ == 0 || create_ == 0 || release_ == 0 || dispatch_ == 0) return "it lacks one of the functions that Kyty calls";
+	*passing = true;
 	if (std::string wrong = ThreadTrouble(); !wrong.empty()) return wrong;
 	answered_ = AnswerFor(*code_);
 	if (!answered_) return "it is loaded already";
+	*passing = false;
 
 	int started = 0, ready = 0;
 	{

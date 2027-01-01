@@ -18,12 +18,13 @@
 
 namespace Picture::Upscale::Qssr {
 
-// One build that Kyty knows. beta/qssr/README.md says what the fields mean and where they come from.
+// One build of the library. beta/qssr/README.md says what the fields mean and where they come from.
 struct KnownBuild {
 	std::string              checksum, build_text;
 	int                      rank = 0;
 	std::vector<std::string> may_stay_unanswered;
 	uint64_t                 weights_at = 0, weights_bytes = 0; // of the network, in the module
+	bool                     tested = true; // false: it is not in the table, and Kyty knows of it what the file says: checksum and build text
 };
 // The bytes that were checked; the module is loaded from these.
 struct CheckedLibrary {
@@ -51,12 +52,19 @@ enum class Verdict {
 };
 struct Recognised {
 	Verdict     verdict = Verdict::Damaged;
-	KnownBuild  build;  // Known: the table's. UnknownBuild: its checksum, and its build text if it has one
+	KnownBuild  build;  // Known: the table's. UnknownBuild: its checksum, and its build text if it has one; not `tested`
 	std::string reason; // empty when it is known
 };
 Recognised Recognise(std::span<const uint8_t> file, const std::vector<KnownBuild>& builds);
 
 // ---- The copy ----
+// What becomes of a whole library of a build that is not in the table. Take: it is stored where there is no tested one, and used once Kyty's own look at it
+// (lookByItself.h) has said yes, as for any other.
+enum class Untested : uint8_t { Refuse, Take };
+struct Order { // what decides which copy goes first, beside state.json
+	std::vector<KnownBuild> builds; // the table
+	std::string             kyty;
+};
 enum class How { GameStart, LookedFor }; // how a copy came, for state.json: with a game that was started, or because Kyty was told to look there
 
 struct Taken {
@@ -65,7 +73,7 @@ struct Taken {
 		AlreadyThere,  // the same build is stored and whole
 		NotThere,      // the game does not bring the library
 		Refused,       // it does, and `found` says what is wrong with it
-		Outranked,     // known, but kMostCopies better ones are stored
+		Outranked,     // it is of use, but kMostCopies better ones are stored, or, for an untested one, a tested one
 		Failed,        // a file could not be read or written
 	};
 	Step        step = Step::Failed;
@@ -82,6 +90,7 @@ struct Loaded {
 	uint32_t                      resize_rule   = 0; // the same of ContextSizes::resize_rule
 	std::string                   looked;            // Ready: which Kyty has looked by the rules of today and will not do so again (BeginLook); "": none
 	std::string                   look_failed;       // Ready, and `looked` never got an answer: what became of the last look
+	std::string                   refused_why;       // Ready, and the answer was a no: why, where that is known
 };
 
 // The rule by which LookAtDispatch (dispatchLook.h) says yes; the store keeps the number with the yes, and the host takes no other. Raise it when the rule changes.
@@ -114,14 +123,18 @@ struct RunMark {
 // without state.json it still loads. Any thread, and any number of Kyty processes: who writes has the folder's lock. All of it waits for the disk.
 class Store {
 public:
-	Store(std::filesystem::path folder, std::vector<KnownBuild> builds): folder_(std::move(folder)), builds_(std::move(builds)) {}
+	// `kyty`: this build of it. What another one has found out about an untested copy does not count: it may have functions that this one lacks, or lack some that this one
+	// has. Empty: any counts.
+	Store(std::filesystem::path folder, std::vector<KnownBuild> builds, Untested untested = Untested::Refuse, std::string kyty = {})
+	    : folder_(std::move(folder)), order_ {std::move(builds), std::move(kyty)}, untested_(untested) {}
 
 	// Takes the library out of a game: `game` is its folder, its archive, or the root of its archive ("x.zar!"). As the game itself would, it gets the
 	// app overlay's file first.
 	[[nodiscard]] Taken TakeFrom(const std::filesystem::path& game, How how) const;
 
-	// The best copy there is, read and checked again.
-	[[nodiscard]] Loaded Load() const;
+	// The best copy there is, read and checked again: the tested ones by rank, then the untested: first one that has passed Kyty's look, last one that has not, and
+	// among equals the higher version. `checksum`: that copy and no other.
+	[[nodiscard]] Loaded Load(const std::string& checksum = {}) const;
 
 	// What the menu and the start of an upscaler go by, without anything of the library being loaded. `kyty`: as BeginLook's. Not whether the running game brings one.
 	[[nodiscard]] CopyFacts Facts(const std::string& kyty) const;
@@ -136,8 +149,11 @@ public:
 	enum class Look { No, Yes, Unknown };
 	static constexpr uint32_t kMostTries = 3;
 	[[nodiscard]] Look        BeginLook(const std::string& kyty, std::string* error) const; // Unknown: `error` says why
-	// That look has come to a bad end of its own, `why`, and counts. Not one that the game's end has cut short: nobody calls this then. Empty: done.
-	[[nodiscard]] std::string LookFailed(const std::string& kyty, const std::string& why) const;
+	// That look at the copy of that checksum has come to a bad end of its own, `why`, and counts. Not one that the game's end has cut short: nobody calls this then.
+	// Empty: done.
+	[[nodiscard]] std::string LookFailed(const std::string& checksum, const std::string& kyty, const std::string& why) const;
+	// Its answer was a no, and this is why, for the player. Empty: done.
+	[[nodiscard]] std::string KeepWhy(const std::string& checksum, const std::string& kyty, const std::string& why) const;
 
 	// The mark of a run. Mark returns only when it is on the disk; empty: done, else what went wrong. Like the rest it is one for the folder: two games at a
 	// time with QSSR are not told apart.
@@ -148,8 +164,9 @@ public:
 private:
 	[[nodiscard]] std::string WriteMark(const std::optional<RunMark>& mark) const;
 
-	std::filesystem::path   folder_;
-	std::vector<KnownBuild> builds_;
+	std::filesystem::path folder_;
+	Order                 order_;
+	Untested              untested_;
 };
 
 } // namespace Picture::Upscale::Qssr

@@ -33,6 +33,7 @@ Control::Choices First(const Control::Switches& switches) {
 	namespace MF = Control::Mako;
 	Control::Choices c;
 	c.despeckle = switches.despeckle.value_or(c.despeckle);
+	c.tone_curve = switches.tone_curve;
 	if (MF::Selected()) c.framegen = MF::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako;
 	if (Control::Lsfg::Selected()) c.framegen = FrameGenMode::Lsfg;
 	return c;
@@ -161,6 +162,10 @@ Control::Cause Choices::AgainstInFrame() const {
 	const auto            again = Although();
 	const std::lock_guard lock(copy_mutex_);
 	return Control::AgainstCopy(copy_, again);
+}
+std::string Choices::UntestedInFrame() const {
+	const std::lock_guard lock(copy_mutex_);
+	return copy_.untested;
 }
 std::string Choices::Although() const {
 	const std::lock_guard lock(copy_mutex_);

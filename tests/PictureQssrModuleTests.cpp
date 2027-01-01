@@ -71,7 +71,8 @@ TEST(PrivateModule, LoadsRelocatesProtectsAndGoes) {
 	m.Export("Function001").Code({0x48, 0x8b, 0x05}).To(MadeUp::kFree).Code({0xc3}); // mov rax, [kFree]; ret: what the relocation wrote there
 	uint64_t base = 0;
 	for (int turn = 0; turn < 2; turn++) {
-		auto [module, error] = PrivateModule::Load(m.File(), "made up", Everything);
+		auto [module, error, passing] = PrivateModule::Load(m.File(), "made up", Everything);
+		EXPECT_FALSE(passing);
 		ASSERT_NE(module, nullptr) << error;
 		if (turn == 0) base = module->Base();
 		EXPECT_EQ(module->Base(), base) << "the memory of the first was not given back";
@@ -477,6 +478,7 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	m.constants      = Weights();
 	const Bytes file = m.File();
 	KnownBuild  build = Recognise(file, {}).build;
+	build.tested      = true;
 	ASSERT_EQ(build.checksum.size(), 64u);
 	build.build_text          = "1.2.3.4 build 5";
 	build.may_stay_unanswered = {"Lacking0001"};
@@ -585,6 +587,7 @@ TEST(QssrCheck, LooksAtItsOwnResizing) {
 	m.constants      = Weights();
 	const Bytes file = m.ResizesItself().File();
 	KnownBuild  build = Recognise(file, {}).build;
+	build.tested      = true;
 	build.build_text = "1.2.3.4 build 5", build.weights_at = MadeUp::kReadOnly, build.weights_bytes = 0x1000;
 	const Store store(place.root / "qssr", {build});
 	std::ofstream(place.root / "game" / kLibraryName, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));

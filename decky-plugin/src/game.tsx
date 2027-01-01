@@ -4,6 +4,7 @@ import {
   DialogBody,
   DialogButton,
   DialogControlsSection,
+  DialogControlsSectionHeader,
   DropdownItem,
   Field,
   Focusable,
@@ -19,6 +20,8 @@ import { Dispatch, SetStateAction, useEffect, useRef, useState } from "react";
 import { ImagePipelineSection, isKytyUpscaler, reasonText } from "./imagepipeline";
 import {
   GameInfo,
+  Patch,
+  PatchSource,
   Patches,
   Result,
   findAddons,
@@ -136,7 +139,7 @@ function heroOf(app: any): string {
 // The game's patches; a call that fails is an answer too, for the tab waits for one.
 const readPatches = (titleId: string, again: boolean): Promise<Patches> =>
   getPatches(titleId, again).catch((e) => ({
-    state: "failed", version: "", file: "", credits: [], mods: [], others: [], error: String(e?.message ?? e),
+    state: "failed", version: "", file: "", credits: [], mods: [], kyty: [], mine: [], others: [], error: String(e?.message ?? e),
   }));
 const Scroll = ScrollPanel as any;
 const ScrollGroup = ScrollPanelGroup as any;
@@ -213,8 +216,9 @@ export function GamePage() {
 
   const app = shortcut(game.appid);
   const hero = heroOf(app);
-  const patchesOn = patches ? patches.mods.filter((m) => m.on).length : game.patches_on;
-  const patchesAll = patches ? patches.mods.length : game.patches;
+  const allPatches = patches && [...patches.kyty, ...patches.mine, ...patches.mods];
+  const patchesOn = allPatches ? allPatches.filter((m) => m.on).length : game.patches_on;
+  const patchesAll = allPatches ? allPatches.length : game.patches;
   const addonsOn = game.addons.filter((a) => a.on).length;
   const shown = tab;
   const titles: Record<TabId, [string, string]> = {
@@ -322,10 +326,11 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
     setPatches(await readPatches(game.title_id, true));
     setLooking(false);
   };
-  const change = async (name: string, on: boolean) => {
+  const change = async (name: string, on: boolean, source: PatchSource = "collection") => {
     // From the state as it is now: two switches flipped at once both count.
-    setPatches((p) => p && { ...p, mods: p.mods.map((m) => (name && m.name !== name ? m : { ...m, on })) });
-    const r = await setPatch(game.title_id, name, on);
+    const list = source === "collection" ? "mods" : source;
+    setPatches((p) => p && { ...p, [list]: p[list].map((m) => (name && m.name !== name ? m : { ...m, on })) });
+    const r = await setPatch(game.title_id, name, on, source);
     if (!r.ok) {
       toast(r.log || "failed", game.name);
       setPatches(await readPatches(game.title_id, false));
@@ -340,52 +345,79 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
         </Field>
       </DialogControlsSection>
     );
+  const rows = (list: Patch[], source: PatchSource) =>
+    list.map((m) => (
+      <ToggleField
+        key={`${source} ${m.name}`}
+        label={m.name}
+        description={m.hint || undefined}
+        checked={m.on}
+        onChange={(value) => change(m.name, value, source)}
+      />
+    ));
+  // What is there without the collection, whether or not that could be read.
+  const files = (
+    <>
+      {patches.kyty.length > 0 && (
+        <DialogControlsSection>
+          <DialogControlsSectionHeader>Comes with Kyty</DialogControlsSectionHeader>
+          {rows(patches.kyty, "kyty")}
+        </DialogControlsSection>
+      )}
+      {patches.mine.length > 0 && (
+        <DialogControlsSection>
+          <DialogControlsSectionHeader>Your file</DialogControlsSectionHeader>
+          {rows(patches.mine, "mine")}
+        </DialogControlsSection>
+      )}
+    </>
+  );
+  const headed = patches.kyty.length + patches.mine.length > 0;
+  const header = headed && <DialogControlsSectionHeader>HEN collection</DialogControlsSectionHeader>;
   if (patches.state !== "ready")
     return (
-      <DialogControlsSection>
-        <Action
-          label={
-            patches.state === "failed"
-              ? "The patches could not be read"
-              : patches.state === "offline"
-                ? "The patch collection could not be reached"
+      <>
+        {files}
+        <DialogControlsSection>
+          {header}
+          <Action
+            label={
+              patches.state === "failed"
+                ? "The patches could not be read"
+                : patches.state === "offline"
+                  ? "The patch collection could not be reached"
+                  : patches.others.length
+                    ? "No patches for this version"
+                    : "No patches for this game"
+            }
+            description={
+              patches.state === "offline" || patches.state === "failed"
+                ? patches.error
                 : patches.others.length
-                  ? "No patches for this version"
-                  : "No patches for this game"
-          }
-          description={
-            patches.state === "offline" || patches.state === "failed"
-              ? patches.error
-              : patches.others.length
-                ? `The collection has them for ${patches.others.join(", ")}, not for ${patches.version || "this one"}`
-                : "The HEN Cheats Collection has none for it"
-          }
-          button={looking ? "Looking..." : patches.state === "none" ? "Look again" : "Try again"}
-          disabled={looking}
-          onClick={again}
-        />
-      </DialogControlsSection>
+                  ? `The collection has them for ${patches.others.join(", ")}, not for ${patches.version || "this one"}`
+                  : "The HEN Cheats Collection has none for it"
+            }
+            button={looking ? "Looking..." : patches.state === "none" ? "Look again" : "Try again"}
+            disabled={looking}
+            onClick={again}
+          />
+        </DialogControlsSection>
+      </>
     );
 
   const on = patches.mods.filter((m) => m.on).length;
   return (
     <>
+      {files}
       <DialogControlsSection>
+        {header}
         <Action
           label={`${patches.mods.length} ${patches.mods.length === 1 ? "patch" : "patches"} for version ${patches.version}`}
           button="All off"
           disabled={!on}
           onClick={() => change("", false)}
         />
-        {patches.mods.map((m) => (
-          <ToggleField
-            key={m.name}
-            label={m.name}
-            description={m.hint || undefined}
-            checked={m.on}
-            onChange={(value) => change(m.name, value)}
-          />
-        ))}
+        {rows(patches.mods, "collection")}
       </DialogControlsSection>
       <DialogControlsSection>
         <Action

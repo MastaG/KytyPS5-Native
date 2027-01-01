@@ -64,6 +64,7 @@ QssrSwitches ReadQssr(const Variables& v) {
 	QssrSwitches s;
 	s.on    = Catalog::kQssrOn ? v.NotOff("KYTY_QSSR") : v.On("KYTY_QSSR");
 	s.store = v.NotOff("KYTY_QSSR_STORE");
+	s.untested = v.NotOff("KYTY_QSSR_UNTESTED");
 	s.pssr  = v.NotOff("KYTY_QSSR_PSSR");
 	s.taa   = v.NotOff("KYTY_QSSR_TAA");
 	s.pick  = v.NotOff("KYTY_QSSR_PICK");
@@ -267,6 +268,7 @@ Switches ReadSwitches(GetVariable get) {
 	s.framegen              = ReadFrameGen(v);
 	s.qssr                  = ReadQssr(v);
 	s.drs                   = ReadDrs(v);
+	s.tone_curve            = v.Is("KYTY_TONE_CURVE", "vanilla_plus") ? ToneCurve::VanillaPlus : ToneCurve::Game;
 	s.diagnostics           = ReadDiagnostics(v);
 	return s;
 }

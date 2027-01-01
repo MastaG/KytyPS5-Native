@@ -111,7 +111,18 @@ public:
 		Patch::Clear();
 		std::copy(shipped_.begin(), shipped_.end(), image_);
 		std::ofstream(File(name)) << text;
-		return Patch::Apply(File(name), &program_, {&program_});
+		return Patch::Apply({File(name)}, &program_, {&program_});
+	}
+	// Several files at once, on the executable as it was shipped: {name, text}.
+	bool ApplyAll(const std::vector<std::pair<const char*, std::string>>& files, bool behind_fix = false) {
+		Patch::Clear();
+		if (!behind_fix) std::copy(shipped_.begin(), shipped_.end(), image_);
+		std::vector<std::filesystem::path> paths;
+		for (const auto& [name, text]: files) {
+			paths.push_back(File(name));
+			std::ofstream(paths.back()) << text;
+		}
+		return Patch::Apply(paths, &program_, {&program_});
 	}
 	// One of Kyty's fixes on the shipped executable, and a file applied behind it.
 	void Fix(uint32_t rva, const Bytes& from, const Bytes& to) {
@@ -125,7 +136,7 @@ public:
 	bool ApplyBehindFix(const std::string& text, const char* name) {
 		Patch::Clear();
 		std::ofstream(File(name)) << text;
-		return Patch::Apply(File(name), &program_, {&program_});
+		return Patch::Apply({File(name)}, &program_, {&program_});
 	}
 	bool Has(uint64_t rva, const Bytes& bytes) const { return std::equal(bytes.begin(), bytes.end(), image_ + rva); }
 	bool Untouched() const { return std::equal(shipped_.begin(), shipped_.end(), image_); }
@@ -261,8 +272,8 @@ void TestExpectAndSwitch(Game& game) {
 	CHECK(Patch::ListCheats()[0].note == "What it does");
 	CHECK(game.Apply(file(zeros, R"( Expect="488b057a0272")", ""), "patch.xml") && game.Untouched() && Refused().find("Another version") != std::string::npos);
 	CHECK(game.Apply(file(R"( Expect="00000001")", right, ""), "patch.xml") && game.Untouched() && !Refused().empty());
-	CHECK(!game.Apply(file(zeros, R"( Expect="488b")", ""), "patch.xml") && game.Untouched()); // (a mistake in the file)
-	CHECK(!game.Apply(file(zeros, right, R"( Switch="HOME")"), "patch.xml") && game.Untouched());
+	CHECK(game.Apply(file(zeros, R"( Expect="488b")", ""), "patch.xml") && game.Untouched() && Patch::TakeUnread() == "patch.xml"); // (a mistake in the file)
+	CHECK(game.Apply(file(zeros, right, R"( Switch="HOME")"), "patch.xml") && game.Untouched() && Patch::TakeUnread() == "patch.xml");
 	for (const char* value: {"0", "1", ""}) {
 		setenv("KYTY_TEST_PATCH", value, 1);
 		CHECK(game.Apply(file(zeros, right, by), "patch.xml"));
@@ -312,8 +323,22 @@ void TestTheRoomBehindTheCode(Game& game) {
 		CHECK(game.Apply(xml(says, "0x402f00"), "patch.xml") && game.Untouched() && !Refused().empty()); // in a page of Kyty's
 	}
 	game.Room() = {};
-	CHECK(!game.Apply(xml(R"( CodeRoom="all")", "0x403e00"), "patch.xml") && game.Untouched()); // (a mistake in the file)
+	CHECK(game.Apply(xml(R"( CodeRoom="all")", "0x403e00"), "patch.xml") && game.Untouched() && Patch::TakeUnread() == "patch.xml"); // (a mistake in the file)
 	game.Room() = {};
+	// Two files with a patch there: each may use the zeros beside its own, unless both say that they do not.
+	for (const char* first: {"", R"( CodeRoom="written")"}) {
+		for (const char* then: {"", R"( CodeRoom="written")"}) {
+			const auto by = [](const char* says, const char* at) {
+				return std::string(R"(<Patch><TitleID><ID>PPSA00001</ID></TitleID><Metadata Name=")") + at + R"(" AppVer="01.000.000" AppElf="eboot.bin")" + says + "><PatchList><Line Type=\"bytes\" Address=\"" + at +
+				       R"(" Value="0102"/></PatchList></Metadata></Patch>)";
+			};
+			std::ofstream(game.File("a.xml.enabled")) << "0x403e00\n", std::ofstream(game.File("b.xml.enabled")) << "0x403e80\n";
+			const bool both = *first != 0 && *then != 0;
+			CHECK(game.ApplyAll({{"a.xml", by(first, "0x403e00")}, {"b.xml", by(then, "0x403e80")}}) && game.Has(0x3e00, {1, 2}) && game.Has(0x3e80, both ? Bytes {1, 2} : Bytes {0, 0}));
+			CHECK(Patch::ListCheats()[0].applied && Patch::ListCheats()[1].applied == both && Patch::TakeNotice() == (both ? "" : "0x403e80"));
+			game.Room() = {};
+		}
+	}
 }
 
 // Code that one of Kyty's fixes has changed: the patch that is for it is left out with the fix as the cause, whatever kind of file it is in, and the others stay.
@@ -344,6 +369,90 @@ void TestAFixComesFirst(Game& game) {
 	game.Unfix();
 }
 
+// Several files: each patch by itself, an earlier file's place before a later one's, and each choice in its own file.
+void TestSeveralFiles(Game& game) {
+	const auto xml = [](const char* name, const char* line) {
+		return std::string(R"(<Patch><TitleID><ID>PPSA00001</ID></TitleID><Metadata Name=")") + name + R"(" AppVer="01.000.000" AppElf="eboot.bin"><PatchList>)" + line + "</PatchList></Metadata></Patch>";
+	};
+	const auto on = [&](const char* file, const char* names) { std::ofstream(game.File(file)) << names; };
+	const auto read = [&](const char* file) {
+		std::ifstream in(game.File(file));
+		return std::string {std::istreambuf_iterator<char>(in), {}};
+	};
+	const char* once = R"(<Line Type="bytes" Address="0x400500" Value="b80300000090" Expect="488b057a0271"/>)";
+	on("kyty.xml.enabled", "Kyty's\n"), on("own.xml.enabled", "Own\n");
+	const auto applied = [](size_t i) { return Patch::ListCheats().at(i).applied; };
+	const auto why     = [](size_t i) { return Patch::ListCheats().at(i).refused; };
+	// beside each other, whatever kind of file
+	for (const char* more: {"", R"("source_base": "0", )"}) {
+		CHECK(game.ApplyAll({{"kyty.xml", xml("Kyty's", once)}, {"decky.json", File({{kFirst, kTwice, kNew}}, more)}, {"own.xml", xml("Own", R"(<Line Type="bytes" Address="0x400900" Value="01" Expect="8b"/>)")}}));
+		CHECK(Patch::ListCheats().size() == 3 && applied(0) && applied(1) && applied(2) && game.Has(kOnce, kNew) && game.Has(kFirst, kNew) && game.Has(kSecond, {1}) && Patch::TakeNotice().empty());
+		// the same place, also by one byte: the first file's stays, and the player is told
+		CHECK(game.ApplyAll({{"kyty.xml", xml("Kyty's", once)}, {"decky.json", File({{kOnce, kLoad, {1, 2, 3, 4, 5, 6}}, {kFirst, kTwice, kNew}}, more)}}));
+		CHECK(applied(0) && !applied(1) && why(1).find("another patch") != std::string::npos && game.Has(kOnce, kNew) && game.Has(kFirst, kTwice) && Patch::TakeNotice() == "One");
+	}
+	for (const char* line: {R"(<Line Type="bytes" Address="0x400505" Value="00" Expect="71"/>)", R"(<Line Type="mask" Address="48 8b ?? 7a 02 71" Offset="0" Value="b8"/>)"}) {
+		CHECK(game.ApplyAll({{"kyty.xml", xml("Kyty's", once)}, {"own.xml", xml("Own", line)}}));
+		CHECK(applied(0) && !applied(1) && why(1).find("another patch") != std::string::npos && game.Has(kOnce, kNew) && Patch::TakeNotice() == "Own");
+	}
+	// one that is off has no place
+	on("kyty.xml.enabled", "");
+	CHECK(game.ApplyAll({{"kyty.xml", xml("Kyty's", once)}, {"own.xml", xml("Own", R"(<Line Type="bytes" Address="0x400500" Value="01"/>)")}}) && !applied(0) && applied(1) && game.Has(kOnce, {1}));
+	// two code caves in one page behind the module
+	on("kyty.xml.enabled", "Kyty's\n");
+	const Bytes zeros(4), new4 = {1, 2, 3, 4}, more4 = {5, 6, 7, 8};
+	CHECK(game.ApplyAll({{"a.json", File({{kOnce, kLoad, kNew}, {kSize + 0x10, zeros, new4}})}, {"b.json", File({{kFirst, kTwice, kNew}, {kSize + 0x20, zeros, more4}})}}));
+	CHECK(applied(0) && applied(1) && game.Has(kSize + 0x10, new4) && game.Has(kSize + 0x20, more4) && Libs::LibKernel::Memory::g_caves.size() == 1);
+	CHECK(game.ApplyAll({{"a.json", File({{kOnce, kLoad, kNew}, {kSize + 0x10, zeros, new4}})}, {"b.json", File({{kFirst, kTwice, kNew}, {kSize + 0x12, zeros, more4}})}}));
+	CHECK(applied(0) && !applied(1) && game.Has(kSize + 0x10, new4) && game.Has(kFirst, kTwice));
+	// a switch goes to its own file
+	CHECK(game.ApplyAll({{"kyty.xml", xml("Kyty's", once)}, {"own.xml", xml("Own", R"(<Line Type="bytes" Address="0x400900" Value="0102"/>)")}}));
+	CHECK(Patch::ToggleCheat(1).ok && read("own.xml.enabled").find("Own\n") == std::string::npos && read("kyty.xml.enabled") == "Kyty's\n");
+	CHECK(Patch::ToggleCheat(0).ok && read("kyty.xml.enabled").find("Kyty's\n") == std::string::npos && !Patch::ToggleCheat(2).ok);
+	// the player's own file has Kyty's patch too: listed once, that file decides, and Kyty's choice is kept
+	on("kyty.xml.enabled", "Kyty's\n"), on("own.xml.enabled", "");
+	const std::string two = xml("Kyty's", once), second = R"(<Metadata Name="Two" AppVer="01.000.000" AppElf="eboot.bin"><PatchList><Line Type="bytes" Address="0x400900" Value="0102"/></PatchList></Metadata></Patch>)";
+	CHECK(game.ApplyAll({{"kyty.xml", two.substr(0, two.size() - 8) + second}, {"own.xml", xml("Kyty's", once)}}) && game.Untouched());
+	CHECK(Patch::ListCheats().size() == 2 && Patch::ListCheats()[0].name == "Two" && !Patch::ListCheats()[1].enabled && !Patch::ListCheats()[0].replaces && Patch::ListCheats()[1].replaces);
+	CHECK(Patch::ToggleCheat(0).ok && read("kyty.xml.enabled").find("Kyty's\nTwo\n") != std::string::npos);
+	// a file of the player's that is none, or another game's: the title runs with the others, and the player is told
+	on("kyty.xml.enabled", "Kyty's\n");
+	for (const std::string& bad: {std::string("<Patch><Meta"), std::string(), std::string(R"(<Patch><TitleID><ID>PPSA00002</ID></TitleID>)") + two.substr(two.find("<Metadata"))}) {
+		CHECK(game.ApplyAll({{"kyty.xml", two}, {"own.xml", bad}}) && game.Has(kOnce, kNew));
+		CHECK(Patch::ListCheats().size() == 1 && applied(0) && Patch::TakeUnread() == "own.xml" && Patch::TakeUnread().empty() && Patch::TakeNotice().empty());
+	}
+	// a choice that the Decky plugin has made in the meantime stays
+	on("own.xml.enabled", "");
+	CHECK(game.ApplyAll({{"own.xml", two.substr(0, two.size() - 8) + second}}));
+	on("own.xml.enabled", "Kyty's\n");
+	CHECK(Patch::ToggleCheat(1).ok && read("own.xml.enabled").find("Kyty's\nTwo\n") != std::string::npos);
+	// one byte of an instruction that a later file has changed is not changed in play
+	on("own.xml.enabled", "Own\n");
+	const Bytes jump(kLoad.begin(), kLoad.begin() + 1), other = {0x90};
+	auto        off = File({{kOnce, jump, other}}, R"("source_base": "0", )");
+	off.insert(off.find("\"memory\""), "\"enabled\": false, ");
+	CHECK(game.ApplyAll({{"a.json", off}, {"own.xml", xml("Own", R"(<Line Type="bytes" Address="0x400900" Value="0102"/>)")}}) && Patch::ListCheats()[0].live);
+	CHECK(game.ApplyAll({{"a.json", off}, {"own.xml", xml("Own", R"(<Line Type="bytes" Address="0x400501" Value="0102"/>)")}}) && applied(1) && !Patch::ListCheats()[0].live);
+	// nor the other way round, nor one beside a byte that was changed in play
+	std::ofstream(game.File("a.xml.enabled")) << "A\n";
+	CHECK(game.ApplyAll({{"a.xml", xml("A", R"(<Line Type="bytes" Address="0x400501" Value="0102"/>)")}, {"b.json", off}}) && applied(0) && !Patch::ListCheats()[1].live);
+	auto beside = File({{kOnce + 1, Bytes(kLoad.begin() + 1, kLoad.begin() + 2), other}}, R"("source_base": "0", )");
+	beside.insert(beside.find("\"memory\""), "\"enabled\": false, ");
+	CHECK(game.ApplyAll({{"a.json", off}, {"b.json", beside}}) && Patch::ListCheats()[0].live && Patch::ListCheats()[1].live);
+	CHECK(Patch::ToggleCheat(0).ok && game.Has(kOnce, other) && Patch::ListCheats()[0].live && !Patch::ListCheats()[1].live);
+	CHECK(Patch::ToggleCheat(1).ok && !applied(1) && game.Has(kOnce + 1, {kLoad[1]}));
+	// one of Kyty's fixes and two files: what needs its place is left out in both, the rest stays
+	const Bytes fix = {0xe9, 1, 2, 3, 4, 0x90};
+	on("kyty.xml.enabled", "Kyty's\n"), on("own.xml.enabled", "Own\n");
+	game.Fix(kOnce, kLoad, fix);
+	CHECK(game.ApplyAll({{"kyty.xml", xml("Kyty's", once)}, {"b.json", File({{kFirst, kTwice, kNew}}, R"("source_base": "0", )")}, {"own.xml", xml("Own", R"(<Line Type="bytes" Address="0x400505" Value="00" Expect="71"/>)")}}, true));
+	CHECK(!applied(0) && applied(1) && !applied(2) && why(0).find("Kyty's own fixes") != std::string::npos && why(2).find("Kyty's own fixes") != std::string::npos);
+	CHECK(game.Has(kOnce, fix) && game.Has(kFirst, kNew) && Patch::TakeNotice() == "Kyty's, Own");
+	game.Unfix();
+	Patch::Clear();
+	CHECK(Libs::LibKernel::Memory::g_caves.empty());
+}
+
 } // namespace
 
 int main() {
@@ -358,6 +467,7 @@ int main() {
 		TestLeftOutStaysChosen(game);
 		TestExpectAndSwitch(game);
 		TestAFixComesFirst(game);
+		TestSeveralFiles(game);
 	}
 	{
 		Game game(kText - 0x3000);

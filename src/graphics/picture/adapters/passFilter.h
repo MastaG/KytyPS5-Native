@@ -20,6 +20,7 @@ enum class Cut : uint8_t { // how often a shader's passes are taken out
 	OnceA,    // the first one of a frame
 	OnceB,    // the same, counted apart from OnceA
 	OnceEach, // the first one of a frame, and the first one into each display buffer
+	ForTone,  // every time while the player wants another tone curve, else never
 };
 
 // The shaders that a title's profile names, with what each is for. A shader named twice counts as what stands first.

@@ -49,6 +49,7 @@ std::string  QssrAgain();        // Choices::AlthoughKept: KYTY_QSSR_AGAIN of th
 struct InFrameOffer {
 	bool           on = false;  // its switch
 	Control::Cause place, copy; // why this start of the game has no place for it (Choices::NoPlaceInFrame), and what is the matter with its library
+	std::string    untested {};   // the version of its library, where nobody has tested that with Kyty
 	uint32_t       last_pass = 0; // its place is the game's last pass, which takes a scene of this format: with images of Kyty's, and only in HDR
 };
 InFrameOffer UpscalerInFrame();
@@ -110,6 +111,10 @@ void SetDespeckle(int mode);
 // Whether Despeckle does anything with upscaler `u`: an upscaler other than the title's own, on a title whose profile
 // names its final composite (PPSA38500).
 bool DespeckleApplies(UpscalerKind u);
+// The curve that brings the scene's light onto an HDR screen: from the next frame on. Offered: the title's profile knows the pass that makes its tone table.
+Control::ToneCurve ToneCurveChosen();
+void               SetToneCurve(Control::ToneCurve curve);
+bool               ToneCurveOffered();
 // The title has FSR 3 of its own, whose sharpening a Kyty upscaler does in its place (Sharpening: Game).
 bool GameSharpens();
 

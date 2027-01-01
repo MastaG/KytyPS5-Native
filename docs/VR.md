@@ -22,6 +22,9 @@ none of which crashed, with a made-up headset only. If it crashes, start it agai
 - A title with Sense controllers learns where fingers rest: on the controllers of a headset that feel them by their own sensors, on others by what is pressed or pulled.
 - Options held asks the title to reset the view. That a PS5 does so after a second, and for player 1's pad as well as for the right Sense controller, is taken
   to be so from one title's code. When the title reads no controller for more than 250 ms meanwhile, the second starts again. Without View, Menu that was held for longer than that before the stick is pressed resets the view first and then opens Kyty's menu.
+- With KytyLink there is one center. A player who recentres in the headset's own software, SteamVR's for one, moves the headset's, and the title is asked to reset the view. Options held moves the headset's
+  center in KytyLink's app to where the head is, and then the title is asked. SteamVR's own room stays as it is: no app can move that. This and SteamVR's
+  recentring need KytyLink 0.1.3 or newer: with an older one Options resets the title's view alone. A title that resets its view by itself does not move the headset's center.
 
 ### What of it was seen, and where
 
@@ -100,7 +103,11 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 | `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the controllers of the BC-250 |
 | `KYTY_VR_FINGERS=0` | a title with Sense controllers does not learn where fingers rest on them |
 | `KYTY_VR_HAND_POSE=0` | such a title gets the hands as they are held. Without it: turned to where the controllers point, and the setting Angle on top. `<up>,<left>,<over>,<x>,<y>,<z>` (test): turned and moved by that |
+| `KYTY_VR_STICK_EDGE=0` | such a title gets a stick exactly as the headset tells it. Without it: a circular rim is drawn towards a square, and a stick is at its end from 95 percent of the way. PPSA01556 then turns only when it is pushed straight to the side |
+| `KYTY_VR_TRIGGER_STATE=0` | a title that asks the Sense controllers how far a trigger is in its effect hears "no effect". PPSA01556 may not fire then |
 | `KYTY_VR_RESET_HOLD=0` | Options held for a second does not ask the title to reset the view |
+| `KYTY_VR_RECENTRE=0` | the headset's center and the title's are two: recentring in the headset's own software does not ask the title to reset the view, and Options held does not move the headset's center |
+| `KYTY_VR_UNSEEN=0` | a Sense controller that the headset's cameras do not see for 5 seconds counts as switched off, also when KytyLink's app knows that it is there, and while the headset's own menu is open. Without it: it stays connected. As long as the headset guesses its place the title gets that; after that it rests where it was last for 2 seconds, and is then not tracked |
 | `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
 | `KYTY_VR_START_FIX=0` | PPSA01556 01.210.000: without its patch "VR start fix", whatever the Patches page says |
 | `KYTY_VR_VIRTUAL=1` | test: `--vr` without any headset counts as one that is worn; player 1's pad is its controllers |

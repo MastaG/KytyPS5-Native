@@ -440,6 +440,27 @@ PICTURE_TEST(ProfileOfPssrAndDepth) {
 	CHECK(!Read(fsr3).framegen.depth->inverted && Read(fsr3).framegen.depth->infinite_far && WithoutEffect(fsr3).empty());
 }
 
+PICTURE_TEST(ProfileOfAToneTable) {
+	auto r = Studied();
+	CHECK(!Read(r).tone);
+	const auto whole = Parse(R"({"kind": "aces_settings_v1", "shader_hash": "f2", "table_ud": 2, "table_bytes": 56, "settings_offset": 0,
+	                             "constants_pointer": 48, "constants_bytes": 44})");
+	r["tone_table"]  = whole;
+	const auto t     = Read(r).tone;
+	CHECK(t && t->shader == 0xf2 && t->user_data == 2 && t->bytes == 56 && t->settings == 0 && t->constants == 48 && t->constants_bytes == 44);
+	CHECK(WithoutEffect(r).empty());
+	for (const char* key: {"kind", "shader_hash", "table_ud", "table_bytes", "constants_bytes"}) {
+		r["tone_table"] = whole;
+		r["tone_table"].erase(key);
+		CHECK(!Read(r).tone);
+	}
+	for (const auto& [key, value]: {std::pair {"table_bytes", 68}, {"table_bytes", 52}, {"constants_pointer", 8}, {"table_ud", 15}, {"constants_bytes", 68}}) {
+		r["tone_table"]      = whole;
+		r["tone_table"][key] = value; // outside the table, or one part in another
+		CHECK(!Read(r).tone);
+	}
+}
+
 PICTURE_TEST(ProfileFieldsWithoutEffect) {
 	CHECK(WithoutEffect(Fsr3()).empty() && WithoutEffect(Studied()).empty() && WithoutEffect(Found()).empty());
 	auto  r   = Studied();

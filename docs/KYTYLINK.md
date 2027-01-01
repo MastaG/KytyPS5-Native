@@ -152,6 +152,7 @@ It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), wh
 
 - **The picture** is gamescope's, by its PipeWire node: in the size of the screen, made smaller for the app here. It is some 25 to 30 ms later than a title's own (measured with one title at 40 pictures a second). In SDR: gamescope offers no HDR there yet. When it does, by a
   format with 10 bits in PQ, it is taken by itself.
+- **Its pictures in the library** are Steam's own: its sign, its ground and its name, out of the Steam that is installed on the machine (`~/.steam/root`, `src/link_service/steamArt.cpp`). Kyty brings none of them, and shows the entry without the ones that are not there.
 - **The sound** is what the machine's output plays, in two channels. The machine goes on playing it.
 - **The PS button** is Steam's there: its menu, and Steam's own combinations. The app's panel opens as always by Share with both shoulder buttons held. In a title of Kyty the PS button is Kyty's menu.
 - **Controllers** become Xbox 360 controllers of this machine, made by uinput, four at most, with vibration. Steam uses the layout for that kind. Not carried: gyro, touchpad, trigger effects, and a headset's own controllers.

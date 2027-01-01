@@ -71,6 +71,39 @@
       "options": []
     },
     {
+      "key": "output",
+      "label": "Upscale to",
+      "group": "graphics",
+      "menu_key": "KYTY_UPSCALE_OUTPUT",
+      "description": "The size the upscaler makes. Smaller: faster, less memory.",
+      "options": [
+        {
+          "key": "1080",
+          "value": "1080",
+          "label": "1080p",
+          "description": "A 1920 x 1080 picture."
+        },
+        {
+          "key": "1440",
+          "value": "1440",
+          "label": "1440p",
+          "description": "A 2560 x 1440 picture."
+        },
+        {
+          "key": "1800",
+          "value": "1800",
+          "label": "1800p",
+          "description": "A 3200 x 1800 picture."
+        },
+        {
+          "key": "game",
+          "value": "",
+          "label": "4K",
+          "description": "The largest and slowest."
+        }
+      ]
+    },
+    {
       "key": "upscaler",
       "label": "Upscaler",
       "group": "graphics",
@@ -249,6 +282,28 @@
       ]
     },
     {
+      "key": "tone_curve",
+      "label": "Tone curve",
+      "group": "graphics",
+      "menu_key": "KYTY_TONE_CURVE",
+      "after_a_start": true,
+      "description": "How bright and dark parts are spread over an HDR screen.",
+      "options": [
+        {
+          "key": "game",
+          "value": "game",
+          "label": "Game",
+          "description": "As the game does it."
+        },
+        {
+          "key": "vanilla_plus",
+          "value": "vanilla_plus",
+          "label": "Vanilla+",
+          "description": "More contrast in the middle, darker shadows. By Musa Haji, for RenoDX."
+        }
+      ]
+    },
+    {
       "key": "framegen",
       "label": "Frame generation",
       "group": "graphics",
@@ -307,39 +362,6 @@
           "label": "LSFG 3 (2x)",
           "description": "One computed frame between two real ones, in any game. Lossless Scaling's frame generation, from your own copy of it.",
           "missing": "missing:lsfg"
-        }
-      ]
-    },
-    {
-      "key": "output",
-      "label": "Upscale to",
-      "group": "graphics",
-      "menu_key": "KYTY_UPSCALE_OUTPUT",
-      "description": "The size the upscaler makes. Smaller: faster, less memory.",
-      "options": [
-        {
-          "key": "1080",
-          "value": "1080",
-          "label": "1080p",
-          "description": "A 1920 x 1080 picture."
-        },
-        {
-          "key": "1440",
-          "value": "1440",
-          "label": "1440p",
-          "description": "A 2560 x 1440 picture."
-        },
-        {
-          "key": "1800",
-          "value": "1800",
-          "label": "1800p",
-          "description": "A 3200 x 1800 picture."
-        },
-        {
-          "key": "game",
-          "value": "",
-          "label": "4K",
-          "description": "The largest and slowest."
         }
       ]
     },
@@ -867,6 +889,16 @@
       "text": "Its file did not pass Kyty's check"
     },
     {
+      "code": "qssr_refused_why",
+      "short": "file didn't pass",
+      "text": "Its file did not pass Kyty's check: {x}"
+    },
+    {
+      "code": "qssr_untested",
+      "short": "version not tested",
+      "text": "Not tested with Kyty: version {x}"
+    },
+    {
       "code": "qssr_look_failed",
       "short": "check broke off",
       "text": "Kyty began to check its file three times and never got an answer: {x}"
@@ -1260,6 +1292,21 @@
       "start": true,
       "short": "not in this game",
       "text": "It is not available for this game"
+    },
+    {
+      "code": "colour_boost",
+      "short": "colour boost is on",
+      "text": "The game's own colour boost is on. It works only without that"
+    },
+    {
+      "code": "tone_settings",
+      "short": "unknown settings",
+      "text": "Kyty can't use the game's brightness settings"
+    },
+    {
+      "code": "tone_unused",
+      "short": "not used now",
+      "text": "The game isn't using its HDR tone curve right now"
     }
   ],
   "when": [

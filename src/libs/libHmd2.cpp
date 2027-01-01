@@ -533,11 +533,17 @@ static void TraceLayer(int32_t index, int64_t flip_arg, int32_t number, int32_t 
 static void GiveHead(const char* where, int64_t flip_arg, ReprojectionPicture& picture) {
 	picture.head = g_heads.Find(flip_arg);
 	if (picture.drawn && picture.head) {
-		const auto&                  drawn = *picture.drawn;
-		const auto&                  given = picture.head->optics;
-		static std::atomic<uint32_t> told {0}; // (the width, as a mark of a change)
-		const auto                   mark = static_cast<uint32_t>((drawn.out + drawn.in) * 1000.0f) << 16u | static_cast<uint32_t>((given.out + given.in) * 1000.0f);
-		if (told.exchange(mark) != mark) {
+		const auto& drawn = *picture.drawn;
+		const auto& given = picture.head->optics;
+		// Said again when it is another by 0.02, and 30 times at most: the Steam Frame gives slightly other lenses with every picture.
+		static std::mutex           mutex;
+		static std::array<float, 2> told {};
+		static int                  lines = 0;
+		const std::array<float, 2>  now {drawn.out + drawn.in, given.out + given.in};
+		std::scoped_lock            lock {mutex};
+		if (lines < 30 && (std::abs(now[0] - told[0]) > 0.02f || std::abs(now[1] - told[1]) > 0.02f)) {
+			told = now;
+			lines++;
 			std::fprintf(stderr, "Hmd2: the title draws for %.3f out, %.3f in, %.3f up, %.3f down; the headset has %.3f, %.3f, %.3f, %.3f; eyes %.1f mm apart\n", drawn.out, drawn.in,
 			             drawn.top, drawn.bottom, given.out, given.in, given.top, given.bottom, given.eye_offset_m * 2000.0f);
 		}

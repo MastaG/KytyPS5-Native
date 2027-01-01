@@ -3149,8 +3149,8 @@ PICTURE_TEST(RunInFrameAtTheLastPassTakesItsCommandsBack) {
 	const auto next = g.Take();
 	CHECK(next.at_draw.call != nullptr && InFrameGame::First(next.at_draw) == 1);
 	g.Marks(next);
-	g.run.changes.Apply({.upscaler = UpscalerKind::Game}); // (and the images do not wait for the frame that never came)
 	const int freed = PictureTests::FakeKfd::The().freed;
+	g.run.changes.Apply({.upscaler = UpscalerKind::Game}); // (and the images do not wait for the frame that never came)
 	CHECK(Soon([&] { return g.Session().Off() && PictureTests::FakeKfd::The().freed == freed + 1; }));
 }
 
@@ -3879,6 +3879,33 @@ PICTURE_TEST(RunAsksWhetherItIsMeasured) {
 	CHECK(!none.title.Calibrating());
 }
 
+// The Tone curve row does nothing while the game leaves the pass of its table out: the player reads that, after some seconds, and not once he has the game's curve back.
+PICTURE_TEST(RunTellsOfAnUnusedToneCurve) {
+	static double later;
+	later = 0;
+	MonoSetSource([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() + later; });
+	const auto why = [](Run::GameRun& run) {
+		later += 1;
+		run.notices.Tick();
+		for (const auto& f: Control::RunningFallbacks().All()) {
+			if (f.row == "tone_curve") return f.code;
+		}
+		return Control::Because::None;
+	};
+	auto& run = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA38500-01.003.001-a8a89fac5b24.json"}}, "PPSA38500");
+	CHECK(run.title.Profile().tone);
+	for (int i = 0; i < 6; i++) CHECK(why(run) == Control::Because::None);
+	run.changes.SetToneCurve(Control::ToneCurve::VanillaPlus);
+	for (int i = 0; i < 3; i++) CHECK(why(run) == Control::Because::None);
+	for (int i = 0; i < 2; i++) (void)why(run);
+	CHECK(why(run) == Control::Because::ToneUnused);
+	run.changes.SetToneCurve(Control::ToneCurve::Game);
+	CHECK(why(run) == Control::Because::None);
+	run.changes.SetToneCurve(Control::ToneCurve::VanillaPlus);
+	CHECK(why(run) == Control::Because::None);
+	MonoSetSource(nullptr);
+}
+
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.
 PICTURE_TEST(RunAllThreads) {
 	auto&                    run  = NewRun({});
@@ -3895,6 +3922,7 @@ PICTURE_TEST(RunAllThreads) {
 		run.changes.SetFrameGen(n % 2 == 0 ? FrameGenMode::Fsr3 : FrameGenMode::Off);
 		run.changes.SetSharpen(static_cast<int>(n % 11));
 		run.changes.SetDespeckle(static_cast<int>(n % 3));
+		run.changes.SetToneCurve(n % 2 == 0 ? Control::ToneCurve::VanillaPlus : Control::ToneCurve::Game);
 	});
 	for (int i = 0; i < 2; i++) {
 		often([&](unsigned) {

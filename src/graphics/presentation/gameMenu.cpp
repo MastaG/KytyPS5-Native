@@ -456,7 +456,7 @@ std::vector<std::string> g_fallback_again; // fallback notices whose key starts 
 MenuState  g_leave_back {}, g_leave_to {}; // the leave prompt's Cancel and Apply / Discard (window thread)
 // menu V2: the upscaler and frame generation lines are written only once the player changed them here (or the
 // menu file had them already), so a value from the env file or the title defaults is not pinned in the menu file.
-enum : unsigned { kUserUpscaler = 1u, kUserFrameGen = 2u };
+enum : unsigned { kUserUpscaler = 1u, kUserFrameGen = 2u, kUserToneCurve = 4u };
 std::atomic<unsigned> g_user_set {0};
 std::atomic<bool>     g_source_chosen {false}; // the Upscaling mode row has been stepped since the start, and "Game" has not been chosen after it (GameStaysChosen)
 std::atomic<unsigned> g_fb_over {0}; // bit (1 << RowKey): a row applied since the start, whose start fallback is over (FallbacksNow)
@@ -990,6 +990,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true, const Staged* as = n
 	c.profile_untested    = c.profile && std::getenv("KYTY_MENU_PROFILE_UNTESTED") != nullptr &&
 	                        std::string(std::getenv("KYTY_MENU_PROFILE_UNTESTED")) == "1"; // (run script: game.untested_title_ids)
 	c.despeckle_route     = DespeckleApplies(UpscalerKind::Hlx);
+	c.tone_table          = ToneCurveOffered();
 	c.own_fsr3            = GameSharpens();
 	c.outputs_kyty        = EnvHeights("KYTY_MENU_OUTPUT_HLX");
 	c.outputs_game        = EnvHeights("KYTY_MENU_OUTPUT_GAME");
@@ -1038,6 +1039,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true, const Staged* as = n
 	c.render_now_h        = v.live ? v.now_h : 0;
 	c.in_frame_place      = in_frame.place;
 	c.in_frame_copy       = in_frame.copy;
+	c.in_frame_untested   = in_frame.untested;
 	c.in_frame_last_pass  = in_frame.last_pass;
 	c.preset_rows         = v.backend == RrBackend::None && RenderChoices().size() > 1; // (the preset patches: G15)
 	c.ps5_h               = v.ps5_h;
@@ -1079,6 +1081,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true, const Staged* as = n
 	n.source              = src == "pssr" || pro_pssr ? IP::Source::Pssr : IP::Source::Standard;
 	n.sharpen             = Sharpen();
 	n.despeckle           = Despeckle();
+	n.tone_curve          = static_cast<int>(ToneCurveChosen());
 	n.framegen            = FrameGen();
 	const char* out_env   = env_row(IP::RowKey::Output, "KYTY_UPSCALE_OUTPUT");
 	n.output              = std::atoi(out_env != nullptr ? out_env : next.output.c_str());
@@ -1634,7 +1637,8 @@ void SaveMenuChoiceNow() {
 	const auto chosen     = KeptUpscaler();
 	const bool in_row     = static_cast<size_t>(chosen) < Picture::Upscale::kInTheRow;
 	const bool none_chosen = chosen == UpscalerKind::Game && (PicksUpscaler() || (next.source == "pssr" && g_source_chosen.load() && KytyPicksNext(next)));
-	bool had_upscaler = false, had_framegen = false; // (menu V2: such a line is kept up to date, not dropped)
+	const bool with_tone = ToneCurveOffered();
+	bool had_upscaler = false, had_framegen = false, had_tone = false; // (menu V2: such a line is kept up to date, not dropped)
 	std::array<bool, static_cast<size_t>(PostFx::Value::Count)> had_neutral {}; // a post-processing line with the neutral value
 	if (FILE* old = std::fopen(path, "r")) {
 		char line[256];
@@ -1651,6 +1655,10 @@ void SaveMenuChoiceNow() {
 				continue;
 			}
 			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_HLX_DESPECKLE")) continue;
+			if (with_tone && key == "KYTY_TONE_CURVE") {
+				had_tone = true;
+				continue; // (below)
+			}
 			if (flip_line && key == "KYTY_FLIP_RATE") continue;
 			if (!supported && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
@@ -1703,6 +1711,9 @@ void SaveMenuChoiceNow() {
 			} else if (g_flip_rate_title) {
 				std::fprintf(f, "KYTY_FLIP_RATE=title\n");
 			}
+		}
+		if (with_tone && (had_tone || (g_user_set.load() & kUserToneCurve) != 0)) {
+			std::fprintf(f, "KYTY_TONE_CURVE=%s\n", IP::OptionValue(IP::RowKey::ToneCurve, static_cast<int>(ToneCurveChosen())));
 		}
 		if (!supported && !next.framegen.empty()) std::fprintf(f, "KYTY_FRAMEGEN=%s\n", next.framegen.c_str());
 		for (const auto& l: kept) {
@@ -1878,6 +1889,13 @@ void V2StepImage(IP::RowKey k, int step) {
 			break;
 		}
 		case IP::RowKey::Despeckle: SetDespeckle(cyc(Despeckle(), 3)); break;
+		case IP::RowKey::ToneCurve: {
+			const int to = cyc(static_cast<int>(ToneCurveChosen()), IP::OptionCount(k));
+			if (!V2Opt(im.plan, k, to).ok) break;
+			SetToneCurve(static_cast<Picture::Control::ToneCurve>(to));
+			g_user_set.fetch_or(kUserToneCurve);
+			break;
+		}
 		case IP::RowKey::FpsCap: {
 			const int to      = IP::StepCap(im.now.fps_cap, step, im.disp);
 			g_flip_rate_title = to < 0;
@@ -3159,6 +3177,29 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			push(std::move(r));
 		}
 	}
+	// A next-start row whose choice is not the one that runs says what runs.
+	const auto push_next = [&](RowKey k, int sel, int runs) {
+		V2Row r = cat_row(k, sel);
+		state_of(r, k);
+		if (sel != runs && runs >= 0) r.desc = now_text(IP::OptionLabel(k, runs)) + r.desc;
+		push(std::move(r));
+	};
+	// (Upscale to: beside the render size, the two sizes that go together)
+	if (shown(RowKey::Output)) {
+		const int sel = std::max(im.plan.Row(RowKey::Output).selected, 0);
+		// (the height that is written, as the header has it, not the start's setting; not known while the upscaler waits)
+		const int  h     = im.plan_run.output_h;
+		const bool known = !im.caps.output_live && !running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)).empty();
+		const int  runs  = known ? IP::OptionIndex(RowKey::Output, h >= 2160 ? "" : std::to_string(h)) : -1;
+		if (st.out) {
+			V2Row r  = cat_row(RowKey::Output, sel);
+			r.staged = true;
+			r.desc   = staged_text(RowKey::Output, runs >= 0 ? IP::OptionLabel(RowKey::Output, runs) : "", sel) + r.desc;
+			push(std::move(r));
+		} else {
+			push_next(RowKey::Output, sel, runs);
+		}
+	}
 	if (shown(RowKey::Upscaler)) {
 		V2Row r  = cat_row(RowKey::Upscaler, static_cast<int>(im.want.upscaler));
 		r.value  = IP::UpscalerNamed(std::move(r.value), im.caps);
@@ -3173,13 +3214,6 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		V2UpscalerPresses(r, im);
 		push(std::move(r));
 	}
-	// A next-start row whose choice is not the one that runs says what runs.
-	const auto push_next = [&](RowKey k, int sel, int runs) {
-		V2Row r = cat_row(k, sel);
-		state_of(r, k);
-		if (sel != runs && runs >= 0) r.desc = now_text(IP::OptionLabel(k, runs)) + r.desc;
-		push(std::move(r));
-	};
 	if (shown(RowKey::Source)) { // (the plan's: implied PSSR too)
 		push_next(RowKey::Source, im.plan.Row(RowKey::Source).selected, im.run.source == IP::Source::Pssr ? 1 : 0);
 	}
@@ -3202,6 +3236,16 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		};
 		push(std::move(r));
 	}
+	if (shown(RowKey::ToneCurve)) {
+		V2Row r = cat_row(RowKey::ToneCurve, im.now.tone_curve);
+		r.reset = [] {
+			SetToneCurve(Picture::Control::ToneCurve::Game);
+			g_user_set.fetch_or(kUserToneCurve);
+			SaveMenuChoice();
+		};
+		state_of(r, RowKey::ToneCurve);
+		push(std::move(r));
+	}
 	if (shown(RowKey::FrameGen)) {
 		V2Row r  = cat_row(RowKey::FrameGen, static_cast<int>(im.want.framegen));
 		r.staged = st.fg;
@@ -3210,23 +3254,6 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		           IP::OptionValue(RowKey::FrameGen, static_cast<int>(im.want.framegen)));
 		state_of(r, RowKey::FrameGen);
 		push(std::move(r));
-	}
-
-	// (Upscale to: the size the upscaler produces, beside the upscaler's rows)
-	if (shown(RowKey::Output)) {
-		const int sel = std::max(im.plan.Row(RowKey::Output).selected, 0);
-		// (the height that is written, as the header has it, not the start's setting; not known while the upscaler waits)
-		const int  h     = im.plan_run.output_h;
-		const bool known = !im.caps.output_live && !running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)).empty();
-		const int  runs  = known ? IP::OptionIndex(RowKey::Output, h >= 2160 ? "" : std::to_string(h)) : -1;
-		if (st.out) {
-			V2Row r  = cat_row(RowKey::Output, sel);
-			r.staged = true;
-			r.desc   = staged_text(RowKey::Output, runs >= 0 ? IP::OptionLabel(RowKey::Output, runs) : "", sel) + r.desc;
-			push(std::move(r));
-		} else {
-			push_next(RowKey::Output, sel, runs);
-		}
 	}
 
 	// -- Display --
@@ -3728,6 +3755,7 @@ void V2PatchRows(V2Page& p) {
 		r.next     = c.applied != c.enabled && !refused;
 		const std::string when = c.live ? "Turning it on or off works at once." : "Turning it on or off works from the next start.";
 		r.desc     = !message.empty() ? message : refused ? c.refused : c.note.empty() ? std::string("Patches marked live change at once. The others need a restart.") : r.next ? c.note : c.note + " " + when;
+		if (message.empty() && c.replaces) r.desc += " It is from your own patch file, and Kyty's patch of this name is not used.";
 		r.activate = [i] { SetCheatMessage(Loader::GamePatch::ToggleCheat(i).message); };
 		p.rows.push_back(std::move(r));
 	}
@@ -5983,7 +6011,8 @@ void FallbackNoticeTick() {
 			       std::none_of(start.begin(), start.end(), [&](const auto& f) { return !StartFallbackOver(f) && t == key_of(f); });
 		});
 	}
-	if (const auto patches = Loader::GamePatch::TakeNotice(); !patches.empty()) NotifySystemMessage("Patch not applied", patches + ": a fix of Kyty's needs the same place");
+	if (const auto files = Loader::GamePatch::TakeUnread(); !files.empty()) NotifySystemMessage("Patch file not used", files + ": not a patch file for this game, or damaged");
+	if (const auto patches = Loader::GamePatch::TakeNotice(); !patches.empty()) NotifySystemMessage("Patch not applied", patches + ": a fix of Kyty's or another patch needs the same place");
 	const uint64_t now = SDL_GetTicksNS();
 	const auto     all = FallbacksNow();
 	std::vector<std::pair<std::string, uint64_t>> still;

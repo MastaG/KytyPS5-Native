@@ -40,6 +40,8 @@ enum class Because : uint8_t {
 	QssrUnchecked,
 	QssrNoAnswer,
 	QssrRefused,
+	QssrRefusedWhy,
+	QssrUntested,
 	QssrLookFailed,
 	QssrUnknown,
 	QssrDamaged,
@@ -116,6 +118,9 @@ enum class Because : uint8_t {
 	FlagOff,
 	NeedsGame,
 	NotThisGame,
+	ColourBoost,
+	ToneSettings,
+	ToneUnused,
 	Count
 };
 
@@ -160,6 +165,8 @@ inline constexpr FallbackReason kFallbackReasons[] = { // by Because
     {"qssr_unchecked", "not checked yet", "Its file is not checked yet. Kyty does that when a game starts and enough memory is free"},
     {"qssr_no_answer", "not checked yet", "Kyty could not check its file: {x}. It tries again when a game starts"},
     {"qssr_refused", "file didn't pass", "Its file did not pass Kyty's check"},
+    {"qssr_refused_why", "file didn't pass", "Its file did not pass Kyty's check: {x}"},
+    {"qssr_untested", "version not tested", "Not tested with Kyty: version {x}"},
     {"qssr_look_failed", "check broke off", "Kyty began to check its file three times and never got an answer: {x}"},
     {"qssr_unknown", "unknown version", "This QSSR version ({x}) is not known to this version of Kyty yet"},
     {"qssr_damaged", "file damaged", "This QSSR file is not the original one: it was changed or is damaged"},
@@ -236,6 +243,9 @@ inline constexpr FallbackReason kFallbackReasons[] = { // by Because
     {"flag_off", "off by a flag", "A flag switches it off: Decky, Flags"},
     {"needs_game", "Kyty upscaler on", "It works only with Upscaler: Game"},
     {"not_this_game", "not in this game", "It is not available for this game"},
+    {"colour_boost", "colour boost is on", "The game's own colour boost is on. It works only without that"},
+    {"tone_settings", "unknown settings", "Kyty can't use the game's brightness settings"},
+    {"tone_unused", "not used now", "The game isn't using its HDR tone curve right now"},
 };
 } // namespace Catalog
 

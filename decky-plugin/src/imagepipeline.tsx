@@ -105,7 +105,8 @@ export function ImagePipelineSection(props: {
   };
   const plan = info.plan;
   const planRow = (key: string): PlanRow | undefined => plan?.rows.find((r) => r.key === key);
-  const shown = (key: string) => !plan || !!planRow(key)?.visible;
+  // (without a plan every row shows, but for one that only some games have: which, Kyty finds at a start)
+  const shown = (key: string) => (plan ? !!planRow(key)?.visible : !catalog.rows.some((r) => r.key === key && "after_a_start" in r));
   const change = async (row: CatRow, value: string) => {
     const opt: PlanOption | undefined = planRow(row.key)?.options.find((o) => o.value === value);
     const what = opt && !opt.ok ? missingOf(opt.reason) : null;

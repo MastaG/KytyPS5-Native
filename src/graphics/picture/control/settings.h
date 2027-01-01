@@ -43,8 +43,15 @@ struct Change {
 	std::optional<int>          output_h {};
 	[[nodiscard]] Settings      Of(Settings now) const;
 };
+// KYTY_TONE_CURVE, and the Tone curve row in its options' order: the curve that brings the scene's light onto an HDR screen, where the title's profile knows the pass for it.
+enum class ToneCurve : uint8_t {
+	Game,
+	VanillaPlus, // vanilla_plus: adapters/tone/toneCurve.h
+};
+
 struct Choices: Settings {
 	FrameGenMode framegen  = FrameGenMode::Off;
+	ToneCurve    tone_curve = ToneCurve::Game;
 	int          despeckle = 1; // before the upscaler: 0 off, 1 single pixels, 2 bright pairs too
 	// The Render resolution row. `level` is what it came to.
 	RenderResolution::Kind row       = RenderResolution::Kind::Default;

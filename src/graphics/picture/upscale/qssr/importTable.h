@@ -36,7 +36,8 @@ void LendBlock(uint64_t address, uint64_t bytes);
 
 // The address of the own answer to a function; 0: there is none, Kyty's usual function is right.
 [[nodiscard]] uint64_t OwnAnswer(std::string_view code);
-// For a function that nobody has and that this build is known not to call: it returns 0 and notes the call.
+// For a function that nobody has. A tested build is known not to call it, another was seen not to in Kyty's check: it returns 0 and notes the call, after which the module
+// makes no more pictures.
 [[nodiscard]] uint64_t StandIn();
 
 } // namespace Picture::Upscale::Qssr

@@ -222,6 +222,7 @@ private:
 	void                         NoteRun(Size render, bool captured, WrittenNow written);
 	void                         NoteOwn(const Adapters::CapturedFrame& s);
 	// pssrRoute.cpp
+	[[nodiscard]] Adapters::PassRoles Roles() const;
 	bool                         LiveFovWanted();
 	bool                         KeepsHistoryOverSizes() const;
 	Adapters::Pssr::Reason       PacketsClosed() const;

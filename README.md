@@ -126,7 +126,7 @@ Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, o
   generation and the frame rate cap (60, 30 or 20 fps, or the game's own; on a 120 Hz screen also Unlocked: up to 120) per game, live; the choice sticks for the next
   start. A new upscaler's render resolution needs a restart of the game.
 - **Patches**: PS Patch System `.xml` files go in `~/.config/KytyPS5-Native/patches/<title id>.xml`; turn them on in
-  the in-game menu.
+  the in-game menu or on the game's page in the plugin. They are applied together with those that come with Kyty and the plugin's collection.
 - **A USB DualSense** gets speaker 50% and haptics 90% at every start (`KYTYPS5_DS_SPEAKER=…`,
   `KYTYPS5_DS_HAPTICS=…`, or `off`). While a game runs its touch pad is the game's, not the desktop's mouse, and the
   mouse cursor is hidden (`KYTYPS5_HIDE_CURSOR=0` in the env file keeps it).
@@ -298,7 +298,7 @@ keeps KytyPS5-Native and itself up to date.
 Each game has a page in the plugin, also opened from the game's menu in the library
 (KytyPS5-Native...): its patches (cheats from the
 [HEN Cheats Collection](https://github.com/TeeKay87/HEN-Cheats-Collection) made for the game's exact
-version) and its add-ons, each with a switch, and the game's own settings: its present mode
+version, those that come with Kyty and your own file's) and its add-ons, each with a switch, and the game's own settings: its present mode
 (Mailbox by default; FIFO suits a game that runs faster than the display) and its audio output
 channels (stereo, 5.1 or 7.1; by default the output device's, so SteamOS's setting, which can also
 be set for every game in the plugin's Audio tab). The channels are read when the game starts: if the

@@ -241,7 +241,7 @@ public:
 	}
 	bool Apply() {
 		Patch::Clear();
-		return Patch::Apply(dir_ / "patch.xml", &program_, {&program_});
+		return Patch::Apply({dir_ / "patch.xml"}, &program_, {&program_});
 	}
 	[[nodiscard]] bool Is(bool patched) const {
 		return std::all_of(lines_.begin(), lines_.end(), [&](const Line& l) { return std::memcmp(image_ + l.rva, (patched ? l.to : l.from).data(), l.to.size()) == 0; });
@@ -351,7 +351,7 @@ void TestOtherBytes(Game& game) {
 	CHECK(game.Apply() && game.Is(false));
 	Loader::g_version = game.version().name;
 	Loader::g_title   = "PPSA00001";
-	CHECK(!game.Apply() && game.Is(false));
+	CHECK(game.Apply() && game.Is(false) && Patch::ListCheats().empty() && Patch::TakeUnread() == "patch.xml"); // (another title's: the start goes on without it)
 	Loader::g_title = "PPSA38500";
 }
 

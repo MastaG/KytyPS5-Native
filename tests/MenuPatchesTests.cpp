@@ -159,16 +159,16 @@ public:
 	void FreshInstall() { // what is on from the start, as the run script puts it there
 		std::filesystem::copy_file(file.path + ".enabled", File() + ".enabled", std::filesystem::copy_options::overwrite_existing);
 	}
-	// A start of the title; other: this place (from 1) has another byte; used: with this patch file ("-": with none).
-	void Start(size_t other = 0, const std::string& used = {}) {
+	// A start of the title; other: this place (from 1) has another byte; more: the patch files behind Kyty's.
+	void Start(size_t other = 0, const std::vector<std::string>& more = {}) {
 		Patch::Clear();
 		for (const auto& p: file.places) std::copy(p.before.begin(), p.before.end(), image_ + p.at);
 		if (other != 0) image_[file.places[other - 1].at + file.places[other - 1].before.size() - 1] ^= 1;
 		before_.clear();
 		for (const auto& p: file.places) before_.emplace_back(image_ + p.at, image_ + p.at + p.before.size());
-		const auto path = used == "-" ? std::string() : used.empty() ? File() : used;
-		if (!path.empty()) CHECK(Patch::Apply(path, &program_, {&program_})); // (false would end the title)
-		Patch::ListUnused(path);
+		std::vector<std::filesystem::path> files {File()};
+		files.insert(files.end(), more.begin(), more.end());
+		CHECK(Patch::Apply(files, &program_, {&program_})); // (false would end the title)
 	}
 	bool In() const {
 		return std::all_of(file.places.begin(), file.places.end(), [this](const Place& p) { return std::equal(p.after.begin(), p.after.end(), image_ + p.at); });
@@ -269,45 +269,36 @@ static void TheVariable(Title& title) {
 	unsetenv(variable);
 }
 
-// Kyty takes one patch file. Where another one is used, the patch that would be on is listed as not applied, and pressing its row changes no file.
-static void AnotherFile(Title& title) {
+// Beside other patch files: all are used, each row changes its own file, and one that the player's own file has too is that file's.
+static void OtherFiles(Title& title) {
 	const auto own = title.Beside("own.xml"), decky = title.Beside("decky.json");
-	const auto patch = [&](const std::string& name) {
+	const auto patch = [&](const std::string& name, const std::string& address) {
 		std::ofstream(own) << "<Patch><TitleID><ID>" << title.file.id << "</ID></TitleID><Metadata Name=\"" << name << "\" AppVer=\"" << title.file.version
-		                   << "\" AppElf=\"eboot.bin\"><PatchList><Line Type=\"bytes\" Address=\"0x400100\" Value=\"0102\"/></PatchList></Metadata></Patch>";
+		                   << "\" AppElf=\"eboot.bin\"><PatchList><Line Type=\"bytes\" Address=\"" << address << "\" Value=\"0102\"/></PatchList></Metadata></Patch>";
 	};
-	const auto selection = [&] {
-		std::ifstream in(own + ".enabled");
+	const auto selection = [](const std::string& file) {
+		std::ifstream in(file + ".enabled");
 		return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 	};
 	std::ofstream(own + ".enabled") << "Mine\n";
 	std::ofstream(decky) << R"({"id":")" << title.file.id << R"(","version":")" << title.file.version << R"(","process":"eboot.bin","mods":[]})";
-	patch("Mine");
-	setenv("KYTY_PATCH_UNUSED", title.file.path.c_str(), 1);
-	title.Start(0, own);
-	CHECK(title.Untouched() && Rows().size() == 2 && Rows()[0].label == "Mine" && Rows()[0].value == "On");
-	CHECK(Rows()[1].label == title.file.name && Rows()[1].value == "Not applied" && Says(Rows()[1], "your own patch file"));
+	patch("Mine", "0x400100");
+	title.Start(0, {decky, own});
+	CHECK(title.In() && Rows().size() == 2 && Rows()[0].label == title.file.name && Rows()[0].value == "On" && Rows()[1].label == "Mine" && Rows()[1].value == "On");
 	Rows()[1].activate();
-	CHECK(Says(Rows()[1], "not changed") && selection() == "Mine\n");
+	CHECK(selection(own).find("Mine\n") == std::string::npos && selection(title.File()).find(title.file.name) != std::string::npos && Rows()[1].value == "Off at next start");
 	SetCheatMessage("");
-	Rows()[0].activate(); // a change of the player's own patch does not write the other one's name into the file
-	CHECK(selection().find(title.file.name) == std::string::npos && Rows()[0].value == "Off at next start");
-	SetCheatMessage("");
-	title.Start(0, decky);
-	CHECK(title.Untouched() && Row().value == "Not applied" && Says(Row(), "chosen in the Decky plugin are used in its place"));
-	title.Start(0, "-"); // the Decky plugin's file is for another version: nothing is in use, and the row must not say otherwise
-	CHECK(title.Untouched() && Row().value == "Not applied" && Says(Row(), "for another version of this game") && !Says(Row(), "in its place"));
-	patch(title.file.name); // the player's file has the patch itself: one row, and that file decides
-	title.Start(0, own);
-	CHECK(Row().value == "Off");
-	patch("Mine");
-	g_version = "99.999.000"; // not for this version anyway: nothing to tell
-	title.Start(0, own);
-	CHECK(Row().label == "Mine");
-	g_version = title.file.version;
-	unsetenv("KYTY_PATCH_UNUSED");
+	std::ofstream(own + ".enabled") << "Mine\n"; // the same place: Kyty's stays
+	char at[32];
+	std::snprintf(at, sizeof(at), "0x%llx", static_cast<unsigned long long>(0x400000 + title.file.places[0].at));
+	patch("Mine", at);
+	title.Start(0, {own});
+	CHECK(title.In() && Rows()[1].value == "Not applied" && Says(Rows()[1], "another patch") && Patch::TakeNotice() == "Mine");
+	patch(title.file.name, "0x400100"); // the player's file has the patch itself: one row, and that file decides
+	title.Start(0, {own});
+	CHECK(title.Untouched() && Row().value == "Off" && Says(Row(), "Kyty's patch of this name is not used"));
 	title.Start();
-	CHECK(title.In() && Row().value == "On");
+	CHECK(title.In() && Row().value == "On" && !Says(Row(), "is not used"));
 }
 
 static void Pictures(Title& title, const char* folder) {
@@ -346,10 +337,6 @@ static void Pictures(Title& title, const char* folder) {
 	title.Start();
 	picture("variable");
 	unsetenv(title.file.variable.c_str());
-	setenv("KYTY_PATCH_UNUSED", title.file.path.c_str(), 1);
-	title.Start(0, "-");
-	picture("other-file");
-	unsetenv("KYTY_PATCH_UNUSED");
 	g_version = "99.999.000";
 	title.Start();
 	picture("version");
@@ -363,7 +350,7 @@ static void All(PatchFile file, const char* folder) {
 	OtherBytes(title);
 	OffStaysOff(title);
 	title.FreshInstall();
-	AnotherFile(title);
+	OtherFiles(title);
 	TheVariable(title);
 	if (folder != nullptr) Pictures(title, folder);
 }

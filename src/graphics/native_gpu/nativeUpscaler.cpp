@@ -242,6 +242,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	return g_run.frames.TakeComposite(packet, ps, ud, ud_have, out, replacement_ud, Now());
 }
 bool TakeEffectsPass(uint64_t ps, const uint32_t* ud, uint32_t ud_have, EffectsDraw* out) { return g_run.frames.TakeEffectsPass(ps, ud, ud_have, out, Now()); }
+bool ToneCurveWanted() { return g_run.tone.Wanted(); }
+bool TakeToneTable(uint64_t shader, const uint32_t* ud, uint32_t ud_have, ToneDispatch* out) { return g_run.tone.Take(shader, ud, ud_have, out); }
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier, Boundary* out) {
 	return g_run.frames.TakePacket(packet, body, count, {compute_ring, cond_exec, barrier}, out, Now());
 }
@@ -358,7 +360,7 @@ bool PicksUpscaler() { return g_run.choices.Picks(); }
 void TryUpscalerAgain() { g_run.changes.TryAgain(); }
 std::string QssrAgain() { return g_run.choices.AlthoughKept(); }
 InFrameOffer UpscalerInFrame() {
-	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .last_pass = g_run.title.PssrSession() ? 0 : g_run.title.LastPassScene().scene_format};
+	return {.on = g_run.title.Switches().qssr.on && g_run.title.Switches().qssr.store, .place = g_run.choices.NoPlaceInFrame(), .copy = g_run.choices.AgainstInFrame(), .untested = g_run.choices.UntestedInFrame(), .last_pass = g_run.title.PssrSession() ? 0 : g_run.title.LastPassScene().scene_format};
 }
 int PresetLevel(Preset p) { return g_run.choices.LevelOf(p); }
 namespace {
@@ -399,6 +401,9 @@ void SetSharpen(int step) { g_run.changes.SetSharpen(step); }
 int Despeckle() { return g_run.choices.Now().despeckle; }
 void SetDespeckle(int mode) { g_run.changes.SetDespeckle(mode); }
 bool DespeckleApplies(UpscalerKind u) { return u != UpscalerKind::Game && g_run.title.Profile().LastPassHasTable(); }
+Control::ToneCurve ToneCurveChosen() { return g_run.choices.Now().tone_curve; }
+void SetToneCurve(Control::ToneCurve curve) { g_run.changes.SetToneCurve(curve); }
+bool ToneCurveOffered() { return g_run.title.Profile().tone.has_value(); }
 bool GameSharpens() { return g_run.title.Profile().fsr3.has_value(); }
 void SetFrameGen(FrameGenMode m) { g_run.changes.SetFrameGen(m); }
 int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_run.guides.Stage().CostMiB(g_run.guides.ChoiceOf(m))); }
@@ -414,7 +419,7 @@ void ReadTitleFiles() { g_run.title.ReadFiles(); }
 void TakeQssr(const std::filesystem::path& game) {
 	TakeCopy(game, [](const Upscale::Qssr::CopyFacts& facts) { g_run.choices.CopyIs(facts); });
 }
-void PreparePssr() { g_run.frames.Prepare(); }
+void PreparePssr() { g_run.frames.Prepare(), g_run.tone.Prepare(); }
 void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet) { g_run.frames.CaptureHost(pc, frame, packet); }
 void GameWillEnd() { g_run.upscaler.GameWillEnd(); }

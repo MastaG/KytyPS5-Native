@@ -48,7 +48,8 @@ public:
 	struct Loaded {
 		std::unique_ptr<Module>  module; // null: `error` says why, and nothing of it is left
 		std::string              error;
-		std::vector<std::string> unanswered; // imports that nobody has and that this build may lack
+		std::vector<std::string> unanswered; // imports that nobody has: of a tested build those that it may lack, of another all functions
+		bool                     passing = false; // null, and for no fault of the library's: another time it may load
 	};
 	// Loads it, runs its start function and its init. `kyty`: Kyty's own functions (Libs::InitAll), those of RuntimeLinker or a table of the caller's when
 	// there is no title. The guest's memory (Libs::LibKernel::Memory) and the table of shaders (Libs::Graphics::ShaderInit, a part of the start of Graphics)
@@ -90,7 +91,7 @@ public:
 private:
 	Module(std::unique_ptr<Loader::PrivateModule> code, uint64_t weights_at, uint64_t weights_bytes)
 	    : code_(std::move(code)), weights_at_(weights_at), weights_bytes_(weights_bytes) {}
-	std::string Begin(const std::string& build);
+	std::string Begin(const std::string& build, bool* passing);
 
 	std::unique_ptr<Loader::PrivateModule> code_;
 	bool                                   answered_ = false; // importTable's answers are for this one

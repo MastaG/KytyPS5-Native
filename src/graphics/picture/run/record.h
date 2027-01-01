@@ -92,6 +92,9 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
                    Boundary* out, uint64_t* replacement_ud);
 // Before a full-screen draw that may be the pass that puts the scene and its effects together (adapters/composite/effectsPass.h). True: this draw gets `out`.
 bool TakeEffectsPass(uint64_t ps, const uint32_t* ud, uint32_t ud_have, EffectsDraw* out);
+// Before a dispatch on the graphics ring that may make the game's tone table (toneRoute.h). True: this dispatch gets `out`. Wanted: false for most titles.
+bool ToneCurveWanted();
+bool TakeToneTable(uint64_t shader, const uint32_t* ud, uint32_t ud_have, ToneDispatch* out);
 // At a PSSR packet, a NOP that libPsml writes (`body`: its `count` words, graphics/guest_gpu/pssr.h). True when `out` holds work that writes its
 // output: the upscaler's or plain scaling's, by KYTY_NATIVE_PSSR (Pssr::Mode in adapters/pssr/packetCheck.h). `cond_exec`: it lies in
 // a conditional range; `barrier`: the translator can emit its full barrier here.

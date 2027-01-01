@@ -287,6 +287,15 @@ PICTURE_TEST(OptionsQssrGreyedWithItsReason) {
 	};
 	CHECK(with_copy({.copy = Copy::Ready}) == "ok" && with_copy({.copy = Copy::None}) == "Needs a game with QSSR in your library");
 	CHECK(with_copy({.copy = Copy::UnknownBuild, .detail = "15.x build 9: a"}) == "This QSSR version (15.x build 9: a) is not known to this version of Kyty yet");
+	CHECK(with_copy({.copy = Copy::Refused}) == "Its file did not pass Kyty's check");
+	CHECK(with_copy({.copy = Copy::Refused, .detail = "start: it lacks a: b"}) == "Its file did not pass Kyty's check: start: it lacks a: b");
+	auto untested = whole;
+	untested.caps.in_frame_untested = "15.2.0.0 build 9";
+	CHECK(whole.Is().note.empty() && untested.Is().ok && ReasonText(untested.Is().note) == "Not tested with Kyty: version 15.2.0.0 build 9");
+	untested.want.upscaler = UpscalerKind::Qssr, untested.want.picked = true;
+	CHECK(ReasonText(untested.Is().note) == "Not tested with Kyty: version 15.2.0.0 build 9"); // (rather than that Kyty picked it)
+	untested.caps.in_frame_copy = {Because::QssrRefused};
+	CHECK(!untested.Is().ok && untested.Is().note.empty());
 	CHECK(with_copy({.copy = Copy::Damaged}) == "This QSSR file is not the original one: it was changed or is damaged");
 	CHECK(with_copy({.copy = Copy::Encrypted}) == "This QSSR file is still encrypted. It has to come from a decrypted dump");
 	CHECK(with_copy({.copy = Copy::Unchecked, .detail = "no place left"}) == "Kyty could not check its file: no place left. It tries again when a game starts");

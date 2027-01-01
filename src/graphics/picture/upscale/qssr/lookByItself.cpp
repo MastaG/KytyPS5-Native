@@ -57,8 +57,10 @@ std::string LookByItself(const Store& store, const std::string& kyty, long avail
 		LogJson("{\"event\":\"qssr_look\",\"step\":\"%s\",\"why\":\"%s\",\"ms\":%.0f,\"dispatch\":%d,\"own_resizing\":%d}", step, why.c_str(), ms,
 		        now.dispatch_rule == kDispatchRule ? 1 : 0, now.resize_rule == kResizeRule ? 1 : 0);
 	};
-	if (const Loaded now = store.Load(); !now.library || (now.dispatch_rule == kDispatchRule && now.resize_rule == kResizeRule)) return ""; // (as nearly always)
-	else if (available_mib < kRoomMiB) return say("put off", "there is too little memory now", 0, now), ""; // (no try: the next start of a game asks again)
+	const Loaded before = store.Load();
+	if (!before.library || (before.dispatch_rule == kDispatchRule && before.resize_rule == kResizeRule)) return ""; // (as nearly always)
+	if (available_mib < kRoomMiB) return say("put off", "there is too little memory now", 0, before), ""; // (no try: the next start of a game asks again)
+	const std::string checksum = before.library->build.checksum; // (after a no to an untested copy another one is the best)
 	std::string error;
 	const auto  look = store.BeginLook(kyty, &error);
 	if (look == Store::Look::Unknown) say("failed", error, 0, {});
@@ -66,11 +68,30 @@ std::string LookByItself(const Store& store, const std::string& kyty, long avail
 	const double began = MonoSec();
 	LookEnd      end   = run();
 	const double ms    = (MonoSec() - began) * 1e3;
-	if (const bool answer = store.Load().looked == kyty; answer && !end.failed) end.why.clear(); // (a no is an answer, and names what it found too)
-	else if (end.why.empty()) end.why = "it ended without an answer";
-	if (end.failed) error = store.LookFailed(kyty, end.why);
-	say(end.why.empty() ? "done" : "failed", error.empty() ? end.why : end.why + "; it could not be counted: " + error, ms, store.Load());
+	const Loaded after = store.Load(checksum);
+	if (after.looked == kyty && !end.failed) { // (a no is an answer, and names what it found too)
+		if (after.dispatch_rule != kDispatchRule) (void)store.KeepWhy(checksum, kyty, end.why.empty() ? "its commands are not as Kyty needs them" : end.why);
+		end.why.clear();
+	} else if (end.why.empty()) {
+		end.why = "it ended without an answer";
+	}
+	if (end.failed) error = store.LookFailed(checksum, kyty, end.why);
+	say(end.why.empty() ? "done" : "failed", error.empty() ? end.why : end.why + "; it could not be counted: " + error, ms, store.Load(checksum));
 	return end.why;
+}
+std::string LookAtEach(const Store& store, const std::string& kyty, const std::function<long()>& available_mib, const std::function<LookEnd()>& run) {
+	const auto best = [&store] {
+		const Loaded copy = store.Load();
+		return copy.library ? copy.library->build.checksum : std::string();
+	};
+	std::string why, last;
+	for (size_t i = 0; i < kMostCopies; i++) {
+		const std::string now = best();
+		if (now == last) break; // (it has its yes, or waits for another start)
+		last = now;
+		why  = LookByItself(store, kyty, available_mib(), run);
+	}
+	return why;
 }
 
 std::vector<std::string> LookEnvironment(std::vector<std::string> of) {

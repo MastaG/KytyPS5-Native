@@ -36,6 +36,8 @@ uint32_t CompositeUserData() { return 0; }
 bool CompositeDrawCount(uint32_t) { return false; }
 bool TakeComposite(uint64_t, uint64_t, const uint32_t*, uint32_t, Boundary*, uint64_t*) { return false; }
 bool TakeEffectsPass(uint64_t, const uint32_t*, uint32_t, EffectsDraw*) { return false; }
+bool ToneCurveWanted() { return false; }
+bool TakeToneTable(uint64_t, const uint32_t*, uint32_t, ToneDispatch*) { return false; }
 bool PssrPacket(uint64_t, const uint32_t*, uint32_t, bool, bool, bool, Boundary*) { return false; }
 void PssrObserveDispatch(uint64_t, uint64_t) {}
 uint64_t RefDoneAddr(uint64_t) { return 0; }
@@ -138,6 +140,9 @@ void SetSharpen(int step) { Libs::Graphics::PostFx::SetSharpenStep(step, false);
 int Despeckle() { return 0; }
 void SetDespeckle(int) {}
 bool DespeckleApplies(UpscalerKind) { return false; }
+Control::ToneCurve ToneCurveChosen() { return Control::ToneCurve::Game; }
+void SetToneCurve(Control::ToneCurve) {}
+bool ToneCurveOffered() { return false; }
 bool GameSharpens() { return false; }
 void SetFrameGen(FrameGenMode) {}
 int FrameGenCostMiB(FrameGenMode) { return -1; }

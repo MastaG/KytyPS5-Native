@@ -45,7 +45,7 @@ Cause AgainstCopy(const Upscale::Qssr::CopyFacts& facts, const std::string& agai
 		case Encrypted: return {Because::QssrEncrypted};
 		case Unusable: return {Because::QssrUnusable, facts.detail};
 		case Unchecked: return facts.detail.empty() ? Cause {Because::QssrUnchecked} : Cause {Because::QssrNoAnswer, facts.detail};
-		case Refused: return {Because::QssrRefused};
+		case Refused: return facts.detail.empty() ? Cause {Because::QssrRefused} : Cause {Because::QssrRefusedWhy, facts.detail};
 		case LookFailed: return {Because::QssrLookFailed, facts.detail};
 		case Ready: break;
 	}
@@ -227,6 +227,7 @@ RowKey FallbackRow(const std::string& row) {
 	if (row == "upscaler") return RowKey::Upscaler;
 	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs" || row == "framegen_pause" || row == "framegen_room") return RowKey::FrameGen;
 	if (row == "source") return RowKey::Source;
+	if (row == "tone_curve") return RowKey::ToneCurve;
 	if (row == "render") return RowKey::Render;
 	if (row == "output") return RowKey::Output;
 	if (row == "hlx_backend") return RowKey::HlxBackend;
