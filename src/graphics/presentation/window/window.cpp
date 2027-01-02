@@ -404,8 +404,13 @@ void WindowContext::Resize(int new_width, int new_height) {
 	graphic_ctx.screen_height = static_cast<uint32_t>(new_height);
 }
 
+static void TellWindowShared(SDL_Window* window) {
+	NativeGpu::ShadowWindowShared((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+}
+
 void WindowContext::ProcessWindowEvent(const SDL_WindowEvent& event) {
 	const auto& window_event = event;
+	TellWindowShared(window);
 	switch (window_event.type) {
 		case SDL_EVENT_WINDOW_SHOWN:
 			LOGF("Window %" PRIu32 " shown\n", window_event.windowID);
@@ -971,6 +976,7 @@ static void WindowCreate(WindowContext& context) {
 
 	RefreshDisplayLuminance(context.window);
 	RefreshDisplayHz(context.window);
+	TellWindowShared(context.window);
 	SDL_SetWindowPosition(context.window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 	MarkGamescopeWindow(context.window);
 	HostInputInit(context.window);

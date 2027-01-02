@@ -44,7 +44,7 @@ tmp=$(mktemp -d "$out/.bundle.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 b=$tmp/KytyPS5-Native
 mkdir -p "$b/dist"
-cp "$p/plugin.json" "$p/package.json" "$p/main.py" "$p/kytyps5_mako.py" "$src/LICENSE" "$helper" "$firewall" "$b/"
+cp "$p/plugin.json" "$p/package.json" "$p/main.py" "$p/kytyps5_mako.py" "$p/kytyps5_xefg.py" "$src/LICENSE" "$helper" "$firewall" "$b/"
 cp "$p/dist/index.js" "$b/dist/"
 # The starter with the right to a GPU queue of high priority: the plugin installs it as root, from its own folder alone (kyty-gpu-right.sh).
 cp "$src/tools/bc250-gpu-right/kyty-gpu-right.sh" "$b/"

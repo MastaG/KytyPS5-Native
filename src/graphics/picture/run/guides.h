@@ -39,6 +39,7 @@ public:
 	// ---- The player's choice ----
 	[[nodiscard]] FrameGen::Choice ChoiceOf(Control::FrameGenMode mode) const;
 	[[nodiscard]] FrameGen::Choice Chosen() const { return ChoiceOf(choices_.Now().framegen); }
+	void ScreenIs(Size size) { screen_.store(uint64_t {size.w} << 32u | size.h, std::memory_order_relaxed); }
 	[[nodiscard]] bool             ReadsGuides(const FrameGen::Choice& choice) const; // MAKO FG's own program reads none, LSFG a picture without the HUD
 	// It stands still without a frame's guides.
 	[[nodiscard]] bool NeedsGuides() const { return ReadsGuides(Chosen()) && !Of(Chosen().maker).only_hudless; }
@@ -86,6 +87,7 @@ private:
 	FrameGen::UnusableGuides not_taken_; // (RECORD alone)
 	FrameGen::Stage          stage_;
 	std::atomic<unsigned> changes_ {0}; // of the stage's state that have not been told yet; not 0: a thread is at it
+	std::atomic<uint64_t> screen_ {0};
 	std::atomic<uint32_t> packet_flags_ {Upscale::kInverted};
 	FirstFew             misses_ {12};
 };

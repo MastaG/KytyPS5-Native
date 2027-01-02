@@ -60,6 +60,7 @@ public:
 	[[nodiscard]] virtual bool Ready() const = 0;
 	// The next frame starts a new history (a pause, an unusable frame): it is not interpolated with the one before.
 	virtual void Reset() = 0;
+	[[nodiscard]] virtual vk::Extent2D PictureSize(vk::Extent2D real) { return real; }
 
 	// 2x. Step 1, with `real` in SHADER_READ_ONLY_OPTIMAL: records the copy of the real frame into the history and adds what the
 	// submission signals to `submit`. False: nothing recorded (present `real` alone).

@@ -17,6 +17,7 @@
 #include "graphics/picture/control/fsr3Settings.h"
 #include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/lsfgSwitches.h"
+#include "graphics/picture/control/xefgSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
@@ -95,7 +96,12 @@ FrameGen::Stage::Plan Guides::PlanFor(const FrameGen::Choice& choice, Size seen)
 	if (choice.maker == Maker::Fsr3) p.generator.fsr3 = Control::ReadFsr3Settings(); // (as the presenter will for the generator)
 	if (choice.maker == Maker::Mako && !p.generator.program) p.generator.mako = Control::Mako::ReadRuntimeSettings();
 	if (choice.maker == Maker::Lsfg) p.generator.lsfg = Control::Lsfg::ReadSettings();
-	p.generator.hud_moves = p.generator.fsr3.hud_moves = p.generator.mako.hud_moves = emulator_.hud_moves() != FrameGen::Hud::Wish::Off; // (turned on later, it is 2 MiB more than was asked for)
+	if (choice.maker == Maker::Xefg) {
+		const uint64_t screen   = screen_.load(std::memory_order_relaxed);
+		p.generator.xefg        = Control::Xefg::ReadSettings();
+		p.generator.xefg.screen = {static_cast<uint32_t>(screen >> 32u), static_cast<uint32_t>(screen)};
+	}
+	p.generator.hud_moves = p.generator.fsr3.hud_moves = p.generator.mako.hud_moves = p.generator.xefg.hud_moves = emulator_.hud_moves() != FrameGen::Hud::Wish::Off; // (turned on later, it is 2 MiB more than was asked for)
 	if (hud && Hud::WaysFor(title, {.upscaler_draws = choices_.UpscalesAtLastPass(), .hdr = title_.LastPassIsHdr(), .display_copies = true}).hdr) {
 		p.more = Hud::BufferBytes(output); // (HdrHud's copy)
 	}

@@ -13,6 +13,7 @@
 #include "graphics/picture/framegen/helix/generator.h"
 #include "graphics/picture/framegen/helix/moments.h"
 #include "graphics/picture/framegen/lsfg/generator.h"
+#include "graphics/picture/framegen/xefg/generator.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/run/present.h"
 #include "graphics/presentation/earlyFrame.h"
@@ -260,6 +261,7 @@ void     FgLost(const Grant& grant, Picture::FrameGen::Ended how) {
 	g.lost  = how;
 	g.grant = {};
 }
+void     FgScreenIs(Picture::Size) {}
 void     FgFramesAre(Picture::Size size) {
 	g.sizes.push_back(size);
 	if (g.largest != Picture::Size {} && size.w > g.largest.w) g.grant = {};
@@ -442,6 +444,11 @@ std::unique_ptr<Mako::Generator> Make(GraphicContext&, Libs::Graphics::CommandSc
 	return std::make_unique<Mako::Fake>();
 }
 } // namespace Picture::FrameGen::Lsfg
+namespace Picture::FrameGen::Xefg {
+std::unique_ptr<Mako::Generator> Make(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, TellUnusable, Settings) {
+	return std::make_unique<Mako::Fake>();
+}
+} // namespace Picture::FrameGen::Xefg
 namespace Picture::FrameGen::Helix {
 struct Fake final: Generator { // it checks the order that helix/generator.h asks for
 	Fake() { g.helix = true; }
@@ -599,7 +606,7 @@ struct Side {
 	}
 };
 
-constexpr Choice kChoices[] = {{}, {Maker::Fsr3}, {Maker::Fsr3, true}, {Maker::Mako}, {Maker::Mako, true}, {Maker::Helix}, {Maker::Helix, true}, {Maker::Lsfg}};
+constexpr Choice kChoices[] = {{}, {Maker::Fsr3}, {Maker::Fsr3, true}, {Maker::Mako}, {Maker::Mako, true}, {Maker::Helix}, {Maker::Helix, true}, {Maker::Lsfg}, {Maker::Xefg}};
 void             Begin(const char* name, int seed, const Choice& choice) {
 	g_case   = name;
 	g_seed   = seed;

@@ -1,4 +1,5 @@
 #include "libs/controller.h"
+#include "graphics/presentation/antiLagHook.h"
 #include "graphics/presentation/headsetPresses.h"
 #include "libs/headsetPad.h"
 
@@ -3009,6 +3010,7 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
 	bool            connected       = false;
 	ControllerState state;
 
+	if (!g_pad_intercepted.load(std::memory_order_relaxed)) VideoOut::AntiLag::BeforeInput();
 	PlayerForHandle(handle)->ReadState(&state, &connected, &connected_count);
 	if (SenseAbsent(handle)) {
 		state      = {};
@@ -3046,6 +3048,7 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
 		const int error = PadReadState(handle, data);
 		return error == OK ? 1 : error;
 	}
+	if (!g_pad_intercepted.load(std::memory_order_relaxed)) VideoOut::AntiLag::BeforeInput();
 	auto* player  = PlayerForHandle(handle);
 	int   ret_num = player->ReadStates(states, num, &connected, &connected_count);
 

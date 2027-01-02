@@ -51,6 +51,10 @@ static struct Run {
 	Loader::GraphicsSettings::MenuSnapshot graphics;
 	int                            sent_output = -1; // to an engine that takes it itself
 	std::string                    program;          // MAKO FG's own, on this PC
+	bool                           xefg_loads = false;
+	int                            xefg_started = 0;
+	std::string                    xefg_folder;
+	Libs::Graphics::MakoModel::Status xefg;
 	bool                           no_dlss   = false; // HLX DLSS is not built here
 	int                            restart   = 0;     // RestartExitCode
 	int                            restarted = 0;
@@ -142,10 +146,22 @@ static std::optional<OverlayRules::Position> g_overlay_vr_at, g_overlay_vr_pad_a
 std::optional<OverlayRules::Position> PerformanceOverlayVrPosition(bool hands) noexcept { return hands || !g_overlay_vr_at || !OverlayRules::OnArm(*g_overlay_vr_at) ? g_overlay_vr_at : g_overlay_vr_pad_at; }
 void                          SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position, bool hands) noexcept { (hands || !g_overlay_vr_at || !OverlayRules::OnArm(*g_overlay_vr_at) ? g_overlay_vr_at : g_overlay_vr_pad_at) = position; }
 namespace MakoModel {
-bool        Available() { return false; }
+bool        Available(What w) { return w == What::Xefg && g_run.xefg_loads; }
 bool        Installed() { return true; }
+bool        Running() { return g_run.xefg.job == Job::Running; }
 std::string HostPath() { return g_run.program; }
-Status      Get(What) { return {}; }
+std::string XefgFolder() { return g_run.xefg_folder; }
+Status      Get(What w) { return w == What::Xefg ? g_run.xefg : Status {}; }
+bool        Start(What w) {
+    CHECK(w == What::Xefg && !Running());
+    g_run.xefg_started++;
+    g_run.xefg = {.job = Job::Running, .done = 7, .total = 28, .file = "libxess_fg.dll", .here = true};
+    return true;
+}
+bool Cancel() {
+    g_run.xefg = {.job = Job::Failed, .text = "cancelled: nothing changed", .here = true};
+    return true;
+}
 } // namespace MakoModel
 namespace DeckyBundle {
 bool Available() { return false; }
@@ -1129,6 +1145,15 @@ static void Pictures(const std::string& folder) {
 			CHECK(MenuPicture(w, h, IM_COL32(70, 96, 120, 255)).Save(folder + "/" + name + "-" + std::to_string(w) + "x" + std::to_string(h) + ".bmp"));
 		}
 	};
+	Write("KYTY_UPSCALER=game\nKYTY_FRAMEGEN=fsr3\n");
+	Start({{"KYTY_UPSCALER", "game"}, {"KYTY_FRAMEGEN", "fsr3"}});
+	VideoOut::AntiLag::Driver::Get().Choose(true);
+	OpenMenu();
+	save("menu-antilag");
+	SetState({});
+	V2XefgAsk();
+	save("menu-xefg");
+	SetState({});
 	g_run.no_dlss = true;
 	g_run.restart = 75;
 	Write("KYTY_UPSCALER=hlx_fsr4\n");
@@ -1331,6 +1356,84 @@ static void UnlockedInTheMenu() {
 	CHECK(Has("KYTY_FLIP_RATE=0"));
 	g_run.flip = -1;
 }
+static void XefgFromTheMenu(const std::filesystem::path& root) {
+	const auto data = root / "xefg-data", folder = data / "KytyPS5-Native" / "xefg";
+	setenv("XDG_DATA_HOME", data.c_str(), 1);
+	g_run.xefg_loads  = true;
+	g_run.xefg_folder = folder.string();
+	const int  xefg = IP::OptionIndex(RowKey::FrameGen, "xefg");
+	const auto row  = [] { return Row(RowKey::FrameGen); };
+	Write("KYTY_UPSCALER=game\nKYTY_FRAMEGEN=lsfg\n");
+	Start({{"KYTY_UPSCALER", "game"}, {"KYTY_FRAMEGEN", "lsfg"}});
+	g_run.framegen = static_cast<Picture::Control::FrameGenMode>(xefg - 1);
+	Open();
+	row().step(1);
+	CHECK(GetState().page == Page::XefgAsk && g_run.xefg_started == 0);
+	const V2Page ask = V2Build(GetState());
+	CHECK(ask.title == "Download Intel XeFG?" && ask.prompts.size() == 2);
+	ask.on_accept();
+	CHECK(g_run.xefg_started == 1 && GetState().page == Page::Settings);
+	CHECK(row().value == "Downloading 25 %" && row().detail == "libxess_fg.dll" && !row().step);
+	row().activate();
+	CHECK(StagedNow().Count() == 0);
+	g_after_xefg = true;
+	MakoModel::Start(MakoModel::What::Xefg);
+	CHECK(StagedNow().Count() == 0);
+	std::filesystem::create_directories(folder);
+	for (const char* name: {"libxess_fg.dll", "xefg-vulkan.bin"}) std::ofstream(folder / name) << "x";
+	g_run.xefg = {.job = MakoModel::Job::Done, .text = "Intel XeFG downloaded", .here = true};
+	(void)row();
+	CHECK(StagedNow().fg && StagedNow().framegen == Picture::Control::FrameGenMode::Xefg);
+	CHECK(row().value == IP::OptionLabel(RowKey::FrameGen, xefg) && !row().greyed);
+	Close();
+	std::filesystem::remove_all(folder);
+	g_run.xefg = {};
+	Write("KYTY_UPSCALER=game\nKYTY_FRAMEGEN=xefg\n");
+	Start({{"KYTY_UPSCALER", "game"}, {"KYTY_FRAMEGEN", "xefg"}});
+	Open();
+	CHECK(row().greyed && row().activate);
+	row().activate();
+	CHECK(GetState().page == Page::XefgAsk);
+	V2Build(GetState()).on_accept();
+	std::filesystem::create_directories(folder);
+	for (const char* name: {"libxess_fg.dll", "xefg-vulkan.bin"}) std::ofstream(folder / name) << "x";
+	g_run.xefg = {.job = MakoModel::Job::Done, .text = "Intel XeFG downloaded", .here = true};
+	(void)row();
+	CHECK(StagedNow().fg && StagedNow().framegen == Picture::Control::FrameGenMode::Xefg);
+	Apply();
+	CHECK(g_run.framegen == Picture::Control::FrameGenMode::Xefg);
+	Close();
+	CHECK(Has("KYTY_FRAMEGEN=xefg"));
+	unsetenv("XDG_DATA_HOME");
+	g_run.xefg       = {};
+	g_run.xefg_loads = false;
+}
+static V2Row AntiLagRow() {
+	V2Page p;
+	V2GraphicsRows(p, {Page::Settings});
+	const auto it = std::find_if(p.rows.begin(), p.rows.end(), [](const V2Row& r) { return r.label == "Anti-Lag"; });
+	CHECK(it != p.rows.end() && it != p.rows.begin() && std::prev(it)->label == IP::RowLabel(RowKey::FrameGen));
+	return *it;
+}
+
+static void AntiLagSwitch() {
+	Write("KYTY_UPSCALER=game\nKYTY_FRAMEGEN=fsr3\n");
+	Start({{"KYTY_UPSCALER", "game"}, {"KYTY_FRAMEGEN", "fsr3"}});
+	Open();
+	CHECK(AntiLagRow().value == "Off" && AntiLagRow().can_right && !AntiLagRow().can_left);
+	Close();
+	CHECK(!HasKey("KYTY_ANTILAG"));
+	Open();
+	AntiLagRow().step(1);
+	CHECK(AntiLagRow().value == "On" && VideoOut::AntiLag::On());
+	Close();
+	CHECK(Has("KYTY_ANTILAG=1") && Has("KYTY_FRAMEGEN=fsr3") && VideoOut::AntiLag::SavedChoice() == 1);
+	Open();
+	AntiLagRow().step(-1);
+	CHECK(AntiLagRow().value == "Off" && !VideoOut::AntiLag::On());
+	Close();
+	CHECK(Has("KYTY_ANTILAG=0") && !Has("KYTY_ANTILAG=1") && VideoOut::AntiLag::SavedChoice() == 0);
+}
 } // namespace Libs::Graphics
 
 // (one title a process: RunningTitle keeps the first)
@@ -1380,6 +1483,8 @@ int main(int argc, char** argv) {
 			CHECK(without == 0);
 		}
 		Libs::Graphics::UnlockedInTheMenu();
+		Libs::Graphics::AntiLagSwitch();
+		Libs::Graphics::XefgFromTheMenu(root);
 	}
 	std::filesystem::remove_all(root);
 	std::puts("menu choices tests passed");

@@ -330,6 +330,7 @@ void FgUnusable(FrameGen::Unfit what) { g_run.guides.Stage().Unusable(what); }
 FrameGen::Hud::Wish FgHudMoves() { return HudMoves(); }
 void FgLost(const FrameGen::Grant& grant, FrameGen::Ended how) { g_run.guides.Stage().Lost(grant, how); }
 void FgFramesAre(Size size) { g_run.guides.Stage().FramesAre(size); }
+void FgScreenIs(Size size) { g_run.guides.ScreenIs(size); }
 bool FgHasHudless() { return Adapters::Hud::HasWay(g_run.title.Profile()); }
 uint32_t FgDepthFlags() { return g_run.guides.DepthFlags(); }
 int FgBufferFd(uint64_t* size, uint64_t* generation) { return g_run.guides.Images().File(size, generation); }

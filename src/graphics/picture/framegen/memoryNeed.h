@@ -6,6 +6,7 @@
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/lsfg/settings.h"
 #include "graphics/picture/framegen/mako/settings.h"
+#include "graphics/picture/framegen/xefg/settings.h"
 
 namespace Picture::FrameGen {
 
@@ -21,6 +22,7 @@ struct GeneratorAsk {
 	Fsr3::Settings        fsr3; // of the generator that is chosen; the others' do not matter
 	Mako::RuntimeSettings mako;
 	Lsfg::Settings        lsfg;
+	Xefg::Settings        xefg;
 };
 // The generator, and the frames that wait for it in the presenter's pool. Not counted: pipelines, and what the driver keeps beside an image.
 uint64_t GeneratorBytes(const GeneratorAsk& ask);

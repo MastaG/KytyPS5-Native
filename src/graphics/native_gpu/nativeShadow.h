@@ -297,6 +297,7 @@ void ShadowRewindSet(const uint32_t* cmd);
 void ShadowYieldGfxRing();
 // All that the presenter does for a picture runs beside the title's frame, on a compute queue (KYTY_PRESENT_QUEUE), or not, or not now.
 void ShadowPresentsApart(bool apart);
+void ShadowWindowShared(bool shared);
 
 // Stops the title's native GPU work where it stands before the process goes (the game menu's exit,
 // exec, a fatal error; SIGTERM, SIGINT and SIGHUP do it themselves), as the PS5 kernel stops a title's

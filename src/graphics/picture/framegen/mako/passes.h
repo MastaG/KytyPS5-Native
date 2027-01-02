@@ -44,7 +44,7 @@ public:
 	// A binding is the image or the buffer the pass' layout names at its place.
 	using Binding = std::variant<vk::DescriptorImageInfo, vk::DescriptorBufferInfo>;
 	vk::DescriptorImageInfo         Sampled(vk::ImageView view, vk::ImageLayout layout = vk::ImageLayout::eGeneral) const { return {m_sampler, view, layout}; }
-	vk::DescriptorImageInfo         Filtered(vk::ImageView view) const { return {m_linear, view, vk::ImageLayout::eGeneral}; } // (for Scale)
+	vk::DescriptorImageInfo         Filtered(vk::ImageView view, vk::ImageLayout layout = vk::ImageLayout::eGeneral) const { return {m_linear, view, layout}; } // (for Scale)
 	static vk::DescriptorImageInfo  Storage(vk::ImageView view) { return {nullptr, view, vk::ImageLayout::eGeneral}; }
 	static vk::DescriptorBufferInfo Whole(vk::Buffer buffer) { return {buffer, 0, VK_WHOLE_SIZE}; }
 

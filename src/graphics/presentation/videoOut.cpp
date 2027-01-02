@@ -21,6 +21,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/picture/control/cadenceSwitches.h"
+#include "graphics/presentation/antiLag.h"
 #include "graphics/presentation/displayVblank.h"
 #include "graphics/presentation/earlyFrame.h"
 #include "graphics/presentation/performanceOverlay.h"
@@ -3175,6 +3176,10 @@ bool FlipQueue::FlipGroup(bool vrr, double now, const VideoOutConfig* except, co
 		const double released = Stamp::Flip(Stamp::Vblank(m_vblank_due, at_stamp, m_vblank_period), r.ready_time, at_stamp);
 		if (LogFlips()) m_flips_late.Add(at_stamp - released);
 		r.cfg->flip_stamp                           = std::max(released, r.cfg->flip_stamp);
+		if (r.cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN && !vrr) {
+			const double interval = static_cast<double>(FlipRateOf(*r.cfg) + 1) / static_cast<double>(PortVblankHz(*r.cfg));
+			AntiLag::Driver::Get().Shown(r.ready_time, Stamp::Vblank(m_vblank_due, at_stamp, m_vblank_period), std::max(interval, Graphics::FrameGen::GameHeld()));
+		}
 		const auto times                            = TimesAt(r.cfg->flip_stamp, r.cfg->flip_given);
 		r.cfg->flip_status.processTime              = times.process_us;
 		r.cfg->flip_status.processTimeCounter       = times.process_counter;
@@ -4521,6 +4526,7 @@ int VideoOutDriver::SubmitEopFlip(int handle, int index, int flip_mode, int64_t 
 	                  : s_depth != 0                       ? s_depth
 	                  : Graphics::FrameGen::GameHeld() > 0 ? VIDEO_OUT_FLIP_QUEUE_SUBMIT_DEPTH
 	                                                       : VIDEO_OUT_FLIP_QUEUE_CAPACITY;
+	if (const auto* port = m_impl->Get(handle); wait_for_slot && port != nullptr && port->bus == VIDEO_OUT_BUS_TYPE_MAIN) AntiLag::Driver::Get().BeforeFlip();
 	for (;;) {
 		uint64_t  request_id = 0;
 		const int result     = ReserveFlipRequest(*m_impl, handle, index, flip_mode, flip_arg,
@@ -4528,6 +4534,7 @@ int VideoOutDriver::SubmitEopFlip(int handle, int index, int flip_mode, int64_t 
 		if (result == OK) {
 			EXIT_IF(request_id == 0);
 			*ctx = EopFlipContext(request_id);
+			if (const auto* port = m_impl->Get(handle); port != nullptr && port->bus == VIDEO_OUT_BUS_TYPE_MAIN) AntiLag::Driver::Get().Reserved();
 			if (Picture::LedgerOn()) { // (before the title has the context, so before its packet can run)
 				uint64_t base = 0;
 				bool     main = false;

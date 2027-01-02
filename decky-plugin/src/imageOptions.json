@@ -362,6 +362,13 @@
           "label": "LSFG 3 (2x)",
           "description": "One computed frame between two real ones, in any game. Lossless Scaling's frame generation, from your own copy of it.",
           "missing": "missing:lsfg"
+        },
+        {
+          "key": "xefg",
+          "value": "xefg",
+          "label": "Intel XeFG (2x)",
+          "description": "One computed frame between two of the game's, at the size the screen shows. Intel XeSS Frame Generation, downloaded when you choose it.",
+          "missing": "missing:xefg"
         }
       ]
     },
@@ -655,6 +662,10 @@
     {
       "code": "missing:lsfg",
       "text": "Needs Lossless Scaling from Steam and Kyty's LSFG library on this PC"
+    },
+    {
+      "code": "missing:xefg",
+      "text": "Not downloaded (27 MB)"
     },
     {
       "code": "missing:mako_dynamic",

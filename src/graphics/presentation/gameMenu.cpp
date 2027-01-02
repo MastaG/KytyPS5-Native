@@ -1,4 +1,5 @@
 #include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/antiLag.h"
 #include "common/liveFlags.h"
 #include "graphics/presentation/menuLanguage.h"
 #include "graphics/presentation/menuPause.h"
@@ -57,6 +58,7 @@
 #include "graphics/presentation/vrr.h"
 #include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/lsfgSwitches.h"
+#include "graphics/picture/control/xefgSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "common/emulatorConfig.h"
@@ -116,6 +118,7 @@ enum class Page : uint8_t { Closed, Main, Pad, PadMapping, ConfirmExit, ConfirmR
                             DlssAsk,                   // menu V2: "Set up HLX DLSS?" (V2SetupAsk)
                             MakoAsk,                   // menu V2: MAKO FG's model: its licence, then the download (V2MakoAsk)
                             MakoProgramAsk,            // menu V2: MAKO FG's own program: its terms, then the download
+                            XefgAsk,
                             FallbackAsk,               // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
                             HdrAdjust,                 // menu V2: the Adjust HDR page (V2HdrRows)
                             PadJoin,                   // menu V2: Share + Options or the PS button of a pad without a player (JoinAsk)
@@ -1012,6 +1015,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true, const Staged* as = n
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = MakoPackage();
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Lsfg)] = Picture::Control::Lsfg::FilesThere();
 	c.lsfg_live           = Picture::Control::Lsfg::Offered();
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Xefg)] = Picture::Control::Xefg::FilesThere();
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Helix)] = Picture::Control::HelixFrameGenThere();
 	c.helix_full_there = Picture::Control::HelixFullSizeThere();
 	c.mako_program        = !MakoModel::HostPath().empty();
@@ -1698,6 +1702,7 @@ void SaveMenuChoiceNow() {
 			}
 			// (the former "Audio reflections" row's lines: AudioPropagation is always on now)
 			if (key == "KYTY_AUDIO_PROPAGATION" || key == "KYTY_AUDIO_PROPAGATION_GAIN") continue;
+			if (key == "KYTY_ANTILAG" && VideoOut::AntiLag::Choice() >= 0) continue;
 			if (key == "KYTY_PAD_GLYPHS" && g_pad_prompts_set.load()) continue;
 			if (key == "KYTY_MENU_PAUSE" || key == "KYTY_AUDIO_HEADPHONES") continue; // (every game: env-default)
 			kept.push_back(l);
@@ -1770,6 +1775,7 @@ void SaveMenuChoiceNow() {
 				std::fprintf(f, "%s=%d\n", PostFx::EnvName(v), g);
 			}
 		}
+		if (const int lag = VideoOut::AntiLag::Choice(); lag >= 0) std::fprintf(f, "KYTY_ANTILAG=%d\n", lag);
 		if (g_pad_prompts_set.load()) {
 			std::fprintf(f, "KYTY_PAD_GLYPHS=%s\n", Loader::PadGlyphs::ChoiceValue(Loader::PadGlyphs::CurrentChoice()));
 		}
@@ -1806,12 +1812,16 @@ void SaveMenuChoice() {
 // What the user chose when a download was offered: made the choice once the files are there (menu thread only).
 std::string g_after_model;   // the Frame generation value (mako, mako_dynamic); "" none
 bool        g_after_program = false; // the variant row's Original MAKO FG program
+bool        g_after_xefg    = false;
 // A dialog the user closed without accepting: the option is then stepped onto as any other greyed one (no dialog on
 // every step past it); Cross on the row opens the dialog again (V2Download).
 bool g_declined_model   = false;
 bool g_declined_program = false;
+bool g_declined_xefg    = false;
 void V2MakoAsk();
 void V2MakoProgramAsk();
+void V2XefgAsk();
+bool V2XefgLoads() { return MakoModel::Available(MakoModel::What::Xefg) && Picture::Control::Xefg::OwnFolder(); }
 int  NextStartChanges();
 
 // The Frame generation row's choice: staged (Square applies) where it can change now, else the next start's.
@@ -1852,8 +1862,15 @@ void V2StepImage(IP::RowKey k, int step) {
 	int setup_counts = -1; // HLX DLSS chosen, and not built yet: how many changes there were before
 	// A choice whose files are not on this PC: its licence dialog first; the choice is made once the download is done
 	// (V2AfterDownloads). Without the helper the option is chosen greyed, as any other blocked one.
-	if (MakoModel::Available() && MakoModel::Get(MakoModel::What::Model).job != MakoModel::Job::Running &&
-	    MakoModel::Get(MakoModel::What::Program).job != MakoModel::Job::Running) {
+	if (k == IP::RowKey::FrameGen && !g_declined_xefg && !MakoModel::Running() && V2XefgLoads()) {
+		const int to = cyc(static_cast<int>(im.want.framegen), IP::OptionCount(k));
+		if (V2Opt(im.plan, k, to).reason == "missing:xefg") {
+			g_after_xefg = true;
+			V2XefgAsk();
+			return;
+		}
+	}
+	if (MakoModel::Available() && !MakoModel::Running()) {
 		if (k == IP::RowKey::FrameGen && !g_declined_model) {
 			const int to = cyc(static_cast<int>(im.want.framegen), IP::OptionCount(k));
 			if (V2Opt(im.plan, k, to).reason == "missing:mako_package") {
@@ -2937,22 +2954,31 @@ void V2MakoProgramAsk() {
 	SetState(s);
 }
 
+void V2XefgAsk() {
+	MenuState s;
+	s.page = Page::XefgAsk;
+	s.tab  = static_cast<int>(V2Tab::Graphics);
+	SetState(s);
+}
+
 // A MAKO FG download on the row its choice is made on (Frame generation: the model; MAKO FG variant: the program).
 // While it runs the row is its progress bar and Cross cancels it (nothing changes then); a failure is an amber line, a
 // download finished in this session a status line. The dialogs: V2MakoAsk, V2MakoProgramAsk (from V2StepImage).
 // `missing`: the row's chosen option is the one whose files are not here (`value`: the Frame generation value).
 void V2Download(V2Page& p, V2Row& r, MakoModel::What what, bool missing, const std::string& value) {
 	namespace MM = MakoModel;
-	if (!MM::Available()) return;
+	const bool        xefg    = what == MM::What::Xefg;
 	const bool        program = what == MM::What::Program;
-	const std::string name    = program ? "MAKO FG program" : "MAKO FG model";
+	const std::string name    = xefg ? "Intel XeFG" : program ? "MAKO FG program" : "MAKO FG model";
+	if (xefg ? !V2XefgLoads() : !MM::Available()) return;
 	const MM::Status  s       = MM::Get(what);
 	if (s.job == MM::Job::Running) {
 		const float f = MM::Fraction(s);
 		r.value       = "Downloading " + std::to_string(static_cast<int>(f * 100.0f)) + " %";
 		r.detail      = s.file.empty() || s.file == "-" ? std::string("connecting") : s.file;
 		r.bar         = f;
-		r.desc        = std::string("MAKO FG ") + (program ? MM::kProgramVersion : MM::kVersion) + " by Eugenio Segala, from " + MM::kSource +
+		r.desc        = (xefg ? std::string("Intel XeSS Frame Generation, from ") + MM::kXefgSource
+		                      : std::string("MAKO FG ") + (program ? MM::kProgramVersion : MM::kVersion) + " by Eugenio Segala, from " + MM::kSource) +
 		                ". Cross: cancel (nothing changes).";
 		r.step        = nullptr;
 		r.reset       = nullptr;
@@ -2962,9 +2988,14 @@ void V2Download(V2Page& p, V2Row& r, MakoModel::What what, bool missing, const s
 	if (s.job == MM::Job::Done && s.here) p.status.push_back(name + ", " + s.time + ": " + s.text + ".");
 	if (s.job == MM::Job::Failed) p.warn.push_back(name + ", " + s.time + ": " + s.text);
 	if (s.job == MM::Job::Stopped) p.warn.push_back(name + ": download stopped. Choose it again.");
-	if (missing && MM::Get(program ? MM::What::Model : MM::What::Program).job != MM::Job::Running) {
+	if (missing && !MM::Running()) {
 		r.desc = std::string("Cross: ") + (program ? "terms" : "licence") + " and download. " + r.desc;
-		if (program) {
+		if (xefg) {
+			r.activate = [] {
+				g_after_xefg = true;
+				V2XefgAsk();
+			};
+		} else if (program) {
 			r.activate = [] {
 				g_after_program = true;
 				V2MakoProgramAsk();
@@ -2987,6 +3018,16 @@ void V2AfterDownloads() {
 		if (!MM::HostPath().empty()) {
 			NextStartChoice();
 			V2SetVariant(V2ImageNow(), 2); // (staged where it can start during play)
+			SaveMenuChoice();
+			g_revision.fetch_add(1, std::memory_order_acq_rel);
+		}
+	}
+	if (g_after_xefg && MM::Get(MM::What::Xefg).job != MM::Job::Running) {
+		g_after_xefg = false;
+		if (Picture::Control::Xefg::FilesThere()) {
+			NextStartChoice();
+			if (NativeUpscaler::FrameGen() == IP::FrameGenMode::Xefg) NativeUpscaler::SetFrameGen(IP::FrameGenMode::Off);
+			V2SetFrameGen(V2ImageNow(), IP::OptionIndex(IP::RowKey::FrameGen, "xefg"));
 			SaveMenuChoice();
 			g_revision.fetch_add(1, std::memory_order_acq_rel);
 		}
@@ -3271,7 +3312,22 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		if (st.fg) r.desc = staged_text(RowKey::FrameGen, running(RowKey::FrameGen, static_cast<int>(im.now.framegen)), static_cast<int>(im.want.framegen)) + r.desc;
 		V2Download(p, r, MakoModel::What::Model, V2Opt(im.plan, RowKey::FrameGen, static_cast<int>(im.want.framegen)).reason == "missing:mako_package",
 		           IP::OptionValue(RowKey::FrameGen, static_cast<int>(im.want.framegen)));
+		V2Download(p, r, MakoModel::What::Xefg, V2Opt(im.plan, RowKey::FrameGen, static_cast<int>(im.want.framegen)).reason == "missing:xefg", "");
 		state_of(r, RowKey::FrameGen);
+		push(std::move(r));
+	}
+	{
+		const bool on = VideoOut::AntiLag::On();
+		V2Row      r;
+		r.label     = "Anti-Lag";
+		r.value     = on ? "On" : "Off";
+		r.can_left  = on;
+		r.can_right = !on;
+		r.desc      = "Holds the game until just before it reads the controller: less input delay. Changes at once.";
+		r.step      = [](int d) {
+			VideoOut::AntiLag::Driver::Get().Choose(d > 0);
+			SaveMenuChoice();
+		};
 		push(std::move(r));
 	}
 
@@ -4670,6 +4726,23 @@ V2Page V2Build(const MenuState& state) {
 			};
 			break;
 		}
+		case Page::XefgAsk: {
+			namespace MM     = MakoModel;
+			std::string dir  = MM::XefgFolder();
+			const char* home = std::getenv("HOME");
+			if (home != nullptr && home[0] == '/' && dir.rfind(home, 0) == 0) dir = "~" + dir.substr(std::strlen(home));
+			p.title = "Download Intel XeFG?";
+			p.header.push_back("Intel XeSS Frame Generation: Intel's library, the Vulkan programs it runs with, and their licences (" + std::to_string(MM::kXefgBytes / (1024 * 1024)) + " MB).");
+			p.header.push_back(std::string("From ") + MM::kXefgSource + ", at fixed versions; each file is checked (SHA-256) before it is used.");
+			p.header.emplace_back("Not part of KytyPS5-Native. The library and the programs made from it stay under the Intel Simplified Software License (github.com/intel/xess, LICENSE.txt); the full terms are saved with them.");
+			p.header.push_back("Saved in " + dir + ".");
+			p.prompts   = {{V2Icon::Cross, "Accept and download"}, {V2Icon::Circle, "Cancel"}};
+			p.on_accept = [] {
+				MakoModel::Start(MakoModel::What::Xefg);
+				SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
+			};
+			break;
+		}
 		case Page::FallbackAsk: {
 			const IP::Fallback& f = g_fb_shown.f;
 			auto news = IP::NewsOf(f);
@@ -4829,6 +4902,11 @@ void V2Back(const MenuState& state) {
 		case Page::MakoProgramAsk:
 			g_after_program    = false;
 			g_declined_program = true;
+			SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
+			break;
+		case Page::XefgAsk:
+			g_after_xefg    = false;
+			g_declined_xefg = true;
 			SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
 			break;
 		case Page::FallbackAsk: SetState(g_fb_back); break;

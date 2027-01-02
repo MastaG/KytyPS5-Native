@@ -30,6 +30,7 @@ namespace Libs::Graphics::FrameGen {
 }
 // A frame of the pool for a generated picture to go with `real`: its size, format and encoding.
 Presenter::Frame& NewGenerated(GraphicContext& graphics, FramePool& frames, const Presenter::Frame& real);
+Presenter::Frame& NewGenerated(GraphicContext& graphics, FramePool& frames, const Presenter::Frame& real, vk::Extent2D extent);
 
 // Made for one grant of the stage's, and freed before the next. Present thread only, with the presenter's lock.
 class Driver {
@@ -121,6 +122,7 @@ struct DriverParts {
 std::unique_ptr<Driver> MakeFsr3Driver(const DriverParts& parts); // null in a build without the upscaler
 std::unique_ptr<Driver> MakeMakoDriver(const DriverParts& parts);
 std::unique_ptr<Driver> MakeLsfgDriver(const DriverParts& parts);
+std::unique_ptr<Driver> MakeXefgDriver(const DriverParts& parts);
 std::unique_ptr<Driver> MakeHelixDriver(const DriverParts& parts);
 
 } // namespace Libs::Graphics::FrameGen

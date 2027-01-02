@@ -244,6 +244,30 @@ PICTURE_TEST(GameHeldAtHalf) {
 	CHECK(none.Frame(kShortest) == 0);
 }
 
+PICTURE_TEST(GameSlowerThanTheHoldIsNotLetGo) {
+	using Picture::FrameGen::GameHold;
+	using Does = GameHold::Does;
+	constexpr double kShortest = 1.0 / 100;
+	for (const double work: {0.038, 0.014, 0.0}) {
+		GameHold h;
+		double   now  = 100;
+		int      n    = 0, without = 0, looks = 0;
+		const auto play = [&](double own, double seconds) {
+			for (const double end = now + seconds; now < end; n++) {
+				now += std::max(own + (n % 2 == 0 ? 0.003 : -0.003), h.Frame(kShortest));
+				const Does does = h.Flip(now, kShortest, work);
+				does == Does::Makes ? h.Made() : h.None();
+				without += does == Does::Makes ? 0 : 1;
+				looks += does == Does::Looks ? 1 : 0;
+			}
+		};
+		play(0.040, 3600);
+		CHECK(without == 0 && h.Frame(kShortest) > 0);
+		play(0.009, 15);
+		CHECK(looks > 0 && h.Frame(kShortest) == 0);
+	}
+}
+
 // A stutter is not a slow game. `Own`: how long the game's n-th frame takes by itself, in shortest frames; at a fixed rate the flips come at vblanks.
 PICTURE_TEST(GameHeldForItsRateNotForAStutter) {
 	using Picture::FrameGen::GameHold;

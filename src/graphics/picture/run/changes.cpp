@@ -12,6 +12,7 @@
 #include "graphics/picture/control/automaticStart.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/lsfgSwitches.h"
+#include "graphics/picture/control/xefgSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
@@ -221,6 +222,7 @@ void Changes::SetFrameGenNow(FrameGenMode mode) {
 	namespace MF = Control::Mako; // (Selected: the device has the semaphore its own program needs)
 	const auto can = [&] {
 		if (mode == FrameGenMode::Lsfg) return Control::Lsfg::Offered();
+		if (mode == FrameGenMode::Xefg && !Control::Xefg::FilesThere()) return false;
 		return choices_.Offered() ? !IsMako(mode) || MF::Selected() || MF::LocalSelected() : IsMako(mode) && MF::Selected();
 	};
 	if (mode != FrameGenMode::Off && !can()) return;

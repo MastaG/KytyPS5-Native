@@ -10,6 +10,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -40,11 +41,25 @@ fs::path Share() {
 	return (x != nullptr && x[0] == '/' ? fs::path(x) : Home() / ".local/share") / "KytyPS5-Native";
 }
 
-fs::path Helper() { return ProgramDir() / "decky" / "KytyPS5-Native" / "kytyps5_mako.py"; }
-fs::path ResultFile(What w = What::Model) { return Share() / (w == What::Program ? "mako-program.result" : "mako-model.result"); }
-const char* Name(What w) { return w == What::Program ? "program" : "model"; }
-int         Ix(What w) { return w == What::Program ? 1 : 0; }
-fs::path LogFile() { return Share() / "mako-model.log"; }
+struct Kind {
+	const char* name;
+	const char* option;
+	const char* helper;
+	const char* result;
+	const char* log;
+	int         bytes;
+	int         minutes;
+};
+constexpr Kind kKinds[] = {
+    {"MAKO FG model", "model", "kytyps5_mako.py", "mako-model.result", "mako-model.log", kBytes, 5},
+    {"MAKO FG program", "program", "kytyps5_mako.py", "mako-program.result", "mako-model.log", kProgramBytes, 5},
+    {"Intel XeFG", "xefg", "kytyps5_xefg.py", "xefg.result", "xefg.log", kXefgBytes, 60},
+};
+constexpr int Ix(What w) { return static_cast<int>(w); }
+const Kind&   Of(What w) { return kKinds[Ix(w)]; }
+fs::path      Helper(What w) { return ProgramDir() / "decky" / "KytyPS5-Native" / Of(w).helper; }
+fs::path      ResultFile(What w) { return Share() / Of(w).result; }
+fs::path      LogFile(What w) { return Share() / Of(w).log; }
 
 std::optional<std::string> ReadLine(const fs::path& p) {
 	std::ifstream f(p, std::ios::binary);
@@ -60,18 +75,18 @@ uint64_t NowNs() {
 }
 
 std::mutex            g_mutex;
-Status                g_status[2];
-uint64_t              g_read_ns[2] {};
+Status                g_status[std::size(kKinds)];
+uint64_t              g_read_ns[std::size(kKinds)] {};
 std::atomic<pid_t>    g_pid {0}; // the helper while it runs (0: none)
 std::atomic<int>      g_what {0}; // which download it is (Ix)
 std::atomic<uint64_t> g_revision {0};
 std::atomic<int>      g_installed {-1}; // -1: check again
-std::atomic<bool>     g_started[2] {}; // a download of that kind was started from this Kyty
+std::atomic<bool>     g_started[std::size(kKinds)] {}; // a download of that kind was started from this Kyty
 
 void Changed() {
 	{
 		std::scoped_lock lock(g_mutex);
-		g_read_ns[0] = g_read_ns[1] = 0;
+		for (auto& at: g_read_ns) at = 0;
 	}
 	g_installed.store(-1);
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
@@ -104,7 +119,7 @@ void Watch(Common::ChildLauncher::Child child, What w) {
 	std::thread([child, w]() mutable {
 		const fs::path result = ResultFile(w);
 		std::string    last   = ReadLine(result).value_or("");
-		for (int i = 0; i < 3000; i++) { // (the program is 24 MB: minutes on a slow line)
+		for (int i = 0; i < Of(w).minutes * 600; i++) { // (the program is 24 MB: minutes on a slow line)
 			const bool gone = Common::ChildLauncher::Exited(child, 100);
 			if (gone) g_pid.store(0);
 			const std::string now = ReadLine(result).value_or("");
@@ -113,11 +128,11 @@ void Watch(Common::ChildLauncher::Child child, What w) {
 				Changed();
 			}
 			if (gone) {
-				std::fprintf(stderr, "game menu: MAKO FG %s download ended: %s\n", Name(w), now.c_str());
+				std::fprintf(stderr, "game menu: %s download ended: %s\n", Of(w).name, now.c_str());
 				return;
 			}
 		}
-		std::fprintf(stderr, "game menu: MAKO FG %s download still running after 5 minutes; the menu stops following it\n", Name(w));
+		std::fprintf(stderr, "game menu: %s download still running after %d minutes; the menu stops following it\n", Of(w).name, Of(w).minutes);
 	}).detach();
 }
 
@@ -137,12 +152,19 @@ bool WriteLine(const fs::path& p, const std::string& line) {
 
 } // namespace
 
-bool Available() {
-	static const bool available = [] {
+bool Available(What w) {
+	const auto there = [](What of) {
 		std::error_code ec;
-		return fs::exists(Helper(), ec);
-	}();
-	return available;
+		return fs::exists(Helper(of), ec);
+	};
+	static const bool available[] = {there(What::Model), there(What::Program), there(What::Xefg)};
+	return available[Ix(w)];
+}
+
+bool Running() { return g_pid.load() != 0; }
+
+std::string XefgFolder() {
+	return (Share() / "xefg").string();
 }
 
 std::string Dir() {
@@ -191,35 +213,35 @@ Status Get(What w) {
 }
 
 bool Start(What w) {
-	if (!Available() || g_pid.load() != 0) return false;
+	if (!Available(w) || g_pid.load() != 0) return false;
 	const fs::path share = Share();
 	std::error_code ec;
 	fs::create_directories(share, ec);
-	const fs::path log = LogFile();
+	const fs::path log = LogFile(w);
 	if (fs::file_size(log, ec) > 256u * 1024u && !ec) fs::remove(log, ec);
-	WriteLine(ResultFile(w), "running 0 " + std::to_string(w == What::Program ? kProgramBytes : kBytes) + " -");
+	WriteLine(ResultFile(w), "running 0 " + std::to_string(Of(w).bytes) + " -");
 	// The game's preloads and library path are not the system Python's.
 	static const char* kScript =
 	    "unset LD_LIBRARY_PATH LD_PRELOAD PYTHONHOME PYTHONPATH\n"
 	    "exec python3 \"$1\" install --what \"$5\" --dir \"$2\" --status \"$3\" --accepted-in \"KytyPS5-Native's in-game menu\" </dev/null >>\"$4\" 2>&1\n";
-	const std::string helper = Helper().string();
-	const std::string dir    = w == What::Program ? ProgramFolder() : Dir();
+	const std::string helper = Helper(w).string();
+	const std::string dir    = w == What::Xefg ? XefgFolder() : w == What::Program ? ProgramFolder() : Dir();
 	const std::string result = ResultFile(w).string();
 	const std::string log_s  = log.string();
 	Common::ChildLauncher::Request start; // (not by this process: childLauncher.h)
 	start.program = "/bin/sh";
-	start.args    = {"sh", "-c", kScript, "sh", helper, dir, result, log_s, Name(w)};
+	start.args    = {"sh", "-c", kScript, "sh", helper, dir, result, log_s, Of(w).option};
 	start.env     = Common::ChildLauncher::Environment();
 	Common::ChildLauncher::Child child;
 	if (Common::ChildLauncher::Spawn(start, &child) != 0) {
-		WriteLine(ResultFile(w), "error could not start kytyps5_mako.py");
+		WriteLine(ResultFile(w), std::string("error could not start ") + Of(w).helper);
 		Changed();
 		return false;
 	}
 	g_what.store(Ix(w));
 	g_pid.store(child.pid);
 	g_started[Ix(w)].store(true);
-	std::fprintf(stderr, "game menu: MAKO FG %s download started (licence accepted in the menu; %s into %s)\n", Name(w), helper.c_str(), dir.c_str());
+	std::fprintf(stderr, "game menu: %s download started (licence accepted in the menu; %s into %s)\n", Of(w).name, helper.c_str(), dir.c_str());
 	Changed();
 	Watch(child, w);
 	return true;
@@ -228,7 +250,7 @@ bool Start(What w) {
 bool Cancel() {
 	const pid_t pid = g_pid.load();
 	if (pid <= 0) return false;
-	std::fprintf(stderr, "game menu: MAKO FG download cancelled\n");
+	std::fprintf(stderr, "game menu: %s download cancelled\n", kKinds[g_what.load()].name);
 	return ::kill(pid, SIGTERM) == 0; // (sh exec'd python3: the same pid)
 }
 

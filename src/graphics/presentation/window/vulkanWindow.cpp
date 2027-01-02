@@ -486,15 +486,14 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	    supported2.features.shaderFloat64 && float_controls.shaderSignedZeroInfNanPreserveFloat64;
 
 	// The model of LSFG runs on this device (picture/framegen/lsfg/backend.h).
-	if (Picture::Control::Lsfg::Offered()) {
-		device_features.shaderStorageImageExtendedFormats = supported2.features.shaderStorageImageExtendedFormats;
-	}
+	device_features.shaderStorageImageExtendedFormats = supported2.features.shaderStorageImageExtendedFormats;
 	graphics.storage_image_extended_formats_enabled = device_features.shaderStorageImageExtendedFormats == VK_TRUE;
 	graphics.robust_image_access2_enabled           = robustness2.robustImageAccess2 == VK_TRUE;
 
 	auto features13                = WindowContext::RequiredVulkan13Features();
 	features13.robustImageAccess   = supported13.robustImageAccess;
 	features13.subgroupSizeControl = subgroup_size_control;
+	features13.shaderIntegerDotProduct = supported13.shaderIntegerDotProduct;
 
 	LOGF("Vulkan robustness: robustImageAccess=%s robustImageAccess2=%s buffer bounds=%s\n",
 	     features13.robustImageAccess == VK_TRUE ? "true" : "false",

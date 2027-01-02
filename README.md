@@ -19,12 +19,21 @@ BC-250's GPU after a light translation.
 
 Two ways, the same program:
 
-- **AppImage** (any distribution): `KytyPS5-Native-x86_64.AppImage` from
-  [Releases](https://github.com/MastaG/KytyPS5-Native/releases/latest). A new release is built every time this
-  branch changes.
-- **CachyOS package** `kytyps5-native-git` from the BC-250 repository of
-  [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) (`sudo pacman -S kytyps5-native-git`, details
-  in [bc250-emulators](https://github.com/MastaG/bc250-emulators#kytyps5-native-kytyps5-native-git)).
+- **AppImage** (any distribution): `KytyPS5-Native-x86_64.AppImage` from [Releases](https://github.com/Ciphay/KytyPS5-Native-Anti-Lag-XEFG/releases/latest).
+- **CachyOS package**: `kytyps5-native-anti-lag-xefg-git-*.pkg.tar.zst` from [Releases](https://github.com/Ciphay/KytyPS5-Native-Anti-Lag-XEFG/releases/latest). It takes the place of
+  `kytyps5-native-git`, and an update of that one does not replace it. It needs the BC-250 repository of
+  [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) for `helixsr`:
+
+```sh
+sudo pacman -U ~/Downloads/kytyps5-native-anti-lag-xefg-git-*.pkg.tar.zst
+```
+
+Replacing `kytyps5-native-git` turns the GPU helper off, because pacman removes the old package first. Turn it on again after
+the installation:
+
+```sh
+sudo systemctl enable --now kyty-lodhw.service
+```
 
 Both carry the HLX FSR 4 upscaler helper, the preinstalled PS Patch System files and `kyl4conv`.
 
@@ -242,6 +251,29 @@ NVIDIA's work: they stay on your PC and must not be shared.
 ~/Applications/KytyPS5-Native-x86_64.AppImage --setup-helix-dlss
 ```
 
+## Anti-Lag
+
+Lowers the input delay, in the way of AMD Anti-Lag 2: the game is held until just before it reads the controller, so a
+frame is made from newer input and does not wait in line for the screen. The hold follows the time the last frames took,
+with a margin, so the frame rate stays as it is.
+
+- **From a running game:** "Anti-Lag" in the Home menu, next to frame generation. It changes at once and is kept for the game.
+- **In the environment file:** `KYTY_ANTILAG=1`. The menu's choice wins over it. `KYTY_ANTILAG_MARGIN_US` is the margin in
+  microseconds (8000).
+
+## Intel XeFG
+
+Frame generation at 2x with Intel XeSS Frame Generation, full screen and in a window. Choose "Intel XeFG (2x)" in the Home
+menu's frame generation row, or set `KYTY_FRAMEGEN=xefg`.
+
+Its files (27 MB) are **not included**. The first time you choose it, the menu shows where they come from and their licences;
+Cross downloads them, and XeFG can be used at once, without a restart. They come from [Intel's XeSS repository](https://github.com/intel/xess)
+and from a release of [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker), at fixed versions, and each is checked (SHA-256)
+before it is used. They are saved in `~/.local/share/KytyPS5-Native/xefg` and stay under Intel's terms.
+
+Files that [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b) has downloaded are used as well.
+`KYTY_XEFG_DIR` names another folder; nothing is downloaded then.
+
 ## Credits
 
 - **[Superkeka: KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native)**: the native BC-250 emulator, its GPU work and the amdgpu patch.
@@ -251,6 +283,9 @@ NVIDIA's work: they stay on your PC and must not be shared.
 - **[Lonewolf: HelixSR](https://github.com/lonewolf0622/HelixSR)**: HLX FSR 4 and HLX DLSS. The complete, unmodified release is passed on free of
   charge, as its license allows.
 - **[Eugenio Segala: MAKO](https://github.com/eugeniosegala/MAKO)**: frame generation (GPL-3.0-or-later).
+- **[PengVIn](https://radicle.network/nodes/iris.radicle.network/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b)**: the XeFG frame generation here is a
+  port of its code (GPL-3.0-or-later).
+- **[MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker)**: the Vulkan programs XeFG runs with (not included).
 
 The licenses are in [LICENSE](LICENSE) and [LICENSES](LICENSES/THIRD-PARTY.md). Not included: games, firmware, Lossless Scaling, NVIDIA's DLSS (HLX
 DLSS is built from it on your PC), and NVIDIA's NGX headers (needed only to rebuild the HLX helper).

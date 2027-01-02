@@ -30,6 +30,7 @@ bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 	m_common.generators.Retire();
 	(void)ShowPending();
 	Presenter::Frame* real = layers.size() == 1 && layers[0].bus == 0 ? layers[0].frame : nullptr;
+	NativeUpscaler::FgScreenIs({m_common.host.graphics.screen_width, m_common.host.graphics.screen_height});
 	if (real != nullptr && !real->blank && FrameGen::LookOf(*real) != m_look) {
 		m_look = FrameGen::LookOf(*real);
 		NativeUpscaler::FgFramesAre(m_look.size);
