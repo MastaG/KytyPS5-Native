@@ -85,6 +85,9 @@ pub struct Extractor {
     scratch: Box<[u8; LARGE_BLOCK]>,
     tmp: Box<[u8; LARGE_BLOCK]>,
     buf: bytes::BytesMut,
+    // Number of bytes from the start of the output that a decode must make valid.
+    // Equal to the output length for a full decode; smaller for a partial prefix.
+    stop_output: usize,
 }
 
 #[cfg(feature = "wasm")]
@@ -113,6 +116,7 @@ impl Extractor {
             scratch: Box::new([0; LARGE_BLOCK]),
             tmp: Box::new([0; LARGE_BLOCK]),
             buf: bytes::BytesMut::zeroed(LARGE_BLOCK),
+            stop_output: 0,
         }
     }
 }
@@ -132,6 +136,21 @@ impl Extractor {
     /// `output` should be exactly large enough to hold the uncompressed data
     pub fn read_from_slice(&mut self, input: &[u8], output: &mut [u8]) -> Result<usize, OozError> {
         self.read_sync(&mut Slice { buf: input, pos: 0 }, output)
+    }
+
+    /// Like `read_from_slice`, but only `valid_len` bytes of `output` must be produced.
+    /// The decoder may stop the copy phase early once that prefix is valid; `output` must
+    /// still be the full-sized slice so decoder bounds checks remain valid.
+    pub fn read_from_slice_limited(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        valid_len: usize,
+    ) -> Result<usize, OozError> {
+        self.stop_output = valid_len.min(output.len());
+        let r = self.read_sync(&mut Slice { buf: input, pos: 0 }, output);
+        self.stop_output = 0;
+        r
     }
 
     /// Extracts from an instance of [`tokio::io::AsyncRead`]
@@ -177,6 +196,9 @@ impl Extractor {
         input: &mut In,
         output: &mut [u8],
     ) -> Result<usize, OozError> {
+        if self.stop_output == 0 {
+            self.stop_output = output.len();
+        }
         log::debug!("reading to buf with size {}", output.len());
         let mut bytes_written = 0;
         while bytes_written < output.len() {
@@ -207,6 +229,9 @@ impl Extractor {
         input: &mut In,
         output: &mut [u8],
     ) -> Result<usize, OozError> {
+        if self.stop_output == 0 {
+            self.stop_output = output.len();
+        }
         log::debug!("reading to buf with size {}", output.len());
         let mut bytes_written = 0;
         while bytes_written < output.len() {
@@ -458,15 +483,85 @@ impl Extractor {
     ) -> Res<usize> {
         // Offsets and initial literals are relative to the latest decoder restart.
         let output = self.slice_mut(output, self.output_base, Idx(output.len()))?;
-        Core::new(
+        let mut core = Core::new(
             input,
             output,
             self.scratch.as_mut(),
             self.tmp.as_mut(),
             offset - self.output_base,
             dst_bytes_left,
-        )
-        .decode_quantum(algorithm)
+        );
+        core.stop = if self.stop_output == 0 {
+            core.output.len()
+        } else {
+            self.stop_output
+        };
+        core.decode_quantum(algorithm)
+    }
+
+    /// Decode a single LZ chunk into `output[dst_offset..dst_offset + dst_len]` using the bytes
+    /// already present in `output[..dst_offset]` as decoder history. `input` is an Oodle block and
+    /// quantum frame containing that one chunk stream.
+    pub fn read_chunk_with_history(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        dst_offset: usize,
+        dst_len: usize,
+    ) -> Result<usize, OozError> {
+        self.read_chunk_with_history_limited(input, output, dst_offset, dst_len, dst_offset + dst_len)
+    }
+
+    /// Like `read_chunk_with_history`, but only the prefix through `valid_len` must be decoded.
+    pub fn read_chunk_with_history_limited(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        dst_offset: usize,
+        dst_len: usize,
+        valid_len: usize,
+    ) -> Result<usize, OozError> {
+        self.pos = 0;
+        self.output_base = 0;
+        self.stop_output = valid_len.min(output.len());
+        if dst_offset > output.len() || dst_len > output.len() - dst_offset {
+            self.raise("chunk output range".into())?
+        }
+        let mut inp = Slice { buf: input, pos: 0 };
+        self.parse_header(&mut inp)
+            .now_or_never()
+            .expect("Read is not async")?;
+        let quantum = self
+            .parse_quantum_header(&mut inp)
+            .now_or_never()
+            .expect("Read is not async")?;
+        match quantum {
+            QuantumHeader::Compressed { compressed_size } => {
+                let data = inp
+                    .buf
+                    .get(inp.pos..inp.pos + compressed_size)
+                    .msg_of(&(inp.pos, compressed_size))?;
+                if self.header.uncompressed {
+                    self.raise("uncompressed chunk not supported".into())?
+                }
+                let bytes_read = match self.header.decoder_type {
+                    DecoderType::Kraken => {
+                        let out = self.slice_mut(output, self.output_base, Idx(output.len()))?;
+                        self.decode_quantum(data, out, dst_offset, dst_len, Kraken)
+                    }
+                    _ => self.raise("chunk decoder not supported".into())?,
+                }
+                .at(self)?;
+                self.assert_eq(bytes_read, compressed_size)?;
+                self.pos += compressed_size;
+                self.stop_output = 0;
+                Ok(dst_len)
+            }
+            _ => {
+                self.stop_output = 0;
+                self.raise("unsupported quantum".into())?
+            }
+        }
     }
 }
 

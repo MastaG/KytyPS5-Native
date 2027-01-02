@@ -8,7 +8,7 @@ crate-type = ["staticlib"]
 name = "kyty_kraken"
 
 [dependencies]
-oozextract = { path = "../oozextract", default-features = false, features = ["verbose_errors"] }
+oozextract = { path = "../oozextract", default-features = false, features = ["x86_sse"] }
 
 [profile.release]
 opt-level = 3
