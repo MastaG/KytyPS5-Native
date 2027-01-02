@@ -36,6 +36,8 @@ public:
 	static constexpr double kMayReach = 1.35;
 	static constexpr double kWait = 10, kLongestWait = 160, kLongestSeldom = 640;
 	static constexpr double kLook = 1; // ... which takes no longer than this
+	static constexpr double kSlower = 2.5;
+	static constexpr int    kMostly = 20;
 
 	// Whether two pictures a frame have a place.
 	[[nodiscard]] static bool Fits(double shortest) { return 2 * shortest < kLongest + 1e-6; }
@@ -46,7 +48,9 @@ public:
 			*this     = {};
 			shortest_ = shortest;
 		}
-		took_[flips_ % took_.size()]     = std::min(now - std::exchange(at_, now), kMost * shortest);
+		const double took                = now - std::exchange(at_, now);
+		slower_[flips_ % slower_.size()] = took >= kSlower * shortest;
+		took_[flips_ % took_.size()]     = std::min(took, kMost * shortest);
 		works_[flips_++ % works_.size()] = work;
 		if (flips_ <= took_.size() || shortest <= 0) return looks_ ? Does::Looks : does_;
 		const double own = Mean(took_) / shortest; // (not how many are over a limit: at a fixed rate a game of 45 of 60 has two of three in time)
@@ -70,6 +74,7 @@ public:
 			const double mean = Mean(works_) / shortest;
 			const bool   far  = mean <= 0 || mean >= kMayReach;
 			row_              = !held && own < kReaches ? row_ + 1 : 0;
+			if (held && std::count(slower_.begin(), slower_.end(), true) >= kMostly) since_ = std::max(since_, now - (far ? seldom_ : wait_) + kWait);
 			if (held ? now - since_ >= (far ? seldom_ : wait_) : row_ >= kFlips) {
 				Now(Does::Idle, now);
 				looks_ = held;
@@ -113,6 +118,7 @@ private:
 	double shortest_ = 0;
 	double at_       = 0; // the last flip
 	Last   took_ {}, works_ {}; // the time to each of the last flips (kMost), and the GPU's work for it
+	std::array<bool, 30> slower_ {};
 	size_t flips_    = 0;
 	bool   holds_    = false;
 	int    none_     = 0; // flips in a row

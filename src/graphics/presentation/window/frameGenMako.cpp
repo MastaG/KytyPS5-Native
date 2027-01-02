@@ -74,7 +74,7 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 		return {};
 	}
 	generator_->SetHudMoves(NativeUpscaler::FgHudMoves());
-	Frame& generated = NewGenerated(parts_.graphics, parts_.frames, real);
+	Frame& generated = NewGenerated(parts_.graphics, parts_.frames, real, generator_->PictureSize(ExtentOf(real)));
 	if (!CanBeOutput(generated)) {
 		parts_.frames.Release(&generated);
 		generator_->Reset();

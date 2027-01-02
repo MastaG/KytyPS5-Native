@@ -583,6 +583,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/helixSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/lsfgSwitches.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/xefgSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/switches.cpp")
 	target_include_directories(menu_choices_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
@@ -688,6 +689,7 @@ if(LINUX)
 			"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr3Settings.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/control/lsfgSwitches.cpp"
+			"${KYTY_SOURCE_DIR}/graphics/picture/control/xefgSwitches.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/control/makoVariant.cpp"
 			"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"

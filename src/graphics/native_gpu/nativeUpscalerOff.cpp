@@ -92,6 +92,7 @@ void FgUnusable(FrameGen::Unfit) {}
 FrameGen::Hud::Wish FgHudMoves() { return FrameGen::Hud::Wish::Off; }
 void FgLost(const FrameGen::Grant&, FrameGen::Ended) {}
 void FgFramesAre(Size) {}
+void FgScreenIs(Size) {}
 bool FgHasHudless() { return false; }
 uint32_t FgDepthFlags() { return 0; }
 int FgBufferFd(uint64_t*, uint64_t*) { return -1; }

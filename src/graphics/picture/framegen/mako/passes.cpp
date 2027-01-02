@@ -80,8 +80,10 @@ bool Passes::MakePipelines(const Model& model) {
 	ok &= MakePipeline(Program::Copy, Pass::Copy, kMakoCopySpv);
 	ok &= MakePipeline(Program::Flow, Pass::Flow, kMakoFlowSpv);
 	ok &= MakePipeline(Program::Fill, Pass::Fill, kMakoFillSpv);
-	ok &= MakePipeline(Program::TransportSdr, Pass::Transport, model.transport_sdr);
-	ok &= MakePipeline(Program::TransportHdr, Pass::Transport, model.transport_hdr);
+	if (!model.transport_sdr.empty()) {
+		ok &= MakePipeline(Program::TransportSdr, Pass::Transport, model.transport_sdr);
+		ok &= MakePipeline(Program::TransportHdr, Pass::Transport, model.transport_hdr);
+	}
 	ok &= MakePipeline(Program::Hudless, Pass::Hudless, kMakoHudlessSpv);
 	ok &= MakePipeline(Program::PasteSdr, Pass::Paste, kMakoHudPasteSdrSpv);
 	ok &= MakePipeline(Program::PasteHdr, Pass::Paste, kMakoHudPasteHdrSpv);

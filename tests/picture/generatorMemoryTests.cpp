@@ -5,6 +5,7 @@
 #include "graphics/picture/framegen/helix/memoryNeed.h"
 #include "graphics/picture/framegen/lsfg/memoryNeed.h"
 #include "graphics/picture/framegen/mako/memoryNeed.h"
+#include "graphics/picture/framegen/xefg/memoryNeed.h"
 #include "graphics/picture/framegen/memoryNeed.h"
 #include "picture/check.h"
 
@@ -60,7 +61,7 @@ PICTURE_TEST(HelixMemory) {
 PICTURE_TEST(GeneratorMemoryOfAStart) {
 	using namespace FrameGen;
 	const auto ask = [](Choice choice, bool hud, bool program = false) {
-		return GeneratorAsk {.choice = choice, .program = program, .output = {3840, 2160}, .guides = kGuides, .without_hud = hud, .fsr3 = {}, .mako = {}, .lsfg = {}};
+		return GeneratorAsk {.choice = choice, .program = program, .output = {3840, 2160}, .guides = kGuides, .without_hud = hud, .fsr3 = {}, .mako = {}, .lsfg = {}, .xefg = {}};
 	};
 	const uint64_t frame = ImageBytes({3840, 2160}, 4);
 	CHECK(GeneratorBytes(ask({}, true)) == 0);
@@ -68,6 +69,12 @@ PICTURE_TEST(GeneratorMemoryOfAStart) {
 	CHECK(GeneratorBytes(ask({Maker::Fsr3, true}, false)) == 2 * frame + Fsr3::BytesFor({}, {3840, 2160}, kGuides, false, true));
 	CHECK(GeneratorBytes(ask({Maker::Mako}, false, true)) == frame + Mako::ProgramBytesFor({3840, 2160}));
 	CHECK(GeneratorBytes(ask({Maker::Lsfg}, true)) == frame + Lsfg::BytesFor({}, {3840, 2160}));
+	CHECK(GeneratorBytes(ask({Maker::Xefg}, true)) == frame + Xefg::BytesFor({}, {3840, 2160}, kGuides, true));
+	auto shown        = ask({Maker::Xefg}, true);
+	shown.xefg.screen = {1920, 1080};
+	CHECK(GeneratorBytes(shown) < GeneratorBytes(ask({Maker::Xefg}, true)));
+	CHECK((Xefg::ShownSize({3840, 2160}, {1920, 1080}) == Size {1920, 1080} && Xefg::ShownSize({3840, 2160}, {2560, 1600}) == Size {2560, 1440}));
+	CHECK((Xefg::ShownSize({1920, 1080}, {3840, 2160}) == Size {1920, 1080} && Xefg::ShownSize({3840, 2160}, {}) == Size {3840, 2160}));
 	auto helix     = ask({Maker::Helix}, true);
 	helix.one_copy = true;
 	CHECK(GeneratorBytes(ask({Maker::Helix}, true)) - GeneratorBytes(helix) == 103ull << 20u);

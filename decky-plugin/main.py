@@ -553,7 +553,7 @@ IMAGE_ROWS = {
     "KYTY_SHARPEN": ("game", "off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"),
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
     "KYTY_TONE_CURVE": ("game", "vanilla_plus"),
-    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic", "lsfg"),
+    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic", "lsfg", "xefg"),
     "KYTY_FLIP_RATE": ("title", "unlocked", "0", "40", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
     "KYTY_HELIXSR_FG_SIZE": ("half", "full"),

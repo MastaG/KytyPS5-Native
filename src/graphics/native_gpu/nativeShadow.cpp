@@ -147,6 +147,7 @@ std::atomic<const uint32_t*> g_rewind_waited {nullptr};
 std::atomic<uint64_t>        g_rewind_hle_wakes {0};
 std::atomic<uint64_t> g_rewind_deep_stops {0}; // RewindStop::deep splits
 static std::atomic<bool> g_presents_apart {false};
+static std::atomic<bool> g_window_shared {false};
 // Lock-free hint from presentation (ShadowYieldGfxRing) and slice counters for FLIP_STATS.
 std::atomic<uint64_t> g_gfx_yield_seq {0};
 // The title's flips (ShadowFlipStats): what the title's GPU work of a frame is counted by (GpuTurns).
@@ -12730,7 +12731,8 @@ private:
 	// hand over a part (SafeForms::Options::turn); the next part heads a chain of its own, which loads the registers from the CP's shadow.
 	static uint32_t TurnsWanted() {
 		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", -1);
-		return TurnsFor(parts.Get(), NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off, g_presents_apart.load(std::memory_order_relaxed));
+		return TurnsFor(parts.Get(), NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off,
+		                g_presents_apart.load(std::memory_order_relaxed) && !g_window_shared.load(std::memory_order_relaxed));
 	}
 	// KYTY_FRAMEGEN_GPU_TURNS_HELD (live; 1: with every generator, 0: never; else only with one in a program of its own, MAKO FG's or HelixSR's): also what waits behind a piece held on the
 	// CPU, what is behind a gate, and the buffers that the translator takes in chunks. With an upscaler of HLX's the title's frame is held until the upscaled
@@ -12741,6 +12743,7 @@ private:
 		static const Common::Live::Int on("KYTY_FRAMEGEN_GPU_TURNS_HELD", -1);
 		const int v = on.Get();
 		if (v == 0 || v == 1) return v == 1;
+		if (g_window_shared.load(std::memory_order_relaxed)) return true;
 		return Picture::Control::IsMako(NativeUpscaler::FrameGen()) ? !Picture::Control::Mako::LocalSelected() : Picture::Control::IsHelix(NativeUpscaler::FrameGen());
 	}
 	static bool AnyHeld(const std::deque<Piece>& queue) {
@@ -15079,6 +15082,13 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 
 void ShadowPresentsApart(bool apart) {
 	g_presents_apart.store(apart, std::memory_order_relaxed);
+}
+
+void ShadowWindowShared(bool shared) {
+	if (g_window_shared.exchange(shared, std::memory_order_relaxed) != shared) {
+		std::fprintf(stderr, "native shadow: the game is %s: with frame generation its frame goes to the GPU in %s\n", shared ? "in a window" : "fullscreen",
+		             shared ? "parts, for the desktop to draw between them" : "as few jobs as before");
+	}
 }
 
 void ShadowYieldGfxRing() {

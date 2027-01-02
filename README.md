@@ -252,6 +252,19 @@ with a margin, so the frame rate stays as it is.
 - **In the environment file:** `KYTY_ANTILAG=1`. The menu's choice wins over it. `KYTY_ANTILAG_MARGIN_US` is the margin in
   microseconds (8000).
 
+## Intel XeFG
+
+Frame generation at 2x with Intel XeSS Frame Generation, full screen and in a window. Choose "Intel XeFG (2x)" in the Home
+menu's frame generation row, or set `KYTY_FRAMEGEN=xefg`.
+
+Its files (27 MB) are **not included**. The first time you choose it, the menu shows where they come from and their licences;
+Cross downloads them, and XeFG can be used at once, without a restart. They come from [Intel's XeSS repository](https://github.com/intel/xess)
+and from a release of [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker), at fixed versions, and each is checked (SHA-256)
+before it is used. They are saved in `~/.local/share/KytyPS5-Native/xefg` and stay under Intel's terms.
+
+Files that [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b) has downloaded are used as well.
+`KYTY_XEFG_DIR` names another folder; nothing is downloaded then.
+
 ## Credits
 
 - **[Superkeka: KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native)**: the native BC-250 emulator, its GPU work and the amdgpu patch.
@@ -261,6 +274,9 @@ with a margin, so the frame rate stays as it is.
 - **[Lonewolf: HelixSR](https://github.com/lonewolf0622/HelixSR)**: HLX FSR 4 and HLX DLSS. The complete, unmodified release is passed on free of
   charge, as its license allows.
 - **[Eugenio Segala: MAKO](https://github.com/eugeniosegala/MAKO)**: frame generation (GPL-3.0-or-later).
+- **[PengVIn](https://radicle.network/nodes/iris.radicle.network/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b)**: the XeFG frame generation here is a
+  port of its code (GPL-3.0-or-later).
+- **[MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker)**: the Vulkan programs XeFG runs with (not included).
 
 The licenses are in [LICENSE](LICENSE) and [LICENSES](LICENSES/THIRD-PARTY.md). Not included: games, firmware, Lossless Scaling, NVIDIA's DLSS (HLX
 DLSS is built from it on your PC), and NVIDIA's NGX headers (needed only to rebuild the HLX helper).

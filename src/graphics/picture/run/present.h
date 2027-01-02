@@ -37,6 +37,7 @@ void            FgUnusable(FrameGen::Unfit what);
 FrameGen::Hud::Wish FgHudMoves(); // HUD elements go with the scene in generated pictures (framegen/hud/step.h); before each real frame
 void            FgLost(const FrameGen::Grant& grant, FrameGen::Ended how); // ... and its generator has ended by itself
 void            FgFramesAre(Size size);
+void            FgScreenIs(Size size);
 
 // ---- The guides ----
 // The title's profile names the pass that draws the scene into its display, so a frame can have a picture without HUD (FgFrame::hudless_ok).

@@ -121,6 +121,7 @@ inline constexpr Option kOptions_framegen[] = {
     {"mako", "mako", "MAKO FG (2x)", "One added frame between two of the game's. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
     {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Fills up to 60 a second. Less even than 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
     {"lsfg", "lsfg", "LSFG 3 (2x)", "One computed frame between two real ones, in any game. Lossless Scaling's frame generation, from your own copy of it.", "missing:lsfg"},
+    {"xefg", "xefg", "Intel XeFG (2x)", "One computed frame between two of the game's, at the size the screen shows. Intel XeSS Frame Generation, downloaded when you choose it.", "missing:xefg"},
 };
 inline constexpr Option kOptions_fps_cap[] = {
     {"game", "title", "Game", "The limit the game sets itself.", ""},
@@ -169,7 +170,7 @@ inline constexpr Row kRows[] = {
     {"sharpen", "Sharpening", nullptr, "graphics", "KYTY_SHARPEN", "Makes edges crisper.", kOptions_sharpen, 12},
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
     {"tone_curve", "Tone curve", nullptr, "graphics", "KYTY_TONE_CURVE", "How bright and dark parts are spread over an HDR screen.", kOptions_tone_curve, 2},
-    {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds frames between the game's own: smoother motion.", kOptions_framegen, 8},
+    {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds frames between the game's own: smoother motion.", kOptions_framegen, 9},
     {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames a second. Above its own limit a game can run too fast.", kOptions_fps_cap, 6},
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "How HLX DLSS runs.", kOptions_hlx_backend, 2},
     {"helix_size", "HelixSR FG picture size", nullptr, "advanced", "KYTY_HELIXSR_FG_SIZE", "The size HelixSR makes its frames at.", kOptions_helix_size, 2},
@@ -202,6 +203,7 @@ inline constexpr Text kReasons[] = {
     {"missing:mako_program", "Not downloaded (22 MB)"},
     {"not_with_mako_program", "Not with the Original MAKO FG program"},
     {"missing:lsfg", "Needs Lossless Scaling from Steam and Kyty's LSFG library on this PC"},
+    {"missing:xefg", "Not downloaded (27 MB)"},
     {"missing:mako_dynamic", "Not in this version of Kyty"},
     {"missing:hlx_full", "Not in the upscaler files on this PC"},
     {"missing:hlx_dlss", "Not set up: start the game from Steam or Kyty's launcher"},

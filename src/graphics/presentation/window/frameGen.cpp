@@ -21,6 +21,7 @@ std::unique_ptr<Driver> MakeDriver(Maker maker, const DriverParts& parts) {
 		case Maker::Helix: return MakeHelixDriver(parts);
 		case Maker::Mako: return MakeMakoDriver(parts);
 		case Maker::Lsfg: return MakeLsfgDriver(parts);
+		case Maker::Xefg: return MakeXefgDriver(parts);
 	}
 	return nullptr;
 }
@@ -60,7 +61,9 @@ bool Runs() {
 #endif
 
 Presenter::Frame& NewGenerated(GraphicContext& graphics, FramePool& frames, const Presenter::Frame& real) {
-	const vk::Extent2D extent = ExtentOf(real);
+	return NewGenerated(graphics, frames, real, ExtentOf(real));
+}
+Presenter::Frame& NewGenerated(GraphicContext& graphics, FramePool& frames, const Presenter::Frame& real, vk::Extent2D extent) {
 	Presenter::Frame&  f      = *frames.Acquire(extent, real.image.format);
 	f.source_flags            = real.source_flags;
 	f.blank                   = false;

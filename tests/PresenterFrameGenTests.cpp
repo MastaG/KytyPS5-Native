@@ -82,6 +82,10 @@ void AnyDisplay(int seed, double latency = -1) {
 		g.now += refresh;
 		if (!side.framegen.Tick({.refreshes = static_cast<double>(refreshes)})) (void)side.framegen.ShowPending();
 	}
+	for (int i = 0; i < 12 && vrr; i++) {
+		if (side.framegen.PendingIn(1.0 / 120) <= 0) (void)side.framegen.ShowPending();
+		g.now += refresh;
+	}
 	CHECK(g.generators == 0 && !g.held && !side.framegen.HoldsReal());
 	side.Clear();
 	CHECK(g.free.size() == g.frames.size());

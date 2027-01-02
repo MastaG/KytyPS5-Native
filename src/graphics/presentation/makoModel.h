@@ -20,9 +20,11 @@ constexpr int         kBytes   = 77056; // transport.spv, weights.bin, LICENSE
 // THIRD_PARTY_NOTICES and RUNTIME.json.
 constexpr const char* kProgramVersion = "V1.34";
 constexpr int         kProgramBytes   = 24061764;
+constexpr const char* kXefgSource     = "github.com/intel/xess and github.com/dashdogy/MFG-Unlocker";
+constexpr int         kXefgBytes      = 28364898;
 
 // What a download is of: the model Kyty's runtime reads, or MAKO FG's own program. One runs at a time.
-enum class What : uint8_t { Model, Program };
+enum class What : uint8_t { Model, Program, Xefg };
 
 enum class Job : uint8_t {
 	None,
@@ -69,7 +71,7 @@ inline float Fraction(const Status& s) {
 }
 
 // Whether the menu can offer the download: kytyps5_mako.py ships next to kyty_emulator. Read once.
-[[nodiscard]] bool Available();
+[[nodiscard]] bool Available(What what = What::Model);
 
 // Whether the model's two files are in Dir() (checked again after a download).
 [[nodiscard]] bool Installed();
@@ -87,6 +89,10 @@ inline float Fraction(const Status& s) {
 
 // The folder the program is downloaded into: KytyPS5-Native/mako-fg/program.
 [[nodiscard]] std::string ProgramFolder();
+
+[[nodiscard]] std::string XefgFolder();
+
+[[nodiscard]] bool Running();
 
 // The helper's status for that download, read at most every 0.25 s while it runs.
 [[nodiscard]] Status Get(What what = What::Model);

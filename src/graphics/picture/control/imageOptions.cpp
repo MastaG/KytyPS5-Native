@@ -285,6 +285,7 @@ void FrameGenRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	// MAKO FG's own program shares a semaphore that the device asks for at start only.
 	mako.when = mako_d.when = caps.mako_at_start || caps.mako_live ? When::Apply : When::NextStart;
 	Option(p, {RowKey::FrameGen, "lsfg"}).when = caps.lsfg_live ? When::Apply : When::NextStart; // (and so does LSFG)
+	Option(p, {RowKey::FrameGen, "xefg"}).when = When::Apply;
 
 	if (!caps.mako_dynamic) Off(mako_d, "missing:mako_dynamic");
 	for (const auto& m: FrameGen::kModes) {

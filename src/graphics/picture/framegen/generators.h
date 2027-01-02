@@ -14,6 +14,7 @@ enum class Maker : uint8_t {
 	Helix, // HelixSR's frame generation (helix/)
 	Mako, // MAKO FG by Eugenio Segala (mako/)
 	Lsfg, // LSFG 3, of Lossless Scaling (lsfg/)
+	Xefg,
 };
 struct Description {
 	Maker maker;
@@ -31,6 +32,7 @@ inline constexpr Description kGenerators[] = {
     {.maker = Maker::Helix, .own_files = true, .own_motion = true, .live_fov = true},
     {.maker = Maker::Mako, .needs_profile = false, .own_files = true},
     {.maker = Maker::Lsfg, .needs_profile = false, .own_files = true, .only_hudless = true},
+    {.maker = Maker::Xefg, .own_files = true},
 };
 
 // In the order of the menu's row. Files hold the keys, never these numbers.
@@ -43,6 +45,7 @@ enum class Mode : uint8_t {
 	Mako,
 	MakoDynamic,
 	Lsfg,
+	Xefg,
 	Count
 };
 struct ModeDescription {
@@ -60,6 +63,7 @@ inline constexpr ModeDescription kModes[] = {
     {Mode::Mako, "mako", Maker::Mako},
     {Mode::MakoDynamic, "mako_dynamic", Maker::Mako, true},
     {Mode::Lsfg, "lsfg", Maker::Lsfg},
+    {Mode::Xefg, "xefg", Maker::Xefg},
 };
 
 constexpr const Description& Of(Maker maker) {
