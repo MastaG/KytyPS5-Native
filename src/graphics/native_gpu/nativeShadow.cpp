@@ -13085,6 +13085,7 @@ private:
 			bool begun = true, late = false; // `begun`: the scan knows where the part that cannot run begins
 			if (!drop) {
 				done->tail.insert(done->tail.end(), r.cpu_tail.begin(), r.cpu_tail.end());
+				const bool tail_flips = !more && TailFlips(done->tail); // before the pieces go: then the tracker's Finish may move the tail away (#112)
 				PushPieces(r, more ? nullptr : done, queue);
 				Shadow::Instance().NotePassthroughPart(k > 0, false);
 				if (!more) {
@@ -13092,7 +13093,7 @@ private:
 						// (superkeka's EndDirectStream) To the CP now; the stream ends only where the buffer's tail flips or a
 						// flip's release is on the GPU, so the flip's own passes run right behind it.
 						PumpAndFlush();
-						stream_end.on = TailFlips(done->tail) || !m_flip_ahead.empty();
+						stream_end.on = tail_flips || !m_flip_ahead.empty();
 						m_frame_stream_kept += stream_end.on || !Shadow::Instance().StreamActive() ? 0u : 1u;
 					}
 					break;
