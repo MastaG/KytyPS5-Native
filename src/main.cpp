@@ -581,7 +581,7 @@ int main(int argc, char* argv[]) {
 	Common::GpuPriorityRight::Hide();
 	// Before any thread: a CPU-time limit from whatever started us would otherwise end the run with SIGXCPU.
 	Common::Process::LiftCpuLimits();
-	// Before any thread: the opt-in fixed mmap threshold (KYTY_MALLOC_MMAP_THRESHOLD).
+	// Before any thread: the fixed mmap threshold (KYTY_MALLOC_MMAP_THRESHOLD; 256K unless set).
 	Common::Process::ApplyMallocTuning();
 	// Before any thread and before the GPU is opened: the process that starts the upscaler's helper and others in play. (Not for
 	// the short calls, --zar-cat and the like.)

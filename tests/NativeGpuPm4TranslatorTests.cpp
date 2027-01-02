@@ -17,6 +17,9 @@
 #include <thread>
 #include <vector>
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 using Libs::Graphics::NativeGpu::GpuRef;
 using Libs::Graphics::NativeGpu::LabelOracle;
 using Libs::Graphics::NativeGpu::Pm4Segment;
@@ -1112,7 +1115,7 @@ void TestTypedIndirectBases() {
 	      "a multi indirect draw gets the draw base before it");
 }
 
-// KYTY_NATIVE_GPU_TYPED_BASES=1 (unset is 0 on this branch): each indirect consumer also gets its own base back right before it.
+// KYTY_NATIVE_GPU_TYPED_BASES=1 (what unset means): each indirect consumer also gets its own base back right before it.
 void TestTypedIndirectBasesReset() {
 	Pm4Translator         t;
 	t.SetTypedBases(1);
@@ -4878,11 +4881,11 @@ void TestCpShadowClearState() {
 	Check(cp.cx[0x30] == ToyCp::Csb(0x30u) && cp.cx[0x10] == 1u, "so the cleared register stays at the clear state, as today");
 }
 
-// KYTY_NATIVE_GPU_PACK_RESTORE (David, beta 08b86013e): default off in this tree, so each test expects the packed
-// form only with the switch set to 1 (the suite runs once unset and once set).
+// KYTY_NATIVE_GPU_PACK_RESTORE (David, beta 08b86013e): on unless 0, so each test expects the packed form unless it is 0
+// (main runs every case once more with it off, in a child of its own: the switch is read once).
 bool PackRestoreOn() {
 	const char* e = std::getenv("KYTY_NATIVE_GPU_PACK_RESTORE");
-	return e != nullptr && std::strcmp(e, "1") == 0;
+	return e == nullptr || std::strcmp(e, "0") != 0;
 }
 
 // The tessellation ring registers are written behind VS_PARTIAL_FLUSH + VGT_FLUSH, and only once the title set rings.
@@ -9145,8 +9148,20 @@ int main() {
 	// One case holds a REWIND that never becomes valid, in each of the eight rounds: not the emulator's 10 s each time. No
 	// other case waits for a thread here, so a busy machine cannot run into it.
 	setenv("KYTY_NATIVE_GPU_REWIND_WAIT_MS", "50", 1);
+	if (std::getenv("KYTY_NATIVE_GPU_PACK_RESTORE") == nullptr) {
+		std::fflush(nullptr);
+		const pid_t child = fork();
+		if (child == 0) {
+			setenv("KYTY_NATIVE_GPU_PACK_RESTORE", "0", 1);
+			RunAllCases();
+			std::fflush(nullptr);
+			std::_Exit(0);
+		}
+		int status = 0;
+		Check(child > 0 && waitpid(child, &status, 0) == child && status == 0, "every case with KYTY_NATIVE_GPU_PACK_RESTORE=0");
+	}
 	TestTranslateFastSame();
-	// Every case eight times: KYTY_NATIVE_GPU_TRANSLATE_FAST, _SPLIT and _REGISTER_ONCE off (the default), then in each
+	// Every case eight times: KYTY_NATIVE_GPU_TRANSLATE_FAST, _SPLIT and _REGISTER_ONCE off, then in each
 	// other combination.
 	for (int mode = 0; mode < 8; mode++) {
 		Pm4Translator::OverrideTranslateFastDefault(mode & 1);

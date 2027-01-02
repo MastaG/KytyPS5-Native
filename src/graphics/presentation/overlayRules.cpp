@@ -203,6 +203,7 @@ void Judge::Generates(bool on) {
 void Judge::Paused(bool on) {
 	if (on && !m_paused) {
 		Close();
+		m_stands = 0;
 	}
 	m_skips_shown = m_skips_frame = m_skips_shown || on;
 	m_paused                      = on;
@@ -505,6 +506,9 @@ void Judge::JudgeLimit(const Machine& machine) {
 }
 
 void Judge::JudgeLink(const Machine& machine) {
+	if (m_paused && m_link && machine.link) { // (no picture of the title's comes that could tell a delay)
+		return;
+	}
 	m_link.reset();
 	if (const auto& link = machine.link) {
 		m_link.emplace(LinkWord {link->total_ms > 0 ? Text("%d ms", Rounded(link->total_ms)) : "on", link->dropped != 0 ? Text("%u lost/s", link->dropped) : "", link->dropped != 0 && link->headset && !m_trouble});
@@ -512,6 +516,10 @@ void Judge::JudgeLink(const Machine& machine) {
 }
 
 void Judge::Tick(double now, const Machine& machine) {
+	if (m_paused) {
+		JudgeLink(machine);
+		return;
+	}
 	m_now    = now;
 	m_stands = 0;
 	if (m_last_at >= 0) {
@@ -609,17 +617,23 @@ const char* LevelKey(Level level) {
 }
 
 const char* PositionKey(Position position) {
-	constexpr const char* KEYS[] = {"top_left", "top_center", "top_right", "bottom_right", "bottom_center", "bottom_left"};
+	constexpr const char* KEYS[] = {"top_left", "top_center", "top_right", "bottom_right", "bottom_center", "bottom_left", "left_hand", "right_hand", "left_sleeve", "right_sleeve"};
+	static_assert(std::size(KEYS) == VR_POSITIONS);
 	return KEYS[static_cast<size_t>(position)];
 }
 
-Position PositionOfKey(const char* key) {
-	for (int i = 0; key != nullptr && i < POSITIONS; i++) {
+std::optional<Position> VrPositionOfKey(const char* key) {
+	for (int i = 0; key != nullptr && i < VR_POSITIONS; i++) {
 		if (std::string_view(key) == PositionKey(static_cast<Position>(i))) {
 			return static_cast<Position>(i);
 		}
 	}
-	return Position::TopLeft;
+	return std::nullopt;
+}
+
+Position PositionOfKey(const char* key) {
+	const auto position = VrPositionOfKey(key);
+	return position && !OnArm(*position) ? *position : Position::TopLeft;
 }
 
 int ScaleOfKey(const char* key) {

@@ -2153,8 +2153,8 @@ public:
 		// First, while everything is alive: the other engine's workers (still running, the engines are function statics
 		// destroyed one after the other at exit) stop reaching this one, and a PokeOther that already holds the pointer
 		// finishes. seq_cst on both sides (PokeOther counts itself, then loads the pointer; this clears it, then reads
-		// the count): either this sees the poke counted and waits, or the poke sees nullptr. The count is 0 unless
-		// KYTY_AMPR_CROSS_WAKE=1, and a poke is a few atomics and notifies, so the wait is short.
+		// the count): either this sees the poke counted and waits, or the poke sees nullptr. The count stays 0
+		// with KYTY_AMPR_CROSS_WAKE=0, and a poke is a few atomics and notifies, so the wait is short.
 		s_engines[Slot(m_engine)].store(nullptr, std::memory_order_seq_cst);
 		while (s_pokes[Slot(m_engine)].load(std::memory_order_seq_cst) != 0) {
 			std::this_thread::yield();
@@ -2209,12 +2209,11 @@ public:
 			m_poll_cv.notify_one();
 		}
 	}
-	// KYTY_AMPR_CROSS_WAKE=1 (live; off by default, as erewego has it, until measured): a map, a counter write or a
-	// finished read piece wakes the other engine's waiting workers at once. Off: they see it at their next 100 us poll,
-	// as before ecdcf1e4.
+	// KYTY_AMPR_CROSS_WAKE (live; on): a map, a counter write or a finished read piece wakes the other engine's waiting
+	// workers at once. 0: they see it at their next 100 us poll, as before ecdcf1e4.
 	// `kinds`: what of the other engine's waits it may have ended.
 	static bool CrossWake() {
-		static const Common::Live::Int cross_wake("KYTY_AMPR_CROSS_WAKE", 0);
+		static const Common::Live::Int cross_wake("KYTY_AMPR_CROSS_WAKE", 1);
 		return cross_wake.Get() != 0;
 	}
 	void PokeOther(uint32_t kinds) const {
@@ -3402,9 +3401,8 @@ private:
 				const auto moved = [&] { return stop.stop_requested() || m_events.load(std::memory_order_acquire) != seen; };
 				// One waiting worker polls (100 us) for a wait to be met (superkeka #68, txjc); the other waiting workers sleep
 				// until an event, or until the poller leaves for work or stops waiting and hands the polling on (HandPoll).
-				// Off by default (erewego: opt-in until it has more game tests); KYTY_APR_ONE_POLLER=1 (live) turns it on.
-				// Off: every waiting worker polls, as before.
-				// KYTY_AMPR_SINGLE_POLLER=1 is the same switch under etisare/dev's name (read once there, live here).
+				// KYTY_AMPR_SINGLE_POLLER=0 (live): every waiting worker polls, as before. KYTY_APR_ONE_POLLER=1 is the same
+				// switch under superkeka's name, and wins over the 0.
 				static const Common::Live::Int one_poller("KYTY_APR_ONE_POLLER", 0);
 				// KYTY_APR_POLL_US (live, default 100): the poller's period. Every wait it polls for is also
 				// woken by an event (Wake, PokeOther) when this process satisfies it; the poll only catches what the GPU
@@ -3412,9 +3410,9 @@ private:
 				// overrun time by 18 % on a BC-250, three routes).
 				static const Common::Live::Int poll_us("KYTY_APR_POLL_US", 100);
 				const auto poll = std::chrono::microseconds(std::clamp<int64_t>(poll_us.Get(), 20, 5000));
-				static const Common::Live::Int single_poller("KYTY_AMPR_SINGLE_POLLER", 0);
+				static const Common::Live::Int single_poller("KYTY_AMPR_SINGLE_POLLER", 1);
 				if (CrewOn()) {
-					// One worker watches. What only the engines do wakes it (KYTY_AMPR_CROSS_WAKE=1): it looks less often then.
+					// One worker watches. What only the engines do wakes it (KYTY_AMPR_CROSS_WAKE): it looks less often then.
 					int64_t period = poll.count();
 					if ((look.waiting & kValue) == 0 && CrossWake()) {
 						period = std::max<int64_t>(period, 1000);

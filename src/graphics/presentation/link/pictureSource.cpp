@@ -420,7 +420,7 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 			f.rows       = static_cast<uint32_t>(drawn.tables->rows[0].size());
 		}
 	}
-	const auto& [pose, optics, state] = drawn.reading;
+	const auto& [pose, optics, state, motion] = drawn.reading;
 	const KytyLink::Pose   head {.orientation = {pose.orientation[0], pose.orientation[1], pose.orientation[2], pose.orientation[3]},
 	                             .position    = {pose.position[0], pose.position[1], pose.position[2]}};
 	const KytyLink::Lenses lenses {.out = optics.out, .in = optics.in, .top = optics.top, .bottom = optics.bottom, .eye_offset_m = optics.eye_offset_m};

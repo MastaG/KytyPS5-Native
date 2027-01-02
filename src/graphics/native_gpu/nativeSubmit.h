@@ -2207,12 +2207,12 @@ private:
 	// own ring, so a compute ring parked on a WAIT_REG_MEM never holds up the submission that would
 	// release it (with shared round-robin slots, that is a deadlock). Only then the oldest overall.
 	// Slots in the `taken` mask are skipped (the other IBs of the same CS).
-	// KYTY_NATIVE_GPU_PICK_CURSOR=1, read once (superkeka#67): PickSlotCursor. Unset: free slots by index, then the
+	// PickSlotCursor (superkeka#67). KYTY_NATIVE_GPU_PICK_CURSOR=0, read once: free slots by index, then the
 	// finished ones oldest first, as before.
 	static bool PickCursorOn() {
 		static const bool on = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_PICK_CURSOR");
-			return v != nullptr && v[0] == '1';
+			return v == nullptr || v[0] != '0';
 		}();
 		return on;
 	}

@@ -266,6 +266,9 @@ public:
 	[[nodiscard]] std::string Delete(const std::string& name) const {
 		return unlinkat(fd_.Get(), name.c_str(), 0) == 0 || errno == ENOENT ? std::string() : FailedTo("delete " + name);
 	}
+	[[nodiscard]] std::string Rename(const std::string& from, const std::string& to) const {
+		return renameat(fd_.Get(), from.c_str(), fd_.Get(), to.c_str()) == 0 ? Flush() : FailedTo("name " + to);
+	}
 	[[nodiscard]] std::string Flush() const { return fsync(fd_.Get()) == 0 ? std::string() : FailedTo("write the folder"); }
 
 	// The names of the copies; `unfinished`: of those that were never finished, instead.
@@ -404,6 +407,7 @@ struct CopyRead {
 	KnownBuild           build;
 	bool                 missing = false;
 	std::string          reason;
+	std::string          should_be {}; // not empty: it is a library, but another one than its name says; this is its own
 };
 // An untested one is whole when its checksum is the one that its name is made of.
 CopyRead ReadCopy(const Folder& folder, const std::string& name, const std::vector<KnownBuild>& builds) {
@@ -411,9 +415,11 @@ CopyRead ReadCopy(const Folder& folder, const std::string& name, const std::vect
 	FileRead                file   = folder.Read(name, kMostBytes);
 	const auto              what   = "the stored copy of " + (tested != nullptr ? tested->build_text : std::string("an untested version")) + ": ";
 	if (!file.error.empty()) return {.bytes = {}, .build = {}, .missing = file.missing, .reason = what + file.error};
-	Recognised found = Recognise(file.bytes, tested != nullptr ? std::vector {*tested} : builds);
-	if (found.verdict != (tested != nullptr ? Verdict::Known : Verdict::UnknownBuild)) return {.bytes = {}, .build = {}, .missing = false, .reason = what + (found.reason.empty() ? "it is another build" : found.reason)};
-	if (NameOf(found.build) != name) return {.bytes = {}, .build = {}, .missing = false, .reason = what + "it has another checksum (" + found.build.checksum.substr(0, kNameDigits) + ")"};
+	Recognised found = Recognise(file.bytes, builds);
+	if (found.verdict != Verdict::Known && found.verdict != Verdict::UnknownBuild) return {.bytes = {}, .build = {}, .missing = false, .reason = what + found.reason};
+	if (const auto is = NameOf(found.build); is != name) {
+		return {.bytes = {}, .build = {}, .missing = false, .reason = what + "it has another checksum (" + found.build.checksum.substr(0, kNameDigits) + ")", .should_be = is};
+	}
 	return {.bytes = std::move(file.bytes), .build = std::move(found.build), .missing = false, .reason = {}};
 }
 
@@ -524,14 +530,13 @@ Recognised Recognise(std::span<const uint8_t> file, const std::vector<KnownBuild
 	if (const auto it = std::ranges::find(builds, checksum, &KnownBuild::checksum); it != builds.end()) return {Verdict::Known, *it, {}};
 	const std::string text  = BuildTextOf(image);
 	const std::string begin = checksum.substr(0, kNameDigits);
-	if (std::ranges::find(builds, text, &KnownBuild::build_text) != builds.end()) {
-		return {Verdict::Damaged, {}, "it calls itself " + text + ", but has another checksum (" + begin + ")"};
-	}
 	Recognised out {.verdict = Verdict::UnknownBuild, .build = {}, .reason = {}};
+	out.build.changed    = std::ranges::find(builds, text, &KnownBuild::build_text) != builds.end();
 	out.build.tested     = false;
 	out.build.checksum   = checksum;
 	out.build.build_text = text;
-	out.reason           = (text.empty() ? "a build without a name" : text) + " is not known (checksum " + begin + ")";
+	out.reason           = out.build.changed ? "it calls itself " + text + ", but has another checksum (" + begin + "): changed, or a variant that Kyty does not know"
+	                                         : (text.empty() ? "a build without a name" : text) + " is not known (checksum " + begin + ")";
 	return out;
 }
 
@@ -544,7 +549,8 @@ void KeepRefusal(const fs::path& in, const Recognised& found) {
 	Folder     folder;
 	if (why == std::end(kWhys) || !folder.Open(in, true).empty() || !folder.Lock().empty()) return;
 	Json       state = ReadState(folder);
-	const Json now {{"why", why->second}, {"build", found.build.build_text}, {"checksum", found.build.checksum}};
+	Json       now {{"why", why->second}, {"build", found.build.build_text}, {"checksum", found.build.checksum}};
+	if (found.build.changed) now["changed"] = true;
 	if (const Json* const was = JGet(&state, kRefused); was != nullptr && *was == now) return;
 	state[kRefused] = now;
 	(void)WriteState(folder, &state);
@@ -592,6 +598,30 @@ Taken Store::TakeFrom(const fs::path& game, How how) const {
 	state.erase(kRefused);
 	if (auto error = WriteState(folder, &state); !error.empty()) return ends(Taken::Step::Failed, std::move(error));
 	return ends(Taken::Step::Stored, {});
+}
+
+std::vector<Store::Renamed> Store::NameChanged() const {
+	std::vector<Renamed> out;
+	Folder               folder;
+	if (untested_ == Untested::Refuse || !folder.Open(folder_, false).empty() || folder.Missing()) return out; // (a folder that cannot be opened: Load says so)
+	const auto wrong = [&](const std::string& name) { return ReadCopy(folder, name, order_.builds); };
+	const auto names = folder.Copies();
+	if (std::ranges::all_of(names, [&](const std::string& n) { return wrong(n).should_be.empty(); })) return out; // (as nearly always: without the lock)
+	if (auto error = folder.Lock(); !error.empty()) return {{.from = {}, .to = {}, .reason = {}, .error = std::move(error)}};
+	// Not onto a copy that has a wrong name itself: that one goes first, and two that have each other's stay.
+	for (bool again = true; again;) {
+		again = false;
+		out.erase(std::remove_if(out.begin(), out.end(), [](const Renamed& r) { return !r.error.empty(); }), out.end());
+		for (const auto& name: folder.Copies()) {
+			auto copy = wrong(name);
+			if (copy.should_be.empty()) continue;
+			Renamed one {.from = name, .to = copy.should_be, .reason = std::move(copy.reason), .error = {}};
+			one.error = !wrong(one.to).should_be.empty() ? "a copy of that name is another one too" : folder.Rename(one.from, one.to);
+			again |= one.error.empty();
+			out.push_back(std::move(one));
+		}
+	}
+	return out;
 }
 
 Loaded Store::Load(const std::string& checksum) const {
@@ -701,8 +731,8 @@ std::string Store::KeepWhy(const std::string& checksum, const std::string& kyty,
 }
 
 namespace {
-std::string TextOf(const std::string& build) { // for the player
-	return build.empty() ? "without a name" : build;
+std::string TextOf(const std::string& build, bool changed = false) { // for the player
+	return (build.empty() ? "without a name" : build) + (changed ? ", changed" : "");
 }
 } // namespace
 
@@ -719,7 +749,7 @@ CopyFacts Store::Facts(const std::string& kyty) const {
 		facts.copy = copy.dispatch_rule == kDispatchRule ? Copy::Ready : copy.looked != kyty ? Copy::Unchecked : copy.look_failed.empty() ? Copy::Refused : Copy::LookFailed;
 		if (facts.copy == Copy::LookFailed) facts.detail = copy.look_failed;
 		if (facts.copy == Copy::Refused) facts.detail = copy.refused_why;
-		if (!copy.library->build.tested) facts.untested = TextOf(copy.library->build.build_text);
+		if (!copy.library->build.tested) facts.untested = TextOf(copy.library->build.build_text, copy.library->build.changed);
 		return facts;
 	}
 	facts.copy = Copy::None;
@@ -732,7 +762,7 @@ CopyFacts Store::Facts(const std::string& kyty) const {
 	const auto why = std::ranges::find_if(kWhys, [text = JStr(JGet(refused, "why"))](const auto& w) { return text == w.second; });
 	if (why == std::end(kWhys) || (why->first == Verdict::UnknownBuild && untested_ == Untested::Take)) return facts; // (an earlier start would not have it: it needs the game once more)
 	facts.copy = why->first == Verdict::UnknownBuild ? Copy::UnknownBuild : why->first == Verdict::Damaged ? Copy::Damaged : Copy::Encrypted;
-	if (facts.copy == Copy::UnknownBuild) facts.detail = TextOf(JStr(JGet(refused, "build")));
+	if (facts.copy == Copy::UnknownBuild) facts.detail = TextOf(JStr(JGet(refused, "build")), JGet(refused, "changed") != nullptr);
 	return facts;
 }
 

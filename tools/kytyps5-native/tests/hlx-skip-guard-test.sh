@@ -30,7 +30,7 @@ setup() {
 	head -c $CUR /dev/zero > "$H/wine-prefix/drive_c/windows/system32/d3d12core.dll"
 	cp -p "$SRC" "$T/bin/kytyps5-run.sh"
 	printf '{"titleId": "TEST00001", "contentVersion": "01.000.000"}\n' > "$T/game/sce_sys/param.json"
-	{ echo "KYTY_HLX_HOME=$H"; printf '%s\n' "$@"; } > "$C/env/TEST00001"
+	{ echo "KYTY_HLX_HOME=$H"; printf '%s\n' ${RETRY:+"KYTY_HLX_SKIP_RETRY=$RETRY"} "$@"; } > "$C/env/TEST00001"
 	printf '#!/bin/bash\n[ "${1:-}" = --zar-cat ] && exit 1\nexit 0\n' > "$T/bin/kyty_emulator"
 	printf '#!/bin/sh\ncase "$*" in *show*) echo 0 ;; esac\nexit 0\n' > "$T/stub/systemctl"
 	printf '#!/bin/sh\nexit 0\n' > "$T/stub/systemd-run"
@@ -45,6 +45,7 @@ run() {
 skip_file() { printf '%s\n' "$@" > "$K"; cp -p "$K" "$T/orig"; }
 baks() { ls "$K".bak-* 2> /dev/null | grep -cE '\.bak-[0-9]{8}-[0-9]{6}$'; }
 
+RETRY=0 # the guard alone; the retry has its cases below
 echo "== no skip list"
 setup KYTY_HLX_SKIP_GUARD=1
 run
@@ -155,8 +156,9 @@ rm -rf "$T"
 # KYTY_HLX_SKIP_RETRY (hlx_skip_retry): one more try for a line of the current d3d12core.dll.
 N=; hlxlog() { printf '[16:44:05.290000] [I] HLX-FSR-4 loaded (build Nov 15 2026 19:28:31)\n[16:44:05.610000] [I] HLX-FSR-4 own runtime active: fast-m-std-k03 (tier %s), output 3840x2160, max render 2560x1440, flags 0x79\n' "$1" > "$H/dlls/hlx/HLX_FSR.log"; }
 
-echo "== retry: current lines seen for the first time"
-setup KYTY_HLX_SKIP_RETRY=1
+RETRY=
+echo "== retry: current lines seen for the first time (no switch set: on)"
+setup
 N=$H/dlls/hlx/HLX_FSR_skip.kyty
 skip_file "tier 0 d3d12core $CUR" "tier 8 d3d12core $CUR"
 run

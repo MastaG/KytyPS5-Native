@@ -1,5 +1,5 @@
-// The patches that come with Kyty (beta/patches), from the file to the row on the menu's Patches page: each file that has one patch and names the bytes it
-// replaces (Expect). The version it is for, those bytes, the variable that turns it off, that off stays off, and another file used in its place. Title, version,
+// The patches that come with Kyty (beta/patches), from the file to the row on the menu's Patches page: each patch that names the bytes it replaces
+// (Expect), one at a time in a copy of its file without the others. The version it is for, those bytes, the variable that turns it off, that off stays off, and another file used in its place. Title, version,
 // names, addresses and bytes are read from the file. The real gamePatch.cpp and gameMenu.cpp; the title is a made-up executable that has the bytes there.
 // What the test does not reach is left without a definition (nativeGpu.cmake).
 //   menu_patches_tests [folder]   also writes pictures of the page there (BMP)
@@ -16,6 +16,7 @@
 #include <fstream>
 #include <iterator>
 #include <regex>
+#include <sstream>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -85,42 +86,57 @@ Bytes FromHex(std::string_view hex) {
 	return out;
 }
 struct PatchFile {
-	std::string        path, id, version, name, note, variable;
+	std::string        text, id, version, name, note, variable; // text: the file with this patch alone
 	std::vector<Place> places;
 };
-// False: not one of those that this test is for.
-bool Read(const std::string& path, PatchFile* out) {
+std::string TextOf(const std::string& path) {
 	std::ifstream file(path);
-	std::string   text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-	text                 = std::regex_replace(text, std::regex("<!--[^]*?-->"), "");
-	const auto attribute = [](const std::string& tag, const char* name) {
+	return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+// The patches of a file, but for those that name no bytes: this test is not for them. names: of all.
+std::vector<PatchFile> Read(const std::string& path, std::vector<std::string>* names) {
+	const std::string text      = TextOf(path);
+	const auto        attribute = [](const std::string& tag, const char* name) {
 		std::smatch m;
 		return std::regex_search(tag, m, std::regex(std::string("\\s") + name + "=\"([^\"]*)\"")) ? m[1].str() : std::string();
 	};
-	const auto tags = [&text](const char* name) {
+	const auto tags = [](const std::string& in, const char* name) {
 		const std::regex         tag(std::string("<") + name + "\\s[^>]*>");
 		std::vector<std::string> all;
-		for (std::sregex_iterator i(text.begin(), text.end(), tag), end; i != end; ++i) all.push_back(i->str());
+		for (std::sregex_iterator i(in.begin(), in.end(), tag), end; i != end; ++i) all.push_back(i->str());
 		return all;
 	};
-	const auto patches = tags("Metadata");
-	if (std::smatch m; patches.size() != 1 || !std::regex_search(text, m, std::regex("<ID>(\\w+)</ID>"))) {
-		return false;
-	} else {
-		*out = {path, m[1], attribute(patches[0], "AppVer"), attribute(patches[0], "Name"), attribute(patches[0], "Note"), attribute(patches[0], "Switch"), {}};
+	std::smatch id;
+	CHECK(std::regex_search(text, id, std::regex("<ID>(\\w+)</ID>")));
+	const std::string open = "<Metadata ", close = "</Metadata>";
+	const size_t      first = text.find(open), last = text.rfind(close);
+	CHECK(first != std::string::npos && last != std::string::npos);
+	std::vector<PatchFile> files;
+	for (size_t at = first, end = 0; at != std::string::npos; at = text.find(open, end)) {
+		end = text.find(close, at);
+		CHECK(end != std::string::npos);
+		end += close.size();
+		const std::string block = text.substr(at, end - at), code = std::regex_replace(block, std::regex("<!--[^]*?-->"), ""), tag = tags(code, "Metadata").at(0);
+		PatchFile         file  = {text.substr(0, first) + block + text.substr(last + close.size()), id[1], attribute(tag, "AppVer"), attribute(tag, "Name"),
+		                           attribute(tag, "Note"), attribute(tag, "Switch"), {}};
+		names->push_back(file.name);
+		for (const auto& line: tags(code, "Line")) {
+			if (attribute(line, "Expect").empty()) {
+				file.places.clear();
+				break;
+			}
+			file.places.push_back({std::stoull(attribute(line, "Address"), nullptr, 16) - 0x400000, FromHex(attribute(line, "Expect")), FromHex(attribute(line, "Value"))});
+		}
+		if (!file.places.empty()) files.push_back(std::move(file));
 	}
-	for (const auto& line: tags("Line")) {
-		out->places.push_back({std::stoull(attribute(line, "Address"), nullptr, 16) - 0x400000, FromHex(attribute(line, "Expect")), FromHex(attribute(line, "Value"))});
-		if (out->places.back().before.empty()) return false;
-	}
-	return !out->places.empty();
+	return files;
 }
 
 class Title {
 public:
 	explicit Title(PatchFile patch): file(std::move(patch)), dir_(std::filesystem::temp_directory_path() / ("kyty-menu-patches-" + std::to_string(::getpid()))) {
 		std::filesystem::create_directories(dir_);
-		std::filesystem::copy_file(file.path, File(), std::filesystem::copy_options::overwrite_existing);
+		std::ofstream(File()) << file.text;
 		g_title = file.id, g_version = file.version;
 		// A piece of zeros lies behind the code, in its last page.
 		uint64_t code_end = 0;
@@ -156,9 +172,7 @@ public:
 		::munmap(image_, size_);
 		std::filesystem::remove_all(dir_);
 	}
-	void FreshInstall() { // what is on from the start, as the run script puts it there
-		std::filesystem::copy_file(file.path + ".enabled", File() + ".enabled", std::filesystem::copy_options::overwrite_existing);
-	}
+	void FreshInstall() { std::ofstream(File() + ".enabled") << file.name << "\n"; } // the patch is on
 	// A start of the title; other: this place (from 1) has another byte; more: the patch files behind Kyty's.
 	void Start(size_t other = 0, const std::vector<std::string>& more = {}) {
 		Patch::Clear();
@@ -360,13 +374,20 @@ static void All(PatchFile file, const char* folder) {
 int main(int argc, char** argv) {
 	int tested = 0;
 	for (const auto& entry: std::filesystem::directory_iterator(KYTY_PATCH_DIR)) {
-		PatchFile file;
-		if (entry.path().extension() != ".xml" || !std::filesystem::exists(entry.path().string() + ".enabled") || !Read(entry.path().string(), &file)) continue;
-		Libs::Graphics::All(std::move(file), argc > 1 ? argv[1] : nullptr);
-		tested++;
+		const auto path = entry.path().string();
+		if (entry.path().extension() != ".xml" || !std::filesystem::exists(path + ".enabled")) continue;
+		std::vector<std::string> names;
+		for (auto& file: Read(path, &names)) {
+			std::printf("%s\n", file.name.c_str());
+			Libs::Graphics::All(std::move(file), argc > 1 ? argv[1] : nullptr);
+			tested++;
+		}
+		// What is on from the start, as the run script puts it there, is a patch of the file.
+		std::istringstream enabled(TextOf(path + ".enabled"));
+		for (std::string line; std::getline(enabled, line);) CHECK(line.empty() || line[0] == '#' || std::ranges::find(names, line) != names.end());
 	}
 	CHECK(tested > 0);
-	std::printf("menu_patches_tests: ok, %d files\n", tested);
+	std::printf("menu_patches_tests: ok, %d patches\n", tested);
 	std::fflush(stdout);
 	_exit(0);
 }

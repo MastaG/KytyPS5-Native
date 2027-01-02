@@ -1,7 +1,8 @@
 // The QSSR library as a file: whether one is a build that Kyty knows, and the copy that Kyty keeps of it.
 //
-// The library comes out of a game of the player's that brings it. It is code that runs inside Kyty, so only builds that were tested are taken, and
-// what was checked is what is loaded: `CheckedLibrary` holds the bytes, and nobody reads the file a second time.
+// The library comes out of a game of the player's that brings it. It is code that runs inside Kyty, so a file has to be readable as such a library, and what was
+// read is what is loaded: `CheckedLibrary` holds the bytes, and nobody reads the file a second time. Its checksum is a name and no condition: one that is not in the
+// table, or that was changed, is used as an untested one and told of.
 // Nothing here logs or reads a setting: each answer carries its reason, for the caller's log line. It says neither a game nor a path, and of the
 // library nothing but its checksum and its build text.
 #pragma once
@@ -24,7 +25,8 @@ struct KnownBuild {
 	int                      rank = 0;
 	std::vector<std::string> may_stay_unanswered;
 	uint64_t                 weights_at = 0, weights_bytes = 0; // of the network, in the module
-	bool                     tested = true; // false: it is not in the table, and Kyty knows of it what the file says: checksum and build text
+	bool                     tested  = true;  // false: it is not in the table, and Kyty knows of it what the file says: checksum and build text
+	bool                     changed = false; // ... and that text is a listed build's: somebody or something has changed the file
 };
 // The bytes that were checked; the module is loaded from these.
 struct CheckedLibrary {
@@ -46,8 +48,8 @@ KnownBuilds ReadKnownBuilds(const std::filesystem::path& file); // beta/qssr/kno
 // ---- Recognising ----
 enum class Verdict {
 	Known,
-	UnknownBuild, // a whole library, of a build that is not in the table
-	Damaged,      // cut short, changed, or no such library at all
+	UnknownBuild, // a library that is not in the table as it is: another build, or a changed one (KnownBuild::changed)
+	Damaged,      // cut short, or no such library at all: it cannot be read as one
 	Encrypted,    // as it is on a console's disk: nothing in it can be read
 };
 struct Recognised {
@@ -131,6 +133,14 @@ public:
 	// Takes the library out of a game: `game` is its folder, its archive, or the root of its archive ("x.zar!"). As the game itself would, it gets the
 	// app overlay's file first.
 	[[nodiscard]] Taken TakeFrom(const std::filesystem::path& game, How how) const;
+
+	// A copy that was changed where it lies is one under a wrong name: it gets the name that its checksum now makes, and counts as an untested one from then on. What was
+	// found out about the former one does not count for it. Once at the start of a game, before the copies are used. What was done, for the log; an entry with an error for
+	// what was not.
+	struct Renamed {
+		std::string from, to, reason, error;
+	};
+	[[nodiscard]] std::vector<Renamed> NameChanged() const;
 
 	// The best copy there is, read and checked again: the tested ones by rank, then the untested: first one that has passed Kyty's look, last one that has not, and
 	// among equals the higher version. `checksum`: that copy and no other.

@@ -1,5 +1,5 @@
 // What the calls of semaphores, event flags, mutexes and conditions and a wake on an address cost. Not a test: run by hand, before and
-// after a change to their paths (build target kernel_sync_bench). Once with KYTY_SYNC_FASTPATH unset, once with 1; the other
+// after a change to their paths (build target kernel_sync_bench). Once with KYTY_SYNC_FASTPATH=0, once with 1 (the default); the other
 // switches come from the environment.
 //   kernel_sync_bench [rounds]
 #include "common/emulatorConfig.h"
@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
 		const pid_t child = fork();
 		if (child == 0) {
 			alarm(90);
-			fast ? setenv("KYTY_SYNC_FASTPATH", "1", 1) : unsetenv("KYTY_SYNC_FASTPATH");
+			setenv("KYTY_SYNC_FASTPATH", fast ? "1" : "0", 1);
 			Run(rounds);
 			std::fflush(stdout);
 			std::_Exit(0);

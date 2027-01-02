@@ -184,7 +184,18 @@ std::jthread                g_sampler;
 std::atomic<int> g_level {static_cast<int>(OverlayRules::Level::Panel)};
 std::atomic<int> g_scale {100};
 std::atomic<OverlayRules::Position> g_position {OverlayRules::Position::TopLeft};
+std::atomic<std::optional<OverlayRules::Position>> g_vr_position {std::nullopt};
+std::atomic<std::optional<OverlayRules::Position>> g_vr_pad_position {std::nullopt};
 constexpr int    FULL = static_cast<int>(OverlayRules::Level::Full);
+
+// What is the headset's, and what the display gets back. g_level, g_scale and whether it is shown are those of the one that counts now.
+struct Sets {
+	std::mutex         mutex;
+	std::optional<int> vr_mode, vr_scale; // chosen there; 0: off
+	int                tv_mode = 0, tv_level = 0, tv_scale = 100; // in_headset: the display's
+};
+Sets              g_sets;
+std::atomic<bool> g_in_headset {false};
 
 // The sampler reads the GPU's busy counters (the GRBM status register) only while a view that shows them is up.
 bool GpuLoadWanted() {
@@ -1167,7 +1178,23 @@ bool PerformanceOverlayEnabled() noexcept {
 	return Common::DebugCounters::Enabled();
 }
 
+static void TellNotKept() {
+	static std::atomic<bool> told {false};
+	if (!told.exchange(true)) {
+		std::fprintf(stderr, "performance overlay: its level is not kept: no file for every game\n");
+	}
+}
+
 void KeepPerformanceOverlay() {
+	std::scoped_lock lock(g_sets.mutex);
+	if (OverlayLive::Chosen() && g_in_headset) {
+		g_sets.vr_mode = PerformanceOverlayMode();
+		if (!MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), "KYTY_OVERLAY_LEVEL_VR") &&
+		    !MenuEveryGame::SetValue(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), "KYTY_OVERLAY_LEVEL_VR", OverlayRules::LevelKey(static_cast<OverlayRules::Level>(*g_sets.vr_mode)))) {
+			TellNotKept();
+		}
+		return;
+	}
 	if (!OverlayLive::Chosen() || MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), "KYTY_OVERLAY_LEVEL")) {
 		return;
 	}
@@ -1178,10 +1205,7 @@ void KeepPerformanceOverlay() {
 	const auto key   = OverlayRules::LevelKey(static_cast<OverlayRules::Level>(level));
 	if (!MenuEveryGame::SetValue(file, "KYTY_OVERLAY_LEVEL", shown ? key : "") ||
 	    !MenuEveryGame::SetValue(file, "KYTY_OVERLAY_F2", shown || level == static_cast<int>(OverlayRules::Level::Panel) ? "" : key)) {
-		static std::atomic<bool> told {false};
-		if (!told.exchange(true)) {
-			std::fprintf(stderr, "performance overlay: its level is not kept: no file for every game\n");
-		}
+		TellNotKept();
 	}
 }
 
@@ -1233,12 +1257,48 @@ int PerformanceOverlayModes() noexcept {
 	return OverlayLive::Chosen() ? FULL + 1 : 5;
 }
 
+// An app in a headset came or went (linkStatus.h).
+static void HeadsetCameOrWent(bool now) {
+	std::scoped_lock lock(g_sets.mutex);
+	if (now == g_in_headset) {
+		return;
+	}
+	if (now) {
+		g_sets.tv_mode  = PerformanceOverlayMode();
+		g_sets.tv_level = g_level;
+		g_sets.tv_scale = g_scale;
+		SetPerformanceOverlayMode(g_sets.vr_mode.value_or(g_sets.tv_mode));
+		g_scale = g_sets.vr_scale.value_or(g_sets.tv_scale);
+	} else {
+		SetPerformanceOverlayMode(g_sets.tv_mode);
+		g_level = g_sets.tv_level; // (while it is off: what F2 brings back)
+		g_scale = g_sets.tv_scale;
+	}
+	g_in_headset = now;
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
 void StartPerformanceOverlay() noexcept {
 	if (!OverlayLive::Chosen()) {
 		return;
 	}
+	const auto own = [](const char* key) { // (empty: none)
+		const char* const value = std::getenv(key);
+		return value != nullptr && *value != 0 ? value : nullptr;
+	};
+	{
+		std::scoped_lock  lock(g_sets.mutex);
+		const int         mode  = OverlayRules::LevelOfKey(own("KYTY_OVERLAY_LEVEL_VR"));
+		const char* const scale = own("KYTY_OVERLAY_SCALE_VR");
+		g_sets.vr_mode          = mode >= 0 ? std::optional(mode) : std::nullopt;
+		g_sets.vr_scale         = scale != nullptr ? std::optional(OverlayRules::ScaleOfKey(scale)) : std::nullopt;
+		g_in_headset            = false;
+	}
 	g_scale.store(OverlayRules::ScaleOfKey(std::getenv("KYTY_OVERLAY_SCALE")), std::memory_order_release);
 	g_position.store(OverlayRules::PositionOfKey(std::getenv("KYTY_OVERLAY_POSITION")), std::memory_order_release);
+	g_vr_position.store(OverlayRules::VrPositionOfKey(std::getenv("KYTY_OVERLAY_POSITION_VR")), std::memory_order_release);
+	const auto pad = OverlayRules::VrPositionOfKey(std::getenv("KYTY_OVERLAY_POSITION_VR_PAD"));
+	g_vr_pad_position.store(pad && !OverlayRules::OnArm(*pad) ? pad : std::nullopt, std::memory_order_release);
 	const int level = OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_LEVEL"));
 	if (const int shown = level > 0 ? level : OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_F2")); shown > 0) {
 		g_level.store(shown, std::memory_order_release);
@@ -1246,6 +1306,33 @@ void StartPerformanceOverlay() noexcept {
 	if (level > 0 || Common::DebugCounters::Enabled()) { // (--perf-overlay)
 		SetOverlayEnabled(true);
 	}
+	Vr::g_headset_app_changed = HeadsetCameOrWent;
+	HeadsetCameOrWent(Vr::g_headset_app != Vr::HeadsetApp::None); // (one may be there already)
+}
+
+bool PerformanceOverlayInHeadset() noexcept {
+	return g_in_headset;
+}
+
+void PerformanceOverlayLevelAsOnTv() {
+	std::scoped_lock lock(g_sets.mutex);
+	g_sets.vr_mode.reset();
+	if (g_in_headset) {
+		SetPerformanceOverlayMode(g_sets.tv_mode);
+	}
+	if (!MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), "KYTY_OVERLAY_LEVEL_VR") &&
+	    !MenuEveryGame::SetValue(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), "KYTY_OVERLAY_LEVEL_VR", "")) {
+		TellNotKept();
+	}
+}
+
+void PerformanceOverlayScaleAsOnTv() noexcept {
+	std::scoped_lock lock(g_sets.mutex);
+	g_sets.vr_scale.reset();
+	if (g_in_headset) {
+		g_scale = g_sets.tv_scale;
+	}
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void SetPerformanceOverlayMode(int mode) noexcept {
@@ -1267,7 +1354,11 @@ int PerformanceOverlayScale() noexcept {
 }
 
 void SetPerformanceOverlayScale(int percent) noexcept {
+	std::scoped_lock lock(g_sets.mutex);
 	g_scale.store(percent, std::memory_order_release);
+	if (g_in_headset) {
+		g_sets.vr_scale = percent;
+	}
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -1277,6 +1368,17 @@ OverlayRules::Position PerformanceOverlayPosition() noexcept {
 
 void SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept {
 	g_position.store(position, std::memory_order_release);
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+std::optional<OverlayRules::Position> PerformanceOverlayVrPosition(bool hands) noexcept {
+	const auto at = g_vr_position.load(std::memory_order_acquire);
+	return hands || !at || !OverlayRules::OnArm(*at) ? at : g_vr_pad_position.load(std::memory_order_acquire);
+}
+
+void SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position, bool hands) noexcept {
+	const auto at = g_vr_position.load(std::memory_order_acquire);
+	(hands || !at || !OverlayRules::OnArm(*at) ? g_vr_position : g_vr_pad_position).store(position, std::memory_order_release);
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 

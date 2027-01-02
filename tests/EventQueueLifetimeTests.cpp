@@ -81,12 +81,16 @@ void TestLevelUserEventDelivery() {
 	Check(EventQueue::KernelDeleteEqueue(queue) == OK, "delete user event queue");
 }
 
-// Needs KYTY_EQUEUE_WAKE_ALL=1 (ctest event_queue_lifetime_wake_all): by default one trigger wakes
+// Not with KYTY_EQUEUE_WAKE_ALL=0 (ctest event_queue_lifetime_wake_one): one trigger then wakes
 // one waiter, and the other blocks without a timeout.
+bool WakesAll() {
+	const char* v = std::getenv("KYTY_EQUEUE_WAKE_ALL");
+	return v == nullptr || v[0] != '0';
+}
 void TestLevelEventWakesEveryWaiter() {
-	if (const char* v = std::getenv("KYTY_EQUEUE_WAKE_ALL"); v == nullptr || v[0] != '1') {
+	if (!WakesAll()) {
 		std::fprintf(stderr, "EventQueueLifetimeTests: skipped TestLevelEventWakesEveryWaiter "
-		                     "(KYTY_EQUEUE_WAKE_ALL unset)\n");
+		                     "(KYTY_EQUEUE_WAKE_ALL=0)\n");
 		return;
 	}
 	EventQueue::KernelEqueue queue = EventQueue::KERNEL_EQUEUE_INVALID;
@@ -646,7 +650,7 @@ int main() {
 	TestLevelUserEventDelivery();
 	TestLevelEventWakesEveryWaiter();
 #ifdef __linux__
-	if (const char* all = std::getenv("KYTY_EQUEUE_WAKE_ALL"); all != nullptr && all[0] == '1') { // (one wake is not enough for two that sleep without an end)
+	if (WakesAll()) { // (one wake is not enough for two that sleep without an end)
 		TestTimerWakesIndefiniteWaiter(false);
 		TestTimerWakesIndefiniteWaiter(true);
 	}

@@ -141,7 +141,10 @@ STATUS_SHM_MARK = b"status shm: flip intervals in "
 RR_COMPOSITE_MARK = b"the render mode table wrote no render size"
 # Rows of switches newer than a Kyty may be: a log format each brings.
 VRR_ANCHOR_MARK = b"counted from their due time (KYTY_VRR_ANCHOR="
-VRR_TELL_MARK = b"KYTY_VRR_TELL_TITLE=1: the title is told"
+VRR_TELL_MARK = b": with VRR in use a title is told "
+VRR_PEG_MARK = b"KYTY_VRR_PEG_DISPLAY"
+SDR_OUTPUT_MARK = b"KYTY_SDR_OUTPUT_FILE"
+GAMESCOPE = "/usr/bin/gamescope"  # (from 3.17 on it can leave HDR while nothing shows HDR)
 # What amdgpu says of each connector's variable refresh range (its debug files, which root may read).
 VRR_RANGE_FILES = "/sys/kernel/debug/dri/*/*/vrr_range"
 VBLANK_FOLLOW_MARK = b"KYTY_VBLANK_FOLLOW"
@@ -3472,7 +3475,7 @@ def _flags(tid):
                      "dmem_winmap": _binary_has(_emulator(), DMEM_WINMAP_MARK),
                      "status_shm": _binary_has(_emulator(), STATUS_SHM_MARK),
                      "rr_composite": _binary_has(_emulator(), RR_COMPOSITE_MARK),
-                     "vrr_anchor": _binary_has(_emulator(), VRR_ANCHOR_MARK), "vrr_tell": _binary_has(_emulator(), VRR_TELL_MARK), "vblank_follow": _binary_has(_emulator(), VBLANK_FOLLOW_MARK),
+                     "vrr_anchor": _binary_has(_emulator(), VRR_ANCHOR_MARK), "vrr_tell": _binary_has(_emulator(), VRR_TELL_MARK), "vrr_peg": _binary_has(_emulator(), VRR_PEG_MARK), "sdr_output": _binary_has(_emulator(), SDR_OUTPUT_MARK) and _binary_has(GAMESCOPE, b"hdr_content_driven"), "vblank_follow": _binary_has(_emulator(), VBLANK_FOLLOW_MARK),
                      "display_pace": _binary_has(_emulator(), DISPLAY_PACE_MARK),
                      "present_tiled_import": _binary_has(_emulator(), PRESENT_TILED_IMPORT_MARK),
                      "present_dcc_import": _binary_has(_emulator(), PRESENT_DCC_IMPORT_MARK),

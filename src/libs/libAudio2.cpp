@@ -951,7 +951,7 @@ int KYTY_SYSV_ABI AudioOut2ContextSetAttributes(AudioOut2ContextHandle    ctx,
 }
 
 static bool audioout2_push_wait_slot();
-// How many grains a context's queue holds: with KYTY_AUDIO2_PUSH_WAIT_SLOT=1 one more than its depth, as on a console, else the depth.
+// How many grains a context's queue holds: one more than its depth, as on a console; with KYTY_AUDIO2_PUSH_WAIT_SLOT=0 the depth.
 static uint32_t audioout2_capacity(const AudioOut2ContextState& state) {
 	return state.queue_depth + (audioout2_push_wait_slot() ? 1u : 0u);
 }
@@ -985,14 +985,15 @@ int KYTY_SYSV_ABI AudioOut2ContextAdvance(AudioOut2ContextHandle ctx) {
 	return OK;
 }
 
-// KYTY_AUDIO2_PUSH_WAIT_SLOT=1: the queue as a console was measured to keep it. It holds one grain more than its depth; a synchronous push returns only once an
+// The queue as a console was measured to keep it (KYTY_AUDIO2_PUSH_WAIT_SLOT, on by default). It holds one grain more than its depth; a synchronous push returns only once an
 // entry is free (upstream 75026cbe); at a full queue an advance is refused with NOT_READY, and an asynchronous push answers OK. (PS5 11.60, xXPBSXx, AnyPS5 PR
 // 33133, depths 1, 2, 3 and 5; PS5 12.40, obSCEne; both not from inside a title.) One part without the other would leave a grain less in the queue after a push
-// than a console has. Unset, the queue holds its depth and a push behaves as before. Read once.
+// than a console has. A title whose mixer and output threads wake each other through this queue (Wwise) sleeps for good when a push returns at a full one.
+// =0: the queue holds its depth and a push with a device returns at once, as before. Read once.
 static bool audioout2_push_wait_slot() {
 	static const bool enabled = [] {
 		const char* v = std::getenv("KYTY_AUDIO2_PUSH_WAIT_SLOT");
-		return v != nullptr && v[0] == '1' && v[1] == '\0';
+		return v == nullptr || v[0] != '0' || v[1] != '\0';
 	}();
 	return enabled;
 }

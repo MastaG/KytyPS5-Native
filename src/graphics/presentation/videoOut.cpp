@@ -282,6 +282,7 @@ struct VideoOutConfig {
 	uint32_t                            global_blend_space = 0; // VideoOutSetGlobalBlendSpace; nothing reads it yet
 	uint64_t                            output_mode = VIDEO_OUT_OUTPUT_MODE_DEFAULT;
 	float                               gamma       = 1.0f;
+	Vrr::TitleRange                     vrr_told;            // what the title was told of VRR when that last was looked at (TellVrrChange)
 	double                              vblank_stamp = 0, flip_stamp = 0; // monotonic seconds of the times last given (TimesAt); they never go back
 	GuestTimes                          vblank_given, flip_given;         // ... and the times themselves
 	double                              waited_from  = 0;                 // when the last sceVideoOutWaitVblank began
@@ -536,6 +537,14 @@ private:
 	uint64_t m_direct_skips  = 0;
 };
 
+// What decides what the titles are told of VRR, as it was last looked at (TellVrrChange).
+struct VrrSaid {
+	Vrr::TitleRange at_60, at_120;
+	int             high_rate_ports = 0;
+	uint32_t        output_hz       = 0;
+	bool            operator==(const VrrSaid&) const = default;
+};
+
 struct VideoOutDriver::Impl {
 public:
 	static constexpr std::array VIDEO_OUT_BUSES {VIDEO_OUT_BUS_TYPE_MAIN,
@@ -574,7 +583,7 @@ public:
 	bool LookAtUnlocked(bool vrr);
 	// KYTY_LOG_FLIPS=1: the TV's vblanks and flips a second, every 600 vblanks.
 	void LogRates();
-	// The present thread, once a vblank: a change of what titles are told of VRR (Vrr::TitleSees) sends its event on every open port.
+	// The present thread, once a vblank: a port whose title is told something else of VRR than before (ToldOf), not by its own change of the output mode alone, gets its event.
 	void TellVrrChange();
 	void PresentThread(std::stop_token token);
 	// VRR: waits for the vblank after one at monotonic second `last_vblank` (Vrr::NextVblank). `at`: when it came (now); `scheduled`: when it was due;
@@ -614,7 +623,7 @@ private:
 	uint64_t                     m_overlay_ready_serial = 0;
 	uint64_t                     m_overlay_shown_serial = 0;
 	uint64_t                     m_vrr_skip_serial      = ~uint64_t {0}; // see VrrWaitForVblank
-	bool                         m_vrr_told             = false;         // see TellVrrChange
+	VrrSaid                      m_vrr_said;                             // see TellVrrChange
 	struct { // LogRates: from where it counts
 		double   since   = 0; // 0: not yet
 		uint64_t vblanks = 0, flips = 0;
@@ -921,17 +930,30 @@ static uint32_t PortVblankHz(const VideoOutConfig& cfg) {
 	                          Vrr::HighRateAlwaysApplies(HighRateAlways(), Config::VblankFrequencyAuto()));
 }
 
+// Whether the title is told of a 120 Hz output on this port, and what it is told of VRR there: only the TV has it. Under the port's mutex.
+static bool AtHighRate(const VideoOutConfig& cfg) {
+	return cfg.output_mode == VIDEO_OUT_OUTPUT_MODE_119_88HZ || PortVblankHz(cfg) >= Vrr::HIGH_RATE_HZ;
+}
+static Vrr::TitleRange ToldOf(const VideoOutConfig& cfg) {
+	return cfg.bus == VIDEO_OUT_BUS_TYPE_MAIN ? Vrr::Told(AtHighRate(cfg)) : Vrr::TitleRange {};
+}
+
 // The timing of VRR vblanks now: the output mode's period and the display's highest refresh.
-// KYTY_VRR_ANCHOR (read once). Under VRR the vblank thread times the next vblank (Vrr::NextVblank) and a port's
-// next flip (Vrr::FlipDue, from vrr_flip_time) from the previous ones. Unset: from the time the thread woke for them,
-// as before, so its wake-up lateness (Linux's default timer slack is 50 us) adds to every period and 60 vblanks a
-// second come at ~59.8. =1: from the time they were due, when the thread woke less than kVrrAnchorMax after that; a
+// KYTY_VRR_ANCHOR (read once; on). Under VRR the vblank thread times the next vblank (Vrr::NextVblank) and a port's
+// next flip (Vrr::FlipDue, from vrr_flip_time) from the previous ones. =0: from the time the thread woke for them,
+// so its wake-up lateness (Linux's default timer slack is 50 us) adds to every period and 60 vblanks a
+// second come at ~59.8. Unset or =1: from the time they were due, when the thread woke less than kVrrAnchorMax after that; a
 // later vblank (a frame that came late, a preempted thread) still counts from when it came. =0 or =1: every 600 VRR
 // vblanks one line with how late the thread woke (mean, max, count over kVrrAnchorMax) and how many were anchored.
-static int VrrAnchorMode() {
-	static const int mode = [] {
-		const char* v = std::getenv("KYTY_VRR_ANCHOR");
-		return v != nullptr && (v[0] == '0' || v[0] == '1') && v[1] == '\0' ? v[0] - '0' : -1;
+struct VrrAnchor {
+	bool on  = true;
+	bool log = false;
+};
+static VrrAnchor VrrAnchorMode() {
+	static const VrrAnchor mode = [] {
+		const char* v   = std::getenv("KYTY_VRR_ANCHOR");
+		const bool  set = v != nullptr && (v[0] == '0' || v[0] == '1') && v[1] == '\0';
+		return VrrAnchor {!set || v[0] == '1', set};
 	}();
 	return mode;
 }
@@ -1506,6 +1528,7 @@ int VideoOutDriver::Impl::Open(int bus_type, int index) {
 		EXIT("video-out port generation wrapped\n");
 	}
 	SetOutputModeLocked(config, VIDEO_OUT_OUTPUT_MODE_DEFAULT);
+	config.vrr_told                  = ToldOf(config); // (the title asks for itself first; an event comes for what changes after)
 	config.flip_status               = VideoOutFlipStatus();
 	config.flip_status.flipArg       = -1;
 	config.flip_status.currentBuffer = -1;
@@ -1764,19 +1787,25 @@ bool VideoOutDriver::Impl::LookAtUnlocked(bool vrr) {
 }
 
 void VideoOutDriver::Impl::TellVrrChange() {
-	const bool sees = Vrr::TitleSees();
-	if (sees == m_vrr_told) {
+	// (all that ToldOf goes by: no port is looked at while none of it changes)
+	const VrrSaid now {Vrr::Told(false), Vrr::Told(true), g_high_rate_ports.load(std::memory_order_relaxed), OutputHzNow()};
+	if (now == m_vrr_said) {
 		return;
 	}
-	m_vrr_told = sees;
-	std::fprintf(stderr, "video out: the title is told that VRR is %s\n", sees ? "in use" : "no longer in use");
+	m_vrr_said = now;
 	Common::LockGuard lock(m_mutex);
 	for (int i = 1; i < VIDEO_OUT_NUM_MAX; i++) {
 		auto& ctx = m_video_out_ctx[i];
 		if (ctx.opened) {
 			Common::LockGuard ctx_lock(ctx.mutex);
+			const auto        told = ToldOf(ctx);
+			const auto before = std::exchange(ctx.vrr_told, told);
+			// (a range that is another one by the title's own change of its output mode is no news to it)
+			if (told == before || (told.Vrr() && before.Vrr() && told.output_hz != before.output_hz)) continue;
+			if (told.Vrr()) std::fprintf(stderr, "video out: the title is told that VRR is in use, %u to %u Hz\n", told.min_hz, told.max_hz);
+			else std::fprintf(stderr, "video out: the title is told that VRR is no longer in use\n");
 			// (what a console puts into the event's data is not known; the title that takes it asks for the state again)
-			TriggerVideoOutEvents(ctx, VideoOutEventKind::VrrStatus, reinterpret_cast<void*>(static_cast<uintptr_t>(sees ? 1 : 0)));
+			TriggerVideoOutEvents(ctx, VideoOutEventKind::VrrStatus, reinterpret_cast<void*>(static_cast<uintptr_t>(told.Vrr() ? 1 : 0)));
 		}
 	}
 }
@@ -1878,6 +1907,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 				between    = false;
 			}
 			last_output = output;
+			Vrr::NoteVblankHz(hz);
 		}
 		TellVrrChange();
 		const bool vrr_now  = Vrr::Active();
@@ -1903,11 +1933,11 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 				break;
 			}
 			const double late   = now - scheduled;
-			const bool   anchor = !came.steady && VrrAnchorMode() == 1 && late >= 0 && late < kVrrAnchorMax;
+			const bool   anchor = !came.steady && VrrAnchorMode().on && late >= 0 && late < kVrrAnchorMax;
 			// The time the next vblank and flip are counted from. Steady vblanks (Unlocked) from when they were due, flips then from when they go out.
 			const double at      = came.steady ? (came.vblank ? Vrr::SteadyVblank(scheduled, now) : now) : anchor ? scheduled : now;
 			const double flip_at = came.steady ? now : at;
-			if (VrrAnchorMode() >= 0) {
+			if (VrrAnchorMode().log) {
 				vrr_n++;
 				vrr_late_sum += std::max(late, 0.0);
 				vrr_late_max = std::max(vrr_late_max, late);
@@ -1918,7 +1948,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 					             "video out: VRR vblanks, last 600: woke %.1f us late on average, max %.1f us, %u over %.1f ms; "
 					             "%u counted from their due time (KYTY_VRR_ANCHOR=%d)\n",
 					             vrr_late_sum / vrr_n * 1e6, vrr_late_max * 1e6, vrr_over, kVrrAnchorMax * 1e3, vrr_anchored,
-					             VrrAnchorMode());
+					             VrrAnchorMode().on ? 1 : 0);
 					vrr_n = vrr_over = vrr_anchored = 0;
 					vrr_late_sum = vrr_late_max = 0;
 				}
@@ -2536,7 +2566,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 }
 
 // Flips ahead (EopFlipAhead, PrepareAhead): decided by the pipeline's worker (nativeShadow.cpp: KYTY_FLIP_AHEAD, live,
-// default 0) and, from etisare's dev, never while frame generation is on (see FlipAheadOn there): those flips are copied
+// default 1) and, from etisare's dev, never while frame generation is on (see FlipAheadOn there): those flips are copied
 // at their interrupt. The frame's guides are set by Prepare for both paths.
 bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	m_ahead_draw = nullptr;
@@ -4663,10 +4693,10 @@ KYTY_SYSV_ABI int VideoOutGetVblankStatus(int handle, VideoOutVblankStatus* stat
 
 	ctx->mutex.Lock();
 	*status = ctx->vblank_status;
-	ctx->mutex.Unlock();
-	if (Vrr::TitleSees()) {
+	if (ToldOf(*ctx).Vrr()) {
 		status->flags |= Vrr::VBLANK_FLAG_VRR;
 	}
+	ctx->mutex.Unlock();
 	if (LogFlips()) {
 		static uint64_t last = ~0ull;
 		if (status->count != last) {
@@ -4765,9 +4795,8 @@ constexpr uint32_t OutputResolutionClass(uint32_t width, uint32_t height) {
 	return width >= 2560 && height >= 1440 ? 2u : 1u;
 }
 
-KYTY_SYSV_ABI int VideoOutGetOutputStatus(int handle, VideoOutOutputStatus* status) {
-	PRINT_NAME();
-
+// The output status, and the VRR range from the same look: it is there exactly when the bit is. `caller`: where the title asks from.
+static int OutputStatus(int handle, VideoOutOutputStatus* status, Vrr::TitleRange* range, uint64_t caller) {
 	if (status == nullptr) {
 		return VIDEO_OUT_ERROR_INVALID_ADDRESS;
 	}
@@ -4778,7 +4807,7 @@ KYTY_SYSV_ABI int VideoOutGetOutputStatus(int handle, VideoOutOutputStatus* stat
 		return VIDEO_OUT_ERROR_INVALID_HANDLE;
 	}
 	// (a render size chosen in play is written here, by the game's own thread, before it looks at its display mode)
-	if (Loader::RenderModeTable::AtOutputStatus(reinterpret_cast<uint64_t>(__builtin_return_address(0)))) NativeUpscaler::ModeSizesChanged();
+	if (Loader::RenderModeTable::AtOutputStatus(caller)) NativeUpscaler::ModeSizesChanged();
 
 	int32_t attribute  = 0x20000000; // Without a param file, HDR stays allowed.
 	int32_t attribute3 = 0;
@@ -4801,11 +4830,9 @@ KYTY_SYSV_ABI int VideoOutGetOutputStatus(int handle, VideoOutOutputStatus* stat
 	                : ((attribute3 & 4) != 0 ? OutputResolutionClass(driver.width, driver.height) : 2u);
 	status->dynamicRange = (attribute & 0x20000000) != 0 && driver.IsHdrSupported() ? 2u : 1u;
 	NativeUpscaler::NoteTitleHdr(status->dynamicRange == 2u);
-	status->refreshRate =
-	    (ctx->output_mode == VIDEO_OUT_OUTPUT_MODE_119_88HZ || PortVblankHz(*ctx) >= Vrr::HIGH_RATE_HZ
-	         ? VIDEO_OUT_REFRESH_RATE_119_88HZ
-	         : VIDEO_OUT_REFRESH_RATE_59_94HZ);
-	status->flags       = Vrr::TitleSees() ? Vrr::OUTPUT_FLAG_VRR : 0;
+	status->refreshRate = AtHighRate(*ctx) ? VIDEO_OUT_REFRESH_RATE_119_88HZ : VIDEO_OUT_REFRESH_RATE_59_94HZ;
+	*range              = ToldOf(*ctx);
+	status->flags       = range->Vrr() ? Vrr::OUTPUT_FLAG_VRR : 0;
 	status->reserved[0] = 0;
 	status->reserved[1] = 0;
 	status->reserved[2] = 0;
@@ -4814,16 +4841,21 @@ KYTY_SYSV_ABI int VideoOutGetOutputStatus(int handle, VideoOutOutputStatus* stat
 	return OK;
 }
 
+KYTY_SYSV_ABI int VideoOutGetOutputStatus(int handle, VideoOutOutputStatus* status) {
+	PRINT_NAME();
+	Vrr::TitleRange range;
+	return OutputStatus(handle, status, &range, reinterpret_cast<uint64_t>(__builtin_return_address(0)));
+}
+
 KYTY_SYSV_ABI int VideoOutGetOutputStatusWithVrr(int handle, void* status) {
 	PRINT_NAME();
 
 	VideoOutOutputStatus output {};
-	const int            result = VideoOutGetOutputStatus(handle, status != nullptr ? &output : nullptr);
+	Vrr::TitleRange      range;
+	const int            result = OutputStatus(handle, status != nullptr ? &output : nullptr, &range, reinterpret_cast<uint64_t>(__builtin_return_address(0)));
 	if (result != OK) {
 		return result;
 	}
-	// (from the same look: the range is there exactly when the bit is)
-	const auto range = Vrr::RangeFor((output.flags & Vrr::OUTPUT_FLAG_VRR) != 0, output.refreshRate == VIDEO_OUT_REFRESH_RATE_119_88HZ);
 	auto*      bytes = static_cast<uint8_t*>(status);
 	std::memcpy(bytes, &output, sizeof(output));
 	std::memset(bytes + sizeof(output), 0, 8);

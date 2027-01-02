@@ -542,9 +542,9 @@ struct Mode {
 const Mode kModes[] = {
     {"", {}},
     {"_with_timer", {"KYTY_WAIT_NO_TIMER=0"}},
-    {"_fastpath", {"KYTY_SYNC_FASTPATH=1"}},
+    {"_locked", {"KYTY_SYNC_FASTPATH=0"}},
     {"_old_rules", {"KYTY_KERNEL_CONSOLE_RULES=0"}},
-    {"_fastpath_old_rules", {"KYTY_SYNC_FASTPATH=1", "KYTY_KERNEL_CONSOLE_RULES=0"}},
+    {"_locked_old_rules", {"KYTY_SYNC_FASTPATH=0", "KYTY_KERNEL_CONSOLE_RULES=0"}},
 };
 
 struct Test {

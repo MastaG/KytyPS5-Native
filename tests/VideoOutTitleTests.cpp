@@ -10,12 +10,14 @@
 #define KYTY_PROFILER_THREAD(...)
 #include "graphics/presentation/videoOut.cpp"
 
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <map>
 #include <random>
 #include <string>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <tuple>
 #include <unistd.h>
 
@@ -65,7 +67,9 @@ World*                         g = nullptr;
 std::atomic<int64_t>           g_now {0};
 std::atomic<int64_t>           g_lost {0}; // the thread that next reads the process time loses the CPU for so long just before, once
 std::atomic<bool>              g_waits {false}, g_go {false}, g_end {false}, g_follows {false};
-std::atomic<bool>              g_sees {false}; // the title is told of VRR (Vrr::TitleSees)
+std::atomic<bool>              g_sees {false}; // the title is told of VRR (Vrr::Told)
+std::atomic<bool>              g_sees_at_120 {true}; // ... in its 120 Hz mode too
+std::atomic<int>               g_lowest {0};         // not 0: `clamped`, and the screen's lowest rate
 Libs::VideoOut::VideoOutDriver* g_driver = nullptr;
 const char*                    g_case   = "";
 alignas(64) std::byte          g_nothing[1 << 16]; // stands for the parts that are only passed on
@@ -315,12 +319,16 @@ namespace Vrr {
 void     Start() {}
 bool     Active() { return g_follows; }
 bool     InUseOnDisplay() { return g->vrr || g_follows; }
-bool     TellsTitle() { return true; }
-bool     TitleSees() { return g_sees; }
+Tell     Telling() { return Tell::Clamped; }
+TitleRange Told(bool high) { // (vrr.cpp: VideoOutGamescopeTests)
+	if (g_sees && g_lowest != 0) return RangeFor(Tell::Clamped, {static_cast<uint16_t>(g_lowest.load()), 120}, 120, high);
+	return g_sees && (!high || g_sees_at_120) ? RangeFor(Tell::Console, {40, 120}, 120, high) : TitleRange {};
+}
 uint32_t DisplayHz() { return g->display_hz; }
 bool     ByDisplay() { return g->by_display; }
 double   PictureHz() { return PictureHz(g->display_hz, ByDisplay() ? g->limit : 0, InUseOnDisplay()); } // (vrr.cpp: VideoOutGamescopeTests)
 void     SetPegged(bool) {}
+void     NoteVblankHz(uint32_t) {}
 bool     g_headset = false; // vblanks are a headset's
 void     SetHeadset(bool on) { g_headset = on; }
 } // namespace Vrr
@@ -488,6 +496,7 @@ World Play(World w, PaceMode mode) {
 	g_waits = g_go = g_end = false;
 	g_follows              = w.follows;
 	g_sees                 = false;
+	g_sees_at_120          = true;
 	VideoOutSetFlipRateOverride(w.cap); // (as a start has it: nothing of the run before)
 	Graphics::Presenter          presenter(*reinterpret_cast<Graphics::WindowContext*>(g_nothing));
 	{
@@ -569,6 +578,12 @@ Events Of(const World& w, int queue) {
 	return e;
 }
 constexpr int64_t kPeriod = 1000000000 / 60, kLongest = 1000000000 / 48;
+// The next vblank and flip are counted from when the last were due, not from when the thread woke for them, so they may come
+// closer to it by its lateness, as far as that is made up for (videoOut.cpp, kVrrAnchorMax). Not with KYTY_VRR_ANCHOR=0.
+int64_t CountedEarlier() {
+	static const bool off = std::getenv("KYTY_VRR_ANCHOR") != nullptr && std::strcmp(std::getenv("KYTY_VRR_ANCHOR"), "0") == 0;
+	return off ? 0 : 500000;
+}
 constexpr int64_t kSlack  = 2 * kLate + 100000; // (videoOut.cpp allows a tenth of a millisecond itself)
 
 // All frames, in order, once, and the title is told of each when it is on the screen.
@@ -588,7 +603,7 @@ int VblanksKeep(const World& w) {
 	for (size_t i = 1; i < vblanks.at.size(); i++) {
 		const int64_t gap = vblanks.at[i] - vblanks.at[i - 1], due = vblanks.at[i - 1] + kPeriod;
 		CHECK(vblanks.what[i] == vblanks.what[i - 1] + 1);
-		CHECK(gap >= kMs - 1000 && gap <= kLongest + kSlack);
+		CHECK(gap >= kMs - CountedEarlier() - 1000 && gap <= kLongest + kSlack);
 		if (gap <= kPeriod + kSlack) continue;
 		held++;
 		bool pending = false;
@@ -601,7 +616,7 @@ int VblanksKeep(const World& w) {
 void ShownWhenReady(const World& w, const std::function<int(size_t)>& rate) {
 	for (size_t i = 1; i < w.shown.size(); i++) {
 		const int64_t turn = w.shown[i - 1].at + std::max((rate(i) + 1) * kPeriod, static_cast<int64_t>(1000000000 / w.display_hz));
-		CHECK(w.shown[i].at >= turn - 101000);
+		CHECK(w.shown[i].at >= turn - 101000 - CountedEarlier());
 		CHECK(w.shown[i].at <= std::max(turn, w.ready[i]) + kMs + kSlack); // (two vblanks are a millisecond apart)
 	}
 }
@@ -647,7 +662,7 @@ void VrrFollowsTheFrames() {
 			(void)VblanksKeep(w);
 			for (size_t i = 1; i < w.shown.size(); i++) {
 				const int64_t turn = w.shown[i - 1].at + 25 * kMs;
-				CHECK(w.shown[i].at >= turn - 101000 && w.shown[i].at <= std::max(turn, w.ready[i]) + kMs + kSlack);
+				CHECK(w.shown[i].at >= turn - 101000 - CountedEarlier() && w.shown[i].at <= std::max(turn, w.ready[i]) + kMs + kSlack);
 			}
 			for (const double told: w.frame_told) CHECK(std::abs(told - 0.025) < 1e-9);
 		}
@@ -781,7 +796,7 @@ void Unlocked() {
 				CHECK(std::abs(PerSecond(Of(w, 12).at) - 60) < 0.05);
 				for (size_t i = 1; i < w.shown.size(); i++) {
 					const int64_t turn = std::max(w.shown[i - 1].at + frame, w.ready[i]);
-					CHECK(w.shown[i].at >= turn - 101000 && w.shown[i].at <= turn + (vrr ? 0 : frame) + kSlack);
+					CHECK(w.shown[i].at >= turn - 101000 - CountedEarlier() && w.shown[i].at <= turn + (vrr ? 0 : frame) + kSlack);
 				}
 			}
 		}
@@ -1010,6 +1025,27 @@ void VrrIsTold() {
 	const Events events = Of(Play(w, PaceMode::Midway), 14);
 	CHECK(asked == 6 && events.at.size() == 2);
 	CHECK(events.what[0] == 1 && events.at[0] - 1500 * kMs < 2 * kPeriod && events.what[1] == 0);
+	// A screen whose range holds the console's 60 Hz one only: the title's own change to the 120 Hz mode ends VRR for it, and the change back brings it again.
+	World narrow {.follows = true, .cost = Even(12)};
+	narrow.at[100] = [&] { g_sees_at_120 = false, g_sees = true; };
+	narrow.at[500] = [&] {
+		is(true, 60), asked++;
+		CHECK(VideoOutConfigureOutput(1, 15, nullptr, nullptr, 0) == 0);
+		is(false, 120), asked++;
+	};
+	narrow.at[1000] = [&] {
+		CHECK(VideoOutConfigureOutput(1, 1, nullptr, nullptr, 0) == 0);
+		is(true, 60), asked++;
+	};
+	const Events changes = Of(Play(narrow, PaceMode::Midway), 14);
+	CHECK(asked == 9 && changes.at.size() == 3 && changes.what[0] == 1 && changes.what[1] == 0 && changes.what[2] == 1);
+	// VRR stays, and its range becomes another one: that is news too.
+	World other {.follows = true, .cost = Even(12)};
+	other.at[100] = [&] { g_lowest = 50, g_sees = true; };
+	other.at[500] = [&] { g_lowest = 55; };
+	const Events ranges = Of(Play(other, PaceMode::Midway), 14);
+	g_lowest = 0;
+	CHECK(ranges.at.size() == 2 && ranges.what[0] == 1 && ranges.what[1] == 1);
 	EventQueue::KernelEvent ev {};
 	ev.ident  = VideoOutEventId(VideoOutEventKind::VrrStatus);
 	ev.filter = EventQueue::KERNEL_EVFILT_VIDEO_OUT;
@@ -1425,6 +1461,9 @@ void PortsOfTwoRates() {
 
 int main() {
 	setvbuf(stdout, nullptr, _IOLBF, 0);
+	// All of it once more, at the same time, with the vblanks counted from when the thread woke (the switch is read once).
+	pid_t anchor_off = -1;
+	if (std::getenv("KYTY_VRR_ANCHOR") == nullptr && (anchor_off = fork()) == 0) setenv("KYTY_VRR_ANCHOR", "0", 1);
 	// Uneven against the vblanks: it is used, and the title does not know.
 	CHECK(Compare("52 frames a second", {.cost = Even(1000 / 52.0)}) > 40);
 	CHECK(Compare("31.6 frames a second", {.cost = Even(1000 / 31.6)}) > 40);
@@ -1545,6 +1584,10 @@ int main() {
 	HeldGame();
 	HeadsetPlainCopies();
 	HeadsetFlips();
+	if (anchor_off > 0) {
+		int status = 0;
+		CHECK(waitpid(anchor_off, &status, 0) == anchor_off && status == 0);
+	}
 	std::puts("VideoOutTitleTests: ok");
 	return 0;
 }

@@ -25,12 +25,12 @@ static bool CoalescePlaceholders(uint64_t vaddr, uint64_t size) {
 }
 #endif
 
-// KYTY_MEM_TRANSIENT_RETRY=1, read once: publish the windows and retry the faults in them. Unset: no window is
-// published, no fault waits, and a fault in a range being replaced is reported as before (KytyPS5#2395).
+// The windows are published and the faults in them retried (KytyPS5#2395). KYTY_MEM_TRANSIENT_RETRY=0, read once: no
+// window is published, no fault waits, and a fault in a range being replaced is reported, as before.
 static bool TransientUnmapRetryOn() noexcept {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_MEM_TRANSIENT_RETRY");
-		return v != nullptr && v[0] == '1';
+		return v == nullptr || v[0] != '0';
 	}();
 	return on;
 }

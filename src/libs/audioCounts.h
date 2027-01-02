@@ -25,7 +25,7 @@ inline std::atomic<uint64_t> g_backlog {0};
 inline std::atomic<uint64_t> g_empty {0};
 inline std::atomic<uint64_t> g_level_asks {0};
 inline std::atomic<uint64_t> g_level_empty {0};
-inline std::atomic<uint64_t> g_advance_full {0}; // Advances refused at a full queue (KYTY_AUDIO2_PUSH_WAIT_SLOT=1)
+inline std::atomic<uint64_t> g_advance_full {0}; // Advances refused at a full queue (none with KYTY_AUDIO2_PUSH_WAIT_SLOT=0)
 inline std::atomic<uint64_t> g_next_report {0};  // process time, us; 0: nothing put out yet
 
 inline void Add(std::atomic<uint64_t>& count) noexcept {

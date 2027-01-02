@@ -33,12 +33,12 @@ namespace Libs::LibKernel::Semaphore {
 
 LIB_NAME("libkernel", "libkernel");
 
-// KYTY_SYNC_FASTPATH=1, read once (superkeka#68): Signal and Wait take and give counts without m_mutex while no
-// thread is queued (m_num_waiters is looked at only then). Unset: every call goes through m_mutex.
+// Signal and Wait take and give counts without m_mutex while no thread is queued (superkeka#68; m_num_waiters is looked
+// at only then). KYTY_SYNC_FASTPATH=0, read once: every call goes through m_mutex.
 static bool SyncFastPath() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_SYNC_FASTPATH");
-		return v != nullptr && v[0] == '1';
+		return v == nullptr || v[0] != '0';
 	}();
 	return on;
 }

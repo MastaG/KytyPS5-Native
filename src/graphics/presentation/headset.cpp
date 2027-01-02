@@ -145,6 +145,7 @@ void HeadsetGone(HeadsetSource& source) {
 		g.hands_kind.clear();
 		g.head                  = {};
 		g.gaze                  = {};
+		g.motion                = {};
 		g.shake                 = {}; // (one that comes back must not shake with what the title set before)
 		Controller::g_headset_vibration_port.store(false, std::memory_order_relaxed);
 	}
@@ -216,7 +217,7 @@ bool HeadsetHasMenu() {
 
 HeadReading ReadHead() {
 	std::lock_guard   lock(g.input_mutex);
-	const HeadReading reading {g.running ? g.head : VrPose {}, g.optics, g.state};
+	const HeadReading reading {g.running ? g.head : VrPose {}, g.optics, g.state, g.running ? g.motion.Head(HeadsetNowMs()) : VrMotion {}};
 	if (reading.pose.valid) {
 		g.last_read = reading;
 	}
@@ -321,6 +322,7 @@ void SwitchHeadset(bool on) {
 			HeadsetShowsNothing();
 		}
 		Controller::PadPartsChanged(); // (a title's Sense controllers are an ordinary pad without it)
+		HeadsetAppChanged(on);
 	}
 }
 
@@ -417,7 +419,12 @@ VrControllerInput ReadController(int hand) {
 		return {};
 	}
 	std::lock_guard lock(g.input_mutex);
-	return HeadsetTalksLocked() ? g.input[hand] : VrControllerInput {};
+	if (!HeadsetTalksLocked()) {
+		return {};
+	}
+	auto input   = g.input[hand];
+	input.motion = g.motion.Hand(static_cast<size_t>(hand), HeadsetNowMs());
+	return input;
 }
 
 } // namespace Libs::Vr

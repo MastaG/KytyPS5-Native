@@ -6,6 +6,8 @@ once, for 157 s. Both apps show the pictures through OpenXR (SteamVR). A third t
 PPSA01556 crashes at some of its starts in VR, in its own code. For its version 01.210.000 a patch is on from the start that is meant to prevent it
 ("VR start fix" on the menu's Patches page); it ran in 4 starts on the BC-250,
 none of which crashed, with a made-up headset only. If it crashes, start it again. Not tried: a Quest, and a PS VR2 on a PC.
+Its text over a sign that is examined lies 1.8 m away while the sign is nearer, so one of the two is seen double. A second patch for that version, "Examine
+texts at what you look at", draws such a text at the distance of what is looked at. It is off; its code ran in a test with made-up captions, never in the title.
 
 ## What works
 
@@ -108,6 +110,7 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 | `KYTY_VR_RESET_HOLD=0` | Options held for a second does not ask the title to reset the view |
 | `KYTY_VR_RECENTRE=0` | the headset's center and the title's are two: recentring in the headset's own software does not ask the title to reset the view, and Options held does not move the headset's center |
 | `KYTY_VR_UNSEEN=0` | a Sense controller that the headset's cameras do not see for 5 seconds counts as switched off, also when KytyLink's app knows that it is there, and while the headset's own menu is open. Without it: it stays connected. As long as the headset guesses its place the title gets that; after that it rests where it was last for 2 seconds, and is then not tracked |
+| `KYTY_VR_MOTION=0` | a title does not learn how fast the headset and its controllers move and turn: it gets zeros that are called valid, and the turning of player 1's pad for the Sense controllers. Without it: the speeds of the last 50 ms, made from the poses |
 | `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
 | `KYTY_VR_START_FIX=0` | PPSA01556 01.210.000: without its patch "VR start fix", whatever the Patches page says |
 | `KYTY_VR_VIRTUAL=1` | test: `--vr` without any headset counts as one that is worn; player 1's pad is its controllers |

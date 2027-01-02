@@ -102,6 +102,9 @@ void Headset::Look() {
 		g.come_back.Step(g.input); // (it is not new after a gap: a throttle held through it is still held)
 		Vr::SenseButtons(g.input);
 		g.input[0].at_ms = g.input[1].at_ms = g.clock.Step(g.state_ms);
+		if (said) {
+			g.motion.Step(g.state, g.state_ms, g.head, g.input, g.origin_in_stage);
+		}
 		Controller::g_headset_vibration_port.store(hands[0].connected || hands[1].connected, std::memory_order_relaxed);
 	}
 	if (others) { // (the pad may be there already, with the settings of those before)

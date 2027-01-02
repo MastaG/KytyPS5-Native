@@ -25,7 +25,8 @@ namespace Common::Process {
 //
 // KYTY_MALLOC_MMAP_THRESHOLD fixes the mmap threshold with mallopt(M_MMAP_THRESHOLD), which also stops both thresholds
 // from rising, and sets the trim threshold back to glibc's 128 KiB default in case a large block was freed before main()
-// had raised it. That is the state the GLIBC_TUNABLES setting above gives. Off when unset. The value is in bytes, or
+// had raised it. That is the state the GLIBC_TUNABLES setting above gives. Unset: 256K, without a line in the log. "0" or
+// "off": glibc's own, rising thresholds. The value is in bytes, or
 // with a K or M suffix in KiB or MiB ("256K"); 4 KiB to 32 MiB (glibc's own limit with default settings; lower with
 // glibc.malloc.hugetlb=2, where mallopt refuses and the log says so). The cost: one mmap and one munmap for each large
 // block that gets its own mapping, with its pages zeroed by the kernel on first touch, and more frequent trimming and
@@ -33,6 +34,7 @@ namespace Common::Process {
 inline constexpr size_t kMallocMmapThresholdMin = 4096;
 inline constexpr size_t kMallocMmapThresholdMax = size_t {32} * 1024 * 1024;
 inline constexpr size_t kMallocTrimThresholdDefault = size_t {128} * 1024;
+inline constexpr size_t kMallocMmapThresholdDefault = size_t {256} * 1024; // KYTY_MALLOC_MMAP_THRESHOLD unset or empty
 
 // The threshold in bytes, or nothing for unset, empty, "0", "off" and values that do not parse or are out of range.
 inline std::optional<size_t> ParseMallocMmapThreshold(const char* text) {
@@ -71,14 +73,12 @@ inline std::optional<size_t> ParseMallocMmapThreshold(const char* text) {
 	return value;
 }
 
-enum class MallocTuning { Unset, NotUsed, Fixed, Refused };
+enum class MallocTuning { NotUsed, Fixed, Refused };
 
 // What ApplyMallocTuning does for a given value of the variable; Fixed and Refused have called mallopt.
 inline MallocTuning ApplyMallocTuning(const char* text) {
-	if (text == nullptr || *text == '\0') {
-		return MallocTuning::Unset;
-	}
-	const std::optional<size_t> threshold = ParseMallocMmapThreshold(text);
+	const bool                  asked     = text != nullptr && *text != '\0';
+	const std::optional<size_t> threshold = asked ? ParseMallocMmapThreshold(text) : std::optional<size_t>(kMallocMmapThresholdDefault);
 	if (!threshold) {
 		std::fprintf(stderr,
 		             "host malloc: KYTY_MALLOC_MMAP_THRESHOLD=%s not used (off, or not 4K..32M bytes); glibc's own "
@@ -89,21 +89,26 @@ inline MallocTuning ApplyMallocTuning(const char* text) {
 #if defined(__GLIBC__)
 	if (mallopt(M_MMAP_THRESHOLD, static_cast<int>(*threshold)) == 1) {
 		const bool trim = mallopt(M_TRIM_THRESHOLD, static_cast<int>(kMallocTrimThresholdDefault)) == 1;
-		std::fprintf(stderr,
-		             "host malloc: mmap threshold fixed at %zu bytes, trim threshold %s (KYTY_MALLOC_MMAP_THRESHOLD)\n",
-		             *threshold, trim ? "128 KiB" : "unchanged (mallopt refused)");
+		if (asked || !trim) {
+			std::fprintf(stderr,
+			             "host malloc: mmap threshold fixed at %zu bytes, trim threshold %s (KYTY_MALLOC_MMAP_THRESHOLD)\n",
+			             *threshold, trim ? "128 KiB" : "unchanged (mallopt refused)");
+		}
 		return MallocTuning::Fixed;
 	}
 	std::fprintf(stderr, "host malloc: mallopt(M_MMAP_THRESHOLD, %zu) refused; glibc's own thresholds stay\n",
 	             *threshold);
 	return MallocTuning::Refused;
 #else
-	std::fprintf(stderr, "host malloc: KYTY_MALLOC_MMAP_THRESHOLD needs glibc; ignored\n");
+	if (asked) {
+		std::fprintf(stderr, "host malloc: KYTY_MALLOC_MMAP_THRESHOLD needs glibc; ignored\n");
+	}
 	return MallocTuning::Refused;
 #endif
 }
 
-// Once, at the start of main() and before any thread starts. Logs one line when the variable is set.
+// Once, at the start of main() and before any thread starts. Logs one line when the variable is set, or when the
+// default was refused.
 inline void ApplyMallocTuning() {
 	ApplyMallocTuning(std::getenv("KYTY_MALLOC_MMAP_THRESHOLD"));
 }

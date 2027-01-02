@@ -675,6 +675,12 @@ add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL
 )
 target_include_directories(video_out_vrr_tests PRIVATE ${inc_headers})
 
+# The call stack of a crash report: no title, no emulator.
+add_executable(stack_walk_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StackWalkTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/stackWalk.cpp")
+target_include_directories(stack_walk_tests PRIVATE ${inc_headers})
+
 add_executable(common_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/CommonTests.cpp")
 target_link_libraries(common_tests common kyty_test_gtest)
 
@@ -985,6 +991,16 @@ target_link_libraries(own_patch_code_tests common fmt::fmt nlohmann_json::nlohma
 target_include_directories(own_patch_code_tests PRIVATE ${inc_headers})
 target_compile_definitions(own_patch_code_tests PRIVATE KYTY_OWN_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/beta/patches/own")
 
+# The code that the patch of beta/patches/PPSA01556.xml for the texts of examined things brings, run on made-up captions.
+add_executable(caption_patch_code_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/CaptionPatchCodeTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/elf.cpp"
+	"${KYTY_SOURCE_DIR}/loader/gamePatch.cpp"
+	"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+target_link_libraries(caption_patch_code_tests common fmt::fmt nlohmann_json::nlohmann_json Zydis::Zydis)
+target_include_directories(caption_patch_code_tests PRIVATE ${inc_headers})
+target_compile_definitions(caption_patch_code_tests PRIVATE KYTY_PATCHES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/beta/patches")
+
 # Which title supports VR, on made-up executables.
 add_executable(vr_support_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VrSupportTests.cpp"
@@ -1188,9 +1204,10 @@ if(BUILD_TESTING)
 	add_test(NAME headset_link COMMAND $<TARGET_FILE:headset_link_tests>)
 	add_test(NAME video_out_vrr COMMAND $<TARGET_FILE:video_out_vrr_tests>)
 	add_test(NAME common COMMAND $<TARGET_FILE:common_tests>)
+	add_test(NAME stack_walk COMMAND $<TARGET_FILE:stack_walk_tests>)
 	add_test(NAME event_queue_lifetime COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
-	add_test(NAME event_queue_lifetime_wake_all COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
-	set_tests_properties(event_queue_lifetime_wake_all PROPERTIES ENVIRONMENT "KYTY_EQUEUE_WAKE_ALL=1")
+	add_test(NAME event_queue_lifetime_wake_one COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
+	set_tests_properties(event_queue_lifetime_wake_one PROPERTIES ENVIRONMENT "KYTY_EQUEUE_WAKE_ALL=0")
 	if(TARGET game_patch_tests)
 		add_test(NAME game_patch COMMAND $<TARGET_FILE:game_patch_tests>)
 	endif()
@@ -1320,6 +1337,7 @@ if(BUILD_TESTING)
 		headset_link_tests
 		video_out_vrr_tests
 		common_tests
+		stack_walk_tests
 		event_queue_lifetime_tests
 		pass_capture_clock_tests
 		add_content_tests
@@ -1635,6 +1653,17 @@ if(LINUX AND NOT KYTY_KEEP_SYMBOLS)
 endif()
 
 install(TARGETS kyty_emulator DESTINATION .)
+# The names of this build's functions for a crash report, which kytyps5-crash-names.py reads beside the emulator. Not worth a failed install.
+if(LINUX)
+	install(CODE "
+	execute_process(COMMAND python3 \"${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-crash-names.py\" --table
+		\"${KYTY_EMULATOR_MAP_LINK_PATH}\" \"$<TARGET_FILE:kyty_emulator>\" \"$<TARGET_FILE:kyty_emulator>.names.gz\" RESULT_VARIABLE result)
+	if(result EQUAL 0)
+		file(INSTALL \"$<TARGET_FILE:kyty_emulator>.names.gz\" DESTINATION \"\${CMAKE_INSTALL_PREFIX}\")
+	else()
+		message(WARNING \"no kyty_emulator.names.gz: a crash report has no names of Kyty's functions\")
+	endif()")
+endif()
 # KytyLink's codec, which this build does not make (docs/VR.md): taken along when it lies beside the emulator, as one file whatever the
 # name is a link to. The licence goes with every build, for the header is compiled in.
 install(CODE "

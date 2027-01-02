@@ -4760,18 +4760,18 @@ private:
 	// buffer (CreateScanoutBo) has. Without it every AMDGPU_CS that lists such a buffer leaves its fence on the buffer's
 	// dma_resv as an implicit write, and a CS of another owner (the presenter's Vulkan device, which imports the display
 	// buffers as dma-bufs) waits for it, and the other way round. With it, the fences are bookkeeping only and nobody
-	// waits on them: the presenter is ordered after a frame by the flip's EOP interrupt alone. Ignored with
-	// KYTY_FLIP_AHEAD=1, whose copy is queued before the frame's end of pipe and has only the implicit fence to wait for.
+	// waits on them: the presenter is ordered after a frame by the flip's EOP interrupt alone. Ignored unless
+	// KYTY_FLIP_AHEAD=0 is set as well: a flip ahead's copy is queued before the frame's end of pipe and has only the implicit fence to wait for.
 	static bool ExportExplicitSyncWanted() {
 		static const bool on = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC");
 			if (v == nullptr || std::strcmp(v, "1") != 0) {
 				return false;
 			}
-			const char* ahead = std::getenv("KYTY_FLIP_AHEAD");
-			if (ahead != nullptr && std::strcmp(ahead, "1") == 0) {
-				std::fprintf(stderr, "GemBacking: KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC=1 ignored: KYTY_FLIP_AHEAD=1 copies a frame "
-				                     "before its end of pipe and needs the implicit fence\n");
+			const char* ahead = std::getenv("KYTY_FLIP_AHEAD"); // (live: turned on later it would need the fence too)
+			if (ahead == nullptr || ahead[0] != '0') {
+				std::fprintf(stderr, "GemBacking: KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC=1 ignored: a flip ahead copies a frame before "
+				                     "its end of pipe and needs the implicit fence (KYTY_FLIP_AHEAD=0 turns flips ahead off)\n");
 				return false;
 			}
 			std::fprintf(stderr, "GemBacking: exported GTT buffers are explicit sync (KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC=1)\n");

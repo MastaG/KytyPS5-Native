@@ -99,10 +99,10 @@
 
 namespace Libs::Graphics::NativeGpu {
 
-// KYTY_FLIP_AHEAD (live; off by default as in etisare's dev, =1 turns it on). The one switch
+// KYTY_FLIP_AHEAD (live; on, =0 turns it off). The one switch
 // for the pipeline worker's FlipsAhead here (see nativeShadow.h).
 bool FlipAheadEnabled() {
-	static const Common::Live::Int on("KYTY_FLIP_AHEAD", 0);
+	static const Common::Live::Int on("KYTY_FLIP_AHEAD", 1);
 	return on.Get() != 0;
 }
 bool FlipAheadFenceOn() {
@@ -202,7 +202,7 @@ static bool RewindStreamOn() {
 	static const Common::Live::Int on("KYTY_NATIVE_GPU_REWIND_STREAM", 1);
 	return on.Get() != 0;
 }
-// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 0) a flip's copy (and, without frame
+// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 1) a flip's copy (and, without frame
 // generation, its swapchain image) is queued by the pipeline's worker right after the buffer that ends in the flip's
 // release (FlipsAhead); 0: at the flip's interrupt, as before superkeka's 5163fbeb. The worker waits for the GPU
 // thread to queue them (up to 8 ms each): with KYTY_LOG_STREAMING_TIMING=1 (live) the wait is timed and live.log has
@@ -344,6 +344,11 @@ std::atomic<uint64_t> g_hold_reason_us[kHoldReasons] {};
 bool EnvOn(const char* name) {
 	const char* v = std::getenv(name);
 	return v != nullptr && v[0] != '\0' && v[0] != '0';
+}
+// For a switch that is on: false for a value that begins with 0, as the other ones are read.
+bool EnvNotOff(const char* name) {
+	const char* v = std::getenv(name);
+	return v == nullptr || v[0] != '0';
 }
 
 // Diagnostic. KYTY_NATIVE_GPU_SUBMIT_TRACE=path: one line per guest submission (E: time, id, queue, buffers of each
@@ -1181,10 +1186,10 @@ bool EnvIs(const char* name, const char* value) {
 	return v != nullptr && std::strcmp(v, value) == 0;
 }
 
-// KYTY_VO_KEEP_DCC=1, read once: a video-out buffer registered again as the same surface keeps the DCC state
-// learned for it (superkeka#39, Ghost of Yotei after a graphics-mode change). Unset: the state is reset.
+// A video-out buffer registered again as the same surface keeps the DCC state learned for it (superkeka#39, PPSA26344
+// after a graphics-mode change). KYTY_VO_KEEP_DCC=0, read once: the state is reset.
 static bool VoKeepDcc() {
-	static const bool on = EnvOn("KYTY_VO_KEEP_DCC");
+	static const bool on = EnvNotOff("KYTY_VO_KEEP_DCC");
 	return on;
 }
 
@@ -3912,7 +3917,7 @@ public:
 		// A buffer registered again as the same surface keeps how the title drew it with DCC: that is learned when
 		// the title next sets up the target, which a title that only changes its mode may not do after registering.
 		// Registered as another surface (size, format, tiling, metadata), what was learned no longer describes it.
-		// Opt-in (KYTY_VO_KEEP_DCC=1); unset, every registration starts without DCC state, as before.
+		// With KYTY_VO_KEEP_DCC=0 every registration starts without DCC state, as before.
 		const auto&    old   = slot.surface;
 		const bool     same  = VoKeepDcc() && old.address == s.address && old.size == s.size && old.metadata == s.metadata &&
 		                       old.metadata_size == s.metadata_size && old.width == s.width && old.height == s.height &&
@@ -13255,10 +13260,10 @@ private:
 		// a title that stops inlining does not keep the buffer for good. kFlatIdleDcbs is meant to be far above the
 		// DCBs of one frame (not measured), so a title with one large DCB per frame keeps its buffer; in any case
 		// there is at most one free per kFlatIdleDcbs DCBs.
-		// KYTY_NATIVE_GPU_FLATTEN_BOUND=1 (read once; off by default): the free is opt-in. It came from a code review
-		// (erewego, d9ed4556), not from a title seen growing the buffer, and after a free the next large DCB grows it
+		// KYTY_NATIVE_GPU_FLATTEN_BOUND=0 (read once): never freed. The free came from a code review
+		// (erewego, d9ed4556), not from a title seen growing the buffer, and after one the next large DCB grows it
 		// again (reallocations, copies, page faults). The growth cap in AppendDwords stays on: it cannot change output.
-		static const bool flatten_bound = EnvOn("KYTY_NATIVE_GPU_FLATTEN_BOUND");
+		static const bool flatten_bound = EnvNotOff("KYTY_NATIVE_GPU_FLATTEN_BOUND");
 		constexpr uint32_t kFlatIdleDcbs = 1024;
 		if (!flatten_bound) {
 			m_chunk_flat_idle = 0;

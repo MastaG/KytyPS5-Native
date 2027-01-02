@@ -1,9 +1,13 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_VRR_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_VRR_H_
 
+#include "graphics/presentation/screenRange.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 // Variable refresh. On a PS5 whose display runs VRR, a frame that a title flips with a vsync flip mode
 // is shown as soon as it is ready instead of at the next tick of a fixed-rate vblank: the vblank comes
@@ -23,7 +27,7 @@ struct Timing {
 	bool   steady     = false; // Unlocked acts: the vblanks stay a period apart whatever is flipped, and the TV's port flips between them too
 };
 
-// The PS5's VRR range is 48 to 120 Hz; two vblanks are at least a millisecond apart.
+// The PS5's VRR range is 48 to 120 Hz (the screen's own: ScreenRange); two vblanks are at least a millisecond apart.
 constexpr double MIN_REFRESH_HZ = 48.0;
 constexpr double MIN_VBLANK_GAP = 0.001;
 
@@ -176,26 +180,51 @@ inline double NextVblank(double last_vblank, double flip_due, bool flip_pending,
 // gamescope has VRR in use on its display, whether flips are timed for it or not (KYTY_VRR=0, a title that pegs the output): its vblanks then follow
 // the pictures.
 [[nodiscard]] bool InUseOnDisplay();
-// KYTY_VRR_TELL_TITLE=1 (off; read once): whether the title is told of VRR at all. On a PS5 it is: bit 0x10 of the output status' flags with the range behind
-// them, bit 0x04 of the vblank status' flags, and an event when that changes. Titles read these to choose their own pacing.
-[[nodiscard]] bool TellsTitle();
-[[nodiscard]] bool TellsTitleFrom(const char* value); // the variable's; null: not set
-// Whether a title asking now is told that VRR is in use: with KYTY_VRR_TELL_TITLE=1 while flips can be timed for it (gamescope has it in use, or KYTY_VRR=1;
-// never with KYTY_VRR=0). Unlike Active() it does not end when the title pegs the output: a title that finds VRR gone does not unpeg any more, and would stay
-// at the fixed rate it only wanted for a while.
-[[nodiscard]] bool TitleSees();
+// What the title is told of VRR (KYTY_VRR_TELL_TITLE, read once). A PS5 tells it: bit 0x10 of the output status' flags with the range behind them, bit 0x04 of the
+// vblank status' flags, and an event when that changes. Titles read these to choose their own pacing.
+//   clamped (default): what the screen's own range and the console's, 48 to 60 Hz or 48 to 120 in the 120 Hz mode, have in common. That is the console's where the screen
+//   holds all of it, else a narrower one, which a title may not know: PPSA26344 takes any but the console's two for one of a 60 Hz output. Nothing in common, or a screen
+//   whose range is not known (the log says so): that there is no VRR.
+//   console (also 1): the console's range, whatever the screen's is.
+//   off (also 0): that there is no VRR.
+enum class Tell { Off, Clamped, Console };
+constexpr bool TellKnown(std::string_view value) {
+	return value.empty() || value == "console" || value == "1" || value == "clamped" || value == "off" || value == "0";
+}
+constexpr Tell TellFrom(std::string_view value) { // empty: not set; what is none of them counts as not set
+	return value == "off" || value == "0" ? Tell::Off : value == "console" || value == "1" ? Tell::Console : Tell::Clamped;
+}
+[[nodiscard]] Tell Telling();
+[[nodiscard]] inline bool TellsTitle() {
+	return Telling() != Tell::Off;
+}
 // The bits and the range. From the code of titles that read them and one reading of a console (48, 60, 60 on a 120 Hz TV at 59.94 Hz; Adam Franke, PS5 13.40,
 // AnyPS5 PR 7965); what a console gives in the 119.88 Hz mode is only known from the numbers a title compares with.
 constexpr uint64_t OUTPUT_FLAG_VRR = 0x10;
 constexpr uint8_t  VBLANK_FLAG_VRR = 0x04;
 struct TitleRange {
 	uint16_t min_hz = 0, max_hz = 0, output_hz = 0;
-	bool     operator==(const TitleRange&) const = default;
+	[[nodiscard]] constexpr bool Vrr() const { return output_hz != 0; } // false: the title is told of no VRR
+	bool                         operator==(const TitleRange&) const = default;
 };
-constexpr TitleRange RangeFor(bool sees, bool high_rate) {
-	const uint16_t hz = high_rate ? 120 : 60;
-	return sees ? TitleRange {static_cast<uint16_t>(MIN_REFRESH_HZ), hz, hz} : TitleRange {};
+// ... for a screen that VRR is in use on, in a title's 60 Hz or 120 Hz mode. `display_hz`: the rate of the screen's mode, its highest under VRR (0: not known). A
+// highest rate one below the mode's is the mode's (119.88).
+constexpr TitleRange RangeFor(Tell tell, const ScreenRange& screen, uint32_t display_hz, bool high_rate) {
+	const uint32_t hz = high_rate ? 120 : 60;
+	if (tell == Tell::Console) return {static_cast<uint16_t>(MIN_REFRESH_HZ), static_cast<uint16_t>(hz), static_cast<uint16_t>(hz)};
+	if (tell == Tell::Off || !screen.Known()) return {};
+	uint32_t most = screen.max_hz != 0 ? screen.max_hz : hz;
+	if (display_hz != 0) most = std::min(most, display_hz);
+	if (most + 1 >= hz) most = hz;
+	most                 = std::min(most, hz);
+	const uint32_t least = std::max(static_cast<uint32_t>(MIN_REFRESH_HZ), uint32_t {screen.min_hz});
+	if (least >= most) return {};
+	return {static_cast<uint16_t>(least), static_cast<uint16_t>(most), static_cast<uint16_t>(hz)};
 }
+// What a title asking now is told: RangeFor while VRR is in use on the display (by gamescope's word; KYTY_VRR=1 counts only where gamescope has none), never with
+// KYTY_VRR=0, nor beside a headset's port, whose vblanks are at a fixed rate. Unlike Active() it does not end when the title pegs the output: a title that finds VRR
+// gone does not unpeg any more, and would stay at the fixed rate it only wanted for a while.
+[[nodiscard]] TitleRange Told(bool high_rate);
 // The display's refresh rate as gamescope reports it (GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK), its
 // highest under VRR; without gamescope the one the window system names for the window's display
 // (NoteWindowDisplayHz); 0 when neither is known.
@@ -217,6 +246,36 @@ constexpr uint32_t     KnownHz(uint32_t gamescope_hz, float window_hz) {
 	return gamescope_hz != 0 ? gamescope_hz : window_hz > 0 ? static_cast<uint32_t>(window_hz + 0.5f) : 0; // (59.94: 60)
 }
 void                   SetPegged(bool pegged);
+void                   NoteVblankHz(uint32_t hz); // the vblanks a second that the title has: the fixed rate it means when it pegs the output
+// KYTY_VRR_PEG_DISPLAY=1 (default 0), read once: a title that pegs the output to a fixed rate has the screen leave VRR too, as on a console, until it unpegs:
+// gamescope is asked to (GAMESCOPE_VRR_ENABLED on its root window). 0: only Kyty's own timing is fixed, the screen stays in VRR. That is the default because a
+// title here does not always hold its rate: each late picture then waits for the next refresh, where VRR shows it at once.
+// Not where the screen's rate is no multiple of the title's (60 on 144 Hz): a fixed rate is uneven there, and with VRR it is not. Not for a headset.
+// While it lasts the property has HELD_MARK behind its 0. gamescope reads the first value only, and who else writes the property takes the mark away: then it is
+// theirs, on or off, and stays. Who finds the mark without a game puts VRR back: the emulator as it ends, kytyps5-run.sh after a crash, else the next start.
+constexpr uint32_t HELD_MARK  = 0x4b795452; // in decimal in kytyps5-run.sh, too
+constexpr double   HOLD_AFTER = 0.3;        // seconds: titles peg and unpeg in one breath while a race begins
+enum class HoldStep : uint8_t { None, Leave, Back, GiveUp };
+struct HoldNow {
+	bool                    wanted   = false; // the title has the output pegged, and the screen is to follow
+	double                  stood    = 0;     // seconds since the title pegged or unpegged
+	bool                    at_once  = false; // not wanted for another reason than the title's: back without the wait
+	bool                    held     = false; // it was asked to leave, by Kyty
+	bool                    ours     = false; // and nobody has written the property since
+	bool                    given_up = false; // somebody has, during this peg
+	bool                    in_use   = false; // VRR, as gamescope reports it
+	std::optional<uint32_t> enabled;          // GAMESCOPE_VRR_ENABLED; gamescope can have VRR on without it (--adaptive-sync)
+};
+constexpr HoldStep HoldNext(const HoldNow& n) {
+	if (n.held) {
+		if (!n.ours) return HoldStep::GiveUp;
+		return n.wanted || (n.stood < HOLD_AFTER && !n.at_once) ? HoldStep::None : HoldStep::Back;
+	}
+	return n.wanted && !n.given_up && n.stood >= HOLD_AFTER && n.in_use && n.enabled.value_or(1) != 0 ? HoldStep::Leave : HoldStep::None;
+}
+constexpr bool FixedRateFits(uint32_t display_hz, uint32_t vblank_hz) {
+	return display_hz != 0 && vblank_hz != 0 && display_hz % vblank_hz == 0;
+}
 // A headset's port is on: its vblanks come at a fixed rate whatever the title does, and the TV's in step with them.
 void                   SetHeadset(bool on);
 // Starts reading gamescope's state, once (not without X). With KYTY_VRR=0 too: the display's rate decides whether a title is offered the 120 Hz output.

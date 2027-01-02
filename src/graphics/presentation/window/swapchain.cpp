@@ -32,6 +32,7 @@
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/headset.h"
 #include "graphics/presentation/performanceOverlay.h"
+#include "graphics/presentation/sdrScreen.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
@@ -2400,6 +2401,7 @@ void Presenter::Impl::Present() {
 		const bool   is_new       = layers[0].frame != nullptr && std::exchange(new_frame_serial, layers[0].frame->serial) != layers[0].frame->serial;
 		if (is_new) {
 			new_frame_time.store(presented_at, std::memory_order_release);
+			if (!layers[0].frame->blank) SdrScreen::TitleShown(presented_at, swapchain.HdrActive()); // (as it is shown: a title in HDR may have to do with SDR)
 		}
 		presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
 		window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
@@ -3127,6 +3129,7 @@ DirectPresenter* Presenter::Direct() const noexcept {
 
 void Presenter::OnDirectShown() noexcept {
 	GameMenuIdleTick();
+	SdrScreen::TitleShown(Picture::MonoSec(), false); // (a picture in HDR never goes this way)
 	m_impl->direct_streak.fetch_add(1, std::memory_order_relaxed);
 }
 

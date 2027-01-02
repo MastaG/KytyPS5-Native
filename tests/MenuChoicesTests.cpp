@@ -131,9 +131,16 @@ static int                    g_overlay_percent = 100;
 static OverlayRules::Position g_overlay_at      = OverlayRules::Position::TopLeft;
 int                           PerformanceOverlayScale() noexcept { return g_overlay_percent; }
 void                          KeepPerformanceOverlay() {}
+static bool                   g_overlay_vr = false; // in a headset
+bool                          PerformanceOverlayInHeadset() noexcept { return g_overlay_vr; }
+void                          PerformanceOverlayLevelAsOnTv() {}
+void                          PerformanceOverlayScaleAsOnTv() noexcept { g_overlay_percent = 100; }
 void                          SetPerformanceOverlayScale(int percent) noexcept { g_overlay_percent = percent; }
 OverlayRules::Position        PerformanceOverlayPosition() noexcept { return g_overlay_at; }
 void                          SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept { g_overlay_at = position; }
+static std::optional<OverlayRules::Position> g_overlay_vr_at, g_overlay_vr_pad_at;
+std::optional<OverlayRules::Position> PerformanceOverlayVrPosition(bool hands) noexcept { return hands || !g_overlay_vr_at || !OverlayRules::OnArm(*g_overlay_vr_at) ? g_overlay_vr_at : g_overlay_vr_pad_at; }
+void                          SetPerformanceOverlayVrPosition(std::optional<OverlayRules::Position> position, bool hands) noexcept { (hands || !g_overlay_vr_at || !OverlayRules::OnArm(*g_overlay_vr_at) ? g_overlay_vr_at : g_overlay_vr_pad_at) = position; }
 namespace MakoModel {
 bool        Available() { return false; }
 bool        Installed() { return true; }
@@ -165,10 +172,13 @@ double   PictureHz() { return g_run.pictures; }
 namespace Libs::Controller {
 void HoldHeadsetPads(uint32_t, bool) {}
 bool HeadsetPadsUsedLast() { return false; }
+static bool g_sense = true;
+bool        PadVrPortsOpen() { return g_sense; }
 } // namespace Libs::Controller
 namespace Libs::Vr {
 bool HeadsetMayCome() { return false; }
-bool HeadsetSwitchedOn() { return false; }
+static bool g_headset_on = false;
+bool        HeadsetSwitchedOn() { return g_headset_on; }
 } // namespace Libs::Vr
 namespace Loader {
 bool SystemContentParamSfoGetString(const char* name, std::string* value) {
@@ -377,6 +387,55 @@ static void OverlayForEveryGame() {
 	position.reset();
 	scale.reset();
 	CHECK(row(V2OverlayPositionRow).value == "Top-left" && row(V2OverlayScaleRow).value == "100 %" && text() == "KYTY_MENU_PAUSE=0\n");
+	// In a headset the same row is another value: it starts where the TV has it, and has the hands and the sleeves. Each of the two stays as it is while the other is chosen.
+	const auto at = [&] { return row(V2OverlayPositionRow); };
+	at().step(1); // (the TV: top-center)
+	Vr::g_headset_app = Vr::HeadsetApp::ForArm;
+	CHECK(at().desc == "Where on the screen the overlay is."); // (the headset is switched off in Kyty)
+	Vr::g_headset_on = true;
+	CHECK(at().value == "Top-center" && at().desc.find("where the TV has it") != std::string::npos);
+	for (int i = 0; i < 20; i++) at().step(1);
+	position = at();
+	CHECK(position.value == "Right sleeve" && !position.can_right && position.desc.find("watch") != std::string::npos && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_POSITION_VR=right_sleeve\n");
+	// The scale as well: what is chosen in the headset is the headset's.
+	g_overlay_vr = true;
+	const std::string before_scale = text();
+	row(V2OverlayScaleRow).step(1);
+	CHECK(row(V2OverlayScaleRow).value == "125 %" && row(V2OverlayScaleRow).desc.find("TV keeps its own") != std::string::npos && text() == before_scale + "KYTY_OVERLAY_SCALE_VR=125\n");
+	row(V2OverlayScaleRow).step(-1);
+	CHECK(text() == before_scale + "KYTY_OVERLAY_SCALE_VR=100\n"); // (chosen, and not the TV's)
+	row(V2OverlayScaleRow).reset();
+	CHECK(text() == before_scale);
+	g_overlay_vr = false;
+	// A game that has the controllers as a pad: the corners and edges only, and what is chosen there is for such games.
+	Libs::Controller::g_sense = false;
+	CHECK(at().value == "Top-center" && at().desc.find("does not use VR controllers") != std::string::npos);
+	for (int i = 0; i < 9; i++) at().step(1);
+	CHECK(at().value == "Bottom-left" && !at().can_right && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_POSITION_VR=right_sleeve\nKYTY_OVERLAY_POSITION_VR_PAD=bottom_left\n");
+	Libs::Controller::g_sense = true;
+	CHECK(at().value == "Right sleeve");
+	Libs::Controller::g_sense = false;
+	at().reset();
+	CHECK(at().value == "Top-center" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_POSITION_VR=right_sleeve\n");
+	Libs::Controller::g_sense = true;
+	Vr::g_headset_app = Vr::HeadsetApp::None;
+	CHECK(row(V2OverlayScaleRow).desc.starts_with("The overlay's size."));
+	CHECK(at().value == "Top-center" && at().desc == "Where on the screen the overlay is.");
+	at().step(1);
+	CHECK(at().value == "Top-right" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION_VR=right_sleeve\nKYTY_OVERLAY_POSITION=top_right\n");
+	// An app that is too old for an arm: the row says so, and a step leads to what it has.
+	Vr::g_headset_app = Vr::HeadsetApp::InView;
+	CHECK(at().value == "Right sleeve" && at().greyed && !at().can_right && at().desc.find("too old") != std::string::npos);
+	at().step(-1);
+	CHECK(at().value == "Bottom-left" && !at().greyed && !at().can_right && at().desc.find("newer KytyLink") != std::string::npos);
+	for (int i = 0; i < 9; i++) at().step(-1);
+	CHECK(at().value == "Top-left" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_right\nKYTY_OVERLAY_POSITION_VR=top_left\n"); // (the headset's own, and not none)
+	at().reset();
+	CHECK(at().value == "Top-right" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_right\n");
+	Vr::g_headset_app = Vr::HeadsetApp::None;
+	Vr::g_headset_on  = false;
+	at().reset();
+	CHECK(text() == "KYTY_MENU_PAUSE=0\n");
 	// The game's own settings file has one: the other games keep theirs.
 	setenv("KYTY_EVERY_GAME_OVERRIDDEN", "KYTY_OVERLAY_SCALE", 1);
 	row(V2OverlayScaleRow).step(-1);

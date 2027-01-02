@@ -127,7 +127,7 @@ KYTY_SYSV_ABI int VideoOutAddPreVblankStartEvent(LibKernel::EventQueue::KernelEq
                                                  void* udata);
 KYTY_SYSV_ABI int VideoOutAddOutputModeEvent(LibKernel::EventQueue::KernelEqueue eq, int handle,
                                              void* udata);
-// The event of a change of VRR (Vrr::TitleSees). Registered only with KYTY_VRR_TELL_TITLE=1; without it both answer OK and nothing is ever sent.
+// The event of a change of what the title is told of VRR (Vrr::Told). With KYTY_VRR_TELL_TITLE=off both answer OK and nothing is ever sent.
 KYTY_SYSV_ABI int VideoOutAddVrrStatusEvent(LibKernel::EventQueue::KernelEqueue eq, int handle, void* udata);
 KYTY_SYSV_ABI int VideoOutDeleteVrrStatusEvent(LibKernel::EventQueue::KernelEqueue eq, int handle);
 KYTY_SYSV_ABI int VideoOutDeleteFlipEvent(LibKernel::EventQueue::KernelEqueue eq, int handle);

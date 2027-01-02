@@ -278,7 +278,7 @@ rm -rf "$T"
 
 echo "== the end screen: Cross starts the game again, the same crash twice, the report"
 setup 65 65 0
-printf 'home=%s\nguest frames (rbp chain, 2):\n  [ 0] 000000090052ba64 eboot+0x52ba64\n  [ 1] 00000009001d4b83 eboot+0x1d4b83\n--- Error ---\nUnhandled host exception: type=1 code=11 pc=0x000000090052e709 (eboot+0x52e709) access=1 address=0x0\n in /a/runtimeLinker.cpp:1364\n' "$T/home" > "$T/prints"
+printf 'home=%s\ncall stack (4):\n  [ 0] 000000090052e709 eboot+0x52e709\n  [ 1] 000000090052ba64 eboot+0x52ba64\n       rbx=1 r14=2\n  [ 2] 00000009100cf2f9 libc.prx+0x62f9\n  [ 3] 00000009001d4b83 eboot+0x1d4b83 (a guess)\n--- Error ---\nUnhandled host exception: type=1 code=11 pc=0x000000090052e709 (eboot+0x52e709) access=1 address=0x0\n in /a/runtimeLinker.cpp:1364\n' "$T/home" > "$T/prints"
 printf '10\n10\n' > "$T/answers"
 printf 'KYTY_USER_NAME=Somebody\nKYTY_PATH=%s/x\nKYTY_DRIVE=/run/media/some_body/Some Body T7/y\nKYTY_ONE=1\nKYTYPS5_PIN=KYTY_ONE\n' "$T/home" > "$T/extra-env"
 cat "$T/extra-env" >> "$C/env/TEST00001"
@@ -289,7 +289,7 @@ check "Cross: started again twice" '[ "$(runs)" = 3 ] && [ "$(field 3 script)" =
 check "the place of the crash" '[ "$(grep -c "^notice It crashed at eboot+0x52e709 (SIGSEGV)$" "$T/calls")" = 2 ]'
 check "the second time it asks for the report" '[ "$(grep "^why " "$T/calls" | sed -n 1p | grep -c "^why Anything you hadn")" = 1 ] && [ "$(grep "^why " "$T/calls" | sed -n 2p | grep -c "^why Same as last time")" = 1 ]'
 check "the game's name" 'grep -qx "game=A Test: The Game" "$T/notice-shown" && grep -q "^report=A Test: The Game, TEST00001, 01.000.000$" "$T/notice-shown"'
-check "where from, and the switches" 'grep -q "^report=Called from: 0x52ba64 0x1d4b83$" "$T/notice-shown" && grep -qx "flag=ONE=1" "$T/notice-shown" && grep -qx "flag=PATH=~/x" "$T/notice-shown" && grep -qx "flag=DRIVE=.../y" "$T/notice-shown"'
+check "where from, and the switches" 'grep -q "^report=Called from: 0x52ba64 libc.prx+0x62f9 0x1d4b83?$" "$T/notice-shown" && grep -qx "flag=ONE=1" "$T/notice-shown" && grep -qx "flag=PATH=~/x" "$T/notice-shown" && grep -qx "flag=DRIVE=.../y" "$T/notice-shown"'
 check "no user name, no folder or drive" '! grep -qi "somebody\|some.body\|media" "$T/notice-shown" && ! grep -qF "$T/home" "$T/notice-shown"'
 check "the log has the report too" 'grep -q "^   Flags (without KYTY_): .*ONE=1" "$L"'
 rm -rf "$T"
