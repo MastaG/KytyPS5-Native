@@ -19,12 +19,14 @@ BC-250's GPU after a light translation.
 
 Two ways, the same program:
 
-- **AppImage** (any distribution): `KytyPS5-Native-x86_64.AppImage` from
-  [Releases](https://github.com/MastaG/KytyPS5-Native/releases/latest). A new release is built every time this
-  branch changes.
-- **CachyOS package** `kytyps5-native-git` from the BC-250 repository of
-  [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) (`sudo pacman -S kytyps5-native-git`, details
-  in [bc250-emulators](https://github.com/MastaG/bc250-emulators#kytyps5-native-kytyps5-native-git)).
+- **AppImage** (any distribution): `KytyPS5-Native-x86_64.AppImage` from [Releases](https://github.com/Ciphay/KytyPS5-Native-Anti-Lag-XEFG/releases/latest).
+- **CachyOS package**: `kytyps5-native-anti-lag-xefg-git-*.pkg.tar.zst` from [Releases](https://github.com/Ciphay/KytyPS5-Native-Anti-Lag-XEFG/releases/latest). It takes the place of
+  `kytyps5-native-git`, and an update of that one does not replace it. It needs the BC-250 repository of
+  [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) for `helixsr`:
+
+```sh
+sudo pacman -U ~/Downloads/kytyps5-native-anti-lag-xefg-git-*.pkg.tar.zst
+```
 
 Both carry the HLX FSR 4 upscaler helper, the preinstalled PS Patch System files and `kyl4conv`.
 
