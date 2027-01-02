@@ -8,6 +8,7 @@
 #include <cstring>
 #include <execinfo.h>
 #include <random>
+#include <sys/auxv.h>
 #include <sys/uio.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -275,7 +276,9 @@ bool Damaged(uint64_t from, void* to, size_t size) {
 	}
 	const uint64_t sp     = g_at_fault.value[RSP];
 	const bool     image  = Within(from, size, own.start, g_bad_to);
-	const bool     stack  = Within(from, size, sp, sp + 4000);
+	// (the stack may end sooner than 4000 bytes on: what the kernel put at its very end is the limit)
+	static const uint64_t stack_end = getauxval(AT_RANDOM) + 16;
+	const bool     stack  = Within(from, size, sp, sp + 4000 < stack_end ? sp + 4000 : stack_end);
 	if (!image && !stack) {
 		return false;
 	}
