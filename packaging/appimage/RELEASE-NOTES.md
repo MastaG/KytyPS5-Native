@@ -3,6 +3,13 @@ KytyPS5-Native for the **AMD BC-250** with **Anti-Lag** and **Intel XeFG** frame
 - `KytyPS5-Native-x86_64.AppImage`: any distribution.
 - `kytyps5-native-anti-lag-xefg-git-*.pkg.tar.zst`: CachyOS with the BC-250 repository, `sudo pacman -U <file>`.
 
+Replacing `kytyps5-native-git` turns the GPU helper off, because pacman removes the old package first. Turn it on again after
+the installation:
+
+```sh
+sudo systemctl enable --now kyty-lodhw.service
+```
+
 ## Download and start
 
 ```sh

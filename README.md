@@ -28,6 +28,13 @@ Two ways, the same program:
 sudo pacman -U ~/Downloads/kytyps5-native-anti-lag-xefg-git-*.pkg.tar.zst
 ```
 
+Replacing `kytyps5-native-git` turns the GPU helper off, because pacman removes the old package first. Turn it on again after
+the installation:
+
+```sh
+sudo systemctl enable --now kyty-lodhw.service
+```
+
 Both carry the HLX FSR 4 upscaler helper, the preinstalled PS Patch System files and `kyl4conv`.
 
 ```sh
