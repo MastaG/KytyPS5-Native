@@ -242,6 +242,16 @@ NVIDIA's work: they stay on your PC and must not be shared.
 ~/Applications/KytyPS5-Native-x86_64.AppImage --setup-helix-dlss
 ```
 
+## Anti-Lag
+
+Lowers the input delay, in the way of AMD Anti-Lag 2: the game is held until just before it reads the controller, so a
+frame is made from newer input and does not wait in line for the screen. The hold follows the time the last frames took,
+with a margin, so the frame rate stays as it is.
+
+- **From a running game:** "Anti-Lag" in the Home menu, next to frame generation. It changes at once and is kept for the game.
+- **In the environment file:** `KYTY_ANTILAG=1`. The menu's choice wins over it. `KYTY_ANTILAG_MARGIN_US` is the margin in
+  microseconds (8000).
+
 ## Credits
 
 - **[Superkeka: KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native)**: the native BC-250 emulator, its GPU work and the amdgpu patch.

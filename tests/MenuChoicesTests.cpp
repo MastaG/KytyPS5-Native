@@ -1129,6 +1129,12 @@ static void Pictures(const std::string& folder) {
 			CHECK(MenuPicture(w, h, IM_COL32(70, 96, 120, 255)).Save(folder + "/" + name + "-" + std::to_string(w) + "x" + std::to_string(h) + ".bmp"));
 		}
 	};
+	Write("KYTY_UPSCALER=game\nKYTY_FRAMEGEN=fsr3\n");
+	Start({{"KYTY_UPSCALER", "game"}, {"KYTY_FRAMEGEN", "fsr3"}});
+	VideoOut::AntiLag::Driver::Get().Choose(true);
+	OpenMenu();
+	save("menu-antilag");
+	SetState({});
 	g_run.no_dlss = true;
 	g_run.restart = 75;
 	Write("KYTY_UPSCALER=hlx_fsr4\n");
@@ -1331,6 +1337,32 @@ static void UnlockedInTheMenu() {
 	CHECK(Has("KYTY_FLIP_RATE=0"));
 	g_run.flip = -1;
 }
+static V2Row AntiLagRow() {
+	V2Page p;
+	V2GraphicsRows(p, {Page::Settings});
+	const auto it = std::find_if(p.rows.begin(), p.rows.end(), [](const V2Row& r) { return r.label == "Anti-Lag"; });
+	CHECK(it != p.rows.end() && it != p.rows.begin() && std::prev(it)->label == IP::RowLabel(RowKey::FrameGen));
+	return *it;
+}
+
+static void AntiLagSwitch() {
+	Write("KYTY_UPSCALER=game\nKYTY_FRAMEGEN=fsr3\n");
+	Start({{"KYTY_UPSCALER", "game"}, {"KYTY_FRAMEGEN", "fsr3"}});
+	Open();
+	CHECK(AntiLagRow().value == "Off" && AntiLagRow().can_right && !AntiLagRow().can_left);
+	Close();
+	CHECK(!HasKey("KYTY_ANTILAG"));
+	Open();
+	AntiLagRow().step(1);
+	CHECK(AntiLagRow().value == "On" && VideoOut::AntiLag::On());
+	Close();
+	CHECK(Has("KYTY_ANTILAG=1") && Has("KYTY_FRAMEGEN=fsr3") && VideoOut::AntiLag::SavedChoice() == 1);
+	Open();
+	AntiLagRow().step(-1);
+	CHECK(AntiLagRow().value == "Off" && !VideoOut::AntiLag::On());
+	Close();
+	CHECK(Has("KYTY_ANTILAG=0") && !Has("KYTY_ANTILAG=1") && VideoOut::AntiLag::SavedChoice() == 0);
+}
 } // namespace Libs::Graphics
 
 // (one title a process: RunningTitle keeps the first)
@@ -1380,6 +1412,7 @@ int main(int argc, char** argv) {
 			CHECK(without == 0);
 		}
 		Libs::Graphics::UnlockedInTheMenu();
+		Libs::Graphics::AntiLagSwitch();
 	}
 	std::filesystem::remove_all(root);
 	std::puts("menu choices tests passed");

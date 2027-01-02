@@ -1,4 +1,5 @@
 #include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/antiLag.h"
 #include "common/liveFlags.h"
 #include "graphics/presentation/menuLanguage.h"
 #include "graphics/presentation/menuPause.h"
@@ -1698,6 +1699,7 @@ void SaveMenuChoiceNow() {
 			}
 			// (the former "Audio reflections" row's lines: AudioPropagation is always on now)
 			if (key == "KYTY_AUDIO_PROPAGATION" || key == "KYTY_AUDIO_PROPAGATION_GAIN") continue;
+			if (key == "KYTY_ANTILAG" && VideoOut::AntiLag::Choice() >= 0) continue;
 			if (key == "KYTY_PAD_GLYPHS" && g_pad_prompts_set.load()) continue;
 			if (key == "KYTY_MENU_PAUSE" || key == "KYTY_AUDIO_HEADPHONES") continue; // (every game: env-default)
 			kept.push_back(l);
@@ -1770,6 +1772,7 @@ void SaveMenuChoiceNow() {
 				std::fprintf(f, "%s=%d\n", PostFx::EnvName(v), g);
 			}
 		}
+		if (const int lag = VideoOut::AntiLag::Choice(); lag >= 0) std::fprintf(f, "KYTY_ANTILAG=%d\n", lag);
 		if (g_pad_prompts_set.load()) {
 			std::fprintf(f, "KYTY_PAD_GLYPHS=%s\n", Loader::PadGlyphs::ChoiceValue(Loader::PadGlyphs::CurrentChoice()));
 		}
@@ -3272,6 +3275,20 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		V2Download(p, r, MakoModel::What::Model, V2Opt(im.plan, RowKey::FrameGen, static_cast<int>(im.want.framegen)).reason == "missing:mako_package",
 		           IP::OptionValue(RowKey::FrameGen, static_cast<int>(im.want.framegen)));
 		state_of(r, RowKey::FrameGen);
+		push(std::move(r));
+	}
+	{
+		const bool on = VideoOut::AntiLag::On();
+		V2Row      r;
+		r.label     = "Anti-Lag";
+		r.value     = on ? "On" : "Off";
+		r.can_left  = on;
+		r.can_right = !on;
+		r.desc      = "Holds the game until just before it reads the controller: less input delay. Changes at once.";
+		r.step      = [](int d) {
+			VideoOut::AntiLag::Driver::Get().Choose(d > 0);
+			SaveMenuChoice();
+		};
 		push(std::move(r));
 	}
 
